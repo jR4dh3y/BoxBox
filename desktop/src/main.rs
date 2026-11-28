@@ -37,6 +37,8 @@ mod open_with;
 mod os_clipboard;
 #[cfg(target_os = "linux")]
 mod package_icons;
+#[cfg(target_os = "linux")]
+mod sandbox;
 mod pane;
 mod progress;
 #[cfg(target_os = "linux")]

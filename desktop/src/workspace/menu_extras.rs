@@ -72,6 +72,8 @@ fn load(api: &Api, items: &[FileInfo], folder: Option<PathBuf>, pixels: u32) -> 
             .collect::<anyhow::Result<_>>()?,
     };
     let apps = match targets.as_slice() {
+        // Inside Flatpak the host's apps cannot be listed or started; Open With asks the portal.
+        _ if crate::sandbox::flatpak() => Vec::new(),
         [file] if !file.is_dir => crate::open_with::recommended(&file.path).unwrap_or_else(|error| {
             log::debug!("no apps for {}: {error:#}", file.path.display());
             Vec::new()
