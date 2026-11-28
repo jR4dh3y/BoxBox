@@ -1,0 +1,36 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>dev.radhey.BoxBox</id>
+  <metadata_license>MIT</metadata_license>
+  <project_license>MIT</project_license>
+  <name>BoxBox Files</name>
+  <summary>Manage local files and files on a BoxBox server</summary>
+  <developer id="dev.radhey">
+    <name>Radhey Kalra</name>
+  </developer>
+  <description>
+    <p>Browse folders in list or grid view, open several locations in tabs or split panes, and search folders by file name.</p>
+    <p>Connect to a self-hosted BoxBox server to browse its files from the same window. Local file management works without a server.</p>
+  </description>
+  <launchable type="desktop-id">dev.radhey.BoxBox.desktop</launchable>
+  <url type="homepage">https://boxbox.radhey.dev/</url>
+  <url type="help">https://boxbox.radhey.dev/docs/desktop/</url>
+  <url type="bugtracker">https://github.com/jR4dh3y/BoxBox/issues</url>
+  <url type="vcs-browser">https://github.com/jR4dh3y/BoxBox</url>
+  <screenshots>
+    <screenshot type="default">
+      <image>https://raw.githubusercontent.com/jR4dh3y/BoxBox/v0.4.0/desktop/screenshots/list.png</image>
+      <caption>Browse files and folders in list view</caption>
+    </screenshot>
+    <screenshot>
+      <image>https://raw.githubusercontent.com/jR4dh3y/BoxBox/v0.4.0/desktop/screenshots/grid.png</image>
+      <caption>Browse files and folders in grid view</caption>
+    </screenshot>
+  </screenshots>
+  <releases>
+    <release version="0.4.0" date="2026-11-26">
+      <url type="details">https://github.com/jR4dh3y/BoxBox/releases/tag/v0.4.0</url>
+    </release>
+  </releases>
+  <content_rating type="oars-1.1"/>
+</component>
