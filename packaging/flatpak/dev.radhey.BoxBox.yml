@@ -1,5 +1,7 @@
-# local test manifest, builds the checkout this file sits in.
-# flatpak-builder --user --install --force-clean build-dir packaging/flatpak/dev.radhey.BoxBox.yml
+# local test manifest, builds the checkout this file sits in. not the flathub one.
+# regen cargo-sources.json after Cargo.lock changes:
+#   python3 flatpak-cargo-generator.py desktop/Cargo.lock -o packaging/flatpak/cargo-sources.json
+# then: flatpak-builder --user --install --force-clean build-dir packaging/flatpak/dev.radhey.BoxBox.yml
 id: dev.radhey.BoxBox
 runtime: org.freedesktop.Platform
 runtime-version: '26.08'
