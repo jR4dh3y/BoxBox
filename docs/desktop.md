@@ -30,7 +30,6 @@ Optional, for the features that use them:
 
 - `udisks2`: disks and removable drives in the sidebar, with mount, unlock and eject.
 - `gvfs` and `gvfs-backends`: phones (MTP) and network locations (`smb://`, `sftp://`, `ftp://`).
-- `xclip`: the file clipboard on X11. Wayland needs nothing extra.
 - `ffmpeg` and `poppler-utils`: video and PDF thumbnails.
 - A Secret Service keyring, such as GNOME Keyring or KeePassXC: saved server credentials.
 
