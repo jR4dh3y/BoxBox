@@ -16,7 +16,7 @@ permissions:
   actions: read
 
 concurrency:
-  group: codeql-rust
+  group: codeql-rust-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:

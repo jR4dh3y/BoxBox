@@ -15,7 +15,7 @@ permissions:
   actions: read
 
 concurrency:
-  group: desktop-nightly
+  group: desktop-nightly-${{ github.ref }}
   cancel-in-progress: true
 
 env:
