@@ -103,7 +103,14 @@ def affected_jobs(paths):
             jobs.update(BROWSER)
         elif path == "scripts/build-single.sh":
             jobs.update(BROWSER | DESKTOP)
-        elif path in {"scripts/package-release.ts", "scripts/check-release-package.ts", "scripts/package-appimage.ts", "scripts/prepare-aur.sh"}:
+        elif path in {
+            "scripts/package-release.ts",
+            "scripts/check-release-package.ts",
+            "scripts/package-appimage.ts",
+            "scripts/prepare-aur.sh",
+            "scripts/package-windows.ps1",
+            "scripts/desktop-smoke.ts",
+        }:
             jobs.update(DESKTOP)
         elif path.startswith("scripts/"):
             jobs.update(FRONTEND)

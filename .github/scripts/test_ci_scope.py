@@ -55,6 +55,8 @@ class CIScopeTest(unittest.TestCase):
             ".github/scripts/new-builder.py": set(SCOPES),
             ".github/scripts/test_check_release.py": set(),
             "scripts/package-release.ts": DESKTOP,
+            "scripts/package-windows.ps1": DESKTOP,
+            "scripts/desktop-smoke.ts": DESKTOP,
             "scripts/build-single.sh": BROWSER | DESKTOP,
             ".github/workflows/desktop-nightly.yml": DESKTOP,
             ".github/workflows/codeql.yml": set(),
