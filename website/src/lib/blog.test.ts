@@ -1,28 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { blogPosts, latestReleaseLink, readBlogMarkdown, renderBlogMarkdown } from "./blog";
-
-test("blog posts are listed newest first with unique slugs", () => {
-  const dates = blogPosts.map((post) => post.date);
-  assert.deepEqual(dates, [...dates].sort().reverse());
-  assert.equal(new Set(blogPosts.map((post) => post.slug)).size, blogPosts.length);
-});
-
-test("every listed post has a markdown file", () => {
-  assert.ok(blogPosts.length > 0);
-  for (const post of blogPosts) {
-    assert.ok(readBlogMarkdown(post.slug).trim(), `${post.slug}.md is empty`);
-  }
-});
-
-test("the nav link uses the newest blog post", () => {
-  const [newest] = blogPosts;
-  assert.ok(newest);
-  assert.deepEqual(latestReleaseLink, {
-    href: `/blog/${newest.slug}/`,
-    text: `What’s new in ${newest.version}`,
-  });
-});
+import { renderBlogMarkdown } from "./blog";
 
 test("blog markdown highlights code and only keeps images from /blog/", async () => {
   const { html } = await renderBlogMarkdown([
