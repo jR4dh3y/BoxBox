@@ -273,6 +273,16 @@ struct CachedMimeApps {
 
 static MIMEAPPS: Mutex<Option<CachedMimeApps>> = Mutex::new(None);
 
+fn drop_cached(cache: &Mutex<Option<CachedMimeApps>>) {
+    *cache.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = None;
+}
+
+/// Drops cached association lists. The watcher calls this because a replaced
+/// `mimeapps.list` can keep the modification time the cache uses as its stamp.
+pub fn forget_associations() {
+    drop_cached(&MIMEAPPS);
+}
+
 fn all_associations() -> Arc<HashMap<String, Associations>> {
     associations_for(&mimeapps_files(), &MIMEAPPS)
 }
@@ -574,6 +584,25 @@ mod tests {
         let found = associations_for(&paths, &cache);
         assert_eq!(found["text/plain"].defaults, ["editor.desktop"]);
         assert!(Arc::ptr_eq(&found, &associations_for(&paths, &cache)));
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn a_replaced_list_is_reread_after_the_cache_is_dropped() {
+        let root = std::env::temp_dir().join(format!("boxbox-mimeapps-refresh-{}", std::process::id()));
+        std::fs::create_dir(&root).unwrap();
+        let path = root.join("mimeapps.list");
+        std::fs::write(&path, "[Default Applications]\ntext/plain=old.desktop;\n").unwrap();
+        let modified = std::fs::metadata(&path).unwrap().modified().unwrap();
+        let paths = [path.clone()];
+        let cache = Mutex::new(None);
+        assert_eq!(associations_for(&paths, &cache)["text/plain"].defaults, ["old.desktop"]);
+
+        std::fs::write(&path, "[Default Applications]\ntext/plain=new.desktop;\n").unwrap();
+        std::fs::File::open(&path).unwrap().set_modified(modified).unwrap();
+        assert_eq!(associations_for(&paths, &cache)["text/plain"].defaults, ["old.desktop"]);
+        drop_cached(&cache);
+        assert_eq!(associations_for(&paths, &cache)["text/plain"].defaults, ["new.desktop"]);
         std::fs::remove_dir_all(root).unwrap();
     }
 

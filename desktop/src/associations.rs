@@ -57,7 +57,9 @@ pub fn watch(changed: async_channel::Sender<()>) {
             }
             std::thread::sleep(SETTLE);
             // A launcher edited in place leaves its folder's time, which the app list checks, alone.
+            // A replaced mimeapps.list can keep its own modification time, so drop that cache too.
             crate::open_with::forget_installed();
+            crate::open_with::forget_associations();
             if changed.send_blocking(()).is_err() {
                 break;
             }
