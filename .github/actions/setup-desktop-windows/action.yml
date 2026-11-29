@@ -1,5 +1,9 @@
 name: Set up Windows desktop build
-description: Prepare Rust and the Windows SDK shader compiler for GPUI
+description: Prepare Rust, the Windows SDK shader compiler and the Rust build cache for GPUI
+inputs:
+  save-cache:
+    description: Only master (and nightly) write the cache, so PRs never evict it
+    default: "false"
 runs:
   using: composite
   steps:
@@ -18,3 +22,8 @@ runs:
           Select-Object -First 1
         if (!$fxc) { throw 'Install a Windows SDK with the x64 fxc.exe shader compiler' }
         "GPUI_FXC_PATH=$($fxc.FullName)" >> $env:GITHUB_ENV
+    - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      with:
+        workspaces: desktop -> target
+        key: windows
+        save-if: ${{ inputs.save-cache }}

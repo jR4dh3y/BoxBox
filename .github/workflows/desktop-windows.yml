@@ -6,28 +6,42 @@ on:
       release-tag:
         type: string
         default: ''
+      smoke:
+        description: Package and launch the app. PRs only need build + tests.
+        type: boolean
+        default: true
 
 permissions:
   contents: read
+
+env:
+  CARGO_INCREMENTAL: "0"
+  CARGO_TERM_COLOR: always
 
 jobs:
   windows:
     name: Windows x64
     runs-on: windows-2025
-    timeout-minutes: 60
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           fetch-depth: 0
           persist-credentials: false
       - uses: ./.github/actions/setup-desktop-windows
+        with:
+          save-cache: ${{ github.ref == 'refs/heads/master' && github.event_name != 'pull_request' }}
+      # Tests first: they share the release profile with the package build below, so the
+      # package step mostly links. A broken test now fails ~10 min earlier than before.
+      - name: Test desktop
+        run: cargo test --release --locked --workspace --manifest-path desktop/Cargo.toml
       - name: Build portable package
+        if: ${{ inputs.smoke }}
         env:
           RELEASE_TAG: ${{ inputs.release-tag }}
         run: ./scripts/package-windows.ps1
-      - name: Test desktop
-        run: cargo test --release --locked --workspace --manifest-path desktop/Cargo.toml
       - name: Launch the packaged app until it paints a folder
+        if: ${{ inputs.smoke }}
         timeout-minutes: 10
         run: |
           $version = (Get-Content -Raw VERSION).Trim()
@@ -36,8 +50,9 @@ jobs:
           Expand-Archive -LiteralPath "dist/release/$name.zip" -DestinationPath $unpacked
           bun scripts/desktop-smoke.ts (Join-Path $unpacked "$name/boxbox.exe")
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: ${{ inputs.smoke }}
         with:
           name: boxbox-release-windows
           path: dist/release/*-windows-amd64.zip
-          retention-days: 14
+          retention-days: ${{ inputs.release-tag != '' && 14 || 3 }}
           if-no-files-found: error

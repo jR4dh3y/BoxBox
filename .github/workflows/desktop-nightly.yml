@@ -1,0 +1,73 @@
+name: Nightly desktop packages
+
+# Full Linux + Windows package builds and smoke tests, once a night, only when master moved.
+# PRs that touch only backend/ or frontend/ no longer run the desktop jobs (the desktop app does
+# not compile them); this is where the bundled server tarballs still get packaged and checked
+# every day, well before a tag.
+on:
+  schedule:
+    # 02:30 Asia/Kolkata, after the nightly Docker image.
+    - cron: "0 21 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: desktop-nightly-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_INCREMENTAL: "0"
+  CARGO_TERM_COLOR: always
+
+jobs:
+  gate:
+    if: github.ref == 'refs/heads/master'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    outputs:
+      run: ${{ steps.check.outputs.run }}
+    steps:
+      - id: check
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          echo "run=true" >> "$GITHUB_OUTPUT"
+          [[ "$GITHUB_EVENT_NAME" == "schedule" ]] || exit 0
+          previous=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/desktop-nightly.yml/runs?status=success&per_page=1" --jq '.workflow_runs[0].head_sha // empty')
+          if [[ "$previous" == "$GITHUB_SHA" ]]; then
+            echo "run=false" >> "$GITHUB_OUTPUT"
+            echo "master has not moved since the last good nightly."
+          fi
+
+  linux:
+    needs: gate
+    if: needs.gate.outputs.run == 'true'
+    name: Linux package + smoke
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 0
+      - uses: ./.github/actions/setup-desktop
+        with:
+          save-cache: "true"
+      - name: Test desktop
+        run: cargo test --release --workspace --locked --manifest-path desktop/Cargo.toml
+      - name: Build and verify release packages
+        run: |
+          bun scripts/package-release.ts
+          bun scripts/check-release-package.ts
+      - name: Launch the desktop app until it paints a folder
+        timeout-minutes: 10
+        run: |
+          sudo apt-get install -y --no-install-recommends xvfb xauth mesa-vulkan-drivers
+          WAYLAND_DISPLAY= xvfb-run -a bun scripts/desktop-smoke.ts desktop/target/release/boxbox-gpui
+
+  windows:
+    needs: gate
+    if: needs.gate.outputs.run == 'true'
+    uses: ./.github/workflows/desktop-windows.yml

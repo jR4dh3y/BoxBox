@@ -1,31 +1,62 @@
 version: 2
+# 26 Dependabot branches produced 75 of the last 200 CI runs (37%), ~2.9 runs each because
+# every master push rebases them. Grouping minor/patch bumps per ecosystem cuts that to a few
+# PRs a week; security updates still come through one by one.
 updates:
   - package-ecosystem: "bun"
     directory: "/frontend"
     schedule:
       interval: "weekly"
+    groups:
+      frontend-minor:
+        update-types: ["minor", "patch"]
+    open-pull-requests-limit: 3
 
   - package-ecosystem: "bun"
     directory: "/website"
     schedule:
-      interval: "weekly"
+      interval: "monthly"
+    groups:
+      website:
+        update-types: ["minor", "patch"]
+    open-pull-requests-limit: 2
 
   - package-ecosystem: "gomod"
     directory: "/backend"
     schedule:
       interval: "weekly"
+    groups:
+      go-minor:
+        update-types: ["minor", "patch"]
+    open-pull-requests-limit: 3
+
+  # Cargo bumps were already arriving (security updates) without a config entry; group them.
+  - package-ecosystem: "cargo"
+    directory: "/desktop"
+    schedule:
+      interval: "monthly"
+    groups:
+      cargo-minor:
+        update-types: ["minor", "patch"]
+    open-pull-requests-limit: 2
 
   - package-ecosystem: "docker"
     directory: "/"
     schedule:
-      interval: "weekly"
+      interval: "monthly"
+    groups:
+      docker-images:
+        patterns: ["*"]
 
   - package-ecosystem: "docker-compose"
     directory: "/"
     schedule:
-      interval: "weekly"
+      interval: "monthly"
 
   - package-ecosystem: "github-actions"
     directory: "/"
     schedule:
-      interval: "weekly"
+      interval: "monthly"
+    groups:
+      actions:
+        patterns: ["*"]

@@ -80,8 +80,7 @@ jobs:
           file: ./Dockerfile
           platforms: linux/amd64
           push: false
-          cache-from: type=gha
-          cache-to: type=gha,mode=max
+          cache-from: type=gha,scope=docker-amd64
 
   publish:
     name: Publish release image
@@ -134,8 +133,10 @@ jobs:
           push: true
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
-          cache-from: type=gha
-          cache-to: type=gha,mode=max
+          cache-from: |
+            type=gha,scope=nightly
+            type=gha,scope=docker-amd64
+          cache-to: type=gha,mode=max,scope=nightly
 
   package:
     name: Build downloadable packages

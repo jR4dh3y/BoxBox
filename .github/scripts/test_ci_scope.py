@@ -55,7 +55,15 @@ class CIScopeTest(unittest.TestCase):
             ".github/scripts/new-builder.py": set(SCOPES),
             ".github/scripts/test_check_release.py": set(),
             "scripts/package-release.ts": DESKTOP,
+            "scripts/package-windows.ps1": DESKTOP,
+            "scripts/desktop-smoke.ts": DESKTOP,
             "scripts/build-single.sh": BROWSER | DESKTOP,
+            ".github/workflows/desktop-nightly.yml": DESKTOP,
+            ".github/workflows/codeql.yml": set(),
+            ".github/workflows/codeql-rust.yml": set(),
+            "frontend/src/routes/layout.css": FRONTEND | DESKTOP,
+            "frontend/static/logo-boxbox-3d.svg": FRONTEND | DESKTOP,
+            "frontend/src/routes/dev/gallery/gallery.json": FRONTEND | DESKTOP,
             "scripts/auth-smoke/process.ts": BROWSER,
             "new-build-config": set(SCOPES),
             "frontend/static/help.md": FRONTEND,
@@ -111,7 +119,7 @@ class CIScopeTest(unittest.TestCase):
             with chdir(directory):
                 paths = changed_paths(base, head)
             self.assertEqual(set(paths), {"backend/file.go", "website/file.go"})
-            self.assertEqual(affected_jobs(paths), set(SCOPES))
+            self.assertEqual(affected_jobs(paths), BACKEND | {"website"})
 
             # Advancing the target branch must not add its unrelated edits to a PR's scope.
             git("checkout", "-b", "target", base)
