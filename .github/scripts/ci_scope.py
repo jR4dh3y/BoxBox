@@ -6,8 +6,11 @@ import subprocess
 JOBS = ("backend", "frontend", "website", "desktop", "docker")
 DETAILS = ("backend_perf", "frontend_build", "frontend_browser", "desktop_package")
 SCOPES = JOBS + DETAILS
-BACKEND = {"backend", "frontend", "desktop", "docker", *DETAILS}
-FRONTEND = {"frontend", "desktop", "docker", "frontend_build", "frontend_browser", "desktop_package"}
+# The desktop app talks to a running server over HTTP; it does not compile backend or frontend code,
+# so those changes no longer pull in the ~40 min Rust Linux + Windows jobs on PRs. Nightly and
+# release builds still package and smoke-test the bundled server.
+BACKEND = {"backend", "frontend", "docker", "backend_perf", "frontend_build", "frontend_browser"}
+FRONTEND = {"frontend", "docker", "frontend_build", "frontend_browser"}
 DESKTOP = {"desktop", "desktop_package"}
 BROWSER = {"frontend", "frontend_build", "frontend_browser"}
 SHARED = {"bun.lock", "bun.lockb", "bunfig.toml", ".npmrc", ".bun-version"}
@@ -16,6 +19,8 @@ WORKFLOWS = {
     "docker-nightly.yml": {"docker"},
     "docker-branch.yml": {"docker"},
     "docker-publish.yml": {"website", "docker", *DESKTOP},
+    "desktop-nightly.yml": DESKTOP,
+    "codeql.yml": set(),
     "appimages.yml": DESKTOP,
     "aur.yml": DESKTOP,
 }

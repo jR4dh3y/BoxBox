@@ -1,9 +1,16 @@
 name: Set up desktop build
-description: Install the Linux desktop (GPUI) build dependencies
+description: Install the Linux desktop (GPUI) build dependencies and restore the Rust build cache
+inputs:
+  cache-key:
+    description: Extra key so jobs that build different profiles keep separate caches
+    default: linux
+  save-cache:
+    description: Only master (and nightly) write the cache, so PRs never evict it
+    default: "false"
 runs:
   using: composite
   steps:
-    - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e
+    - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0 (same pin as ci.yml)
       with:
         go-version-file: backend/go.mod
         cache-dependency-path: backend/go.sum
@@ -13,11 +20,18 @@ runs:
     - name: Native libraries
       shell: bash
       run: |
+        # Retries and a timeout: one sampled run spent 19 min stuck in this step on a slow mirror.
+        echo 'Acquire::Retries "3"; Acquire::http::Timeout "30";' | sudo tee /etc/apt/apt.conf.d/80-ci-retries >/dev/null
         sudo apt-get update
         sudo apt-get install -y --no-install-recommends libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libvulkan-dev libx11-xcb-dev libxcb1-dev libfontconfig-dev libfreetype-dev librsvg2-bin pkg-config ffmpeg poppler-utils
         rustup toolchain install stable --profile minimal --component clippy
         rustup default stable
         rustc --version
+    - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      with:
+        workspaces: desktop -> target
+        key: ${{ inputs.cache-key }}
+        save-if: ${{ inputs.save-cache }}
     - name: Install workspace dependencies
       shell: bash
       run: bun install --cwd frontend --frozen-lockfile

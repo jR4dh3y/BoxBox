@@ -1,0 +1,49 @@
+name: CodeQL
+
+# Replaces GitHub's CodeQL "default setup" (turn that off in Settings > Code security first,
+# the two cannot run together). Default setup ran on every PR push and master push, 81 runs in
+# 4 days, ~14 job-min each, 10.7 of them in the Rust analysis. Rust moves to codeql-rust.yml.
+on:
+  pull_request:
+    paths-ignore: ["**/*.md", "docs/**", "desktop/**", "website/public/**"]
+  push:
+    branches: [master]
+    paths-ignore: ["**/*.md", "docs/**", "desktop/**"]
+  schedule:
+    - cron: "17 3 * * 1"
+
+permissions:
+  contents: read
+  security-events: write
+  actions: read
+
+concurrency:
+  group: codeql-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  analyze:
+    name: Analyze (${{ matrix.language }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - language: go
+            build-mode: autobuild
+          - language: javascript-typescript
+            build-mode: none
+          - language: actions
+            build-mode: none
+          - language: python
+            build-mode: none
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - uses: github/codeql-action/init@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
+        with:
+          languages: ${{ matrix.language }}
+          build-mode: ${{ matrix.build-mode }}
+      - uses: github/codeql-action/analyze@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
+        with:
+          category: /language:${{ matrix.language }}
