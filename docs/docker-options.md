@@ -46,12 +46,17 @@ docker pull ghcr.io/jr4dh3y/boxbox:v0.4.0
 
 docker run -d \
   --name boxbox \
-  --user 10001:10001 \
   --cap-drop ALL \
+  --cap-add CHOWN \
+  --cap-add DAC_OVERRIDE \
+  --cap-add SETUID \
+  --cap-add SETGID \
   --security-opt no-new-privileges:true \
   -p 127.0.0.1:8080:8080 \
   -e BOXBOX_JWT_SECRET="$(openssl rand -base64 32)" \
   -e BOXBOX_USERS_admin='paste-a-bcrypt-hash-here' \
+  -e PUID=10001 \
+  -e PGID=10001 \
   -v "$PWD/config.yaml:/app/config.yaml:ro" \
   -v "$HOME:/home/user" \
   -v boxbox-data:/data \
@@ -61,7 +66,7 @@ docker run -d \
 
 Open `http://localhost:8080` and sign in as `admin` with the plaintext password used to generate the hash. The port is bound to `127.0.0.1`, so only this machine can reach it.
 
-The container runs as UID/GID `10001:10001`, so that identity must be able to read the mounted home folder; a `0700` home owned by your user shows as empty. Grant that identity access to the folder (see [Permission notes](docker.md#permission-notes)). Do not change `--user` here: the `boxbox-data` and `boxbox-temp` volumes belong to `10001`, and BoxBox stops at startup if it cannot set up `/data`.
+The entrypoint starts as root, gives `/data` and `/tmp/boxbox` to `PUID`/`PGID`, then drops to that identity before starting the server. Set `PUID`/`PGID` to the identity that owns the mounted home folder; a `0700` home owned by another user shows as empty. The entrypoint does not change ownership of `/home/user` or other file mounts, so grant that identity access to those paths (see [Permission notes](docker.md#permission-notes)). If you bind-mount a host directory at `/data` or `/tmp/boxbox`, the entrypoint changes ownership of its contents; use a dedicated directory.
 
 ## Local Source Builds
 

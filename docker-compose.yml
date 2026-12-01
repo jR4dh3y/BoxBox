@@ -16,7 +16,6 @@ services:
     image: ${BOXBOX_IMAGE:-ghcr.io/jr4dh3y/boxbox:v0.3.2}
     container_name: boxbox
     restart: unless-stopped
-    user: "${PUID:-10001}:${PGID:-10001}"
     env_file:
       - .env
     ports:
@@ -28,6 +27,9 @@ services:
       - BOXBOX_TRUSTED_PROXIES=${BOXBOX_TRUSTED_PROXIES:-}
       - CONFIG_PATH=/app/config.yaml
       - TMPDIR=/tmp/boxbox
+      # The entrypoint gives /data and /tmp/boxbox to this identity, then drops.
+      - PUID=${PUID:-10001}
+      - PGID=${PGID:-10001}
     volumes:
       # Configuration
       - ./backend/config.yaml:/app/config.yaml:ro
@@ -51,10 +53,16 @@ services:
       - boxbox-temp:/tmp/boxbox
       - boxbox-data:/data
 
-    # Security: run unprivileged and drop every Linux capability.
+    # Security: the entrypoint needs only enough capability to hand the two
+    # writable volumes to PUID/PGID and then drop. The server runs unprivileged.
     privileged: false
     cap_drop:
       - ALL
+    cap_add:
+      - CHOWN
+      - DAC_OVERRIDE
+      - SETUID
+      - SETGID
 
     security_opt:
       - no-new-privileges:true

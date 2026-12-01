@@ -37,6 +37,7 @@ HOST_PORT=8080
 # HOME_PATH=/home/your-user
 # Optional: point sidebar shortcuts somewhere other than HOME_PATH/<Folder>.
 # DOWNLOADS_PATH=/mnt/downloads
+# The entrypoint gives /data and /tmp/boxbox to this identity, then drops.
 PUID=10001
 PGID=10001
 BOXBOX_IMAGE=ghcr.io/jr4dh3y/boxbox:v0.4.0
@@ -106,6 +107,8 @@ The health response is:
 
 ## Permission Notes
 
-The container runs as UID/GID `10001:10001` by default and drops all Linux capabilities. Set `PUID`/`PGID` before first start if your mounted files use another identity. BoxBox does not chown host paths or existing named volumes; grant that identity only the host permissions it needs.
+The container starts its entrypoint as root, gives `/data` and `/tmp/boxbox` to the configured `PUID`/`PGID`, then drops to that identity and removes its capabilities before starting the server. This means a fresh named volume works with a custom `PUID`/`PGID` on the first start.
+
+The entrypoint only touches `/data` and `/tmp/boxbox`. It does not chown your file mounts, so grant `PUID`/`PGID` read and write access to the folders you mount under `/home/user` and `/media`. If you bind-mount a host directory at `/data` or `/tmp/boxbox`, the entrypoint changes ownership of its contents; use a dedicated directory.
 
 If each person on your NAS owns their own folders, [NAS users](nas.md) lets BoxBox act as each person instead of one shared identity.

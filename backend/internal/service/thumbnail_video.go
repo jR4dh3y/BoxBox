@@ -20,6 +20,8 @@ const (
 	maxVideoHelperStderr   = 1024
 	videoThumbnailTimeout  = 5 * time.Second
 	// Include virtual space for the dynamic linker and thread stacks.
+	// Distribution FFmpeg builds with many optional codecs can need more than
+	// this to map their shared libraries; the Docker image uses Alpine's build.
 	videoAddressSpaceBytes = 320 << 20
 )
 

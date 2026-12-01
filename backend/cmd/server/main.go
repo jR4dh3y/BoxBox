@@ -38,6 +38,7 @@ func main() {
 	desktopMode := flag.Bool("desktop", false, "Run a private loopback server for the desktop app")
 	nasAPI := flag.Bool(nas.APIFlag, false, "Internal: run as the NAS-mode API under the supervisor")
 	nasWorker := flag.Bool(nas.WorkerFlag, false, "Internal: run as a NAS-mode file worker")
+	printInit := flag.Bool("print-init", false, "Internal: print the container init mode and exit")
 	flag.Parse()
 
 	// A worker reads no config and no environment; it only serves files.
@@ -49,18 +50,31 @@ func main() {
 		return
 	}
 
+	localIdentity := *devMode || *desktopMode
+	if localIdentity {
+		if err := setDevCredentials(); err != nil {
+			log.Fatal().Err(err).Msg("Failed to initialize development credentials")
+		}
+	}
+
+	// The container entrypoint asks whether it may drop to the runtime user.
+	// It runs before the server, so keep this path free of side effects.
+	if *printInit {
+		result, err := config.LoadWithReport(*configPath, localIdentity)
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "boxbox: load configuration:", err)
+			os.Exit(1)
+		}
+		fmt.Println(initMode(result.Config))
+		return
+	}
+
 	var token string
 	if *desktopMode {
 		var err error
 		token, err = desktopToken()
 		if err != nil {
 			log.Fatal().Err(err).Msg("Invalid desktop launch")
-		}
-	}
-	localIdentity := *devMode || *desktopMode
-	if localIdentity {
-		if err := setDevCredentials(); err != nil {
-			log.Fatal().Err(err).Msg("Failed to initialize development credentials")
 		}
 	}
 
@@ -183,6 +197,16 @@ func main() {
 
 	// Wait for shutdown signal
 	waitForShutdown(cancel, app, *desktopMode, workers != nil)
+}
+
+// initMode tells the container entrypoint whether it may drop to the runtime
+// user. NAS mode needs root so the supervisor can start workers under their
+// own identities.
+func initMode(cfg *model.ServerConfig) string {
+	if cfg.NAS.Enabled() {
+		return "root"
+	}
+	return "drop"
 }
 
 // app is the assembled server and the background work it owns.

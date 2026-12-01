@@ -136,3 +136,15 @@ func TestInitializeServerExpandsAutoDiscoverMounts(t *testing.T) {
 		t.Fatalf("open discovered drive %q: status %d, body: %s", driveName, driveRec.Code, driveRec.Body.String())
 	}
 }
+
+func TestInitModeKeepsRootForNAS(t *testing.T) {
+	if got := initMode(&model.ServerConfig{}); got != "drop" {
+		t.Fatalf("initMode() = %q, want drop", got)
+	}
+	nas := &model.ServerConfig{NAS: model.NASConfig{
+		Identities: map[string]model.NASIdentity{"alice": {UID: 3000, GID: 3000}},
+	}}
+	if got := initMode(nas); got != "root" {
+		t.Fatalf("initMode() = %q, want root", got)
+	}
+}
