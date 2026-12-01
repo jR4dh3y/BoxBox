@@ -148,3 +148,16 @@ func TestInitModeKeepsRootForNAS(t *testing.T) {
 		t.Fatalf("initMode() = %q, want root", got)
 	}
 }
+
+func TestInitReportIncludesDataDirectory(t *testing.T) {
+	cfg := &model.ServerConfig{DataDir: "/state"}
+	if got, want := initReport(cfg), "drop\n/state"; got != want {
+		t.Fatalf("initReport() = %q, want %q", got, want)
+	}
+	cfg.NAS = model.NASConfig{
+		Identities: map[string]model.NASIdentity{"alice": {UID: 3000, GID: 3000}},
+	}
+	if got, want := initReport(cfg), "root\n/state"; got != want {
+		t.Fatalf("initReport() in NAS mode = %q, want %q", got, want)
+	}
+}

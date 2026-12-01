@@ -104,7 +104,7 @@ HEALTHCHECK --interval=30s --timeout=3s --start-period=5s --retries=3 \
     CMD wget -qO- http://localhost:8080/health | grep -q 'ok' || exit 1
 
 # The entrypoint needs root to fix volume ownership and then drops to PUID/PGID.
-# NAS mode keeps root because its supervisor needs SETUID/SETGID.
-
-# Run the entrypoint, which execs the server after fixing ownership.
+# NAS mode keeps root because its supervisor needs SETUID/SETGID. The first
+# ENTRYPOINT argument must stay the server binary: the script asks it for the
+# init mode and data directory before starting it.
 ENTRYPOINT ["/usr/local/bin/docker-entrypoint.sh", "/app/server"]

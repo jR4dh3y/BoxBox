@@ -38,7 +38,7 @@ func main() {
 	desktopMode := flag.Bool("desktop", false, "Run a private loopback server for the desktop app")
 	nasAPI := flag.Bool(nas.APIFlag, false, "Internal: run as the NAS-mode API under the supervisor")
 	nasWorker := flag.Bool(nas.WorkerFlag, false, "Internal: run as a NAS-mode file worker")
-	printInit := flag.Bool("print-init", false, "Internal: print the container init mode and exit")
+	printInit := flag.Bool("print-init", false, "Internal: print the container init mode and data directory and exit")
 	flag.Parse()
 
 	// A worker reads no config and no environment; it only serves files.
@@ -65,7 +65,7 @@ func main() {
 			fmt.Fprintln(os.Stderr, "boxbox: load configuration:", err)
 			os.Exit(1)
 		}
-		fmt.Println(initMode(result.Config))
+		fmt.Println(initReport(result.Config))
 		return
 	}
 
@@ -207,6 +207,14 @@ func initMode(cfg *model.ServerConfig) string {
 		return "root"
 	}
 	return "drop"
+}
+
+// initReport returns the two lines the container entrypoint reads: the init
+// mode and the configured data directory. The entrypoint repairs ownership of
+// that directory and /tmp/boxbox before dropping to PUID/PGID, so a custom
+// data_dir must not be mistaken for the default /data.
+func initReport(cfg *model.ServerConfig) string {
+	return initMode(cfg) + "\n" + cfg.DataDir
 }
 
 // app is the assembled server and the background work it owns.

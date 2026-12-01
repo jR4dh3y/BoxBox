@@ -38,7 +38,7 @@ Restart BoxBox after changing an identity. Jobs and uploads in progress stop, so
 
 ## Run the Container
 
-NAS mode starts as root and keeps only the two capabilities it needs to switch identities. The image entrypoint detects NAS mode from the configuration and stays root; `user: "0:0"` is optional but makes that intent explicit.
+NAS mode starts as root and keeps only the two capabilities it needs to switch identities. The image entrypoint detects NAS mode from the configuration, drops the `CHOWN` and `DAC_OVERRIDE` the default service grants for volume repair, and stays root with only `SETUID` and `SETGID`; `user: "0:0"` is optional but makes that intent explicit.
 
 Use an image that includes NAS mode. An older image ignores `nas` and would run the whole server as root. Check the [release notes](release-notes.md) before changing `user`.
 
@@ -59,7 +59,7 @@ services:
     stop_grace_period: 45s
 ```
 
-Keep the rest of the service as it is. BoxBox starts these processes:
+Keep the rest of the service as it is. This snippet omits the default service's `CHOWN`, `DAC_OVERRIDE` and `SETPCAP`: NAS mode does not repair volume ownership, so the entrypoint does not need them. If you instead keep the default `cap_add` list, the entrypoint uses `SETPCAP` to drop the extras before starting the supervisor. BoxBox starts these processes:
 
 | Process | Runs as | Does |
 | --- | --- | --- |
@@ -78,11 +78,11 @@ chown root:root config.yaml
 chmod 0600 config.yaml
 ```
 
-The API writes `/data` and `/tmp/boxbox`, as it does without NAS mode. The image creates both for `10001:10001`. NAS mode keeps the entrypoint as root and does not change their ownership. To run the API as another identity, set `nas.service_uid` and `nas.service_gid`, or `BOXBOX_NAS_SERVICE_UID` and `BOXBOX_NAS_SERVICE_GID`. Then give that identity those two paths and the files already in them.
+The API writes the configured data directory (`data_dir` or `BOXBOX_DATA_DIR`, `/data` by default) and `/tmp/boxbox`, as it does without NAS mode. The image creates both for `10001:10001`. NAS mode keeps the entrypoint as root and does not change their ownership. To run the API as another identity, set `nas.service_uid` and `nas.service_gid`, or `BOXBOX_NAS_SERVICE_UID` and `BOXBOX_NAS_SERVICE_GID`. Then give that identity those two paths and the files already in them.
 
 ### TrueNAS SCALE
 
-Install BoxBox as a custom app with **Install via YAML**, using the full Compose service above, and use absolute dataset paths for the config file, `/data` and your shares. The custom app form cannot express this setup. Leaving the user unset runs the image's `10001`, and setting it suggests `568:568`. Either fails the root check, and the form does not keep the capability settings.
+Install BoxBox as a custom app with **Install via YAML**, using the full Compose service above, and use absolute dataset paths for the config file, `/data` and your shares. The custom app form cannot express this setup. Leave the user unset: the image starts its entrypoint as root and, because NAS mode is enabled, keeps root with only `SETUID` and `SETGID`. Setting a non-root user fails the NAS root check, and the form does not keep the capability settings.
 
 ### Check the Deployment
 

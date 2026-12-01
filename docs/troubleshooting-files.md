@@ -59,20 +59,6 @@ Or:
 /api/v1/stream/preview/home/video.mp4?token=<access-token>
 ```
 
-## Video Share Thumbnail Is Missing
-
-Video share previews need Linux, FFmpeg 6 or later, and util-linux `prlimit` on the server's `PATH`. The Docker image includes both. When either tool is missing, the share uses `og-default.png`.
-
-If the log says `FFmpeg could not load a shared library`, the server's FFmpeg build needs more virtual address space than BoxBox allows. BoxBox caps the helper at 320 MB and runs it through `prlimit`. Some distribution builds, especially ones with Vulkan or many optional codecs, cannot map all their shared libraries inside that cap and exit with `error while loading shared libraries`.
-
-Confirm with the same limit:
-
-```bash
-prlimit --as=335544320 --cpu=3 --stack=2097152 --core=0 -- "$(command -v ffmpeg)" -version
-```
-
-If that fails, use the BoxBox Docker image or a smaller FFmpeg build. The limit is a compile-time constant, so there is no setting to raise it.
-
 ## Share Link Returns 404
 
 Unknown, expired, and revoked links all return the same `404`. Also check that:

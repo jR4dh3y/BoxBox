@@ -6,42 +6,92 @@ if [ "$#" -eq 0 ]; then
 	exit 1
 fi
 
+# The first argument must be the server binary: the entrypoint asks it for the
+# same configuration the server will load.
+program=$1
+shift
+case "$program" in
+	*/*) ;;
+	*)
+		resolved=$(command -v "$program") || {
+			echo "boxbox: first argument '$program' is not a command" >&2
+			exit 1
+		}
+		program=$resolved
+		;;
+esac
+if [ ! -x "$program" ]; then
+	echo "boxbox: first argument '$program' must be the server binary" >&2
+	exit 1
+fi
+
 # BoxBox runs its server as an unprivileged user, but a fresh Docker named
 # volume inherits the image's 10001:10001 ownership. When the deployment asks
-# for another PUID/PGID, the server cannot chmod or write /data and
-# /tmp/boxbox until those directories belong to that identity.
+# for another PUID/PGID, the server cannot write the configured data directory
+# or /tmp/boxbox until they belong to that identity.
 #
-# Start as root, repair the two directories, then drop. NAS mode is the
+# Start as root, repair those directories, then drop. NAS mode is the
 # exception: its supervisor must stay root with SETUID/SETGID so it can start
 # one worker per account.
 
-if [ "$(id -u)" -ne 0 ]; then
-	# Docker started the container as an unprivileged user (for example with
-	# `--user`). /data must be owned by that user because the server chmods it.
-	if [ ! -w /data ] || [ "$(stat -c '%u' /data)" != "$(id -u)" ]; then
-		echo "boxbox: /data must be owned and writable by $(id -u):$(id -g); remove --user and set PUID/PGID instead" >&2
-		exit 1
-	fi
-	if [ ! -w /tmp/boxbox ]; then
-		echo "boxbox: /tmp/boxbox is not writable by $(id -u):$(id -g); remove --user and set PUID/PGID instead" >&2
-		exit 1
-	fi
-	exec "$@"
-fi
-
 # Ask the same command the container will run, so --config and local modes
-# resolve the same configuration as the server.
-mode="$(
-	program=$1
-	shift
+# resolve the same configuration as the server. The report is two lines:
+# init mode, then data directory.
+init="$(
 	"$program" --print-init "$@"
 )" || {
-	echo "boxbox: could not read the configuration" >&2
+	echo "boxbox: $program --print-init could not read the configuration; check the command and configuration errors above" >&2
 	exit 1
 }
+newline='
+'
+mode=${init%%"$newline"*}
+data_dir=${init#*"$newline"}
+if [ "$mode" = "$init" ] || [ -z "$data_dir" ]; then
+	echo "boxbox: $program --print-init did not report an init mode and data directory" >&2
+	exit 1
+fi
+case "$data_dir" in
+	/*) ;;
+	*)
+		echo "boxbox: data_dir must be an absolute path, got '$data_dir'" >&2
+		exit 1
+		;;
+esac
+
+tmp_dir=/tmp/boxbox
+
+if [ "$(id -u)" -ne 0 ]; then
+	if [ "$mode" = "root" ]; then
+		echo "boxbox: NAS mode must start as root; remove --user and run the image as root" >&2
+		exit 1
+	fi
+	# Docker started the container as an unprivileged user (for example with
+	# `--user`). The data directory must be owned by that user so the server
+	# can write and chmod it.
+	if [ ! -w "$data_dir" ] || [ "$(stat -c '%u' "$data_dir")" != "$(id -u)" ]; then
+		echo "boxbox: $data_dir must be owned and writable by $(id -u):$(id -g); remove --user and set PUID/PGID instead" >&2
+		exit 1
+	fi
+	if [ ! -w "$tmp_dir" ]; then
+		echo "boxbox: $tmp_dir is not writable by $(id -u):$(id -g); remove --user and set PUID/PGID instead" >&2
+		exit 1
+	fi
+	exec "$program" "$@"
+fi
 
 if [ "$mode" = "root" ]; then
-	exec "$@"
+	# NAS mode needs root to switch identities, but the supervisor needs only
+	# SETUID and SETGID. Drop the CHOWN, DAC_OVERRIDE and SETPCAP the default
+	# service grants for volume repair. SETPCAP is required because a
+	# capability bounding set can only shrink with it; the server verifies the
+	# result before running.
+	exec setpriv \
+		--bounding-set=-all,+setuid,+setgid \
+		--inh-caps=-all \
+		--ambient-caps=-all \
+		--no-new-privs \
+		"$program" "$@"
 fi
 
 if [ "$mode" != "drop" ]; then
@@ -70,16 +120,27 @@ if [ "$uid" -eq 0 ] || [ "$gid" -eq 0 ]; then
 	exit 1
 fi
 
-# Skip the recursive walk when the directory already has the right owner, so a
-# restart with unchanged PUID/PGID does not rewrite every file.
+# The owner marker records a completed recursive chown. It is written only
+# after chown succeeds, so a partial failure (for example on a read-only bind
+# mount) retries the whole tree on the next start instead of trusting the top
+# directory's owner alone. Rewriting every file on each restart is expensive
+# for large data volumes.
 #
 # -h changes a symlink itself instead of the root-owned file it points at, so
 # a stale link in a writable directory cannot redirect the root chown.
-for dir in /data /tmp/boxbox; do
+owner="$uid:$gid"
+for dir in "$data_dir" "$tmp_dir"; do
 	mkdir -p "$dir"
-	if [ "$(stat -c '%u:%g' "$dir")" != "$uid:$gid" ]; then
-		chown -R -h "$uid:$gid" "$dir"
+	marker="$dir/.boxbox-owner"
+	if [ -f "$marker" ] && [ ! -L "$marker" ] &&
+		[ "$(cat "$marker")" = "$owner" ] &&
+		[ "$(stat -c '%u:%g' "$dir")" = "$owner" ]; then
+		continue
 	fi
+	chown -R -h "$owner" "$dir"
+	rm -f -- "$marker"
+	printf '%s\n' "$owner" >"$marker"
+	chown -h "$owner" "$marker"
 done
 
 # Keep supplementary groups added with Docker's group_add, but never keep
@@ -110,4 +171,4 @@ exec setpriv \
 	--inh-caps=-all \
 	--ambient-caps=-all \
 	--no-new-privs \
-	"$@"
+	"$program" "$@"

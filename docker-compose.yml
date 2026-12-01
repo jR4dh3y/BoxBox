@@ -13,7 +13,8 @@
 
 services:
   boxbox:
-    image: ${BOXBOX_IMAGE:-ghcr.io/jr4dh3y/boxbox:v0.3.2}
+    # v0.4.1 is the first image whose entrypoint supports PUID/PGID.
+    image: ${BOXBOX_IMAGE:-ghcr.io/jr4dh3y/boxbox:v0.4.1}
     container_name: boxbox
     restart: unless-stopped
     env_file:
@@ -59,10 +60,19 @@ services:
     cap_drop:
       - ALL
     cap_add:
+      # CHOWN lets the root entrypoint give the data directory and /tmp/boxbox
+      # to PUID/PGID.
       - CHOWN
+      # DAC_OVERRIDE lets that chown traverse bind mounts owned by another user,
+      # such as a host directory with mode 0700.
       - DAC_OVERRIDE
+      # SETUID and SETGID drop to PUID/PGID and, in NAS mode, start workers
+      # under their own identities.
       - SETUID
       - SETGID
+      # SETPCAP lets the entrypoint remove CHOWN, DAC_OVERRIDE and SETPCAP from
+      # the NAS supervisor. Capability bounding sets can only shrink with it.
+      - SETPCAP
 
     security_opt:
       - no-new-privileges:true

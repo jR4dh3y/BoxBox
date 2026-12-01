@@ -42,7 +42,7 @@ mount_points:
     read_only: false
 EOF
 
-docker pull ghcr.io/jr4dh3y/boxbox:v0.4.0
+docker pull ghcr.io/jr4dh3y/boxbox:v0.4.1
 
 docker run -d \
   --name boxbox \
@@ -51,6 +51,7 @@ docker run -d \
   --cap-add DAC_OVERRIDE \
   --cap-add SETUID \
   --cap-add SETGID \
+  --cap-add SETPCAP \
   --security-opt no-new-privileges:true \
   -p 127.0.0.1:8080:8080 \
   -e BOXBOX_JWT_SECRET="$(openssl rand -base64 32)" \
@@ -61,12 +62,14 @@ docker run -d \
   -v "$HOME:/home/user" \
   -v boxbox-data:/data \
   -v boxbox-temp:/tmp/boxbox \
-  ghcr.io/jr4dh3y/boxbox:v0.4.0
+  ghcr.io/jr4dh3y/boxbox:v0.4.1
 ```
+
+`CHOWN` lets the root entrypoint give the data directory and `/tmp/boxbox` to `PUID`/`PGID`. `DAC_OVERRIDE` lets that chown traverse bind mounts owned by another user, such as a host directory with mode `0700`; it is not needed for the image's own directories. `SETPCAP` lets the entrypoint shrink the NAS supervisor's capability bounding set, and the entrypoint drops it before the supervisor starts; a capability bounding set can only shrink while `SETPCAP` is held.
 
 Open `http://localhost:8080` and sign in as `admin` with the plaintext password used to generate the hash. The port is bound to `127.0.0.1`, so only this machine can reach it.
 
-The entrypoint starts as root, gives `/data` and `/tmp/boxbox` to `PUID`/`PGID`, then drops to that identity before starting the server. Set `PUID`/`PGID` to the identity that owns the mounted home folder; a `0700` home owned by another user shows as empty. The entrypoint does not change ownership of `/home/user` or other file mounts, so grant that identity access to those paths (see [Permission notes](docker.md#permission-notes)). If you bind-mount a host directory at `/data` or `/tmp/boxbox`, the entrypoint changes ownership of its contents; use a dedicated directory.
+`PUID`/`PGID` require `v0.4.1` or newer; older images ignore them and run as `10001:10001`. The entrypoint starts as root, gives the configured data directory (`data_dir` or `BOXBOX_DATA_DIR`, `/data` by default) and `/tmp/boxbox` to `PUID`/`PGID`, then drops to that identity before starting the server. Set `PUID`/`PGID` to the identity that owns the mounted home folder; a `0700` home owned by another user shows as empty. The entrypoint does not change ownership of `/home/user` or other file mounts, so grant that identity access to those paths (see [Permission notes](docker.md#permission-notes)). If you bind-mount a host directory at the data directory or `/tmp/boxbox`, the entrypoint changes ownership of its contents; use a dedicated directory.
 
 ## Local Source Builds
 
