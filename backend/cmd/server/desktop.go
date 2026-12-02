@@ -100,7 +100,11 @@ func desktopHandler(next http.Handler, address, token string) http.Handler {
 				return
 			}
 			http.SetCookie(w, &http.Cookie{
-				Name: desktopCookie, Value: token, Path: "/", HttpOnly: true,
+				Name:     desktopCookie,
+				Value:    token,
+				Path:     "/",
+				HttpOnly: true,
+				Secure:   true,
 				SameSite: http.SameSiteStrictMode,
 			})
 			destination := "/"
