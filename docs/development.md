@@ -69,6 +69,10 @@ mount_points:
     read_only: false
 ```
 
+Run `bun run local:test` to start the web app and backend without Air or
+Docker. Sign in with the values you set in `BOXBOX_LOCAL_USER` and
+`BOXBOX_LOCAL_PASSWORD`. Each defaults to `admin` for loopback testing.
+
 ## Run Pieces Separately
 
 Backend:

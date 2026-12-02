@@ -54,8 +54,8 @@ func TestDesktopHandler(t *testing.T) {
 			}
 			if tc.status == 303 {
 				cookies := response.Result().Cookies()
-				if len(cookies) != 1 || !cookies[0].HttpOnly || cookies[0].SameSite != http.SameSiteStrictMode || cookies[0].Value != token {
-					t.Fatal("bootstrap must set a private, strict session cookie")
+				if len(cookies) != 1 || !cookies[0].HttpOnly || !cookies[0].Secure || cookies[0].SameSite != http.SameSiteStrictMode || cookies[0].Value != token {
+					t.Fatal("bootstrap must set a Secure, HttpOnly, SameSite=Strict session cookie")
 				}
 				if response.Header().Get("Location") != "/" {
 					t.Fatal("bootstrap must remove token from URL")
