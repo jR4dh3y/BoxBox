@@ -112,6 +112,9 @@ impl Workspace {
                         let entry = MenuItem::action(("column-toggle", column as usize), column.label()).on_select(cx.listener(move |this, _, _, cx| {
                             this.place_menu = None;
                             this.resize_columns(table, toggled.clone(), cx);
+                            if matches!(column, crate::components::Column::Shared | crate::components::Column::Expiry) {
+                                this.load_all_share_status(cx);
+                            }
                         }));
                         if shown { entry.icon("check") } else { entry }
                     })

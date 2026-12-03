@@ -142,6 +142,8 @@ impl Workspace {
             .value(Column::Type, kind)
             .value(Column::Size, if is_dir { SharedString::from("—") } else { SharedString::from(file_size(item.size)) })
             .value(Column::Modified, file_date_at(item.mod_time, today, year))
+            .value(Column::Shared, crate::share_status::shared_label(pane.share_status(&item.path)))
+            .value(Column::Expiry, crate::share_status::expiry_label(pane.share_status(&item.path), |millis| file_date_at(Some(millis), today, year)))
             .selected(pane.is_selected(&item.path))
             .active(pane.active == Some(index))
             .cut(self.is_cut(pane, item))

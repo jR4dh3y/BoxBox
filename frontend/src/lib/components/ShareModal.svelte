@@ -8,6 +8,7 @@
 	import { type FileInfo, type SharePermissionInput, type ShareRecord } from '#lib/api/index.js';
 	import { createShare, listShares } from '#lib/api/shareManagement.js';
 	import { offersDeleteOnExpiry } from '#lib/utils/shareAccess.js';
+	import { shareStatusStore } from '#lib/stores/shareStatus.svelte.js';
 
 	interface Props {
 		open?: boolean;
@@ -105,6 +106,7 @@
 				...(canDeleteOnExpiry && deleteOnExpiry ? { deleteOnExpiry: true } : {})
 			});
 			createdId = created.id;
+			shareStatusStore.refresh(item.path);
 			// Show the new link even if refreshing the list fails.
 			shares = [{ ...created, path: item.path }, ...shares];
 			await loadShares();

@@ -1284,6 +1284,10 @@ impl Workspace {
                 .spawn(async move { operation(&operation_api) })
                 .await;
             this.update(cx, |this, cx| {
+                // The link changed on its server whether or not Settings still shows it.
+                if result.is_ok() {
+                    this.load_share_status(api.clone(), cx);
+                }
                 let active = this.active_api();
                 if this.settings_panel.share_request != request
                     || !std::sync::Arc::ptr_eq(&active, &api)

@@ -539,6 +539,8 @@
 				{:else}
 					<FileList
 						{...listingProps}
+						folderPath={location.path}
+						listingRevision={data.listingRevision}
 						sortBy={location.sortBy}
 						sortDir={location.sortDir}
 						zoom={settings.listZoom}
