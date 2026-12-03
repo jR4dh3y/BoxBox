@@ -49,6 +49,7 @@ node_modules/
 
 # Go
 vendor/
+!/desktop/vendor/
 
 # Docker
 .docker/
