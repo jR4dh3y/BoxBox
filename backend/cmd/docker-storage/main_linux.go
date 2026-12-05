@@ -85,11 +85,17 @@ func repairOwnership(dir string, uid, gid uint32, followLink bool) error {
 	if err := root.Remove(ownerMarker); err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return err
 	}
+	// Lchown takes int IDs. parseID bounds both to 32 bits; this check keeps
+	// the conversion lossless where int is narrower than uint32.
+	if uint64(uid) > uint64(math.MaxInt) || uint64(gid) > uint64(math.MaxInt) {
+		return fmt.Errorf("PUID or PGID exceeds this platform's ID limit of %d", math.MaxInt)
+	}
+	chownUID, chownGID := int(uid), int(gid)
 	err = fs.WalkDir(root.FS(), ".", func(path string, _ fs.DirEntry, err error) error {
 		if err != nil {
 			return err
 		}
-		return root.Lchown(path, int(uid), int(gid))
+		return root.Lchown(path, chownUID, chownGID)
 	})
 	if err != nil {
 		return err
