@@ -85,6 +85,21 @@ const docNav = [
     description: "Read and write as each person's NAS user so files get the right owner.",
   },
   {
+    slug: "share-links",
+    title: "Sharing Files with Links",
+    description: "Share files or folders with expiring, revocable links and control what recipients can do.",
+  },
+  {
+    slug: "docker-without-root",
+    title: "Running Docker Without Root",
+    description: "BoxBox runs as non-root UID 10001 by default, with PUID/PGID support and dropped capabilities.",
+  },
+  {
+    slug: "comparison",
+    title: "BoxBox vs Other File Managers",
+    description: "Compare BoxBox with FileBrowser, Filestash, and Nextcloud to pick the right tool.",
+  },
+  {
     slug: "api",
     title: "API Reference",
     description:
@@ -142,7 +157,11 @@ const docSections: { title: string; slugs: DocSlug[] }[] = [
   { title: "Get started", slugs: ["index", "quickstart", "docker", "docker-options", "desktop"] },
   {
     title: "Run it",
-    slugs: ["configuration", "mounts", "nas", "security", "troubleshooting", "troubleshooting-files", "release-notes", "v0.4.0"],
+    slugs: ["configuration", "mounts", "nas", "share-links", "docker-without-root", "security", "troubleshooting", "troubleshooting-files", "release-notes", "v0.4.0"],
+  },
+  {
+    title: "Learn more",
+    slugs: ["comparison"],
   },
   {
     title: "Reference",
