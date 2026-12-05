@@ -4,7 +4,7 @@
 
 ## Overview
 
-BoxBox is a self-hosted file manager that runs in a single Docker container. It gives you a web UI for browsing your server files, plus a native desktop app (BoxBox Files) for Windows and Linux. You can pair the desktop app with your server so both appear in one workspace.
+BoxBox is a self-hosted file manager that runs in a single Docker container. It gives you a web UI for browsing your server files, plus a native desktop app for Windows and Linux. You can pair the desktop app with your server so both appear in one workspace.
 
 The Go backend embeds a SvelteKit frontend, so there's nothing else to install. The container listens on port 8080 and runs as non-root UID 10001 by default (change it with PUID/PGID). No separate database or Redis.
 
@@ -17,7 +17,7 @@ The Go backend embeds a SvelteKit frontend, so there's nothing else to install. 
 - Edit text and code in the browser with Monaco
 - Download folders as ZIP archives
 - Background file operations (copy, move, delete) with live progress over WebSocket
-- Native desktop file manager for Windows and Linux (BoxBox Files)
+- Native desktop file manager for Windows and Linux
 
 ## Documentation
 

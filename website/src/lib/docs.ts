@@ -43,7 +43,7 @@ const docNav = [
     description:
       "Deploy from GHCR with Compose, port binding, and optional reverse proxy examples.",
   },
-  { slug: "desktop", title: "Desktop App", description: "Download, install, pair, update, and remove BoxBox Files on Windows and Linux." },
+  { slug: "desktop", title: "Desktop App", description: "Download, install, pair, update, and remove the desktop app on Windows and Linux." },
   { slug: "connect-api", title: "Paired Client API", description: "Authorize desktop devices and revoke server access." },
   {
     slug: "docker-options",
