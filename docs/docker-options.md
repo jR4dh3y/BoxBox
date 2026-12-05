@@ -81,7 +81,7 @@ cd BoxBox
 docker build -t boxbox:local .
 ```
 
-For compose, set `BOXBOX_IMAGE=boxbox:local` in `.env`, then run `docker compose up -d`.
+For Compose, set `BOXBOX_IMAGE=boxbox:local` and `BOXBOX_USER=0:0` in `.env`, then run `docker compose up -d`. The entrypoint starts as root to repair ownership and runs the standard server as `PUID` and `PGID`.
 
 ## Volumes
 

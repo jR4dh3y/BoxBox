@@ -38,7 +38,7 @@ Restart BoxBox after changing an identity. Jobs and uploads in progress stop, so
 
 ## Run the Container
 
-NAS mode starts as root and keeps only the two capabilities it needs to switch identities. Images with the ownership-repair entrypoint detect NAS mode from the configuration and limit the supervisor to `SETUID` and `SETGID`. On those images, `user: "0:0"` is optional.
+NAS mode starts as root and keeps only the two capabilities it needs to switch identities. Images with the ownership-repair entrypoint detect NAS mode from the configuration and limit the supervisor to `SETUID` and `SETGID`. The Compose service below sets the root identity explicitly.
 
 Use an image that includes NAS mode. An older image ignores `nas` and would run the whole server as root. Check the [release notes](release-notes.md) before changing `user`.
 
@@ -82,7 +82,7 @@ The API writes the configured data directory (`data_dir` or `BOXBOX_DATA_DIR`, `
 
 ### TrueNAS SCALE
 
-Install BoxBox as a custom app with **Install via YAML**, using the full Compose service above, and use absolute dataset paths for the config file, `/data` and your shares. Keep `user: "0:0"` if you use an image without the ownership-repair entrypoint. Images with that entrypoint start as root by default. The custom app form does not keep the capability settings.
+Install BoxBox as a custom app with **Install via YAML**, using the full Compose service above, and use absolute dataset paths for the config file, `/data` and your shares. Keep `user: "0:0"` in the service so the NAS supervisor starts as root. The custom app form does not keep the capability settings.
 
 ### Check the Deployment
 

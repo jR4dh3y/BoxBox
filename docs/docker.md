@@ -37,8 +37,7 @@ HOST_PORT=8080
 # HOME_PATH=/home/your-user
 # Optional: point sidebar shortcuts somewhere other than HOME_PATH/<Folder>.
 # DOWNLOADS_PATH=/mnt/downloads
-# The entrypoint gives the data directory and /tmp/boxbox to this identity,
-# then drops.
+# The server runs as this identity.
 PUID=10001
 PGID=10001
 BOXBOX_IMAGE=ghcr.io/jr4dh3y/boxbox:v0.4.0
@@ -46,7 +45,15 @@ BOXBOX_IMAGE=ghcr.io/jr4dh3y/boxbox:v0.4.0
 
 Generate the password hash with `htpasswd -bnBC 12 admin 'your-password' | cut -d: -f2`. Keep the hash single-quoted because bcrypt hashes contain `$`.
 
-Published images through `v0.4.0` start the server directly as `10001:10001` and ignore `PUID` and `PGID`. To use these variables before the supporting release is published, [build the image from source](docker-options.md#local-source-builds).
+For images through `v0.4.0`, Compose uses `PUID` and `PGID` to set the container user directly. If you change these IDs, stop the service and initialize both managed volumes before starting it:
+
+```bash
+docker compose stop boxbox
+docker compose run --rm --no-deps --user 0:0 --entrypoint /bin/sh boxbox \
+  -ec 'chown -Rh "$PUID:$PGID" /data /tmp/boxbox'
+```
+
+Use this command with the standard volume paths. If you set a custom data directory, initialize that dedicated directory in place of `/data`. [Build the image from source](docker-options.md#local-source-builds) to enable automatic ownership repair before a supporting release is published.
 
 Open `http://localhost:8080`, or use the host and port you configured with `HOST_PORT`.
 
@@ -70,7 +77,7 @@ For a reverse proxy, a single `docker run` container, local source builds, volum
 
 Before pulling an update, compare your `docker-compose.yml` with the target release's Compose file and update the `BOXBOX_IMAGE` pin in your `.env` to that published tag. Keep your existing credentials, paths, ports, and volume names.
 
-When switching to an image that supports `PUID` and `PGID`, copy the updated environment and capability settings into your Compose service. Remove its old `user:` override if you want the entrypoint to repair ownership. Keep the override if you manage directory ownership yourself. Until you switch images, keep the working `user:` override for any older deployment that uses a custom identity.
+When switching to an image with automatic ownership repair, copy the updated environment and capability settings into your Compose service. If you set a custom `user:` override, copy its UID and GID into `PUID` and `PGID` before removing the override. Set `BOXBOX_USER=0:0` to enable repair with the new image, or retain your custom `user:` override and manage volume ownership yourself.
 
 ```bash
 docker compose pull
@@ -114,7 +121,7 @@ The health response is:
 
 ## Permission Notes
 
-On images with PUID and PGID support, the entrypoint starts as root, gives the configured data directory (`data_dir` or `BOXBOX_DATA_DIR`, `/data` by default) and `/tmp/boxbox` to that identity, then drops privileges before starting the server. A fresh named volume works with a custom identity on the first start. A custom data directory does not need an unused `/data` volume.
+In standard mode, when an image with automatic ownership repair starts its entrypoint as root, it gives the configured data directory (`data_dir` or `BOXBOX_DATA_DIR`, `/data` by default) and `/tmp/boxbox` to `PUID` and `PGID`, then drops privileges. This supports a custom identity on fresh volumes and works with a custom data directory in place of `/data`. NAS mode skips ownership repair and uses its own [service identity and file permissions](nas.md#file-permissions-for-boxbox-itself).
 
 Use the image's default entrypoint for BoxBox. Overriding it can leave the server running as root. If you explicitly set `--user` or Compose `user:`, Docker starts BoxBox as that user and you manage the volume permissions.
 

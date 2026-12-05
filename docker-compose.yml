@@ -13,8 +13,10 @@
 
 services:
   boxbox:
-    # Published tags through v0.4.0 ignore the PUID and PGID environment variables.
     image: ${BOXBOX_IMAGE:-ghcr.io/jr4dh3y/boxbox:v0.4.0}
+    # Older images need Compose to set the identity. With an image that repairs
+    # volume ownership at startup, set BOXBOX_USER=0:0 to let its entrypoint do it.
+    user: "${BOXBOX_USER:-${PUID:-10001}:${PGID:-10001}}"
     container_name: boxbox
     restart: unless-stopped
     env_file:
