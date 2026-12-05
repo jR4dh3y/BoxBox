@@ -38,7 +38,7 @@ Restart BoxBox after changing an identity. Jobs and uploads in progress stop, so
 
 ## Run the Container
 
-NAS mode starts as root and keeps only the two capabilities it needs to switch identities. The image entrypoint detects NAS mode from the configuration, drops the `CHOWN` and `DAC_OVERRIDE` the default service grants for volume repair, and stays root with only `SETUID` and `SETGID`; `user: "0:0"` is optional but makes that intent explicit.
+NAS mode starts as root and keeps only the two capabilities it needs to switch identities. Images with the ownership-repair entrypoint detect NAS mode from the configuration and limit the supervisor to `SETUID` and `SETGID`. On those images, `user: "0:0"` is optional.
 
 Use an image that includes NAS mode. An older image ignores `nas` and would run the whole server as root. Check the [release notes](release-notes.md) before changing `user`.
 
@@ -59,7 +59,7 @@ services:
     stop_grace_period: 45s
 ```
 
-Keep the rest of the service as it is. This snippet omits the default service's `CHOWN`, `DAC_OVERRIDE` and `SETPCAP`: NAS mode does not repair volume ownership, so the entrypoint does not need them. If you instead keep the default `cap_add` list, the entrypoint uses `SETPCAP` to drop the extras before starting the supervisor. BoxBox starts these processes:
+Keep the rest of the service as it is. This snippet gives the container exactly `SETUID` and `SETGID`. If you instead keep the default Compose capability list on an image with the ownership-repair entrypoint, keep `SETPCAP` so the entrypoint can drop the extra capabilities before starting the supervisor. BoxBox starts these processes:
 
 | Process | Runs as | Does |
 | --- | --- | --- |
@@ -82,7 +82,7 @@ The API writes the configured data directory (`data_dir` or `BOXBOX_DATA_DIR`, `
 
 ### TrueNAS SCALE
 
-Install BoxBox as a custom app with **Install via YAML**, using the full Compose service above, and use absolute dataset paths for the config file, `/data` and your shares. The custom app form cannot express this setup. Leave the user unset: the image starts its entrypoint as root and, because NAS mode is enabled, keeps root with only `SETUID` and `SETGID`. Setting a non-root user fails the NAS root check, and the form does not keep the capability settings.
+Install BoxBox as a custom app with **Install via YAML**, using the full Compose service above, and use absolute dataset paths for the config file, `/data` and your shares. Keep `user: "0:0"` if you use an image without the ownership-repair entrypoint. Images with that entrypoint start as root by default. The custom app form does not keep the capability settings.
 
 ### Check the Deployment
 

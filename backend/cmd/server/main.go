@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -33,13 +34,22 @@ import (
 
 func main() {
 	// Parse command line flags
+	flag.CommandLine.Init(os.Args[0], flag.ContinueOnError)
 	configPath := flag.String("config", "", "Path to configuration file")
 	devMode := flag.Bool("dev", false, "Run locally without authentication (forces host to 127.0.0.1)")
 	desktopMode := flag.Bool("desktop", false, "Run a private loopback server for the desktop app")
 	nasAPI := flag.Bool(nas.APIFlag, false, "Internal: run as the NAS-mode API under the supervisor")
 	nasWorker := flag.Bool(nas.WorkerFlag, false, "Internal: run as a NAS-mode file worker")
 	printInit := flag.Bool("print-init", false, "Internal: print the container init mode and data directory and exit")
-	flag.Parse()
+	if err := flag.CommandLine.Parse(os.Args[1:]); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			if *printInit {
+				fmt.Println("help")
+			}
+			return
+		}
+		os.Exit(2)
+	}
 
 	// A worker reads no config and no environment; it only serves files.
 	if *nasWorker {
@@ -57,15 +67,14 @@ func main() {
 		}
 	}
 
-	// The container entrypoint asks whether it may drop to the runtime user.
-	// It runs before the server, so keep this path free of side effects.
+	// The container entrypoint reads this report before server startup creates storage.
 	if *printInit {
-		result, err := config.LoadWithReport(*configPath, localIdentity)
+		report, err := initReport(*configPath, localIdentity)
 		if err != nil {
 			fmt.Fprintln(os.Stderr, "boxbox: load configuration:", err)
 			os.Exit(1)
 		}
-		fmt.Println(initReport(result.Config))
+		fmt.Println(report)
 		return
 	}
 
@@ -213,8 +222,12 @@ func initMode(cfg *model.ServerConfig) string {
 // mode and the configured data directory. The entrypoint repairs ownership of
 // that directory and /tmp/boxbox before dropping to PUID/PGID, so a custom
 // data_dir must not be mistaken for the default /data.
-func initReport(cfg *model.ServerConfig) string {
-	return initMode(cfg) + "\n" + cfg.DataDir
+func initReport(configPath string, localIdentity bool) (string, error) {
+	result, err := config.LoadWithReport(configPath, localIdentity)
+	if err != nil {
+		return "", err
+	}
+	return initMode(result.Config) + "\n" + result.Config.DataDir, nil
 }
 
 // app is the assembled server and the background work it owns.

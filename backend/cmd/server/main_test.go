@@ -150,14 +150,29 @@ func TestInitModeKeepsRootForNAS(t *testing.T) {
 }
 
 func TestInitReportIncludesDataDirectory(t *testing.T) {
-	cfg := &model.ServerConfig{DataDir: "/state"}
-	if got, want := initReport(cfg), "drop\n/state"; got != want {
+	dir := t.TempDir()
+	t.Chdir(dir)
+	t.Setenv("BOXBOX_DATA_DIR", "./state")
+	path := filepath.Join(dir, "config.yaml")
+	configYAML := `jwt_secret: "entrypoint-test-secret-entrypoint-test"
+users:
+  admin: "$2a$10$N9qo8uLOickgx2ZMRZoMyeIjZAgcfl7p92ldGxad68LJZdL17lhWy"
+mount_points:
+  - name: test
+    path: /tmp
+`
+	if err := os.WriteFile(path, []byte(configYAML), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	got, err := initReport(path, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := "drop\n" + filepath.Join(dir, "state")
+	if got != want {
 		t.Fatalf("initReport() = %q, want %q", got, want)
 	}
-	cfg.NAS = model.NASConfig{
-		Identities: map[string]model.NASIdentity{"alice": {UID: 3000, GID: 3000}},
-	}
-	if got, want := initReport(cfg), "root\n/state"; got != want {
-		t.Fatalf("initReport() in NAS mode = %q, want %q", got, want)
+	if _, err := os.Stat(filepath.Join(dir, "state")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("initReport() changed the data directory: stat error = %v", err)
 	}
 }

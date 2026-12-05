@@ -7,14 +7,15 @@ set -eu
 
 image=${1:?usage: $0 IMAGE}
 root=$(mktemp -d)
-name=boxbox-entrypoint-test
-nas_name=boxbox-nas-entrypoint-test
+name=boxbox-entrypoint-${root##*/}
+nas_name=boxbox-nas-entrypoint-${root##*/}
 
 cleanup() {
-	docker rm -f "$name" "$nas_name" >/dev/null 2>&1 || true
+	docker rm -fv "$name" "$nas_name" >/dev/null 2>&1 || true
 	# Container-owned markers and directories may not be removable by the host
 	# user, so empty the bind mount as root before removing it.
-	docker run --rm -v "$root:/cleanup" alpine sh -c 'rm -rf /cleanup/*' >/dev/null 2>&1 || true
+	docker run --rm --network none -v "$root:/cleanup" --entrypoint /bin/sh "$image" \
+		-ec 'find /cleanup -mindepth 1 -delete'
 	rm -rf "$root"
 }
 trap cleanup EXIT
@@ -53,10 +54,26 @@ process_field() {
 		'$1 == field { print $column }' /proc/1/status
 }
 
-mkdir -p "$root/state" "$root/tmp" "$root/nas-data" "$root/nas-tmp"
+for help_flag in --help -h; do
+	usage=$(docker run --rm --network none "$image" --config /missing.yaml "$help_flag" 2>&1) || {
+		printf '%s\n' "$usage" >&2
+		exit 1
+	}
+	printf '%s\n' "$usage" | check "$help_flag prints usage and exits successfully" \
+		grep -q '^Usage of /app/server:'
+done
+
+mkdir -p "$root/state" "$root/tmp" "$root/links" "$root/reference" "$root/nas-data" "$root/nas-tmp"
+ln -s /state "$root/links/state"
+printf '%s\n' 'test fixture' >"$root/reference/sentinel"
+ln -s /reference/sentinel "$root/state/reference"
+ln -s /reference/sentinel "$root/state/.boxbox-owner"
+touch "$root/state/existing"
+
+docker run --rm --network none -v "$root/reference:/reference" -v "$root/state:/state" \
+	--entrypoint /bin/sh "$image" -ec 'chown 0:0 /reference/sentinel && chmod 0700 /state'
 
 cat >"$root/config.yaml" <<'YAML'
-port: 18080
 host: 127.0.0.1
 jwt_secret: "entrypoint-test-secret-entrypoint-test"
 users:
@@ -80,7 +97,7 @@ nas:
     admin: { uid: 3000, gid: 3000 }
 YAML
 
-docker run -d --name "$name" \
+docker run -d --network none --name "$name" \
 	--cap-drop ALL \
 	--cap-add CHOWN \
 	--cap-add DAC_OVERRIDE \
@@ -90,32 +107,38 @@ docker run -d --name "$name" \
 	--security-opt no-new-privileges:true \
 	--group-add 2345 \
 	-e CONFIG_PATH=/app/config.yaml \
-	-e BOXBOX_DATA_DIR=/state \
+	-e BOXBOX_DATA_DIR=./links/state \
 	-e PUID=1234 \
 	-e PGID=1234 \
 	-e TMPDIR=/tmp/boxbox \
 	-v "$root/config.yaml:/app/config.yaml:ro" \
+	-v "$root/links:/app/links:ro" \
+	-v "$root/reference:/reference:ro" \
 	-v "$root/state:/state" \
 	-v "$root/tmp:/tmp/boxbox" \
 	"$image" --config /app/config.yaml >/dev/null
 
-wait_healthy "$name" 18080
-check "custom data directory belongs to PUID/PGID" \
-	[ "$(stat -c '%u:%g' "$root/state")" = "1234:1234" ]
+wait_healthy "$name" 8080
+check "linked data directory target belongs to PUID/PGID" \
+	[ "$(docker exec "$name" stat -c '%u:%g' /state)" = "1234:1234" ]
 check "temporary directory belongs to PUID/PGID" \
-	[ "$(stat -c '%u:%g' "$root/tmp")" = "1234:1234" ]
+	[ "$(docker exec "$name" stat -c '%u:%g' /tmp/boxbox)" = "1234:1234" ]
 check "data directory records the completed repair" \
 	[ "$(docker exec "$name" cat /state/.boxbox-owner)" = "1234:1234" ]
+check "ownership repair leaves the inner links' target and contents alone" \
+	[ "$(docker exec "$name" stat -c '%u:%g' /reference/sentinel)" = "0:0" ]
+check "the original marker link target still has its content" \
+	[ "$(docker exec "$name" cat /reference/sentinel)" = "test fixture" ]
 check "server runs with PUID" [ "$(process_field "$name" Uid: 2)" = "1234" ]
 check "server runs with PGID" [ "$(process_field "$name" Gid: 2)" = "1234" ]
 check "server keeps the requested supplementary group" \
-	docker exec "$name" awk '$1 == "Groups:" { for (i = 2; i <= NF; i++) if ($i == 2345) found = 1 } END { exit(found ? 0 : 1) }' /proc/1/status
+	[ "$(process_field "$name" Groups: 2)" = "2345" ]
 check "server retains no capabilities" \
 	[ "$(process_field "$name" CapEff: 2)" = "0000000000000000" ]
 
 # A different identity must invalidate the marker and re-own both directories.
 docker rm -f "$name" >/dev/null
-docker run -d --name "$name" \
+docker run -d --network none --name "$name" \
 	--cap-drop ALL \
 	--cap-add CHOWN \
 	--cap-add DAC_OVERRIDE \
@@ -132,64 +155,70 @@ docker run -d --name "$name" \
 	-v "$root/tmp:/tmp/boxbox" \
 	"$image" --config /app/config.yaml >/dev/null
 
-wait_healthy "$name" 18080
+wait_healthy "$name" 8080
 check "changed PUID/PGID re-owns the data directory" \
-	[ "$(stat -c '%u:%g' "$root/state")" = "1235:1236" ]
+	[ "$(docker exec "$name" stat -c '%u:%g' /state)" = "1235:1236" ]
+check "changed PUID/PGID re-owns existing files" \
+	[ "$(docker exec "$name" stat -c '%u:%g' /state/existing)" = "1235:1236" ]
 check "changed PUID/PGID re-owns the temporary directory" \
-	[ "$(stat -c '%u:%g' "$root/tmp")" = "1235:1236" ]
+	[ "$(docker exec "$name" stat -c '%u:%g' /tmp/boxbox)" = "1235:1236" ]
 check "data directory records the new identity" \
 	[ "$(docker exec "$name" cat /state/.boxbox-owner)" = "1235:1236" ]
 
 docker rm -f "$name" >/dev/null
 
-# `--user` must still work when the operator already owns a custom data
-# directory, without requiring an unused /data volume.
-mkdir -p "$root/user-state" "$root/user-tmp"
-docker run --rm -v "$root/user-state:/state" -v "$root/user-tmp:/tmp/boxbox" \
-	alpine chown 1234:1234 /state /tmp/boxbox
+for data_dir in /app/links/state /app/links/state/new; do
+	docker run -d --network none --name "$name" \
+		--user 1235:1236 \
+		-e BOXBOX_DATA_DIR="$data_dir" \
+		-v "$root/config.yaml:/app/config.yaml:ro" \
+		-v "$root/links:/app/links:ro" \
+		-v "$root/state:/state" \
+		-v "$root/tmp:/tmp/boxbox" \
+		"$image" --config /app/config.yaml >/dev/null
+	wait_healthy "$name" 8080
+	check "--user can use $data_dir with the configured identity" \
+		[ "$(process_field "$name" Uid: 2)" = "1235" ]
+	check "--user owns the data directory" \
+		[ "$(docker exec "$name" stat -Lc '%u:%g' "$data_dir")" = "1235:1236" ]
+	check "--user keeps no capabilities" \
+		[ "$(process_field "$name" CapEff: 2)" = "0000000000000000" ]
+	docker rm -f "$name" >/dev/null
+done
 
-docker run -d --name "$name" \
-	--user 1234:1234 \
-	-e CONFIG_PATH=/app/config.yaml \
-	-e BOXBOX_DATA_DIR=/state \
-	-v "$root/config.yaml:/app/config.yaml:ro" \
-	-v "$root/user-state:/state" \
-	-v "$root/user-tmp:/tmp/boxbox" \
+docker run -d --network none --name "$name" \
+	-v "$root/config.yaml:/app/config.yaml:ro" -v /data -v /tmp/boxbox \
 	"$image" --config /app/config.yaml >/dev/null
-
-wait_healthy "$name" 18080
-check "--user runs with the configured identity" [ "$(process_field "$name" Uid: 2)" = "1234" ]
-check "--user keeps no capabilities" \
-	[ "$(process_field "$name" CapEff: 2)" = "0000000000000000" ]
-
-docker rm -f "$name" >/dev/null
+wait_healthy "$name" 8080
+check "default server UID is 10001" [ "$(process_field "$name" Uid: 2)" = "10001" ]
+check "default server GID is 10001" [ "$(process_field "$name" Gid: 2)" = "10001" ]
+docker rm -fv "$name" >/dev/null
 
 # NAS mode expects the service identity to own the writable directories; the
 # entrypoint deliberately leaves them unchanged.
-docker run --rm -v "$root/nas-data:/data" -v "$root/nas-tmp:/tmp/boxbox" \
-	alpine chown 10001:10001 /data /tmp/boxbox
+docker run --rm --network none -v "$root/nas-data:/data" -v "$root/nas-tmp:/tmp/boxbox" \
+	--entrypoint /bin/sh "$image" -ec 'chown 10001:10001 /data /tmp/boxbox'
 
-docker run -d --name "$nas_name" \
-	--cap-drop ALL \
-	--cap-add CHOWN \
-	--cap-add DAC_OVERRIDE \
-	--cap-add SETUID \
-	--cap-add SETGID \
-	--cap-add SETPCAP \
-	--security-opt no-new-privileges:true \
-	-e CONFIG_PATH=/app/config.yaml \
-	-v "$root/nas.yaml:/app/config.yaml:ro" \
-	-v "$root/nas-data:/data" \
-	-v "$root/nas-tmp:/tmp/boxbox" \
-	"$image" --config /app/config.yaml >/dev/null
+start_nas() {
+	docker run -d --network none --name "$nas_name" \
+		--cap-drop ALL --cap-add SETUID --cap-add SETGID "$@" \
+		--security-opt no-new-privileges:true \
+		-v "$root/nas.yaml:/app/config.yaml:ro" \
+		-v "$root/nas-data:/data" \
+		-v "$root/nas-tmp:/tmp/boxbox" \
+		"$image" --config /app/config.yaml >/dev/null
+	wait_healthy "$nas_name" 18081
+	check "NAS leaves the data directory ownership unchanged" \
+		[ "$(docker exec "$nas_name" stat -c '%u:%g' /data)" = "10001:10001" ]
+	check "NAS leaves the temporary directory ownership unchanged" \
+		[ "$(docker exec "$nas_name" stat -c '%u:%g' /tmp/boxbox)" = "10001:10001" ]
+	check "NAS supervisor stays root" [ "$(process_field "$nas_name" Uid: 2)" = "0" ]
+	check "NAS supervisor keeps only SETUID/SETGID" \
+		[ "$(process_field "$nas_name" CapEff: 2)" = "00000000000000c0" ]
+	check "NAS supervisor bounding set keeps only SETUID/SETGID" \
+		[ "$(process_field "$nas_name" CapBnd: 2)" = "00000000000000c0" ]
+	docker rm -f "$nas_name" >/dev/null
+}
 
-wait_healthy "$nas_name" 18081
-check "NAS mode leaves the data directory ownership unchanged" \
-	[ "$(stat -c '%u:%g' "$root/nas-data")" = "10001:10001" ]
-check "NAS mode leaves the temporary directory ownership unchanged" \
-	[ "$(stat -c '%u:%g' "$root/nas-tmp")" = "10001:10001" ]
-check "NAS supervisor stays root" [ "$(process_field "$nas_name" Uid: 2)" = "0" ]
-check "NAS supervisor keeps only SETUID/SETGID" \
-	[ "$(process_field "$nas_name" CapEff: 2)" = "00000000000000c0" ]
-check "NAS supervisor bounding set keeps only SETUID/SETGID" \
-	[ "$(process_field "$nas_name" CapBnd: 2)" = "00000000000000c0" ]
+start_nas --cap-add CHOWN --cap-add DAC_OVERRIDE --cap-add SETPCAP
+start_nas

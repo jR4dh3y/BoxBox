@@ -42,7 +42,7 @@ mount_points:
     read_only: false
 EOF
 
-docker pull ghcr.io/jr4dh3y/boxbox:v0.4.1
+docker pull ghcr.io/jr4dh3y/boxbox:v0.4.0
 
 docker run -d \
   --name boxbox \
@@ -62,14 +62,14 @@ docker run -d \
   -v "$HOME:/home/user" \
   -v boxbox-data:/data \
   -v boxbox-temp:/tmp/boxbox \
-  ghcr.io/jr4dh3y/boxbox:v0.4.1
+  ghcr.io/jr4dh3y/boxbox:v0.4.0
 ```
 
-`CHOWN` lets the root entrypoint give the data directory and `/tmp/boxbox` to `PUID`/`PGID`. `DAC_OVERRIDE` lets that chown traverse bind mounts owned by another user, such as a host directory with mode `0700`; it is not needed for the image's own directories. `SETPCAP` lets the entrypoint shrink the NAS supervisor's capability bounding set, and the entrypoint drops it before the supervisor starts; a capability bounding set can only shrink while `SETPCAP` is held.
+`CHOWN` lets the root entrypoint give the data directory and `/tmp/boxbox` to `PUID` and `PGID`. `DAC_OVERRIDE` lets it open and traverse directories owned by another user, including bind mounts with mode `0700`. `SETPCAP` lets the entrypoint shrink the capability bounding set before starting the NAS supervisor.
 
 Open `http://localhost:8080` and sign in as `admin` with the plaintext password used to generate the hash. The port is bound to `127.0.0.1`, so only this machine can reach it.
 
-`PUID`/`PGID` require `v0.4.1` or newer; older images ignore them and run as `10001:10001`. The entrypoint starts as root, gives the configured data directory (`data_dir` or `BOXBOX_DATA_DIR`, `/data` by default) and `/tmp/boxbox` to `PUID`/`PGID`, then drops to that identity before starting the server. Set `PUID`/`PGID` to the identity that owns the mounted home folder; a `0700` home owned by another user shows as empty. The entrypoint does not change ownership of `/home/user` or other file mounts, so grant that identity access to those paths (see [Permission notes](docker.md#permission-notes)). If you bind-mount a host directory at the data directory or `/tmp/boxbox`, the entrypoint changes ownership of its contents; use a dedicated directory.
+Published images through `v0.4.0`, including the tag in this example, ignore `PUID` and `PGID` and run as `10001:10001`. To use a custom identity with automatic ownership repair before the supporting release is published, [build the image from source](#local-source-builds) and substitute `boxbox:local`. Set `PUID` and `PGID` to the identity that can access the mounted home folder. See [Permission notes](docker.md#permission-notes) for storage and file mount ownership.
 
 ## Local Source Builds
 

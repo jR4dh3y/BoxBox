@@ -13,8 +13,8 @@
 
 services:
   boxbox:
-    # v0.4.1 is the first image whose entrypoint supports PUID/PGID.
-    image: ${BOXBOX_IMAGE:-ghcr.io/jr4dh3y/boxbox:v0.4.1}
+    # Published tags through v0.4.0 ignore the PUID and PGID environment variables.
+    image: ${BOXBOX_IMAGE:-ghcr.io/jr4dh3y/boxbox:v0.4.0}
     container_name: boxbox
     restart: unless-stopped
     env_file:
@@ -28,7 +28,7 @@ services:
       - BOXBOX_TRUSTED_PROXIES=${BOXBOX_TRUSTED_PROXIES:-}
       - CONFIG_PATH=/app/config.yaml
       - TMPDIR=/tmp/boxbox
-      # The entrypoint gives /data and /tmp/boxbox to this identity, then drops.
+      # The entrypoint gives the data directory and /tmp/boxbox to this identity.
       - PUID=${PUID:-10001}
       - PGID=${PGID:-10001}
     volumes:

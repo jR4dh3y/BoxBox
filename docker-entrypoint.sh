@@ -35,14 +35,17 @@ fi
 # one worker per account.
 
 # Ask the same command the container will run, so --config and local modes
-# resolve the same configuration as the server. The report is two lines:
-# init mode, then data directory.
+# resolve the same configuration as the server. The report is the init mode
+# and data directory, or just "help" if the server already printed usage.
 init="$(
 	"$program" --print-init "$@"
 )" || {
 	echo "boxbox: $program --print-init could not read the configuration; check the command and configuration errors above" >&2
 	exit 1
 }
+if [ "$init" = "help" ]; then
+	exit 0
+fi
 newline='
 '
 mode=${init%%"$newline"*}
@@ -59,89 +62,37 @@ case "$data_dir" in
 		;;
 esac
 
-tmp_dir=/tmp/boxbox
+case "$mode" in
+	root|drop) ;;
+	*)
+		echo "boxbox: unexpected init mode '$mode'" >&2
+		exit 1
+		;;
+esac
 
 if [ "$(id -u)" -ne 0 ]; then
 	if [ "$mode" = "root" ]; then
 		echo "boxbox: NAS mode must start as root; remove --user and run the image as root" >&2
 		exit 1
 	fi
-	# Docker started the container as an unprivileged user (for example with
-	# `--user`). The data directory must be owned by that user so the server
-	# can write and chmod it.
-	if [ ! -w "$data_dir" ] || [ "$(stat -c '%u' "$data_dir")" != "$(id -u)" ]; then
-		echo "boxbox: $data_dir must be owned and writable by $(id -u):$(id -g); remove --user and set PUID/PGID instead" >&2
-		exit 1
-	fi
-	if [ ! -w "$tmp_dir" ]; then
-		echo "boxbox: $tmp_dir is not writable by $(id -u):$(id -g); remove --user and set PUID/PGID instead" >&2
-		exit 1
-	fi
+	# The server creates and checks storage with the caller's permissions.
 	exec "$program" "$@"
 fi
 
 if [ "$mode" = "root" ]; then
-	# NAS mode needs root to switch identities, but the supervisor needs only
-	# SETUID and SETGID. Drop the CHOWN, DAC_OVERRIDE and SETPCAP the default
-	# service grants for volume repair. SETPCAP is required because a
-	# capability bounding set can only shrink with it; the server verifies the
-	# result before running.
-	exec setpriv \
-		--bounding-set=-all,+setuid,+setgid \
-		--inh-caps=-all \
-		--ambient-caps=-all \
-		--no-new-privs \
-		"$program" "$@"
-fi
-
-if [ "$mode" != "drop" ]; then
-	echo "boxbox: unexpected init mode '$mode'" >&2
-	exit 1
+	# Existing NAS deployments can already limit the bounding set to SETUID
+	# and SETGID (0xc0). SETPCAP is needed only to drop additional capabilities.
+	set -- --inh-caps=-all --ambient-caps=-all --no-new-privs "$program" "$@"
+	if [ "$(awk '$1 == "CapBnd:" { print $2 }' /proc/self/status)" != 00000000000000c0 ]; then
+		set -- --bounding-set=-all,+setuid,+setgid "$@"
+	fi
+	exec setpriv "$@"
 fi
 
 uid="${PUID:-10001}"
 gid="${PGID:-10001}"
 
-case "$uid" in
-	''|*[!0-9]*)
-		echo "boxbox: PUID must be a non-negative integer, got '$uid'" >&2
-		exit 1
-		;;
-esac
-case "$gid" in
-	''|*[!0-9]*)
-		echo "boxbox: PGID must be a non-negative integer, got '$gid'" >&2
-		exit 1
-		;;
-esac
-
-if [ "$uid" -eq 0 ] || [ "$gid" -eq 0 ]; then
-	echo "boxbox: PUID and PGID must not be 0 in normal mode" >&2
-	exit 1
-fi
-
-# The owner marker records a completed recursive chown. It is written only
-# after chown succeeds, so a partial failure (for example on a read-only bind
-# mount) retries the whole tree on the next start instead of trusting the top
-# directory's owner alone. Rewriting every file on each restart is expensive
-# for large data volumes.
-#
-# -h changes a symlink itself instead of the root-owned file it points at, so
-# a stale link in a writable directory cannot redirect the root chown.
-owner="$uid:$gid"
-for dir in "$data_dir" "$tmp_dir"; do
-	mkdir -p "$dir"
-	marker="$dir/.boxbox-owner"
-	if [ -f "$marker" ] && [ ! -L "$marker" ] &&
-		[ "$(cat "$marker")" = "$owner" ] &&
-		[ "$(stat -c '%u:%g' "$dir")" = "$owner" ]; then
-		continue
-	fi
-	chown -R -h "$owner" "$dir"
-	rm -f -- "$marker"
-	printf '%s\n' "$owner" >"$marker"
-	chown -h "$owner" "$marker"
-done
+/usr/local/bin/docker-storage "$uid" "$gid" "$data_dir" /tmp/boxbox
 
 # Keep supplementary groups added with Docker's group_add, but never keep
 # root's group. setpriv --clear-groups alone would drop those grants.

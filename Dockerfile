@@ -52,8 +52,8 @@ COPY --from=frontend-builder /app/build ./internal/static/dist/
 # CGO_ENABLED=0 for static binary, ldflags for smaller size
 RUN CGO_ENABLED=0 GOOS=linux GOARCH=${TARGETARCH} go build \
     -ldflags="-w -s" \
-    -o /server \
-    ./cmd/server
+    -o /out/ \
+    ./cmd/server ./cmd/docker-storage
 
 # -----------------------------------------------------------------------------
 # Stage 3: Minimal Production Runtime
@@ -70,7 +70,8 @@ WORKDIR /app
 RUN apk add --no-cache ca-certificates tzdata ffmpeg util-linux-misc setpriv
 
 # Copy binary from builder
-COPY --from=backend-builder /server /app/server
+COPY --from=backend-builder /out/server /app/server
+COPY --from=backend-builder /out/docker-storage /usr/local/bin/docker-storage
 
 # Copy default config
 COPY backend/config.yaml /app/config.yaml
