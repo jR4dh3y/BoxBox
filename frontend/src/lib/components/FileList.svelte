@@ -34,12 +34,16 @@
 	import { ColumnTable } from '#lib/browse/columnTable.svelte.js';
 	import type { Column } from '#lib/browse/columns.js';
 	import ColumnHeader from './ColumnHeader.svelte';
+	import { expiryLabel, sharedLabel } from '#lib/browse/shareStatus.js';
+	import { shareStatusStore } from '#lib/stores/shareStatus.svelte.js';
 
 	const PLAIN_FOLDER: FolderAppearance = { color: null, emblem: null, emblemColor: null };
 
 	let {
 		items = [],
 		viewKey,
+		folderPath,
+		listingRevision = 0,
 		sortBy = DEFAULT_SORT_BY,
 		sortDir = DEFAULT_SORT_DIR,
 		emptyMessage = 'This folder is empty',
@@ -67,6 +71,10 @@
 	}: {
 		items?: FileInfo[];
 		viewKey: string;
+		/** The folder shown, or searched; its server has the rows' share links. */
+		folderPath: string;
+		/** Changes each time the server confirms the listing shown. */
+		listingRevision?: number;
 		sortBy?: SortField;
 		sortDir?: SortDir;
 		emptyMessage?: string;
@@ -135,6 +143,15 @@
 		viewportOffset: () => LIST_HEADER_HEIGHT
 	});
 	const attachRowWindow = rowWindow.attach;
+	const showsShares = $derived(columns.shows('shared') || columns.shows('expiry'));
+	// Each load the server confirms asks again, so links made or ended elsewhere show up.
+	// Sorting and filtering, which rebuild `items`, do not.
+	$effect(() => {
+		if (!showsShares || isLoading) return;
+		const path = folderPath;
+		void listingRevision;
+		untrack(() => shareStatusStore.refresh(path));
+	});
 	$effect(() => {
 		const path = cursor.activePath;
 		if (path === null || items.some((item) => item.path === path)) return;
@@ -407,6 +424,7 @@
 						? 'text-text-primary'
 						: 'text-text-secondary'}
 					{@const modifiedDescription = formatFileDate(item.modTime)}
+					{@const shareStatus = showsShares ? shareStatusStore.get(item.path) : undefined}
 					<tr
 						style={`height: ${metrics.rowHeight}px`}
 						class="cursor-default transition-colors duration-50 {isSelected(item.path)
@@ -542,10 +560,25 @@
 								<td class="{tdClass} {secondaryText}">
 									<span class={clippedCellClass} title={typeDescription}>{typeDescription}</span>
 								</td>
-							{:else}
+							{:else if spec.column === 'modified'}
 								<td class="{tdClass} {secondaryText}">
 									<span class={clippedCellClass} title={modifiedDescription}
 										>{modifiedDescription}</span
+									>
+								</td>
+							{:else if spec.column === 'shared'}
+								{@const label = sharedLabel(shareStatus)}
+								<td class="{tdClass} {secondaryText}">
+									<span class={clippedCellClass} title={label}>{label}</span>
+								</td>
+							{:else}
+								{@const label = expiryLabel(shareStatus)}
+								<td class="{tdClass} {secondaryText}">
+									<span
+										class={clippedCellClass}
+										title={shareStatus?.expiresAt
+											? new Date(shareStatus.expiresAt).toLocaleString()
+											: label}>{label}</span
 									>
 								</td>
 							{/if}

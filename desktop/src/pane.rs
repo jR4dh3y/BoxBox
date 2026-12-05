@@ -178,6 +178,9 @@ pub struct Pane {
     pub grid_scroll: UniformListScrollHandle,
     /// A history entry's view, put back when its listing arrives.
     restore: Option<ViewMemo>,
+    /// The share links of the provider they were read from, for the share
+    /// columns, and the read that brought them.
+    shares: Option<(std::sync::Arc<Api>, u64, std::sync::Arc<crate::share_status::ShareStatuses>)>,
 }
 
 impl Pane {
@@ -242,6 +245,7 @@ impl Pane {
             list_scroll: UniformListScrollHandle::new(),
             grid_scroll: UniformListScrollHandle::new(),
             restore: None,
+            shares: None,
         }
     }
 
@@ -273,6 +277,24 @@ impl Pane {
 
     pub fn is_at_root(&self) -> bool {
         self.path.is_empty()
+    }
+
+    /// An item's share links, when they were read from the pane's own provider.
+    pub fn share_status(&self, path: &str) -> Option<&crate::share_status::ShareStatus> {
+        let (api, _, statuses) = self.shares.as_ref()?;
+        if !std::sync::Arc::ptr_eq(api, &self.api) {
+            return None;
+        }
+        statuses.get(path)
+    }
+
+    /// Keeps `read`'s links unless a later read of the same provider already
+    /// arrived, so a slow old read cannot bring back a revoked link.
+    pub(crate) fn set_shares(&mut self, api: std::sync::Arc<Api>, read: u64, statuses: std::sync::Arc<crate::share_status::ShareStatuses>) {
+        if self.shares.as_ref().is_some_and(|(known, newest, _)| std::sync::Arc::ptr_eq(known, &api) && *newest > read) {
+            return;
+        }
+        self.shares = Some((api, read, statuses));
     }
 
     pub fn can_go_back(&self) -> bool {
@@ -980,6 +1002,21 @@ mod tests {
         assert_eq!(pane.path, "a");
         assert_eq!(pane.travel(false, 1, &[]), Moved::Across);
         assert_eq!((pane.path.as_str(), Arc::ptr_eq(&pane.api, &server)), ("media", true));
+    }
+
+    #[test]
+    fn an_older_share_read_does_not_replace_a_newer_one() {
+        use crate::share_status::{ShareStatus, ShareStatuses};
+        let mut pane = Pane::new(0, "d".into(), false, Sort::default(), ViewMode::List);
+        let shared = |links| std::sync::Arc::new(ShareStatuses::from([("d/a".to_string(), ShareStatus { links, expires_at: None })]));
+        pane.set_shares(pane.api.clone(), 2, shared(2));
+        pane.set_shares(pane.api.clone(), 1, shared(1));
+        assert_eq!(pane.share_status("d/a").map(|status| status.links), Some(2));
+        pane.set_shares(pane.api.clone(), 3, std::sync::Arc::default());
+        assert!(pane.share_status("d/a").is_none());
+        // Links read from another provider are not this pane's.
+        pane.set_shares(std::sync::Arc::new(Api::local().unwrap()), 4, shared(1));
+        assert!(pane.share_status("d/a").is_none());
     }
 
     #[test]

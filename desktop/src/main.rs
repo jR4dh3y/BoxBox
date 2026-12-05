@@ -44,6 +44,7 @@ mod render_gpu;
 mod persist;
 mod profile;
 mod search;
+mod share_status;
 #[cfg_attr(windows, path = "windows/secrets.rs")]
 mod secrets;
 #[cfg(windows)]

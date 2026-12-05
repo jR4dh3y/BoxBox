@@ -6,27 +6,40 @@
  */
 import { isRecord } from '#lib/api/parse.js';
 
-export type Column = 'name' | 'size' | 'type' | 'modified';
+export type Column = 'name' | 'size' | 'type' | 'modified' | 'shared' | 'expiry';
 
 const LABELS: Record<Column, string> = {
 	name: 'Name',
 	size: 'Size',
 	type: 'Type',
-	modified: 'Modified'
+	modified: 'Modified',
+	shared: 'Shared',
+	expiry: 'Expiry'
 };
 
 const DEFAULT_WIDTHS: Record<Column, number> = {
 	name: 320,
 	size: 96,
 	type: 160,
-	modified: 176
+	modified: 176,
+	shared: 80,
+	expiry: 176
 };
 
 export const MIN_COLUMN = 48;
 export const MIN_NAME = 120;
 
-/** The columns shown after Name, in Thunar's order. */
-export const AVAILABLE_COLUMNS: readonly Column[] = ['size', 'type', 'modified'];
+/** The columns that can follow Name, in Thunar's order, then the share columns. */
+export const AVAILABLE_COLUMNS: readonly Column[] = [
+	'size',
+	'type',
+	'modified',
+	'shared',
+	'expiry'
+];
+
+/** Share columns stay off until asked for: most folders hold no shared items. */
+const DEFAULT_COLUMNS: readonly Column[] = ['size', 'type', 'modified'];
 
 export function columnLabel(column: Column): string {
 	return LABELS[column];
@@ -62,7 +75,7 @@ export interface ColumnSpec {
 }
 
 export function newLayout(): ColumnLayout {
-	return { shown: AVAILABLE_COLUMNS, widths: {}, fitted: null };
+	return { shown: DEFAULT_COLUMNS, widths: {}, fitted: null };
 }
 
 function width(layout: ColumnLayout, column: Column): number {
