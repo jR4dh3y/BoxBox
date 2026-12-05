@@ -47,8 +47,9 @@ func run(args []string) error {
 
 func parseID(name, value string) (uint32, error) {
 	id, err := strconv.ParseUint(value, 10, 32)
-	if err != nil || id == 0 || id == math.MaxUint32 {
-		return 0, fmt.Errorf("%s must be an integer from 1 to %d, got %q", name, uint64(math.MaxUint32-1), value)
+	// Lchown takes int, which Go only guarantees to hold 32-bit values.
+	if err != nil || id == 0 || id > math.MaxInt32 {
+		return 0, fmt.Errorf("%s must be an integer from 1 to %d, got %q", name, math.MaxInt32, value)
 	}
 	return uint32(id), nil
 }
@@ -85,10 +86,10 @@ func repairOwnership(dir string, uid, gid uint32, followLink bool) error {
 	if err := root.Remove(ownerMarker); err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return err
 	}
-	// Lchown takes int IDs. parseID bounds both to 32 bits; this check keeps
-	// the conversion lossless where int is narrower than uint32.
-	if uint64(uid) > uint64(math.MaxInt) || uint64(gid) > uint64(math.MaxInt) {
-		return fmt.Errorf("PUID or PGID exceeds this platform's ID limit of %d", math.MaxInt)
+	// Lchown takes int IDs. CodeQL needs the constant bound next to the
+	// conversion, so restate parseID's range here.
+	if uid > math.MaxInt32 || gid > math.MaxInt32 {
+		return fmt.Errorf("PUID or PGID exceeds the largest int ID of %d", math.MaxInt32)
 	}
 	chownUID, chownGID := int(uid), int(gid)
 	err = fs.WalkDir(root.FS(), ".", func(path string, _ fs.DirEntry, err error) error {

@@ -3,8 +3,27 @@ package main
 import (
 	"os"
 	"path/filepath"
+	"strconv"
 	"testing"
 )
+
+func TestParseIDBounds(t *testing.T) {
+	for _, value := range []string{"", "-1", "0", "abc", "2147483648", "4294967294"} {
+		if _, err := parseID("PUID", value); err == nil {
+			t.Errorf("parseID(%q) accepted an out-of-range value", value)
+		}
+	}
+	for _, value := range []string{"1", "1000", "2147483647"} {
+		want, err := strconv.ParseUint(value, 10, 32)
+		if err != nil {
+			t.Fatal(err)
+		}
+		id, err := parseID("PUID", value)
+		if err != nil || id != uint32(want) {
+			t.Errorf("parseID(%q) = %d, %v; want %d", value, id, err, want)
+		}
+	}
+}
 
 func TestRepairOwnershipThroughDirectoryLink(t *testing.T) {
 	dir := t.TempDir()
