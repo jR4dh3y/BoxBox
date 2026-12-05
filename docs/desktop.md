@@ -1,18 +1,18 @@
 # Desktop app
 
-BoxBox Files is a native file manager for Windows and Linux with the BoxBox look. It manages the files on your computer directly and browses paired BoxBox servers. It needs no Docker, browser engine or local server.
+BoxBox is a native file manager for Windows and Linux with the BoxBox look. It manages the files on your computer directly and browses paired BoxBox servers. It needs no Docker, browser engine or local server.
 
 It replaced the Electrobun desktop app shipped in v0.3.2. Settings from that app are not carried over.
 
 ## Windows
 
-BoxBox Files runs on Windows 11 x64 with a Direct3D 11-capable graphics driver. Download `boxbox-desktop-v<version>-windows-amd64.zip` and `SHA256SUMS` from [GitHub Releases](https://github.com/jR4dh3y/BoxBox/releases/) or [Downloads](/download/). To check the archive, compare its SHA-256 from `Get-FileHash` with the matching line in `SHA256SUMS`. Extract the archive and launch `boxbox.exe`. To update, extract the new ZIP and replace the previous app.
+BoxBox runs on Windows 11 x64 with a Direct3D 11-capable graphics driver. Download `boxbox-desktop-v<version>-windows-amd64.zip` and `SHA256SUMS` from [GitHub Releases](https://github.com/jR4dh3y/BoxBox/releases/) or [Downloads](/download/). To check the archive, compare its SHA-256 from `Get-FileHash` with the matching line in `SHA256SUMS`. Extract the archive and launch `boxbox.exe`. To update, extract the new ZIP and replace the previous app.
 
 The sidebar lists Windows drives and known folders, including Recent. Use Ctrl+L for drive-letter paths, UNC paths or SMB URLs such as `smb://server/share`. BoxBox uses the Windows credential prompt when a share requires it. Right-click a removable or mapped drive to eject or disconnect it.
 
 Open With uses the Windows app chooser. Copy, cut, paste and file dragging work with Explorer. The grid uses Windows thumbnail handlers, renders the first page of PDFs, and falls back to an audio waveform if Media Foundation can decode the file. Video thumbnails depend on the installed Windows codecs. Windows Properties opens the native sheet for attributes and security permissions. Windows Trash uses the Recycle Bin, and Mail Recipient opens a draft in a configured Simple MAPI client.
 
-To add **Open in BoxBox Files** to Explorer's folder menu, run `windows-explorer.ps1` from the extracted folder. Run it again with `-Uninstall` to remove the entry. A second launch opens the folder in a tab. Settings live under `%APPDATA%\BoxBox\Config`, state and cache under `%LOCALAPPDATA%\BoxBox`, and paired server credentials in Windows Credential Manager.
+To add **Open in BoxBox** to Explorer's folder menu, run `windows-explorer.ps1` from the extracted folder. Run it again with `-Uninstall` to remove the entry. A second launch opens the folder in a tab. Settings live under `%APPDATA%\BoxBox\Config`, state and cache under `%LOCALAPPDATA%\BoxBox`, and paired server credentials in Windows Credential Manager.
 
 Windows applications keep using their own Open and Save dialogs. Windows Explorer handles portable devices such as MTP phones. SFTP and FTP mounts use the Linux GVfs integration.
 
@@ -53,13 +53,13 @@ cd boxbox-desktop-v<version>-linux-amd64
 ./install.sh
 ```
 
-Run the installer **without sudo**. It puts `boxbox` in `~/.local/bin` and adds a desktop entry and icon under `~/.local/share`. It leaves your default file manager unchanged. To make BoxBox Files the default folder handler:
+Run the installer **without sudo**. It puts `boxbox` in `~/.local/bin` and adds a desktop entry and icon under `~/.local/share`. It leaves your default file manager unchanged. To make BoxBox the default folder handler:
 
 ```bash
 ./install.sh --set-default
 ```
 
-Pass `--set-picker` to use BoxBox Files for other apps' Open and Save dialogs through the xdg-desktop-portal FileChooser. `boxbox --disable-picker`, or **Settings → General**, undoes it.
+Pass `--set-picker` to use BoxBox for other apps' Open and Save dialogs through the xdg-desktop-portal FileChooser. `boxbox --disable-picker`, or **Settings → General**, undoes it.
 
 To update, install a newer archive the same way. To remove it, run `./install.sh --uninstall`. Settings in `~/.config/boxbox-gpui` and saved state in `~/.local/state/boxbox-gpui` are kept; delete them yourself to start fresh.
 
@@ -89,7 +89,7 @@ To connect a server:
 
 1. Run a BoxBox server with the pairing API (v0.3.2 or newer). Reach any server beyond your own machine over HTTPS with a trusted certificate; the pairing code and credential travel with each request.
 2. In the server's web UI, open **Settings → Account → Pair a desktop**, confirm your password and generate a single-use code.
-3. In BoxBox Files, open **Settings → Connections** (Ctrl+Shift+O), enter the server's address and the code.
+3. In the desktop app, open **Settings → Connections** (Ctrl+Shift+O), enter the server's address and the code.
 
 BoxBox stores the credential in Windows Credential Manager or the Linux Secret Service. Saved servers connect in the background at launch, and their drives join the sidebar and Overview. Removing a connection revokes it on the server and forgets it here; it does not touch files on the server.
 

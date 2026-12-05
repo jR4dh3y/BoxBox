@@ -3,7 +3,7 @@ name = "boxbox-gpui"
 version = "0.0.0"
 edition = "2021"
 publish = false
-description = "BoxBox Files: a native file manager for local files and BoxBox servers"
+description = "BoxBox: a native file manager for local files and BoxBox servers"
 
 [workspace]
 members = [".", "thumbnail"]
