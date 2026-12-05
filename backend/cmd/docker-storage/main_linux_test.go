@@ -1,6 +1,7 @@
 package main
 
 import (
+	"math"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -8,12 +9,12 @@ import (
 )
 
 func TestParseIDBounds(t *testing.T) {
-	for _, value := range []string{"", "-1", "0", "abc", "2147483648", "4294967294"} {
+	for _, value := range []string{"", "-1", "0", "abc", "4294967295"} {
 		if _, err := parseID("PUID", value); err == nil {
 			t.Errorf("parseID(%q) accepted an out-of-range value", value)
 		}
 	}
-	for _, value := range []string{"1", "1000", "2147483647"} {
+	for _, value := range []string{"1", "1000", "2147483647", "3000000000", "4294967294"} {
 		want, err := strconv.ParseUint(value, 10, 32)
 		if err != nil {
 			t.Fatal(err)
@@ -22,6 +23,26 @@ func TestParseIDBounds(t *testing.T) {
 		if err != nil || id != uint32(want) {
 			t.Errorf("parseID(%q) = %d, %v; want %d", value, id, err, want)
 		}
+	}
+}
+
+func TestChownIDsAboveInt32(t *testing.T) {
+	id, err := parseID("PUID", "3000000000")
+	if err != nil {
+		t.Fatal(err)
+	}
+	uid, gid, err := chownIDs(id, 1)
+	if strconv.IntSize == 64 {
+		if err != nil || uid <= math.MaxInt32 || gid != 1 {
+			t.Fatalf("chownIDs on a 64-bit platform = %d, %d, %v", uid, gid, err)
+		}
+		return
+	}
+	if err == nil {
+		t.Fatalf("chownIDs accepted ID %d on a 32-bit platform", id)
+	}
+	if _, _, err := chownIDs(1, 1); err != nil {
+		t.Fatalf("chownIDs rejected an ordinary ID: %v", err)
 	}
 }
 
