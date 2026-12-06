@@ -56,17 +56,21 @@ impl Workspace {
         let read_id = READS.fetch_add(1, Ordering::Relaxed) + 1;
         cx.spawn(async move |this, cx| {
             let request = api.clone();
-            let read = cx.background_executor().spawn(async move { request.list_shares() }).await;
+            let statuses = cx
+                .background_executor()
+                .spawn(async move {
+                    // Claiming links that may be gone is worse than showing none.
+                    let statuses = match request.list_shares() {
+                        Ok(shares) => crate::share_status::statuses(&shares, chrono::Utc::now().timestamp_millis()),
+                        Err(error) => {
+                            log::debug!("cannot read share links: {error:#}");
+                            Default::default()
+                        }
+                    };
+                    Arc::new(statuses)
+                })
+                .await;
             this.update(cx, |this, cx| {
-                // Claiming links that may be gone is worse than showing none.
-                let statuses = match read {
-                    Ok(shares) => crate::share_status::statuses(&shares, chrono::Utc::now().timestamp_millis()),
-                    Err(error) => {
-                        log::debug!("cannot read share links: {error:#}");
-                        Default::default()
-                    }
-                };
-                let statuses = Arc::new(statuses);
                 for id in this.all_pane_ids() {
                     if let Some(pane) = this.pane_mut_by_id(id).filter(|pane| Arc::ptr_eq(&pane.api, &api)) {
                         pane.set_shares(api.clone(), read_id, statuses.clone());

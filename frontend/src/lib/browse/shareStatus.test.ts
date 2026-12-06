@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import type { ShareRecord } from '#lib/api/shares.js';
-import { expiryLabel, sharedLabel, shareStatuses } from './shareStatus';
+import { expiryLabel, nextShareExpiry, sharedLabel, shareStatuses } from './shareStatus';
 
 const NOW = Date.parse('2026-12-03T12:00:00Z');
 const NEVER = '0001-01-01T00:00:00Z';
@@ -63,4 +63,25 @@ test('a link that already ended does not count', () => {
 	assert.deepEqual(statuses.get('b'), { links: 1, expiresAt: null });
 	assert.equal(sharedLabel(undefined), '');
 	assert.equal(expiryLabel(undefined), '');
+});
+
+test('nextShareExpiry returns the earliest active finite deadline', () => {
+	const earliest = '2026-12-05T00:00:00Z';
+	const later = '2026-12-20T00:00:00Z';
+	assert.equal(
+		nextShareExpiry(
+			[
+				share('expired', '2026-12-01T00:00:00Z'),
+				share('never', NEVER),
+				share('a', later),
+				share('a', earliest)
+			],
+			NOW
+		),
+		Date.parse(earliest)
+	);
+	assert.equal(
+		nextShareExpiry([share('expired', '2026-12-01T00:00:00Z'), share('never', NEVER)], NOW),
+		null
+	);
 });

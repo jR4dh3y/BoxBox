@@ -11,6 +11,13 @@ export interface ShareStatus {
 	expiresAt: string | null;
 }
 
+/** A link's deadline in epoch milliseconds, or null when it never expires. */
+function deadlineMillis(expiresAt: string | undefined): number | null {
+	if (!hasShareExpiry(expiresAt)) return null;
+	const millis = Date.parse(expiresAt);
+	return Number.isNaN(millis) ? null : millis;
+}
+
 /** Each shared path's links, without those that ended by `now`. */
 export function shareStatuses(
 	shares: readonly ShareRecord[],
@@ -18,22 +25,34 @@ export function shareStatuses(
 ): ReadonlyMap<string, ShareStatus> {
 	const statuses = new Map<string, ShareStatus>();
 	for (const share of shares) {
-		const deadline = hasShareExpiry(share.expiresAt) ? share.expiresAt : null;
-		if (deadline !== null && Date.parse(deadline) <= now) continue;
+		const deadlineMs = deadlineMillis(share.expiresAt);
+		if (deadlineMs !== null && deadlineMs <= now) continue;
+		const deadline = deadlineMs === null ? null : (share.expiresAt ?? null);
 		const known = statuses.get(share.path);
 		if (!known) {
 			statuses.set(share.path, { links: 1, expiresAt: deadline });
 			continue;
 		}
 		const later =
-			known.expiresAt === null || deadline === null
+			known.expiresAt === null || deadline === null || deadlineMs === null
 				? null
-				: Date.parse(deadline) > Date.parse(known.expiresAt)
+				: deadlineMs > Date.parse(known.expiresAt)
 					? deadline
 					: known.expiresAt;
 		statuses.set(share.path, { links: known.links + 1, expiresAt: later });
 	}
 	return statuses;
+}
+
+/** The earliest active deadline after `now` in epoch milliseconds, or null if none expire. */
+export function nextShareExpiry(shares: readonly ShareRecord[], now: number): number | null {
+	let earliest: number | null = null;
+	for (const share of shares) {
+		const deadlineMs = deadlineMillis(share.expiresAt);
+		if (deadlineMs === null || deadlineMs <= now) continue;
+		if (earliest === null || deadlineMs < earliest) earliest = deadlineMs;
+	}
+	return earliest;
 }
 
 export function sharedLabel(status: ShareStatus | undefined): string {
@@ -44,4 +63,20 @@ export function sharedLabel(status: ShareStatus | undefined): string {
 export function expiryLabel(status: ShareStatus | undefined): string {
 	if (!status) return '';
 	return status.expiresAt === null ? 'Never' : formatFileDate(status.expiresAt);
+}
+
+/** Text and tooltip for a Shared or Expiry table cell. */
+export function shareCell(
+	status: ShareStatus | undefined,
+	column: 'shared' | 'expiry'
+): { text: string; title: string } {
+	if (column === 'shared') {
+		const text = sharedLabel(status);
+		return { text, title: text };
+	}
+	const text = expiryLabel(status);
+	return {
+		text,
+		title: status?.expiresAt ? new Date(status.expiresAt).toLocaleString() : text
+	};
 }

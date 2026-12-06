@@ -559,13 +559,20 @@ impl Chooser {
             return;
         }
         cx.spawn(async move |this, cx| {
-            let read = cx.background_executor().spawn(async move { api.list_shares() }).await;
+            let shares = cx
+                .background_executor()
+                .spawn(async move {
+                    // Shown links that may be gone are worse than none.
+                    api.list_shares()
+                        .map(|shares| crate::share_status::statuses(&shares, chrono::Utc::now().timestamp_millis()))
+                        .unwrap_or_default()
+                })
+                .await;
             let _ = this.update(cx, |this, cx| {
                 if this.generation != generation {
                     return;
                 }
-                // Shown links that may be gone are worse than none.
-                this.shares = read.map(|shares| crate::share_status::statuses(&shares, chrono::Utc::now().timestamp_millis())).unwrap_or_default();
+                this.shares = shares;
                 cx.notify();
             });
         })

@@ -34,8 +34,6 @@
 	import { ColumnTable } from '#lib/browse/columnTable.svelte.js';
 	import type { Column } from '#lib/browse/columns.js';
 	import ColumnHeader from './ColumnHeader.svelte';
-	import { expiryLabel, sharedLabel } from '#lib/browse/shareStatus.js';
-	import { shareStatusStore } from '#lib/stores/shareStatus.svelte.js';
 
 	const PLAIN_FOLDER: FolderAppearance = { color: null, emblem: null, emblemColor: null };
 
@@ -143,14 +141,48 @@
 		viewportOffset: () => LIST_HEADER_HEIGHT
 	});
 	const attachRowWindow = rowWindow.attach;
-	const showsShares = $derived(columns.shows('shared') || columns.shows('expiry'));
-	// Each load the server confirms asks again, so links made or ended elsewhere show up.
-	// Sorting and filtering, which rebuild `items`, do not.
+	type ShareStatusModule = typeof import('#lib/stores/shareStatus.svelte.js');
+	// Loaded lazily because both share columns are off by default.
+	let shareModule = $state.raw<ShareStatusModule | null>(null);
+	let loadingShareModule: Promise<ShareStatusModule> | null = null;
+	const showsShared = $derived(columns.shows('shared'));
+	const showsExpiry = $derived(columns.shows('expiry'));
+	let hadShared = false;
+	let hadExpiry = false;
+	let refreshedShareKey: string | null = null;
+	// Each load the server confirms, or turning either share column on, asks again so links made or
+	// ended elsewhere show up. Sorting, filtering, hiding a column and resizing do not.
 	$effect(() => {
-		if (!showsShares || isLoading) return;
+		const shared = showsShared;
+		const expiry = showsExpiry;
+		const turnedOn = (shared && !hadShared) || (expiry && !hadExpiry);
+		hadShared = shared;
+		hadExpiry = expiry;
+		if (isLoading) {
+			refreshedShareKey = null;
+			return;
+		}
+		if (!shared && !expiry) return;
 		const path = folderPath;
-		void listingRevision;
-		untrack(() => shareStatusStore.refresh(path));
+		const key = `${path}\0${listingRevision}`;
+		const loaded = shareModule;
+		if (!loaded) {
+			if (!loadingShareModule) {
+				loadingShareModule = import('#lib/stores/shareStatus.svelte.js');
+				void loadingShareModule.then(
+					(mod) => {
+						shareModule = mod;
+					},
+					() => {
+						loadingShareModule = null;
+					}
+				);
+			}
+			return;
+		}
+		if (!turnedOn && key === refreshedShareKey) return;
+		refreshedShareKey = key;
+		untrack(() => loaded.shareStatusStore.refresh(path));
 	});
 	$effect(() => {
 		const path = cursor.activePath;
@@ -333,6 +365,26 @@
 
 	const tdClass = 'px-3 py-0 align-middle border-b border-border-secondary text-text-primary';
 	const clippedCellClass = 'block overflow-hidden text-ellipsis whitespace-nowrap';
+
+	function metaCell(
+		item: FileInfo,
+		column: Exclude<Column, 'name'>
+	): { text: string; title: string } {
+		if (column === 'shared' || column === 'expiry') {
+			return shareModule?.shareCell(item.path, column) ?? { text: '', title: '' };
+		}
+		const text =
+			column === 'size'
+				? item.isDir
+					? '—'
+					: formatFileSize(item.size)
+				: column === 'type'
+					? item.isDir
+						? 'Folder'
+						: getFileTypeDescription(item.name)
+					: formatFileDate(item.modTime);
+		return { text, title: text };
+	}
 </script>
 
 <!-- svelte-ignore a11y_no_static_element_interactions -->
@@ -418,13 +470,9 @@
 					{@const itemIndex = rowWindow.itemStart + visibleOffset}
 					{@const IconComponent = getFileIcon(item.name, item.isDir)}
 					{@const displayName = getDisplayName(item)}
-					{@const typeDescription = item.isDir ? 'Folder' : getFileTypeDescription(item.name)}
-					{@const sizeDescription = item.isDir ? '—' : formatFileSize(item.size)}
 					{@const secondaryText = isSelected(item.path)
 						? 'text-text-primary'
 						: 'text-text-secondary'}
-					{@const modifiedDescription = formatFileDate(item.modTime)}
-					{@const shareStatus = showsShares ? shareStatusStore.get(item.path) : undefined}
 					<tr
 						style={`height: ${metrics.rowHeight}px`}
 						class="cursor-default transition-colors duration-50 {isSelected(item.path)
@@ -552,34 +600,14 @@
 										{/if}
 									</div>
 								</td>
-							{:else if spec.column === 'size'}
-								<td class="{tdClass} text-right {secondaryText} tabular-nums">
-									<span class={clippedCellClass} title={sizeDescription}>{sizeDescription}</span>
-								</td>
-							{:else if spec.column === 'type'}
-								<td class="{tdClass} {secondaryText}">
-									<span class={clippedCellClass} title={typeDescription}>{typeDescription}</span>
-								</td>
-							{:else if spec.column === 'modified'}
-								<td class="{tdClass} {secondaryText}">
-									<span class={clippedCellClass} title={modifiedDescription}
-										>{modifiedDescription}</span
-									>
-								</td>
-							{:else if spec.column === 'shared'}
-								{@const label = sharedLabel(shareStatus)}
-								<td class="{tdClass} {secondaryText}">
-									<span class={clippedCellClass} title={label}>{label}</span>
-								</td>
 							{:else}
-								{@const label = expiryLabel(shareStatus)}
-								<td class="{tdClass} {secondaryText}">
-									<span
-										class={clippedCellClass}
-										title={shareStatus?.expiresAt
-											? new Date(shareStatus.expiresAt).toLocaleString()
-											: label}>{label}</span
-									>
+								{@const cell = metaCell(item, spec.column)}
+								<td
+									class="{tdClass} {secondaryText} {spec.column === 'size'
+										? 'text-right tabular-nums'
+										: ''}"
+								>
+									<span class={clippedCellClass} title={cell.title}>{cell.text}</span>
 								</td>
 							{/if}
 						{/each}
