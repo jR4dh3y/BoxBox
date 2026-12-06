@@ -91,3 +91,6 @@ fontdb = { path = "vendor/fontdb" }
 # NVIDIA reports the swapchain out of date when the compositor sends new dmabuf
 # feedback, and GPUI only rebuilds it on a resize; the window then stops drawing.
 blade-graphics = { path = "vendor/blade-graphics" }
+# GPUI pins Taffy 0.9.0. The vendored crates.io release uses grid 1.0.1
+# for GHSA-38c5-483c-4qqp. Remove this patch when GPUI accepts a fixed release.
+taffy = { path = "vendor/taffy" }

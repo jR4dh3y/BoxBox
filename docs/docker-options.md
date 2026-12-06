@@ -46,12 +46,18 @@ docker pull ghcr.io/jr4dh3y/boxbox:v0.4.0
 
 docker run -d \
   --name boxbox \
-  --user 10001:10001 \
   --cap-drop ALL \
+  --cap-add CHOWN \
+  --cap-add DAC_OVERRIDE \
+  --cap-add SETUID \
+  --cap-add SETGID \
+  --cap-add SETPCAP \
   --security-opt no-new-privileges:true \
   -p 127.0.0.1:8080:8080 \
   -e BOXBOX_JWT_SECRET="$(openssl rand -base64 32)" \
   -e BOXBOX_USERS_admin='paste-a-bcrypt-hash-here' \
+  -e PUID=10001 \
+  -e PGID=10001 \
   -v "$PWD/config.yaml:/app/config.yaml:ro" \
   -v "$HOME:/home/user" \
   -v boxbox-data:/data \
@@ -59,9 +65,11 @@ docker run -d \
   ghcr.io/jr4dh3y/boxbox:v0.4.0
 ```
 
+`CHOWN` lets the root entrypoint give the data directory and `/tmp/boxbox` to `PUID` and `PGID`. `DAC_OVERRIDE` lets it open and traverse directories owned by another user, including bind mounts with mode `0700`. `SETPCAP` lets the entrypoint shrink the capability bounding set before starting the NAS supervisor.
+
 Open `http://localhost:8080` and sign in as `admin` with the plaintext password used to generate the hash. The port is bound to `127.0.0.1`, so only this machine can reach it.
 
-The container runs as UID/GID `10001:10001`, so that identity must be able to read the mounted home folder; a `0700` home owned by your user shows as empty. Grant that identity access to the folder (see [Permission notes](docker.md#permission-notes)). Do not change `--user` here: the `boxbox-data` and `boxbox-temp` volumes belong to `10001`, and BoxBox stops at startup if it cannot set up `/data`.
+Published images through `v0.4.0`, including the tag in this example, ignore `PUID` and `PGID` and run as `10001:10001`. To use a custom identity with automatic ownership repair before the supporting release is published, [build the image from source](#local-source-builds) and substitute `boxbox:local`. Set `PUID` and `PGID` to the identity that can access the mounted home folder. See [Permission notes](docker.md#permission-notes) for storage and file mount ownership.
 
 ## Local Source Builds
 
@@ -73,7 +81,7 @@ cd BoxBox
 docker build -t boxbox:local .
 ```
 
-For compose, set `BOXBOX_IMAGE=boxbox:local` in `.env`, then run `docker compose up -d`.
+For Compose, set `BOXBOX_IMAGE=boxbox:local` and `BOXBOX_USER=0:0` in `.env`, then run `docker compose up -d`. The entrypoint starts as root to repair ownership and runs the standard server as `PUID` and `PGID`.
 
 ## Volumes
 
