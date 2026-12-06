@@ -27,6 +27,7 @@ import (
 	"time"
 
 	"github.com/rs/zerolog/log"
+	"golang.org/x/sys/unix"
 
 	"github.com/jR4dh3y/BoxBox/backend/internal/model"
 	"github.com/jR4dh3y/BoxBox/backend/internal/pkg/fdconn"
@@ -44,6 +45,23 @@ const (
 	workerFD   = 3
 )
 
+// requireIdentityCapabilities rejects a supervisor that kept capabilities the
+// entrypoint needed only for volume repair. A failed bounding-set drop is
+// otherwise silent: a root exec recalculates the permitted and effective sets
+// from the bounding set, so the effective set reveals it.
+func requireIdentityCapabilities() error {
+	header := unix.CapUserHeader{Version: unix.LINUX_CAPABILITY_VERSION_3}
+	var data [2]unix.CapUserData
+	if err := unix.Capget(&header, &data[0]); err != nil {
+		return fmt.Errorf("read capabilities: %w", err)
+	}
+	want := uint32(1)<<unix.CAP_SETUID | uint32(1)<<unix.CAP_SETGID
+	if got := data[0].Effective; got != want {
+		return fmt.Errorf("effective capabilities are %#x, want %#x (SETUID and SETGID only)", got, want)
+	}
+	return nil
+}
+
 // RunSupervisor starts the API and serves its worker requests until the API
 // exits. It returns the exit code for the process. apiConfig is the encoded
 // configuration the API reads instead of config.yaml, which it may not be
@@ -51,6 +69,10 @@ const (
 func RunSupervisor(cfg model.NASConfig, apiArgs []string, shutdownGrace time.Duration, apiConfig []byte) int {
 	if os.Geteuid() != 0 {
 		log.Error().Msg("NAS mode must start as root with only SETUID and SETGID capabilities; see docs/nas.md")
+		return 1
+	}
+	if err := requireIdentityCapabilities(); err != nil {
+		log.Error().Err(err).Msg("NAS mode must start as root with only SETUID and SETGID capabilities; see docs/nas.md")
 		return 1
 	}
 	executable, err := os.Executable()

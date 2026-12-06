@@ -577,7 +577,7 @@ ${colors.dim}No Docker. No air. Temporary config is in ${tempDir}.${colors.reset
 
 Frontend: ${colors.bold}http://${frontendHost}:${frontendPort}${colors.reset}
 Backend:  http://${backendHost}:${backendPort}
-Login:    ${username} / ${password}
+Login:    use the local test credentials (see docs/development.md)
 Mounts:   home -> ${homePath}
           quick -> ${quickAccessMounts.map(({ name, path }) => `${name}:${path}`).join(", ")}
           repo -> ${repoRoot}

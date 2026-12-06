@@ -245,8 +245,14 @@ jobs:
           file: ./Dockerfile
           platforms: linux/amd64
           push: false
+          load: true
+          tags: boxbox:ci
           cache-from: type=gha,scope=docker-amd64
           cache-to: ${{ github.event_name == 'push' && github.ref == 'refs/heads/master' && 'type=gha,mode=max,scope=docker-amd64' || '' }}
+
+      - name: Verify entrypoint ownership, identity and capabilities
+        timeout-minutes: 5
+        run: sh scripts/test-docker-entrypoint.sh boxbox:ci
 
   desktop:
     name: Desktop package validation

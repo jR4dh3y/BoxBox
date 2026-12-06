@@ -2,6 +2,12 @@
 
 What changed in each release and what to do when you upgrade. To ship a release, see [Release workflow](release.md).
 
+## Unreleased
+
+### Fixes
+
+- Docker images built from source now repair the ownership of `/data` and `/tmp/boxbox` for a custom `PUID`/`PGID` before the server starts. Published images through `v0.4.0` still need the one-time volume initialization in [Docker deployment](docker.md#permission-notes). Reported by [@larpPixel](https://github.com/larpPixel) in [#183](https://github.com/jR4dh3y/BoxBox/issues/183).
+
 ## v0.4.0 Release
 
 The `boxbox` desktop app is now a native Rust app for Linux and Windows 11 x64. It replaces the Electrobun app and does not carry its settings over. The web app gets the same file-manager features, and the server adds OpenID Connect sign-in, share link previews, NAS identities and delete-on-expiry shares. See the [v0.4.0 notes](releases/v0.4.0.md) for details, measurements and upgrade steps.
