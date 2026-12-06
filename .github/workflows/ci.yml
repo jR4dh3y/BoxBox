@@ -10,6 +10,10 @@ on:
 permissions:
   contents: read
 
+env:
+  CARGO_INCREMENTAL: "0"
+  CARGO_TERM_COLOR: always
+
 concurrency:
   group: ci-${{ github.event_name }}-${{ github.event.pull_request.number || github.run_id }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
@@ -185,7 +189,8 @@ jobs:
     needs: changes
     if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.website == 'true') }}
     name: Website build
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
 
     steps:
       - name: Checkout
@@ -220,7 +225,8 @@ jobs:
     needs: changes
     if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.docker == 'true') }}
     name: Docker build validation
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
 
     steps:
       - name: Checkout
@@ -229,6 +235,9 @@ jobs:
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
 
+      # PRs read master's layer cache but never write their own. Per-PR mode=max caches were
+      # 0.4-0.7 GB each and pushed the repo to 10.8 GB of Actions cache (limit 10 GB), so
+      # GitHub kept evicting everything, including the Go/Bun/Rust caches.
       - name: Build Docker image without pushing
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7
         with:
@@ -236,27 +245,41 @@ jobs:
           file: ./Dockerfile
           platforms: linux/amd64
           push: false
-          cache-from: type=gha
-          cache-to: type=gha,mode=max
+          load: true
+          tags: boxbox:ci
+          cache-from: type=gha,scope=docker-amd64
+          cache-to: ${{ github.event_name == 'push' && github.ref == 'refs/heads/master' && 'type=gha,mode=max,scope=docker-amd64' || '' }}
+
+      - name: Verify entrypoint ownership, identity and capabilities
+        timeout-minutes: 5
+        run: sh scripts/test-docker-entrypoint.sh boxbox:ci
 
   desktop:
     name: Desktop package validation
     needs: changes
     if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.desktop == 'true') }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 60
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
       - uses: ./.github/actions/setup-desktop
-      - name: Check and test desktop
-        run: |
-          bun run check:desktop
-          bun run test:desktop
+        with:
+          save-cache: ${{ github.event_name == 'push' && github.ref == 'refs/heads/master' }}
+      - name: Clippy
+        run: bun run check:desktop
+      # Tests run in the release profile so they reuse the dependency builds of the package
+      # step below. Before, clippy + debug tests + release build compiled the GPUI tree three
+      # times with no cache (15.8 + 6.7 min median). Windows already tests in release.
+      - name: Test desktop
+        run: cargo test --release --workspace --locked --manifest-path desktop/Cargo.toml
       - name: Build and verify release packages
         if: ${{ needs.changes.result != 'success' || needs.changes.outputs.desktop_package == 'true' }}
         run: |
           bun scripts/package-release.ts
           bun scripts/check-release-package.ts
+      - name: Build release binary for the smoke test
+        if: ${{ !(needs.changes.result != 'success' || needs.changes.outputs.desktop_package == 'true') }}
+        run: bun run build:desktop
       - name: Launch the desktop app until it paints a folder
         timeout-minutes: 10
         run: |
@@ -267,10 +290,28 @@ jobs:
         with:
           name: desktop-release-preview
           path: dist/release/*
-          retention-days: 7
+          retention-days: 3
 
   desktop-windows:
     name: Windows desktop package validation
     needs: changes
     if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.desktop == 'true') }}
     uses: ./.github/workflows/desktop-windows.yml
+
+  # One stable check to require in branch protection instead of a list of job names.
+  # Skipped jobs count as passing; failed or cancelled ones fail the gate.
+  ci-ok:
+    name: CI passed
+    if: ${{ always() }}
+    needs: [changes, backend, frontend, website, docker, desktop, desktop-windows]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 2
+    steps:
+      - name: Check job results
+        env:
+          RESULTS: ${{ join(needs.*.result, ' ') }}
+        run: |
+          echo "$RESULTS"
+          for result in $RESULTS; do
+            case "$result" in success|skipped) ;; *) exit 1 ;; esac
+          done

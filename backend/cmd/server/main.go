@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -33,12 +34,22 @@ import (
 
 func main() {
 	// Parse command line flags
+	flag.CommandLine.Init(os.Args[0], flag.ContinueOnError)
 	configPath := flag.String("config", "", "Path to configuration file")
 	devMode := flag.Bool("dev", false, "Run locally without authentication (forces host to 127.0.0.1)")
 	desktopMode := flag.Bool("desktop", false, "Run a private loopback server for the desktop app")
 	nasAPI := flag.Bool(nas.APIFlag, false, "Internal: run as the NAS-mode API under the supervisor")
 	nasWorker := flag.Bool(nas.WorkerFlag, false, "Internal: run as a NAS-mode file worker")
-	flag.Parse()
+	printInit := flag.Bool("print-init", false, "Internal: print the container init mode and data directory and exit")
+	if err := flag.CommandLine.Parse(os.Args[1:]); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			if *printInit {
+				fmt.Println("help")
+			}
+			return
+		}
+		os.Exit(2)
+	}
 
 	// A worker reads no config and no environment; it only serves files.
 	if *nasWorker {
@@ -49,18 +60,30 @@ func main() {
 		return
 	}
 
+	localIdentity := *devMode || *desktopMode
+	if localIdentity {
+		if err := setDevCredentials(); err != nil {
+			log.Fatal().Err(err).Msg("Failed to initialize development credentials")
+		}
+	}
+
+	// The container entrypoint reads this report before server startup creates storage.
+	if *printInit {
+		report, err := initReport(*configPath, localIdentity)
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "boxbox: load configuration:", err)
+			os.Exit(1)
+		}
+		fmt.Println(report)
+		return
+	}
+
 	var token string
 	if *desktopMode {
 		var err error
 		token, err = desktopToken()
 		if err != nil {
 			log.Fatal().Err(err).Msg("Invalid desktop launch")
-		}
-	}
-	localIdentity := *devMode || *desktopMode
-	if localIdentity {
-		if err := setDevCredentials(); err != nil {
-			log.Fatal().Err(err).Msg("Failed to initialize development credentials")
 		}
 	}
 
@@ -183,6 +206,28 @@ func main() {
 
 	// Wait for shutdown signal
 	waitForShutdown(cancel, app, *desktopMode, workers != nil)
+}
+
+// initMode tells the container entrypoint whether it may drop to the runtime
+// user. NAS mode needs root so the supervisor can start workers under their
+// own identities.
+func initMode(cfg *model.ServerConfig) string {
+	if cfg.NAS.Enabled() {
+		return "root"
+	}
+	return "drop"
+}
+
+// initReport returns the two lines the container entrypoint reads: the init
+// mode and the configured data directory. The entrypoint repairs ownership of
+// that directory and /tmp/boxbox before dropping to PUID/PGID, so a custom
+// data_dir must not be mistaken for the default /data.
+func initReport(configPath string, localIdentity bool) (string, error) {
+	result, err := config.LoadWithReport(configPath, localIdentity)
+	if err != nil {
+		return "", err
+	}
+	return initMode(result.Config) + "\n" + result.Config.DataDir, nil
 }
 
 // app is the assembled server and the background work it owns.

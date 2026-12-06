@@ -56,13 +56,18 @@ pub fn watch(changed: async_channel::Sender<()>) {
                 continue;
             }
             std::thread::sleep(SETTLE);
+            // Drain before the reset. A drain afterwards would drop a replacement
+            // that lands once the caches are clear, and that file can keep the
+            // modification time the association cache trusts. Anything that
+            // arrives after this drain starts another cycle.
+            drain(fd, &mut buffer);
             // A launcher edited in place leaves its folder's time, which the app list checks, alone.
+            // A replaced mimeapps.list can keep its own modification time, so drop that cache too.
             crate::open_with::forget_installed();
+            crate::open_with::forget_associations();
             if changed.send_blocking(()).is_err() {
                 break;
             }
-            // Drop what piled up while settling; the signal already covers it.
-            drain(fd, &mut buffer);
         }
         unsafe { libc::close(fd) };
     });

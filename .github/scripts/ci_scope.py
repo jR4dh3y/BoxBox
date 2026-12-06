@@ -6,9 +6,18 @@ import subprocess
 JOBS = ("backend", "frontend", "website", "desktop", "docker")
 DETAILS = ("backend_perf", "frontend_build", "frontend_browser", "desktop_package")
 SCOPES = JOBS + DETAILS
-BACKEND = {"backend", "frontend", "desktop", "docker", *DETAILS}
-FRONTEND = {"frontend", "desktop", "docker", "frontend_build", "frontend_browser", "desktop_package"}
+# The desktop app talks to a running server over HTTP and does not compile backend or frontend
+# code, except the files in DESKTOP_FRONTEND (build.rs and include_bytes!/include_str!). Other
+# frontend and backend changes skip the Rust jobs. Nightly and release builds still package
+# the bundled server.
+BACKEND = {"backend", "frontend", "docker", "backend_perf", "frontend_build", "frontend_browser"}
+FRONTEND = {"frontend", "docker", "frontend_build", "frontend_browser"}
 DESKTOP = {"desktop", "desktop_package"}
+DESKTOP_FRONTEND = {
+    "frontend/src/routes/layout.css",
+    "frontend/static/logo-boxbox-3d.svg",
+    "frontend/src/routes/dev/gallery/gallery.json",
+}
 BROWSER = {"frontend", "frontend_build", "frontend_browser"}
 SHARED = {"bun.lock", "bun.lockb", "bunfig.toml", ".npmrc", ".bun-version"}
 WORKFLOWS = {
@@ -16,6 +25,9 @@ WORKFLOWS = {
     "docker-nightly.yml": {"docker"},
     "docker-branch.yml": {"docker"},
     "docker-publish.yml": {"website", "docker", *DESKTOP},
+    "desktop-nightly.yml": DESKTOP,
+    "codeql.yml": set(),
+    "codeql-rust.yml": set(),
     "appimages.yml": DESKTOP,
     "aur.yml": DESKTOP,
 }
@@ -73,6 +85,8 @@ def affected_jobs(paths):
                 jobs.update(BROWSER)
             elif name in {"bundle-budget.ts", "chunk-cycles.ts", "shell-scripts.ts"}:
                 jobs.add("frontend_build")
+        elif path in DESKTOP_FRONTEND:
+            jobs.update(FRONTEND | DESKTOP)
         elif path.startswith("frontend/"):
             jobs.update(FRONTEND)
         elif path.startswith("website/"):
@@ -89,7 +103,14 @@ def affected_jobs(paths):
             jobs.update(BROWSER)
         elif path == "scripts/build-single.sh":
             jobs.update(BROWSER | DESKTOP)
-        elif path in {"scripts/package-release.ts", "scripts/check-release-package.ts", "scripts/package-appimage.ts", "scripts/prepare-aur.sh"}:
+        elif path in {
+            "scripts/package-release.ts",
+            "scripts/check-release-package.ts",
+            "scripts/package-appimage.ts",
+            "scripts/prepare-aur.sh",
+            "scripts/package-windows.ps1",
+            "scripts/desktop-smoke.ts",
+        }:
             jobs.update(DESKTOP)
         elif path.startswith("scripts/"):
             jobs.update(FRONTEND)
