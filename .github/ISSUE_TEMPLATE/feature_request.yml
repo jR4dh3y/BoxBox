@@ -1,7 +1,7 @@
 name: Feature request
 description: Suggest a focused improvement for BoxBox
 title: "[Feature]: "
-labels: [enhancement]
+labels: [feature]
 body:
   - type: markdown
     attributes:

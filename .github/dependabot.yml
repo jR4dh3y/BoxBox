@@ -11,6 +11,9 @@ updates:
       frontend-minor:
         update-types: ["minor", "patch"]
     open-pull-requests-limit: 3
+    labels:
+      - "dependencies"
+      - "area: web"
 
   - package-ecosystem: "bun"
     directory: "/website"
@@ -20,6 +23,9 @@ updates:
       website:
         update-types: ["minor", "patch"]
     open-pull-requests-limit: 2
+    labels:
+      - "dependencies"
+      - "area: web"
 
   - package-ecosystem: "gomod"
     directory: "/backend"
@@ -29,6 +35,9 @@ updates:
       go-minor:
         update-types: ["minor", "patch"]
     open-pull-requests-limit: 3
+    labels:
+      - "dependencies"
+      - "area: server"
 
   # Cargo bumps were already arriving (security updates) without a config entry; group them.
   - package-ecosystem: "cargo"
@@ -39,6 +48,9 @@ updates:
       cargo-minor:
         update-types: ["minor", "patch"]
     open-pull-requests-limit: 2
+    labels:
+      - "dependencies"
+      - "area: desktop"
 
   - package-ecosystem: "docker"
     directory: "/"
@@ -47,11 +59,17 @@ updates:
     groups:
       docker-images:
         patterns: ["*"]
+    labels:
+      - "dependencies"
+      - "area: docker"
 
   - package-ecosystem: "docker-compose"
     directory: "/"
     schedule:
       interval: "monthly"
+    labels:
+      - "dependencies"
+      - "area: docker"
 
   - package-ecosystem: "github-actions"
     directory: "/"
@@ -60,3 +78,6 @@ updates:
     groups:
       actions:
         patterns: ["*"]
+    labels:
+      - "dependencies"
+      - "area: ci"
