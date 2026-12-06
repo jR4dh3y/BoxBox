@@ -52,8 +52,8 @@ COPY --from=frontend-builder /app/build ./internal/static/dist/
 # CGO_ENABLED=0 for static binary, ldflags for smaller size
 RUN CGO_ENABLED=0 GOOS=linux GOARCH=${TARGETARCH} go build \
     -ldflags="-w -s" \
-    -o /server \
-    ./cmd/server
+    -o /out/ \
+    ./cmd/server ./cmd/docker-storage
 
 # -----------------------------------------------------------------------------
 # Stage 3: Minimal Production Runtime
@@ -66,13 +66,20 @@ WORKDIR /app
 # - ca-certificates: HTTPS support
 # - tzdata: Timezone support
 # - ffmpeg and prlimit (util-linux-misc): bounded video share thumbnails
-RUN apk add --no-cache ca-certificates tzdata ffmpeg util-linux-misc
+# - setpriv: drop from the root entrypoint to the runtime PUID/PGID
+RUN apk add --no-cache ca-certificates tzdata ffmpeg util-linux-misc setpriv
 
 # Copy binary from builder
-COPY --from=backend-builder /server /app/server
+COPY --from=backend-builder /out/server /app/server
+COPY --from=backend-builder /out/docker-storage /usr/local/bin/docker-storage
 
 # Copy default config
 COPY backend/config.yaml /app/config.yaml
+
+# The entrypoint starts as root so it can repair /data and /tmp/boxbox for a
+# custom PUID/PGID, then drops to that identity before starting the server.
+COPY docker-entrypoint.sh /usr/local/bin/docker-entrypoint.sh
+RUN chmod 0755 /usr/local/bin/docker-entrypoint.sh
 
 # Create writable runtime directories owned by the unprivileged runtime user.
 RUN addgroup -g 10001 boxbox \
@@ -80,6 +87,12 @@ RUN addgroup -g 10001 boxbox \
     && mkdir -p /data /tmp/boxbox \
     && chown -R boxbox:boxbox /data /tmp/boxbox \
     && chmod 0700 /tmp/boxbox
+
+# Root needs no supplementary groups: the entrypoint uses capabilities to
+# chown. Dropping them keeps the unprivileged server from inheriting groups
+# such as disk or wheel, while Docker's group_add groups still pass through.
+RUN awk -F: 'BEGIN { OFS = ":" } { count = split($4, members, ","); kept = ""; for (i = 1; i <= count; i++) { if (members[i] != "root" && members[i] != "") { kept = kept (kept == "" ? "" : ",") members[i] } } $4 = kept; print }' /etc/group > /etc/group.new \
+    && mv /etc/group.new /etc/group
 
 # Store upload chunk temp files on a dedicated writable path
 ENV TMPDIR=/tmp/boxbox
@@ -91,7 +104,8 @@ EXPOSE 8080
 HEALTHCHECK --interval=30s --timeout=3s --start-period=5s --retries=3 \
     CMD wget -qO- http://localhost:8080/health | grep -q 'ok' || exit 1
 
-USER 10001:10001
-
-# Run the server
-ENTRYPOINT ["/app/server"]
+# The entrypoint needs root to fix volume ownership and then drops to PUID/PGID.
+# NAS mode keeps root because its supervisor needs SETUID/SETGID. The first
+# ENTRYPOINT argument must stay the server binary: the script asks it for the
+# init mode and data directory before starting it.
+ENTRYPOINT ["/usr/local/bin/docker-entrypoint.sh", "/app/server"]

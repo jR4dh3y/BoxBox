@@ -13,10 +13,12 @@
 
 services:
   boxbox:
-    image: ${BOXBOX_IMAGE:-ghcr.io/jr4dh3y/boxbox:v0.3.2}
+    image: ${BOXBOX_IMAGE:-ghcr.io/jr4dh3y/boxbox:v0.4.0}
+    # Older images need Compose to set the identity. With an image that repairs
+    # volume ownership at startup, set BOXBOX_USER=0:0 to let its entrypoint do it.
+    user: "${BOXBOX_USER:-${PUID:-10001}:${PGID:-10001}}"
     container_name: boxbox
     restart: unless-stopped
-    user: "${PUID:-10001}:${PGID:-10001}"
     env_file:
       - .env
     ports:
@@ -28,6 +30,9 @@ services:
       - BOXBOX_TRUSTED_PROXIES=${BOXBOX_TRUSTED_PROXIES:-}
       - CONFIG_PATH=/app/config.yaml
       - TMPDIR=/tmp/boxbox
+      # The entrypoint gives the data directory and /tmp/boxbox to this identity.
+      - PUID=${PUID:-10001}
+      - PGID=${PGID:-10001}
     volumes:
       # Configuration
       - ./backend/config.yaml:/app/config.yaml:ro
@@ -51,10 +56,25 @@ services:
       - boxbox-temp:/tmp/boxbox
       - boxbox-data:/data
 
-    # Security: run unprivileged and drop every Linux capability.
+    # Security: the entrypoint needs only enough capability to hand the two
+    # writable volumes to PUID/PGID and then drop. The server runs unprivileged.
     privileged: false
     cap_drop:
       - ALL
+    cap_add:
+      # CHOWN lets the root entrypoint give the data directory and /tmp/boxbox
+      # to PUID/PGID.
+      - CHOWN
+      # DAC_OVERRIDE lets that chown traverse bind mounts owned by another user,
+      # such as a host directory with mode 0700.
+      - DAC_OVERRIDE
+      # SETUID and SETGID drop to PUID/PGID and, in NAS mode, start workers
+      # under their own identities.
+      - SETUID
+      - SETGID
+      # SETPCAP lets the entrypoint remove CHOWN, DAC_OVERRIDE and SETPCAP from
+      # the NAS supervisor. Capability bounding sets can only shrink with it.
+      - SETPCAP
 
     security_opt:
       - no-new-privileges:true

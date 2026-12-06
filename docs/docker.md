@@ -37,12 +37,23 @@ HOST_PORT=8080
 # HOME_PATH=/home/your-user
 # Optional: point sidebar shortcuts somewhere other than HOME_PATH/<Folder>.
 # DOWNLOADS_PATH=/mnt/downloads
+# The server runs as this identity.
 PUID=10001
 PGID=10001
 BOXBOX_IMAGE=ghcr.io/jr4dh3y/boxbox:v0.4.0
 ```
 
 Generate the password hash with `htpasswd -bnBC 12 admin 'your-password' | cut -d: -f2`. Keep the hash single-quoted because bcrypt hashes contain `$`.
+
+For images through `v0.4.0`, Compose uses `PUID` and `PGID` to set the container user directly. If you change these IDs, stop the service and initialize both managed volumes before starting it:
+
+```bash
+docker compose stop boxbox
+docker compose run --rm --no-deps --user 0:0 --entrypoint /bin/sh boxbox \
+  -ec 'chown -Rh "$PUID:$PGID" /data /tmp/boxbox'
+```
+
+Use this command with the standard volume paths. If you set a custom data directory, initialize that dedicated directory in place of `/data`. [Build the image from source](docker-options.md#local-source-builds) to enable automatic ownership repair before a supporting release is published.
 
 Open `http://localhost:8080`, or use the host and port you configured with `HOST_PORT`.
 
@@ -63,6 +74,10 @@ If you are upgrading an older deployment that still uses `FM_*`, `filemanager`, 
 For a reverse proxy, a single `docker run` container, local source builds, volumes and mount propagation, see [Docker options](docker-options.md).
 
 ## Updating
+
+Before pulling an update, compare your `docker-compose.yml` with the target release's Compose file and update the `BOXBOX_IMAGE` pin in your `.env` to that published tag. Keep your existing credentials, paths, ports, and volume names.
+
+When switching to an image with automatic ownership repair, copy the updated environment and capability settings into your Compose service. If you set a custom `user:` override, copy its UID and GID into `PUID` and `PGID` before removing the override. Set `BOXBOX_USER=0:0` to enable repair with the new image, or retain your custom `user:` override and manage volume ownership yourself.
 
 ```bash
 docker compose pull
@@ -88,7 +103,7 @@ docker rm boxbox
 # Re-run the docker run command with the same volumes and env values.
 ```
 
-Read the [v0.4.0 release notes](releases/v0.4.0.md) for current changes; if upgrading from `v0.3.0` or earlier, also check the session-registry guidance in the [v0.3.1 security notes](release-notes.md#v0-3-1-security-release).
+Read the [release notes](release-notes.md) for current changes; if upgrading from `v0.3.0` or earlier, also check the session-registry guidance in the [v0.3.1 security notes](release-notes.md#v0-3-1-security-release).
 
 ## Health and Logs
 
@@ -106,6 +121,12 @@ The health response is:
 
 ## Permission Notes
 
-The container runs as UID/GID `10001:10001` by default and drops all Linux capabilities. Set `PUID`/`PGID` before first start if your mounted files use another identity. BoxBox does not chown host paths or existing named volumes; grant that identity only the host permissions it needs.
+In standard mode, when an image with automatic ownership repair starts its entrypoint as root, it gives the configured data directory (`data_dir` or `BOXBOX_DATA_DIR`, `/data` by default) and `/tmp/boxbox` to `PUID` and `PGID`, then drops privileges. This supports a custom identity on fresh volumes and works with a custom data directory in place of `/data`. NAS mode skips ownership repair and uses its own [service identity and file permissions](nas.md#file-permissions-for-boxbox-itself).
+
+Use the image's default entrypoint for BoxBox. Overriding it can leave the server running as root. If you explicitly set `--user` or Compose `user:`, Docker starts BoxBox as that user and you manage the volume permissions.
+
+After a successful recursive ownership repair, the entrypoint writes `.boxbox-owner` in each directory with the identity it applied. It skips the recursive walk on later starts while that marker and the top directory both match, and repeats it if a previous walk failed partway.
+
+The entrypoint follows the configured data path to its directory and skips symlink targets inside it. Use dedicated directories for storage and keep the configured data path under administrator control. Grant `PUID` and `PGID` read and write access to file mounts such as `/home/user` and `/media` separately.
 
 If each person on your NAS owns their own folders, [NAS users](nas.md) lets BoxBox act as each person instead of one shared identity.
