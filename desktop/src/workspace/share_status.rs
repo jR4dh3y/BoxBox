@@ -224,8 +224,9 @@ mod tests {
     use std::sync::atomic::{AtomicBool, AtomicUsize};
     use std::sync::Mutex;
 
-    use gpui::TestAppContext;
+    use gpui::{Entity, TestAppContext, VisualTestContext};
 
+    use super::super::{bind_keys, parity_test::TestConfig, startup, Fonts};
     use super::*;
     use crate::components::ColumnLayout;
     use crate::share_status::ShareStatus;
@@ -324,6 +325,27 @@ mod tests {
         )
     }
 
+    fn open_workspace(cx: &mut TestAppContext) -> (Entity<Workspace>, &mut VisualTestContext, TestConfig) {
+        let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+        let root = std::env::temp_dir().join(format!("boxbox-share-status-{}-{stamp}", std::process::id()));
+        let folder = root.join("files");
+        let config = TestConfig::new(root);
+        std::fs::create_dir_all(&folder).unwrap();
+        let api = Api::local_with_root(folder).unwrap();
+        cx.update(bind_keys);
+        cx.update(crate::components::text_field_bind_keys);
+        let (view, cx) = cx.add_window_view(|window, cx| {
+            Workspace::new(
+                startup::Startup::deferred(api, "home"),
+                Fonts { sans: "sans-serif".into(), mono: "monospace".into() },
+                window,
+                cx,
+            )
+        });
+        cx.run_until_parked();
+        (view, cx, config)
+    }
+
     fn wait_for(cx: &mut gpui::VisualTestContext, mut ready: impl FnMut(&mut gpui::VisualTestContext) -> bool) {
         for _ in 0..200 {
             cx.run_until_parked();
@@ -337,7 +359,7 @@ mod tests {
 
     #[gpui::test]
     fn completed_search_refreshes_share_status_for_searched_provider(cx: &mut TestAppContext) {
-        let (view, cx, _fixture) = super::super::features_test::open(cx, &["local.txt"]);
+        let (view, cx, _config) = open_workspace(cx);
         let server_a = MockServer::start(r#"{"shares":[]}"#.into());
         let server_b = MockServer::start(r#"{"shares":[]}"#.into());
         let api_a = Arc::new(Api::new(&server_a.url, None));
@@ -388,7 +410,7 @@ mod tests {
 
     #[gpui::test]
     fn workspace_share_status_updates_at_individual_expiry_deadlines(cx: &mut TestAppContext) {
-        let (view, cx, _fixture) = super::super::features_test::open(cx, &["local.txt"]);
+        let (view, cx, _config) = open_workspace(cx);
         let base = chrono::Utc::now();
         let t1 = base + chrono::Duration::seconds(10);
         let t2 = base + chrono::Duration::seconds(30);
