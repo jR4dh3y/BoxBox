@@ -39,7 +39,7 @@ BoxBox is a self-hosted file manager for homelab and NAS-style servers. It provi
 
 - Single Docker container: Go backend embeds a SvelteKit frontend
 - Listens on port 8080
-- Runs as non-root UID/GID 10001 by default (change with PUID/PGID environment variables)
+- Runs the file server as UID and GID 10001 by default. See [how to choose a different runtime user](docs/docker-without-root.md#changing-the-runtime-user).
 - No separate database or Redis
 - Native desktop app available for Windows and Linux
 

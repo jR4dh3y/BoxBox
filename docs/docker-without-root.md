@@ -1,34 +1,23 @@
 # Running Docker Without Root
 
-BoxBox runs as a non-root user inside the container by default. The Dockerfile creates user and group `boxbox` with UID and GID `10001`, and the container runs as that identity.
+In standard mode, the BoxBox server runs as UID and GID `10001` by default.
 
 ## Default Behavior
 
-The container drops all Linux capabilities and runs unprivileged. No `--privileged` flag is needed. The user inside the container is `10001:10001`, which has no special permissions on the host or in the container.
-
-From `docker-compose.yml`:
-
-```yaml
-user: "${PUID:-10001}:${PGID:-10001}"
-privileged: false
-cap_drop:
-  - ALL
-security_opt:
-  - no-new-privileges:true
-```
-
-The runtime directories `/data` and `/tmp/boxbox` are owned by `10001:10001` inside the container. The server writes uploads, session storage, and share metadata there.
+The standard Compose service runs without privileged mode and enables `no-new-privileges`. The server needs writable storage at `/data` for application data and at `/tmp/boxbox` for uploads.
 
 ## Changing the Runtime User
 
-Set `PUID` and `PGID` in `.env` before first start to run as a different UID and GID. This is useful when your mounted files are owned by a specific user on the host, so the container can read and write them.
+In Compose, set `PUID` and `PGID` in `.env` to match the user who can access your mounted files.
 
 ```env
 PUID=1000
 PGID=1000
 ```
 
-BoxBox does not chown host paths or existing named volumes. Grant the runtime identity only the host permissions it needs.
+On both new and existing deployments, the runtime user also needs access to `/data` and `/tmp/boxbox`. For images through `v0.4.0`, use the [volume initialization command](docker.md#preferred-deployment) before starting with a custom identity. With an image that supports automatic ownership repair, set `BOXBOX_USER=0:0` in Compose so the entrypoint can prepare both volumes and then drop privileges.
+
+For standalone `docker run` deployments through `v0.4.0`, use `--user` to select a different identity and prepare both volumes yourself. For images with automatic ownership repair, see the [standalone Docker options](docker-options.md#simple-local-container).
 
 ## File Permissions on Mounted Paths
 
@@ -40,20 +29,10 @@ For read-only mounts (marked in `config.yaml`), the container user needs only re
 
 If each person on your server owns their own folders, [NAS users](nas.md) lets BoxBox act as each person instead of one shared identity. The server switches to each person's UID and GID for file operations, so created files get the right owner.
 
-That feature needs `CAP_SETUID` and `CAP_SETGID`. When you enable it, remove those capabilities from `cap_drop` in `docker-compose.yml`:
-
-```yaml
-cap_drop:
-  - ALL
-cap_add:
-  - SETUID
-  - SETGID
-```
-
-Even with those capabilities, the runtime user is still `10001:10001` and the container is not privileged.
+Follow the [NAS container setup](nas.md#run-the-container). The supervisor starts as root with `SETUID` and `SETGID`. The API and file workers run as unprivileged users.
 
 ## Why Non-Root Matters
 
 Running as root inside a container gives an attacker who exploits a container vulnerability more options to escalate or break out. Running as an unprivileged user, dropping all capabilities, and disabling new privileges narrows what an attacker can do if they get in.
 
-BoxBox's default setup follows the principle of least privilege: it gets only the permissions it needs, and nothing more.
+In standard mode, the entrypoint drops its startup capabilities before it launches the server.

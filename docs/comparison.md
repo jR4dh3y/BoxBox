@@ -6,14 +6,14 @@ This page compares BoxBox with FileBrowser, Filestash, and Nextcloud. Each one f
 
 | Feature | BoxBox | FileBrowser | Filestash | Nextcloud |
 |---------|--------|-------------|-----------|-----------|
-| Single container | Yes | Yes | Yes | No (needs database) |
-| External database | No | No | No | Required (MySQL/PostgreSQL) |
+| Single container | Yes | Yes | Yes | Yes (with SQLite) |
+| External database | No | No | No | Optional (MySQL or PostgreSQL) |
 | Docker non-root by default | Yes (UID 10001) | Yes (UID 1000) | No (runs as root) | Configurable |
 | Native desktop app | Yes (Windows/Linux) | No | No | Yes (cross-platform) |
 | Share link expiry | Yes | Yes | Yes | Yes |
 | Resumable uploads | Yes (chunked) | Yes | Yes | Yes |
 | In-browser code editor | Yes (Monaco) | Yes (Ace) | Yes | No (external editors) |
-| WebDAV server | No | Yes | Yes | Yes |
+| WebDAV server | No | No | Yes | Yes |
 | Calendar and contacts | No | No | No | Yes |
 | Office document editing | Preview only | No | Via plugins | Yes (Collabora/OnlyOffice) |
 | Background jobs (copy/move) | Yes (live WebSocket) | No (blocking) | No | Yes |
@@ -32,7 +32,7 @@ BoxBox works well for browsing server files, uploading large media collections, 
 
 ## When to Choose FileBrowser
 
-FileBrowser is a good fit if you need WebDAV access or you prefer a minimal single-binary deployment. It has a smaller feature set than BoxBox, with blocking file operations (copy and move freeze the UI until done) and no native desktop app. FileBrowser runs as UID 1000 in its official Docker image.
+FileBrowser is a good fit if you prefer a minimal single-binary deployment. It has a smaller feature set than BoxBox, with blocking file operations (copy and move freeze the UI until done) and no native desktop app. FileBrowser runs as UID 1000 in its official Docker image.
 
 FileBrowser is lighter than BoxBox and simpler to configure if you only need basic file access and do not need background jobs or desktop pairing.
 
@@ -44,7 +44,7 @@ Filestash's official Docker image runs as root by default. It offers WebDAV acce
 
 ## When to Choose Nextcloud
 
-Nextcloud is a full collaboration platform with calendars, contacts, office document editing, video calls, and a large app ecosystem. It needs a separate database (MySQL or PostgreSQL) and more resources than the other options here.
+Nextcloud is a full collaboration platform with calendars, contacts, office document editing, video calls, and a large app ecosystem. Its official container uses SQLite by default. Use MySQL or PostgreSQL for larger deployments. [Nextcloud Docker documentation](https://github.com/nextcloud/docker#using-an-external-database)
 
 Choose Nextcloud when you need a complete productivity and collaboration suite. It is heavier than a file manager, but it can replace Google Workspace or Microsoft 365 for a team. Nextcloud's scope is much wider than BoxBox.
 

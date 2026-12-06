@@ -13,7 +13,7 @@ You can also create shares through the [Share Links API](api-shares.md).
 BoxBox offers these access levels:
 
 - **View only**: The recipient sees the file or folder and can download it. They cannot upload, delete, or edit anything.
-- **Upload only**: The recipient can add new files. They cannot see what's already there, download files, or delete anything. Useful for collecting files from someone.
+- **Upload only**: The recipient can browse, preview, and download existing files and add new files. They cannot replace or delete files. Use an empty folder when collecting uploads you want to keep separate from existing files.
 - **Upload + delete**: The recipient can upload new files and delete or replace existing ones. This is not quite full access, since they still cannot create folders or edit files directly.
 - **Full access**: The recipient can do everything: view, download, upload, delete, create folders, and edit files in the browser.
 
@@ -35,8 +35,8 @@ When you share a file (not a folder), you can check "Delete file when link expir
 
 The server checks expired links every minute and when it starts. It deletes the file only if:
 
-- The path still names the same file (same size and modification time, plus device and inode on Unix). A file that was edited, renamed, or replaced is kept.
-- The mount still exists and is writable.
+- The path still exists and the size and modification time match. On Unix, BoxBox also checks the device and inode to detect a replacement that preserves both values.
+- The mount still exists and is writable. If the mount is missing or read-only during cleanup, the file stays and BoxBox clears the deletion request.
 - No other link reaches the file. That includes another link to the same file, a folder link that contains it, links through another mount name for the same folder, and links through a hard link or bind mount on Unix. A file kept for this reason stays, even after the other link ends.
 
 The job checks links without blocking other share requests. If links change while it checks, or it cannot read the store or the mount table, it touches no file and tries again later. Files are kept on any error.
