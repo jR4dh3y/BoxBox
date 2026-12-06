@@ -4,6 +4,7 @@ import { fileURLToPath } from 'node:url';
 import type { Plugin } from 'vite';
 
 const prefix = '\0boxbox-lucide:';
+const factoryId = '\0boxbox-lucide-factory';
 const spritePath = '/boxbox-icons.svg';
 const renderer = fileURLToPath(new URL('../src/lib/components/SpriteIcon.svelte', import.meta.url));
 const spriteFile = fileURLToPath(
@@ -31,15 +32,19 @@ export function lucideSprite(): Plugin {
 		name: 'boxbox-lucide-sprite',
 		enforce: 'pre',
 		resolveId(id, importer) {
+			if (id === factoryId) return id;
 			if (!importer?.includes('/lucide-svelte/dist/icons/')) return;
 			const name = /^\.\/([a-z0-9-]+)\.svelte$/.exec(id)?.[1];
 			if (name && symbols.has(name)) return prefix + name;
 		},
 		load(id) {
+			if (id === factoryId)
+				return `import Icon from ${JSON.stringify(renderer)};
+					export default (name) => (anchor, props) => Icon(anchor, { name, props });`;
 			if (!id.startsWith(prefix)) return;
 			const name = id.slice(prefix.length);
-			return `import Icon from ${JSON.stringify(renderer)};
-				export default (anchor, props) => Icon(anchor, { name: ${JSON.stringify(name)}, props });`;
+			return `import createIcon from ${JSON.stringify(factoryId)};
+				export default /* @__PURE__ */ createIcon(${JSON.stringify(name)});`;
 		},
 		configureServer(server) {
 			server.middlewares.use(spritePath, (_request, response) => {
