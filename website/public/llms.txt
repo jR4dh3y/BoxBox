@@ -9,7 +9,7 @@ The Go backend embeds a SvelteKit frontend, so there's nothing else to install. 
 BoxBox features:
 
 - Browse mounted Linux paths through a web UI
-- Upload large files and whole folders with chunked uploads with retries
+- Upload large files in chunks and keep folder structure intact
 - Share files or folders with links that can expire and be revoked
 - Preview images, video, audio, PDF, and documents without downloading
 - Edit text and code in the browser with Monaco

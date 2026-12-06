@@ -11,7 +11,7 @@ This page compares BoxBox with FileBrowser, Filestash, and Nextcloud. Each one f
 | Default Docker server user | UID 10001 | UID 1000 (bare Alpine image) | Image-dependent | Configurable |
 | Desktop client | File manager (Windows and Linux) | No | Sync client | Sync client |
 | Share link expiry | Yes | Yes | Yes | Yes |
-| Resumable uploads | Retries chunks during the current upload | Yes | Yes | Yes |
+| Resumable uploads | Chunked in the web UI | Yes | Yes | Yes |
 | In-browser code editor | Yes (Monaco) | Yes (Ace) | Yes | No (external editors) |
 | WebDAV | No | No | Storage backend | Server |
 | Calendar and contacts | No | No | No | Yes |
