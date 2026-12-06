@@ -4,7 +4,7 @@
  * link there, so a link made in another window shows up on the next load.
  */
 import { isLocalDesktop } from '#lib/api/desktop.js';
-import { parseRemotePath } from '#lib/api/remotePaths.js';
+import { onRemoteServersChanged, parseRemotePath } from '#lib/api/remotePaths.js';
 import { listSharesOn } from '#lib/api/shareManagement.js';
 import type { ShareRecord } from '#lib/api/shares.js';
 import {
@@ -45,6 +45,12 @@ class ShareStatusStore {
 	private reads: Partial<Record<string, Read>> = {};
 	/** Active expiry timers per server, recomputing statuses when the earliest link ends. */
 	private timers = new Map<string, ReturnType<typeof setTimeout>>();
+	/** Incremented when saved remote servers change so older remote reads and timers cannot apply. */
+	private remoteGeneration = 0;
+
+	constructor() {
+		onRemoteServersChanged(() => this.clearRemote());
+	}
 
 	get(path: string): ShareStatus | undefined {
 		// Nothing read for an account that has since signed out is shown.
@@ -65,9 +71,29 @@ class ShareStatusStore {
 		this.timers.clear();
 	}
 
-	private applyShares(server: string, shares: readonly ShareRecord[], signal: AbortSignal): void {
+	private clearRemote(): void {
+		this.remoteGeneration++;
+		for (const server of [...this.timers.keys()]) {
+			if (server !== 'local') this.clearTimer(server);
+		}
+		for (const server of Object.keys(this.reads)) {
+			if (server !== 'local') delete this.reads[server];
+		}
+		const local = this.statuses.get('local');
+		if (this.statuses.size > (local ? 1 : 0)) {
+			this.statuses = local ? new Map([['local', local]]) : new Map();
+		}
+	}
+
+	private applyShares(
+		server: string,
+		shares: readonly ShareRecord[],
+		signal: AbortSignal,
+		generation: number
+	): void {
 		this.clearTimer(server);
 		if (signal.aborted || this.session !== signal) return;
+		if (server !== 'local' && this.remoteGeneration !== generation) return;
 		const now = Date.now();
 		this.statuses = new Map([...this.statuses, [server, shareStatuses(shares, now)]]);
 		const earliest = nextShareExpiry(shares, now);
@@ -76,7 +102,7 @@ class ShareStatusStore {
 		this.timers.set(
 			server,
 			setTimeout(() => {
-				this.applyShares(server, shares, signal);
+				this.applyShares(server, shares, signal, generation);
 			}, delay)
 		);
 	}
@@ -84,6 +110,7 @@ class ShareStatusStore {
 	/** Clears cached statuses and timers; used by tests. */
 	reset(): void {
 		this.clearAllTimers();
+		this.remoteGeneration++;
 		this.session = null;
 		this.statuses = new Map();
 		this.reads = {};
@@ -116,11 +143,17 @@ class ShareStatusStore {
 			running.again = true;
 			return;
 		}
+		const generation = server === 'local' ? 0 : this.remoteGeneration;
 		const read: Read = { again: false };
 		this.reads[server] = read;
 		const settle = (shares: readonly ShareRecord[]) => {
-			if (signal.aborted || this.reads[server] !== read) return;
-			this.applyShares(server, shares, signal);
+			if (
+				signal.aborted ||
+				this.reads[server] !== read ||
+				(server !== 'local' && this.remoteGeneration !== generation)
+			)
+				return;
+			this.applyShares(server, shares, signal, generation);
 			delete this.reads[server];
 			if (read.again) this.refresh(path);
 		};

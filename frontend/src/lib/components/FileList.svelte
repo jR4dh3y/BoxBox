@@ -142,8 +142,10 @@
 	});
 	const attachRowWindow = rowWindow.attach;
 	type ShareStatusModule = typeof import('#lib/stores/shareStatus.svelte.js');
+	type ShareModuleState =
+		{ kind: 'idle' } | { kind: 'ready'; module: ShareStatusModule } | { kind: 'failed' };
 	// Loaded lazily because both share columns are off by default.
-	let shareModule = $state.raw<ShareStatusModule | null>(null);
+	let shareModule = $state.raw<ShareModuleState>({ kind: 'idle' });
 	let loadingShareModule: Promise<ShareStatusModule> | null = null;
 	const showsShared = $derived(columns.shows('shared'));
 	const showsExpiry = $derived(columns.shows('expiry'));
@@ -166,15 +168,16 @@
 		const path = folderPath;
 		const key = `${path}\0${listingRevision}`;
 		const loaded = shareModule;
-		if (!loaded) {
-			if (!loadingShareModule) {
+		if (loaded.kind !== 'ready') {
+			if (loaded.kind === 'idle' && !loadingShareModule) {
 				loadingShareModule = import('#lib/stores/shareStatus.svelte.js');
 				void loadingShareModule.then(
-					(mod) => {
-						shareModule = mod;
+					(module) => {
+						shareModule = { kind: 'ready', module };
 					},
 					() => {
 						loadingShareModule = null;
+						shareModule = { kind: 'failed' };
 					}
 				);
 			}
@@ -182,7 +185,7 @@
 		}
 		if (!turnedOn && key === refreshedShareKey) return;
 		refreshedShareKey = key;
-		untrack(() => loaded.shareStatusStore.refresh(path));
+		untrack(() => loaded.module.shareStatusStore.refresh(path));
 	});
 	$effect(() => {
 		const path = cursor.activePath;
@@ -371,7 +374,9 @@
 		column: Exclude<Column, 'name'>
 	): { text: string; title: string } {
 		if (column === 'shared' || column === 'expiry') {
-			return shareModule?.shareCell(item.path, column) ?? { text: '', title: '' };
+			if (shareModule.kind === 'ready') return shareModule.module.shareCell(item.path, column);
+			if (shareModule.kind === 'failed') return { text: '—', title: 'Could not load share status' };
+			return { text: '', title: '' };
 		}
 		const text =
 			column === 'size'
@@ -626,6 +631,10 @@
 		</tbody>
 	</table>
 </div>
+
+{#if (showsShared || showsExpiry) && shareModule.kind === 'failed'}
+	<LoadError label="share status" />
+{/if}
 
 <!-- Context Menu -->
 {#if contextMenu}
