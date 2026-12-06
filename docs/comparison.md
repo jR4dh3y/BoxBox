@@ -8,12 +8,12 @@ This page compares BoxBox with FileBrowser, Filestash, and Nextcloud. Each one f
 |---------|--------|-------------|-----------|-----------|
 | Single container | Yes | Yes | Yes | Yes (with SQLite) |
 | External database | No | No | No | Optional (MySQL or PostgreSQL) |
-| Docker non-root by default | Yes (UID 10001) | Yes (UID 1000) | No (runs as root) | Configurable |
-| Native desktop app | Yes (Windows/Linux) | No | No | Yes (cross-platform) |
+| Default Docker server user | UID 10001 | UID 1000 (bare Alpine image) | Image-dependent | Configurable |
+| Desktop client | File manager (Windows and Linux) | No | Sync client | Sync client |
 | Share link expiry | Yes | Yes | Yes | Yes |
 | Resumable uploads | Yes (chunked) | Yes | Yes | Yes |
 | In-browser code editor | Yes (Monaco) | Yes (Ace) | Yes | No (external editors) |
-| WebDAV server | No | No | Yes | Yes |
+| WebDAV | No | No | Storage backend | Server |
 | Calendar and contacts | No | No | No | Yes |
 | Office document editing | Preview only | No | Via plugins | Yes (Collabora/OnlyOffice) |
 | Background jobs (copy/move) | Yes (live WebSocket) | No (blocking) | No | Yes |
@@ -34,13 +34,13 @@ BoxBox works well for browsing server files, uploading large media collections, 
 
 FileBrowser is a good fit if you prefer a minimal single-binary deployment. It has a smaller feature set than BoxBox, with blocking file operations (copy and move freeze the UI until done) and no native desktop app. FileBrowser runs as UID 1000 in its official Docker image.
 
-FileBrowser is lighter than BoxBox and simpler to configure if you only need basic file access and do not need background jobs or desktop pairing.
+The original File Browser project stopped issuing releases and security fixes after v2.63.22. [Final File Browser release](https://github.com/filebrowser/filebrowser/releases/tag/v2.63.22)
 
 ## When to Choose Filestash
 
 Filestash connects to many storage backends (S3, SFTP, FTP, Google Drive, Dropbox) and shows them through one interface. It is a good choice when you have files spread across multiple cloud services and want a unified view.
 
-Filestash's official Docker image runs as root by default. It offers WebDAV access and a plugin system. If you need a universal frontend for heterogeneous storage, Filestash fits better than BoxBox, which only handles local server paths.
+Filestash connects to WebDAV storage through a backend plugin. Its other plugins and the features they enable depend on the build. [Filestash plugin catalog](https://www.filestash.app/docs/plugin/)
 
 ## When to Choose Nextcloud
 
@@ -52,6 +52,11 @@ If you only need file browsing and sharing from your homelab, Nextcloud is overk
 
 ## Notes
 
-This comparison is based on the current release versions of each project and their public documentation. Features change over time. Check each project's own docs for the latest details.
+This comparison covers BoxBox v0.4.0 and the desktop app in this repository, File Browser v2.63.22, Nextcloud 35, and the Filestash `latest` Docker setup documented in December 2026.
+
+- [BoxBox releases](https://github.com/jR4dh3y/BoxBox/releases)
+- [File Browser Docker installation](https://github.com/filebrowser/filebrowser/blob/v2.63.22/docs/installation.md#docker)
+- [Filestash installation and desktop client](https://www.filestash.app/docs/install-and-upgrade/)
+- [Nextcloud 35 server tuning](https://docs.nextcloud.com/server/stable/admin_manual/installation/server_tuning.html)
 
 BoxBox is not trying to be Nextcloud or FileBrowser. It focuses on homelab file management and pairs a web UI with a native desktop app. The other tools solve different problems.
