@@ -1,5 +1,5 @@
 import { toastStore } from '#lib/stores/toast.svelte.js';
-import { uploadStore } from '#lib/stores/upload.svelte.js';
+import { queueUploads, uploadQueue } from '#lib/stores/uploadQueue.svelte.js';
 import {
 	entriesFromDataTransfer,
 	entriesFromFiles,
@@ -16,11 +16,11 @@ export function useBrowseUploads(location: BrowseLocation, data: BrowseData) {
 	let refreshTimer: ReturnType<typeof setTimeout> | undefined;
 
 	// The panel announces success even when closed; failures also need a visible toast.
-	uploadStore.onComplete = (_fileName, success, error) => {
+	uploadQueue.onComplete = (_fileName, success, error) => {
 		if (!success) toastStore.error(`Upload failed: ${error || 'Unknown error'}`);
 	};
 	// Uploads keep their destination while the user navigates, so refresh every folder.
-	uploadStore.onRefreshNeeded = () => {
+	uploadQueue.onRefreshNeeded = () => {
 		if (refreshTimer) clearTimeout(refreshTimer);
 		refreshTimer = setTimeout(() => data.refreshAll(), 250);
 	};
@@ -39,7 +39,9 @@ export function useBrowseUploads(location: BrowseLocation, data: BrowseData) {
 
 	function start(entries: UploadEntry[], destination = uploadDestination()) {
 		if (destination === null) return;
-		uploadStore.addFiles(entries, destination);
+		void queueUploads(entries, destination).catch(() =>
+			toastStore.error('Unable to start uploads')
+		);
 	}
 
 	return {
