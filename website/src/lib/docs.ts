@@ -43,7 +43,7 @@ const docNav = [
     description:
       "Deploy from GHCR with Compose, port binding, and optional reverse proxy examples.",
   },
-  { slug: "desktop", title: "Desktop App", description: "Download, install, pair, update, and remove BoxBox Files on Windows and Linux." },
+  { slug: "desktop", title: "Desktop App", description: "Download, install, pair, update, and remove the desktop app on Windows and Linux." },
   { slug: "connect-api", title: "Paired Client API", description: "Authorize desktop devices and revoke server access." },
   {
     slug: "docker-options",
@@ -83,6 +83,21 @@ const docNav = [
     slug: "nas",
     title: "NAS Users",
     description: "Read and write as each person's NAS user so files get the right owner.",
+  },
+  {
+    slug: "share-links",
+    title: "Sharing Files with Links",
+    description: "Share files or folders with expiring, revocable links and control what recipients can do.",
+  },
+  {
+    slug: "docker-without-root",
+    title: "Running Docker Without Root",
+    description: "BoxBox runs as non-root UID 10001 by default, with PUID/PGID support and dropped capabilities.",
+  },
+  {
+    slug: "comparison",
+    title: "BoxBox vs Other File Managers",
+    description: "Compare BoxBox with FileBrowser, Filestash, and Nextcloud to pick the right tool.",
   },
   {
     slug: "api",
@@ -142,7 +157,11 @@ const docSections: { title: string; slugs: DocSlug[] }[] = [
   { title: "Get started", slugs: ["index", "quickstart", "docker", "docker-options", "desktop"] },
   {
     title: "Run it",
-    slugs: ["configuration", "mounts", "nas", "security", "troubleshooting", "troubleshooting-files", "release-notes", "v0.4.0"],
+    slugs: ["configuration", "mounts", "nas", "share-links", "docker-without-root", "security", "troubleshooting", "troubleshooting-files", "release-notes", "v0.4.0"],
+  },
+  {
+    title: "Learn more",
+    slugs: ["comparison"],
   },
   {
     title: "Reference",

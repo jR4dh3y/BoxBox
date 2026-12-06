@@ -12,6 +12,7 @@
     "astro": "astro"
   },
   "dependencies": {
+    "@astrojs/sitemap": "^3.7.7",
     "@astrojs/vercel": "^11.0.22",
     "@lucide/astro": "^1.81.0",
     "@tailwindcss/vite": "^4.3.5",
