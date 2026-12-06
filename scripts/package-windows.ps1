@@ -41,11 +41,11 @@ try {
     Copy-Item -LiteralPath LICENSE -Destination $bundle.FullName
     Copy-Item -LiteralPath desktop/packaging/windows-explorer.ps1 -Destination $bundle.FullName
     @"
-BoxBox Files v$version for Windows x64
+BoxBox v$version for Windows x64
 Source: $source
 
 Extract the ZIP and launch boxbox.exe.
-Optionally run windows-explorer.ps1 to add Open in BoxBox Files to folder menus.
+Optionally run windows-explorer.ps1 to add Open in BoxBox to folder menus.
 See https://boxbox.radhey.dev/docs/desktop/#windows for system requirements.
 "@ | Set-Content -Encoding utf8 (Join-Path $bundle.FullName 'README.txt')
 
