@@ -174,6 +174,10 @@ export function useBrowseData(
 		get displayItems() {
 			return displayItems;
 		},
+		/** Changes each time the server confirms the folder or search results shown. */
+		get listingRevision() {
+			return location.isSearchActive ? matches.confirmed : folder.confirmed;
+		},
 		/**
 		 * Every name in the folder at `path`, hidden ones too, when that is the listing held;
 		 * null otherwise, as for a search result's folder.

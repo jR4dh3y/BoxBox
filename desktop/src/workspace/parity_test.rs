@@ -188,6 +188,11 @@ fn desktop_workflow(cx: &mut TestAppContext) {
     super::features_test::wait_for_transfers(&view, cx);
     assert_eq!(fs::read_to_string(fixture.join("dest/renamed.txt")).unwrap(), "hello");
     if !local {
+        view.update(cx, |workspace, cx| {
+            use crate::components::{Column, ColumnLayout, Table};
+            let layout = ColumnLayout::new(Table::Files).toggled(Table::Files, Column::Shared).toggled(Table::Files, Column::Expiry);
+            workspace.resize_columns(Table::Files, layout, cx);
+        });
         let row = cx.debug_bounds("row-0-0").unwrap();
         cx.simulate_mouse_down(row.center(), MouseButton::Right, Modifiers::default());
         click(cx, "context-share");
@@ -200,6 +205,8 @@ fn desktop_workflow(cx: &mut TestAppContext) {
         view.read_with(cx, |workspace, _| {
             assert!(workspace.settings_panel.error.is_none(), "share creation failed: {:?}", workspace.settings_panel.error);
             assert_eq!(workspace.active_api().list_shares().unwrap().len(), 1);
+            let status = workspace.pane().share_status("home/dest/renamed.txt");
+            assert_eq!(status, Some(&crate::share_status::ShareStatus { links: 1, expires_at: None }), "the share columns must see the new link");
         });
         let share_id = view.read_with(cx, |workspace, _| workspace.active_api().list_shares().unwrap()[0].id.clone());
         // GPUI's test selector API requires a static string, including server-generated IDs.
@@ -208,7 +215,10 @@ fn desktop_workflow(cx: &mut TestAppContext) {
         cx.simulate_click(revoke.center(), Modifiers::default());
         click(cx, "settings-share-revoke-confirm");
         cx.run_until_parked();
-        view.read_with(cx, |workspace, _| assert!(workspace.active_api().list_shares().unwrap().is_empty()));
+        view.read_with(cx, |workspace, _| {
+            assert!(workspace.active_api().list_shares().unwrap().is_empty());
+            assert!(workspace.pane().share_status("home/dest/renamed.txt").is_none(), "a revoked link must leave the share columns");
+        });
         cx.simulate_keystrokes("escape");
     }
     cx.simulate_keystrokes("down delete");
