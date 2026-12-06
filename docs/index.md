@@ -1,6 +1,6 @@
 # BoxBox Documentation
 
-BoxBox is a self-hosted file manager for homelab and NAS servers, paired with **BoxBox Files**, a native desktop file manager for Windows and Linux. The server serves a SvelteKit web app from a single Go binary, and the desktop app manages local files directly or connects to paired BoxBox servers.
+BoxBox is a self-hosted file manager for homelab and NAS servers, paired with a native desktop app for Windows and Linux. The server serves a SvelteKit web app from a single Go binary, and the desktop app manages local files directly or connects to paired BoxBox servers.
 
 ## What to Read First
 
@@ -9,7 +9,7 @@ BoxBox is a self-hosted file manager for homelab and NAS servers, paired with **
 | [Quick start](quickstart.md) | Run BoxBox quickly with Docker Compose and the published GHCR image. |
 | [Docker deployment](docker.md) | Deploy from GHCR with Compose, update, and check health. |
 | [Docker options](docker-options.md) | Reverse proxy, single-container and source-build setups, volumes, and mount propagation. |
-| [Desktop app](desktop.md) | Download, install, pair, and update BoxBox Files on Windows and Linux. |
+| [Desktop app](desktop.md) | Download, install, pair, and update the desktop app on Windows and Linux. |
 | [Configuration](configuration.md) | Configure users, upload limits, origins, and ports. |
 | [Mount points](mounts.md) | Choose which folders BoxBox shows, and how they map into Docker. |
 | [NAS users](nas.md) | Read and write as each person's own NAS user, so files get the right owner. |

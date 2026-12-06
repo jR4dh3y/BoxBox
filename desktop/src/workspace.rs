@@ -53,6 +53,7 @@ pub(crate) mod appearance;
 mod palette;
 pub(crate) mod zoom;
 pub(crate) mod refreshing;
+pub(crate) mod share_status;
 pub(crate) mod band;
 pub(crate) mod file_icons;
 pub(crate) mod folder_views;
@@ -449,6 +450,8 @@ pub struct Workspace {
     pub(crate) about: Option<Load<about::AboutInfo>>,
     pub(crate) thumbnail_cache: ThumbnailCache,
     pub(crate) folder_peeks: folder_peek::FolderPeeks,
+    /// The share link reads in flight, one per provider.
+    pub(crate) share_reads: share_status::ShareReads,
     pub(crate) folder_looks: folder_looks::FolderLooks,
     pub(crate) customize: Option<folder_looks::CustomizeFolder>,
     pub(crate) customize_search: Entity<TextField>,
@@ -635,6 +638,7 @@ impl Workspace {
             about: None,
             thumbnail_cache: ThumbnailCache::default(),
             folder_peeks: folder_peek::FolderPeeks::default(),
+            share_reads: share_status::ShareReads::default(),
             folder_looks: folder_looks::FolderLooks::load(),
             customize: None,
             customize_search: customize_search.clone(),
@@ -935,6 +939,9 @@ impl Workspace {
         let _span = crate::profile::span("apply listing");
         let journey = if read.items.is_err() { journey.map(|journey| journey.renamed("open folder: failed")) } else { journey };
         let stale = pane.finish_load(read.items, view);
+        // Every listing passes here, start-up's and a navigation's included.
+        let api = pane.api.clone();
+        self.load_share_status(api, cx);
         self.folder_peeks.revalidate();
         if let Some(path) = read.real { self.watch_pane_folder(target, path, cx); }
         if stale { self.resort(target, cx); }
@@ -1374,8 +1381,13 @@ impl Workspace {
             this.update(cx, |this, cx| {
                 if let Some(pane) = this.pane_mut_by_id(pane_id) {
                     if pane.search_generation == generation {
+                        let succeeded = result.is_ok();
+                        let api = pane.api.clone();
                         if pane.finish_search(result, view) {
                             this.resort(PaneTarget(pane_id), cx);
+                        }
+                        if succeeded {
+                            this.load_share_status(api, cx);
                         }
                         crate::profile::ready(journey);
                         cx.notify();

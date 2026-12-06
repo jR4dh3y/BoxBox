@@ -5,6 +5,7 @@
 	import { Check, Copy, Trash2 } from 'lucide-svelte';
 	import { hasShareExpiry, type ShareRecord } from '#lib/api/index.js';
 	import { revokeShare } from '#lib/api/shareManagement.js';
+	import { shareStatusStore } from '#lib/stores/shareStatus.svelte.js';
 	import { copyText } from '#lib/utils/clipboard.js';
 	import { getFileIcon } from '#lib/utils/fileTypes.js';
 	import { formatFileSize, formatRelativeTime } from '#lib/utils/format.js';
@@ -56,6 +57,7 @@
 		error = null;
 		try {
 			await revokeShare(share.id);
+			shareStatusStore.refresh(share.path);
 			onrevoked?.(share);
 		} catch (err) {
 			error = err instanceof Error ? err.message : 'Unable to revoke this link.';

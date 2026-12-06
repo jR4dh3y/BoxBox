@@ -19,7 +19,7 @@
 	import Notifications from '#lib/components/Notifications.svelte';
 	import { Button } from '#lib/components/ui/index.js';
 	import { settingsStore } from '#lib/stores/settings.svelte.js';
-	import { uploadStore } from '#lib/stores/upload.svelte.js';
+	import { uploadQueue } from '#lib/stores/uploadQueue.svelte.js';
 	import { jobsStore } from '#lib/stores/jobs.svelte.js';
 	import { useFileActions } from '#lib/browse/fileActions.svelte.js';
 	import { useBrowseData } from '#lib/browse/data.svelte.js';
@@ -498,8 +498,10 @@
 							onclick={() => {
 								settingsSection = 'connections';
 								settingsOpen = true;
-							}}>Open Connections</Button
+							}}
 						>
+							Open Connections
+						</Button>
 					</div>
 				{:else if data.isAtRoot}
 					<!-- The drives page loads alongside the drive list, so folder pages never download it. -->
@@ -539,6 +541,8 @@
 				{:else}
 					<FileList
 						{...listingProps}
+						folderPath={location.path}
+						listingRevision={data.listingRevision}
 						sortBy={location.sortBy}
 						sortDir={location.sortDir}
 						zoom={settings.listZoom}
@@ -644,7 +648,7 @@
 				<Button variant="secondary" size="sm" onclick={data.reload}>Retry</Button>
 			</div>
 		{/if}
-		{#if uploadStore.uploads.length > 0}
+		{#if uploadQueue.store?.hasUploads}
 			{#await import('#lib/components/UploadPanel.svelte') then { default: UploadPanel }}
 				<UploadPanel />
 			{:catch}

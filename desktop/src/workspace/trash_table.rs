@@ -40,7 +40,7 @@ pub(crate) fn sort_trash(items: &mut [TrashItem], (column, dir): (Column, SortDi
             Column::Deleted => (deletion_millis(&item.deleted_at).unwrap_or(0), String::new()),
             Column::Location => (0, location(&item.original_path)),
             Column::Type => (0, if item.is_dir { "Folder".into() } else { type_description(&item.name).into_owned() }),
-            Column::Name | Column::Size | Column::Modified => (0, String::new()),
+            Column::Name | Column::Size | Column::Modified | Column::Shared | Column::Expiry => (0, String::new()),
         }
     };
     items.sort_by(|left, right| {

@@ -139,6 +139,7 @@
 								? 'No matching files or folders'
 								: 'This folder is empty'}
 							viewKey={chooser.path}
+							folderPath={chooser.path}
 							selectedPaths={chooser.selected}
 							isLoading={chooser.loading}
 							selectionCheckboxes={true}

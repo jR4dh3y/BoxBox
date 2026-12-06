@@ -18,6 +18,10 @@ pub enum Column {
     Location,
     /// When an item went to Trash.
     Deleted,
+    /// How many share links an item has on its server.
+    Shared,
+    /// When an item's last share link ends.
+    Expiry,
 }
 
 impl Column {
@@ -29,6 +33,8 @@ impl Column {
             Self::Modified => "Modified",
             Self::Location => "Original location",
             Self::Deleted => "Deleted",
+            Self::Shared => "Shared",
+            Self::Expiry => "Expiry",
         }
     }
 
@@ -42,8 +48,9 @@ impl Column {
             Self::Name => 320.,
             Self::Size => 96.,
             Self::Type => 160.,
-            Self::Modified | Self::Deleted => 176.,
+            Self::Modified | Self::Deleted | Self::Expiry => 176.,
             Self::Location => 240.,
+            Self::Shared => 80.,
         }
     }
 
@@ -63,16 +70,18 @@ pub enum Table {
 }
 
 impl Table {
-    /// The columns this table can show after Name, in Thunar's order.
+    /// The columns this table can show after Name, in Thunar's order, then
+    /// the share columns.
     pub fn available(self) -> &'static [Column] {
         match self {
-            Self::Files => &[Column::Size, Column::Type, Column::Modified],
+            Self::Files => &[Column::Size, Column::Type, Column::Modified, Column::Shared, Column::Expiry],
             Self::Trash => &[Column::Location, Column::Deleted, Column::Size, Column::Type],
         }
     }
 
     fn shown_by_default(self) -> Vec<Column> {
         match self {
+            // Share columns stay off until asked for: most folders hold no shared items.
             Self::Files => vec![Column::Size, Column::Type, Column::Modified],
             // Trash items carry no size.
             Self::Trash => vec![Column::Location, Column::Deleted, Column::Type],
@@ -218,6 +227,15 @@ mod tests {
         assert_eq!(layout.columns(Table::Files), [Column::Name, Column::Type, Column::Modified]);
         let layout = layout.toggled(Table::Files, Column::Size);
         assert_eq!(layout.columns(Table::Files), [Column::Name, Column::Size, Column::Type, Column::Modified]);
+    }
+
+    #[test]
+    fn share_columns_are_offered_but_hidden_by_default() {
+        let layout = ColumnLayout::new(Table::Files);
+        assert!(!layout.shown.contains(&Column::Shared) && !layout.shown.contains(&Column::Expiry));
+        let layout = layout.toggled(Table::Files, Column::Expiry).toggled(Table::Files, Column::Shared);
+        assert_eq!(layout.columns(Table::Files), [Column::Name, Column::Size, Column::Type, Column::Modified, Column::Shared, Column::Expiry]);
+        assert!(!ColumnLayout::new(Table::Trash).toggled(Table::Trash, Column::Shared).columns(Table::Trash).contains(&Column::Shared));
     }
 
     #[test]

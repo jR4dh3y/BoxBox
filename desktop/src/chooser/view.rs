@@ -112,6 +112,12 @@ pub struct Chooser {
     server_states: HashMap<String, ServerState>,
     location: Location,
     items: Vec<FileInfo>,
+    /// The server's share links, read with the folder when a share column shows.
+    shares: crate::share_status::ShareStatuses,
+    /// Recomputes `shares` when the next link expires while this folder stays open.
+    share_expiry: Option<gpui::Task<()>>,
+    #[cfg(test)]
+    share_clock_offset_ms: i64,
     /// Indices into `items` that show, in order.
     visible: Vec<usize>,
     listing: Listing,
@@ -281,6 +287,10 @@ impl Chooser {
             server_states: HashMap::new(),
             location: Location::Local(start.clone()),
             items: Vec::new(),
+            shares: Default::default(),
+            share_expiry: None,
+            #[cfg(test)]
+            share_clock_offset_ms: 0,
             visible: Vec::new(),
             listing: Listing::Loading,
             generation: 0,
@@ -353,6 +363,7 @@ impl Chooser {
 
     /// Answers the app and closes the window.
     fn finish(&mut self, response: Response, window: &mut Window, cx: &mut Context<Self>) {
+        self.share_expiry = None;
         if let Some(reply) = self.reply.take() {
             let _ = reply.try_send(response);
         }
@@ -500,6 +511,8 @@ impl Chooser {
         self.location = location.clone();
         self.listing = Listing::Loading;
         self.items.clear();
+        self.shares.clear();
+        self.share_expiry = None;
         self.visible.clear();
         self.selected.clear();
         self.anchor = None;
@@ -510,6 +523,11 @@ impl Chooser {
         self.search_field.update(cx, |field, cx| field.set_text("", 0..0, cx));
         self.show_location(cx);
         cx.notify();
+        if let Location::Server { api, path, .. } = &location {
+            if !path.is_empty() {
+                self.load_shares(api.clone(), generation, cx);
+            }
+        }
         cx.spawn(async move |this, cx| {
             let result = cx
                 .background_executor()
@@ -540,6 +558,75 @@ impl Chooser {
             });
         })
         .detach();
+    }
+
+    fn share_clock_offset_ms(&self) -> i64 {
+        #[cfg(test)]
+        {
+            self.share_clock_offset_ms
+        }
+        #[cfg(not(test))]
+        {
+            0
+        }
+    }
+
+    fn share_now_millis(&self) -> i64 {
+        chrono::Utc::now().timestamp_millis().saturating_add(self.share_clock_offset_ms())
+    }
+
+    /// Reads the server's share links beside the folder, when a share column
+    /// shows, so a slow read never holds the files back.
+    fn load_shares(&mut self, api: Arc<Api>, generation: u64, cx: &mut Context<Self>) {
+        let columns = self.columns.columns(crate::components::Table::Files);
+        if !columns.contains(&crate::components::Column::Shared) && !columns.contains(&crate::components::Column::Expiry) {
+            return;
+        }
+        let clock_offset_ms = self.share_clock_offset_ms();
+        cx.spawn(async move |this, cx| {
+            let shares = cx
+                .background_executor()
+                .spawn(async move {
+                    // Shown links that may be gone are worse than none.
+                    api.list_shares()
+                        .map(|shares| crate::share_status::statuses(&shares, chrono::Utc::now().timestamp_millis().saturating_add(clock_offset_ms)))
+                        .unwrap_or_default()
+                })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                if this.generation != generation {
+                    return;
+                }
+                this.apply_shares(shares, generation, cx);
+            });
+        })
+        .detach();
+    }
+
+    fn apply_shares(&mut self, mut shares: crate::share_status::ShareStatuses, generation: u64, cx: &mut Context<Self>) {
+        let now = self.share_now_millis();
+        shares.expire(now);
+        self.shares = shares;
+        self.schedule_share_expiry(generation, now, cx);
+        cx.notify();
+    }
+
+    fn schedule_share_expiry(&mut self, generation: u64, now: i64, cx: &mut Context<Self>) {
+        self.share_expiry = self.shares.next_expiry_wait(now).map(|delay| {
+            cx.spawn(async move |this, cx| {
+                cx.background_executor().timer(delay).await;
+                let _ = this.update(cx, |this, cx| {
+                    if this.generation != generation {
+                        return;
+                    }
+                    let now = this.share_now_millis();
+                    if this.shares.expire(now) {
+                        cx.notify();
+                    }
+                    this.schedule_share_expiry(generation, now, cx);
+                });
+            })
+        });
     }
 
     fn show_location(&mut self, cx: &mut Context<Self>) {
@@ -1088,6 +1175,8 @@ impl Chooser {
                 .value(crate::components::Column::Type, if item.is_dir { SharedString::from("Folder") } else { SharedString::from(type_description(&item.name)) })
                 .value(crate::components::Column::Size, if item.is_dir { "—".into() } else { file_size(item.size) })
                 .value(crate::components::Column::Modified, file_date(item.mod_time))
+                .value(crate::components::Column::Shared, crate::share_status::shared_label(self.shares.get(&item.path)))
+                .value(crate::components::Column::Expiry, crate::share_status::expiry_label(self.shares.get(&item.path), |millis| file_date(Some(millis))))
                 .selected(self.selected.contains(&index))
                 .active(self.active == Some(row))
                 .cut(self.dimmed(item))

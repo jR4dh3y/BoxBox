@@ -3,7 +3,7 @@ name = "boxbox-gpui"
 version = "0.0.0"
 edition = "2021"
 publish = false
-description = "BoxBox Files: a native file manager for local files and BoxBox servers"
+description = "BoxBox: a native file manager for local files and BoxBox servers"
 
 [workspace]
 members = [".", "thumbnail"]
@@ -27,7 +27,7 @@ roxmltree = "0.20"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha2 = "0.10"
-shlex = "1"
+shlex = "2"
 unicode-segmentation = "1"
 ureq = { version = "2", features = ["json"] }
 zip = { version = "9", default-features = false, features = ["deflate-flate2"] }

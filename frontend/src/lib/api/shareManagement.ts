@@ -74,21 +74,23 @@ function parseShares(value: unknown, source: PathReference, server?: RemoteServe
  * Create a share link for a file or folder
  * POST /api/v1/shares
  */
+/** The saved server a remote path is on, to build its links' URLs. */
+function serverFor(source: PathReference): Promise<RemoteServer | undefined> {
+	if (source.kind !== 'remote') return Promise.resolve(undefined);
+	return listRemoteServers().then((servers) => {
+		const server = servers.find((server) => server.id === source.serverId);
+		if (!server) throw new Error('Remote server is unavailable');
+		return server;
+	});
+}
+
 export async function createShare(
 	path: string,
 	options: CreateShareOptions
 ): Promise<CreateShareResponse> {
 	const source = parseRemotePath(path);
-	const serverPromise =
-		source.kind === 'remote'
-			? listRemoteServers().then((servers) => {
-					const server = servers.find((server) => server.id === source.serverId);
-					if (!server) throw new Error('Remote server is unavailable');
-					return server;
-				})
-			: Promise.resolve(undefined);
 	const [server, value] = await Promise.all([
-		serverPromise,
+		serverFor(source),
 		api.post<unknown>(sourceEndpoint(source, '/shares'), {
 			path: source.path,
 			...(options.permissions ? { permissions: options.permissions } : {}),
@@ -117,6 +119,22 @@ export async function listShares(): Promise<ShareListResponse> {
 		)
 	]);
 	return { shares: [...local, ...remote] };
+}
+
+/**
+ * The active share links of the server `path` is on, alone, so another server's delay
+ * cannot hold them back.
+ * GET /api/v1/shares
+ */
+export async function listSharesOn(path: string): Promise<ShareRecord[]> {
+	const source = parseRemotePath(path);
+	const root: PathReference =
+		source.kind === 'remote' ? { ...source, path: '' } : { kind: 'local', path: '' };
+	const [server, value] = await Promise.all([
+		serverFor(source),
+		api.get<unknown>(sourceEndpoint(root, '/shares'))
+	]);
+	return parseShares(value, root, server);
 }
 
 /**

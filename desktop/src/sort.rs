@@ -26,7 +26,7 @@ impl SortField {
         }
     }
 
-    /// The order a folder column stands for; Trash's own columns have none.
+    /// The order a folder column stands for; Trash's own columns and the share columns have none.
     pub fn of_column(column: crate::components::Column) -> Option<Self> {
         use crate::components::Column;
         match column {
@@ -34,7 +34,7 @@ impl SortField {
             Column::Type => Some(Self::Type),
             Column::Size => Some(Self::Size),
             Column::Modified => Some(Self::Modified),
-            Column::Location | Column::Deleted => None,
+            Column::Location | Column::Deleted | Column::Shared | Column::Expiry => None,
         }
     }
 }
