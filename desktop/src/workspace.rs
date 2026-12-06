@@ -1381,8 +1381,13 @@ impl Workspace {
             this.update(cx, |this, cx| {
                 if let Some(pane) = this.pane_mut_by_id(pane_id) {
                     if pane.search_generation == generation {
+                        let succeeded = result.is_ok();
+                        let api = pane.api.clone();
                         if pane.finish_search(result, view) {
                             this.resort(PaneTarget(pane_id), cx);
+                        }
+                        if succeeded {
+                            this.load_share_status(api, cx);
                         }
                         crate::profile::ready(journey);
                         cx.notify();

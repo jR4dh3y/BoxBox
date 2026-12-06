@@ -149,3 +149,97 @@ fn a_picture_shows_its_thumbnail_in_the_grid(cx: &mut TestAppContext) {
     }
     assert!(drawn(cx), "the tile's thumbnail was rendered");
 }
+
+#[gpui::test]
+fn server_share_status_updates_as_individual_links_expire(cx: &mut TestAppContext) {
+    use std::io::{BufRead, BufReader, Write};
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    use std::sync::Arc;
+    use std::time::Duration;
+
+    use crate::api::Api;
+    use crate::components::{Column, ColumnLayout, Table};
+    use crate::share_status::ShareStatus;
+
+    let base = chrono::Utc::now();
+    let t1 = base + chrono::Duration::seconds(10);
+    let t2 = base + chrono::Duration::seconds(30);
+    let t2_ms = t2.timestamp_millis();
+    let share = |id: &str, expires_at: &str| {
+        format!(
+            r#"{{"id":"{id}","token":"tok-{id}","url":"/s/tok-{id}","fileName":"a.txt","path":"media/a.txt","permissions":{{"view":true,"download":false,"upload":false,"delete":false,"manage":false}},"maxUploadBytes":0,"isFolder":false,"createdAt":"2026-12-01T00:00:00Z","expiresAt":"{expires_at}"}}"#
+        )
+    };
+    let shares_body = format!(r#"{{"shares":[{},{}]}}"#, share("s1", &t1.to_rfc3339()), share("s2", &t2.to_rfc3339()));
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let shares_hits = Arc::new(AtomicUsize::new(0));
+    let stop = Arc::new(AtomicBool::new(false));
+    let (hits_ref, stop_ref) = (shares_hits.clone(), stop.clone());
+    std::thread::spawn(move || {
+        while !stop_ref.load(Ordering::SeqCst) {
+            let Ok((mut stream, _)) = listener.accept() else { break };
+            if stop_ref.load(Ordering::SeqCst) {
+                break;
+            }
+            let mut request = String::new();
+            let mut reader = BufReader::new(stream.try_clone().unwrap());
+            if reader.read_line(&mut request).is_err() {
+                continue;
+            }
+            while reader.read_line(&mut request).is_ok_and(|read| read > 2) {}
+            let target = request.split_whitespace().nth(1).unwrap_or("");
+            let body = if target.starts_with("/api/v1/shares") {
+                hits_ref.fetch_add(1, Ordering::SeqCst);
+                shares_body.clone()
+            } else {
+                r#"{"path":"media","items":[{"name":"a.txt","size":5,"isDir":false,"hidden":false,"modTime":"2026-12-01T00:00:00Z"}]}"#.to_string()
+            };
+            let _ = write!(
+                stream,
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+        }
+    });
+
+    let (view, cx, _answer, _fixture) = open(cx, Kind::Open, &[], vec![]);
+    let api = Arc::new(Api::new(&url, None));
+    view.update(cx, |chooser, cx| {
+        chooser.columns = ColumnLayout::new(Table::Files).toggled(Table::Files, Column::Shared).toggled(Table::Files, Column::Expiry);
+        chooser.open(super::Location::Server { id: "nas".into(), name: "nas".into(), api: api.clone(), path: "media".into() }, cx);
+    });
+    for _ in 0..200 {
+        cx.run_until_parked();
+        if view.read_with(cx, |chooser, _| chooser.shares.get("media/a.txt") == Some(&ShareStatus { links: 2, expires_at: Some(t2_ms) })) {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    view.read_with(cx, |chooser, _| {
+        assert_eq!(chooser.shares.get("media/a.txt"), Some(&ShareStatus { links: 2, expires_at: Some(t2_ms) }));
+    });
+    let hits = shares_hits.load(Ordering::SeqCst);
+
+    // First link expires while the chooser stays open.
+    view.update(cx, |chooser, _| chooser.share_clock_offset_ms += 10_000);
+    cx.executor().advance_clock(Duration::from_secs(10));
+    cx.run_until_parked();
+    view.read_with(cx, |chooser, _| {
+        assert_eq!(chooser.shares.get("media/a.txt"), Some(&ShareStatus { links: 1, expires_at: Some(t2_ms) }));
+    });
+    assert_eq!(shares_hits.load(Ordering::SeqCst), hits);
+
+    // Second link expires: status clears and timer stops.
+    view.update(cx, |chooser, _| chooser.share_clock_offset_ms += 20_000);
+    cx.executor().advance_clock(Duration::from_secs(20));
+    cx.run_until_parked();
+    view.read_with(cx, |chooser, _| {
+        assert!(chooser.shares.get("media/a.txt").is_none());
+        assert!(chooser.share_expiry.is_none());
+    });
+    assert_eq!(shares_hits.load(Ordering::SeqCst), hits);
+
+    stop.store(true, Ordering::SeqCst);
+    let _ = std::net::TcpStream::connect(url.trim_start_matches("http://"));
+}

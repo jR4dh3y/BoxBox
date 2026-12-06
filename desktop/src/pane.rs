@@ -290,11 +290,19 @@ impl Pane {
 
     /// Keeps `read`'s links unless a later read of the same provider already
     /// arrived, so a slow old read cannot bring back a revoked link.
-    pub(crate) fn set_shares(&mut self, api: std::sync::Arc<Api>, read: u64, statuses: std::sync::Arc<crate::share_status::ShareStatuses>) {
+    pub(crate) fn set_shares(&mut self, api: std::sync::Arc<Api>, read: u64, statuses: std::sync::Arc<crate::share_status::ShareStatuses>) -> bool {
         if self.shares.as_ref().is_some_and(|(known, newest, _)| std::sync::Arc::ptr_eq(known, &api) && *newest > read) {
-            return;
+            return false;
         }
         self.shares = Some((api, read, statuses));
+        true
+    }
+
+    /// Whether this pane is still on `api` and showing `read`'s share snapshot.
+    pub(crate) fn has_shares_read(&self, api: &std::sync::Arc<Api>, read: u64) -> bool {
+        self.shares
+            .as_ref()
+            .is_some_and(|(known, newest, _)| std::sync::Arc::ptr_eq(&self.api, api) && std::sync::Arc::ptr_eq(known, api) && *newest == read)
     }
 
     pub fn can_go_back(&self) -> bool {
@@ -1006,16 +1014,32 @@ mod tests {
 
     #[test]
     fn an_older_share_read_does_not_replace_a_newer_one() {
-        use crate::share_status::{ShareStatus, ShareStatuses};
+        use crate::api::{SharePermissions, ShareSummary};
         let mut pane = Pane::new(0, "d".into(), false, Sort::default(), ViewMode::List);
-        let shared = |links| std::sync::Arc::new(ShareStatuses::from([("d/a".to_string(), ShareStatus { links, expires_at: None })]));
-        pane.set_shares(pane.api.clone(), 2, shared(2));
-        pane.set_shares(pane.api.clone(), 1, shared(1));
+        let shared = |links: usize| {
+            let entries: Vec<ShareSummary> = (0..links)
+                .map(|index| ShareSummary {
+                    id: format!("id-{index}"),
+                    token: format!("t-{index}"),
+                    url: format!("/s/t-{index}"),
+                    file_name: "a".into(),
+                    path: "d/a".into(),
+                    permissions: SharePermissions::default(),
+                    max_upload_bytes: 0,
+                    is_folder: false,
+                    created_at: "2026-12-01T00:00:00Z".into(),
+                    expires_at: None,
+                })
+                .collect();
+            std::sync::Arc::new(crate::share_status::statuses(&entries, 0))
+        };
+        assert!(pane.set_shares(pane.api.clone(), 2, shared(2)));
+        assert!(!pane.set_shares(pane.api.clone(), 1, shared(1)));
         assert_eq!(pane.share_status("d/a").map(|status| status.links), Some(2));
-        pane.set_shares(pane.api.clone(), 3, std::sync::Arc::default());
+        assert!(pane.set_shares(pane.api.clone(), 3, std::sync::Arc::default()));
         assert!(pane.share_status("d/a").is_none());
         // Links read from another provider are not this pane's.
-        pane.set_shares(std::sync::Arc::new(Api::local().unwrap()), 4, shared(1));
+        assert!(pane.set_shares(std::sync::Arc::new(Api::local().unwrap()), 4, shared(1)));
         assert!(pane.share_status("d/a").is_none());
     }
 
