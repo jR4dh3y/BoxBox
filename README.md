@@ -35,7 +35,15 @@
 
 BoxBox is a self-hosted file manager for homelab and NAS-style servers. It provides a browser UI for mounted Linux paths, large file and folder uploads, previews, code editing, search, share links, and background file operations.
 
-`frontend/` contains the Svelte UI, `desktop/` BoxBox Files, a native Windows and Linux file manager written in Rust with GPUI, and `website/` the marketing site. The Go API stays in `backend/`. Run `bun run dev:desktop` to open BoxBox Files on your own files; it can also browse a BoxBox server. See [the desktop README](desktop/README.md).
+## At a Glance
+
+- Single Docker container: Go backend embeds a SvelteKit frontend
+- Listens on port 8080
+- Runs the file server as UID and GID 10001 by default. See [how to choose a different runtime user](docs/docker-without-root.md#changing-the-runtime-user).
+- No separate database or Redis
+- Native desktop app available for Windows and Linux
+
+`frontend/` contains the Svelte UI, `desktop/` a native Windows and Linux file manager written in Rust with GPUI, and `website/` the marketing site. The Go API stays in `backend/`. Run `bun run dev:desktop` to open the desktop app on your own files; it can also browse a BoxBox server. See [the desktop README](desktop/README.md).
 
 <p align="center">
   <a href="https://boxbox.radhey.dev/media/boxbox-promo.mp4">
