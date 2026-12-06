@@ -2,12 +2,30 @@ import adapter from '@sveltejs/adapter-static';
 import { vitePreprocess } from '@sveltejs/vite-plugin-svelte';
 import tailwindcss from '@tailwindcss/vite';
 import { sveltekit } from '@sveltejs/kit/vite';
-import { defineConfig } from 'vite';
+import { defineConfig, type Plugin } from 'vite';
 import { lucideSprite } from './scripts/lucide-sprite.ts';
+
+const minifyClient: Plugin = {
+	name: 'boxbox-minify-client',
+	apply: 'build',
+	applyToEnvironment: (environment) => environment.name === 'client',
+	enforce: 'post',
+	async renderChunk(code, _chunk, output) {
+		const { minify } = await import('@swc/core');
+		const result = await minify(code, {
+			module: true,
+			compress: { passes: 3 },
+			format: { comments: 'some' },
+			sourceMap: Boolean(output.sourcemap)
+		});
+		return { code: result.code, map: result.map ?? null };
+	}
+};
 
 export default defineConfig({
 	plugins: [
 		lucideSprite(),
+		minifyClient,
 		tailwindcss(),
 		sveltekit({
 			preprocess: vitePreprocess(),
@@ -50,7 +68,7 @@ export default defineConfig({
 					groups: [
 						{
 							name: 'app',
-							test: /\0boxbox-lucide:|node_modules[\\/](?!\.bun[\\/]|@sveltejs[\\/]kit[\\/])|[\\/]src[\\/]lib[\\/]/,
+							test: /\0boxbox-lucide(?:-factory|:)|node_modules[\\/](?!\.bun[\\/]|@sveltejs[\\/]kit[\\/])|[\\/]src[\\/]lib[\\/]/,
 							tags: ['$initial']
 						}
 					]

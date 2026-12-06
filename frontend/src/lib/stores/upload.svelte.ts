@@ -8,6 +8,7 @@ import { generateUploadId, getChunkCount } from '#lib/utils/uploadIds.js';
 import { uploadChunkSize } from '#lib/utils/uploadConfig.js';
 import { CONFIG } from '#lib/config.js';
 import type { UploadEntry } from '#lib/utils/uploadEntries.js';
+import { uploadQueue } from './uploadQueue.svelte';
 
 export type { UploadProgress };
 
@@ -40,12 +41,6 @@ class UploadStore {
 	private controllers = new Map<string, AbortController>();
 	private activeWorkers = 0;
 	private refreshPending = false;
-
-	/** Callback for when upload completes */
-	onComplete?: (fileName: string, success: boolean, error?: string) => void;
-
-	/** Callback for when directory should refresh */
-	onRefreshNeeded?: () => void;
 
 	/**
 	 * Derived: whether there are any uploads (active or completed)
@@ -157,7 +152,7 @@ class UploadStore {
 					status: 'complete'
 				});
 				this.refreshPending = true;
-				this.onComplete?.(item.displayName, true);
+				uploadQueue.onComplete?.(item.displayName, true);
 			} else {
 				this.markFailed(item, result.error || 'Upload failed');
 			}
@@ -171,7 +166,7 @@ class UploadStore {
 				this.isUploading = false;
 				if (this.refreshPending) {
 					this.refreshPending = false;
-					this.onRefreshNeeded?.();
+					uploadQueue.onRefreshNeeded?.();
 				}
 			}
 		}
@@ -193,7 +188,7 @@ class UploadStore {
 			status: 'error',
 			error
 		});
-		this.onComplete?.(item.displayName, false, error);
+		uploadQueue.onComplete?.(item.displayName, false, error);
 	}
 
 	/**
