@@ -317,10 +317,12 @@ describe('auth store persistence behavior', () => {
 	});
 
 	test('setup required on startup does not show a session warning', async () => {
+		let refreshRequests = 0;
 		const server = Bun.serve({
 			port: 0,
 			fetch(request) {
 				if (new URL(request.url).pathname === '/api/v1/auth/refresh') {
+					refreshRequests += 1;
 					return Response.json(
 						{
 							error: 'Finish setup in a browser before using this server.',
@@ -335,6 +337,8 @@ describe('auth store persistence behavior', () => {
 		const { previousWindow, previousDocument, previousLocalStorage } = installBrowser(
 			server.url.origin
 		);
+		// A 401 in an earlier test closes the client session; a new token reopens it.
+		setAccessToken('temporary-token');
 		clearTokens();
 		authStore.clearAuthAlert();
 		authStore.isAuthenticated = false;
@@ -342,6 +346,7 @@ describe('auth store persistence behavior', () => {
 
 		try {
 			await authStore.initialize();
+			assert.equal(refreshRequests, 1);
 			assert.equal(authStore.isAuthenticated, false);
 			assert.equal(authStore.authAlert, null);
 		} finally {

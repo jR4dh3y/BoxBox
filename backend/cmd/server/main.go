@@ -326,16 +326,13 @@ func initializeServer(cfg *model.ServerConfig, devMode, desktopMode bool, worker
 	}
 	var setup *service.Setup
 	if cfg.NeedsSetup() && !devMode {
-		token, err := service.SetupTokenFromEnvironment()
-		if err != nil {
-			return nil, err
-		}
+		token := service.SetupTokenFromEnvironment()
 		var onAccount func(string)
 		if connectService != nil {
 			onAccount = connectService.NoteAccount
 		}
 		setup = service.NewSetup(fs, cfg.DataDir, authService, token, onAccount)
-		logSetup(token)
+		logSetup(token != "")
 	}
 
 	var stacks fileStacks
@@ -416,15 +413,12 @@ func authConfigResponse(cfg *model.ServerConfig, setup *service.Setup) handler.A
 	return response
 }
 
-func logSetup(token service.SetupToken) {
-	switch {
-	case token.Generated:
-		log.Warn().Str("setup_token", token.Value).Msg("First-run setup is waiting. Enter this token on the setup page. Anyone who can read this log and reach BoxBox can set the admin password.")
-	case token.Required:
-		log.Warn().Msg("First-run setup is waiting and requires BOXBOX_SETUP_TOKEN. The token is not written here. Anyone who has it and can reach BoxBox can set the admin password.")
-	default:
-		log.Warn().Msg("First-run setup is open. Whoever reaches this BoxBox first sets the admin password. Set BOXBOX_SETUP_TOKEN to require a token.")
+func logSetup(tokenRequired bool) {
+	if tokenRequired {
+		log.Warn().Msg("First-run setup is waiting and requires BOXBOX_SETUP_TOKEN. Anyone who has it and can reach BoxBox can set the admin password.")
+		return
 	}
+	log.Warn().Msg("First-run setup is open. Whoever reaches this BoxBox first sets the admin password. Set BOXBOX_SETUP_TOKEN to require a token.")
 }
 
 // shareRateLimitRPS bounds the public share-link endpoints. It is higher than

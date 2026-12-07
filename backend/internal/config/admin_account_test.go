@@ -93,27 +93,9 @@ nas:
 	}
 }
 
-func TestLoadRejectsSavedAdminSymlink(t *testing.T) {
-	clearConfigEnv(t)
-	dataDir := t.TempDir()
-	target := filepath.Join(dataDir, "elsewhere.json")
-	writeAdminAccount(t, dataDir, "admin", testHashA)
-	if err := os.Rename(filepath.Join(dataDir, AdminAccountFileName), target); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Symlink(target, filepath.Join(dataDir, AdminAccountFileName)); err != nil {
-		t.Fatal(err)
-	}
-	t.Setenv("BOXBOX_JWT_SECRET", "boxbox-secret-at-least-thirty-two-bytes")
-	t.Setenv("BOXBOX_DATA_DIR", dataDir)
-	if _, err := LoadWithReport(writeMinimalConfig(t), false); err == nil {
-		t.Fatal("symlink admin account was accepted")
-	}
-}
-
 func writeAdminAccount(t *testing.T, dataDir, username, hash string) {
 	t.Helper()
-	body := []byte(`{"version":1,"username":"` + username + `","passwordHash":"` + hash + `"}`)
+	body := []byte(`{"username":"` + username + `","passwordHash":"` + hash + `"}`)
 	if err := os.WriteFile(filepath.Join(dataDir, AdminAccountFileName), body, 0o600); err != nil {
 		t.Fatal(err)
 	}

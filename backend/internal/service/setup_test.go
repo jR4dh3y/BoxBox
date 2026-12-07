@@ -22,9 +22,9 @@ func TestSetupSavesTheAccountOnceAndSignsIn(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	setup := NewSetup(fsys, dir, auth, SetupToken{}, connect.NoteAccount)
+	setup := NewSetup(fsys, dir, auth, "", connect.NoteAccount)
 	const password = "setup-password"
-	pair, err := setup.Complete("admin", password, password, "ignored")
+	pair, err := setup.Complete(context.Background(), "admin", password, password, "ignored")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -34,7 +34,7 @@ func TestSetupSavesTheAccountOnceAndSignsIn(t *testing.T) {
 	if setup.Required() {
 		t.Fatal("setup still required")
 	}
-	if _, err := setup.Complete("other", password, password, ""); !errors.Is(err, ErrSetupComplete) {
+	if _, err := setup.Complete(context.Background(), "other", password, password, ""); !errors.Is(err, ErrSetupComplete) {
 		t.Fatalf("second setup = %v", err)
 	}
 	if _, err := connect.EnablePairing(context.Background(), "admin", password); err != nil {
@@ -75,7 +75,7 @@ func TestSetupSavesTheAccountOnceAndSignsIn(t *testing.T) {
 
 func TestSetupRejectsInputBeforeWriting(t *testing.T) {
 	dir := t.TempDir()
-	setup := NewSetup(filesystem.NewOsFS(), dir, newSetupAuth(t, dir), SetupToken{Value: "0123456789abcdef", Required: true}, nil)
+	setup := NewSetup(filesystem.NewOsFS(), dir, newSetupAuth(t, dir), "0123456789abcdef", nil)
 	cases := []struct {
 		name, user, password, confirm, token string
 		want                                 error
@@ -87,7 +87,7 @@ func TestSetupRejectsInputBeforeWriting(t *testing.T) {
 	}
 	for _, test := range cases {
 		t.Run(test.name, func(t *testing.T) {
-			if _, err := setup.Complete(test.user, test.password, test.confirm, test.token); !errors.Is(err, test.want) {
+			if _, err := setup.Complete(context.Background(), test.user, test.password, test.confirm, test.token); !errors.Is(err, test.want) {
 				t.Fatalf("Complete() = %v, want %v", err, test.want)
 			}
 		})
@@ -95,14 +95,14 @@ func TestSetupRejectsInputBeforeWriting(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(dir, config.AdminAccountFileName)); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("account file err = %v", err)
 	}
-	if _, err := setup.Complete("admin", "setup-password", "setup-password", "0123456789abcdef"); err != nil {
+	if _, err := setup.Complete(context.Background(), "admin", "setup-password", "setup-password", "0123456789abcdef"); err != nil {
 		t.Fatal(err)
 	}
 }
 
 func TestSetupOneWinnerUnderConcurrentPosts(t *testing.T) {
 	dir := t.TempDir()
-	setup := NewSetup(filesystem.NewOsFS(), dir, newSetupAuth(t, dir), SetupToken{}, nil)
+	setup := NewSetup(filesystem.NewOsFS(), dir, newSetupAuth(t, dir), "", nil)
 	const n = 8
 	var wg sync.WaitGroup
 	wg.Add(n)
@@ -112,7 +112,7 @@ func TestSetupOneWinnerUnderConcurrentPosts(t *testing.T) {
 		go func() {
 			defer wg.Done()
 			<-start
-			_, err := setup.Complete("admin", "setup-password", "setup-password", "")
+			_, err := setup.Complete(context.Background(), "admin", "setup-password", "setup-password", "")
 			errorsSeen <- err
 		}()
 	}
@@ -141,8 +141,8 @@ func TestSetupRefusesToReplaceAnExistingAccount(t *testing.T) {
 	if err := os.WriteFile(path, original, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	setup := NewSetup(filesystem.NewOsFS(), dir, newSetupAuth(t, dir), SetupToken{}, nil)
-	if _, err := setup.Complete("admin", "setup-password", "setup-password", ""); !errors.Is(err, ErrSetupComplete) {
+	setup := NewSetup(filesystem.NewOsFS(), dir, newSetupAuth(t, dir), "", nil)
+	if _, err := setup.Complete(context.Background(), "admin", "setup-password", "setup-password", ""); !errors.Is(err, ErrSetupComplete) {
 		t.Fatalf("Complete() = %v", err)
 	}
 	stored, err := os.ReadFile(path)
@@ -152,46 +152,6 @@ func TestSetupRefusesToReplaceAnExistingAccount(t *testing.T) {
 	if string(stored) != string(original) {
 		t.Fatal("existing account was replaced")
 	}
-}
-
-func TestSetupTokenFromEnvironment(t *testing.T) {
-	t.Run("unset", func(t *testing.T) {
-		t.Setenv("BOXBOX_SETUP_TOKEN", "placeholder")
-		if err := os.Unsetenv("BOXBOX_SETUP_TOKEN"); err != nil {
-			t.Fatal(err)
-		}
-		token, err := SetupTokenFromEnvironment()
-		if err != nil || token.Required {
-			t.Fatalf("token = %+v err = %v", token, err)
-		}
-	})
-	t.Run("empty", func(t *testing.T) {
-		t.Setenv("BOXBOX_SETUP_TOKEN", "  ")
-		token, err := SetupTokenFromEnvironment()
-		if err != nil || token.Required {
-			t.Fatalf("token = %+v err = %v", token, err)
-		}
-	})
-	t.Run("too short", func(t *testing.T) {
-		t.Setenv("BOXBOX_SETUP_TOKEN", "short-token")
-		if _, err := SetupTokenFromEnvironment(); !errors.Is(err, ErrSetupTokenConf) {
-			t.Fatalf("err = %v", err)
-		}
-	})
-	t.Run("configured", func(t *testing.T) {
-		t.Setenv("BOXBOX_SETUP_TOKEN", "0123456789abcdef")
-		token, err := SetupTokenFromEnvironment()
-		if err != nil || !token.Required || token.Generated || token.Value != "0123456789abcdef" {
-			t.Fatalf("token = %+v err = %v", token, err)
-		}
-	})
-	t.Run("log", func(t *testing.T) {
-		t.Setenv("BOXBOX_SETUP_TOKEN", "log")
-		token, err := SetupTokenFromEnvironment()
-		if err != nil || !token.Required || !token.Generated || len(token.Value) != 64 {
-			t.Fatalf("token = %+v err = %v", token, err)
-		}
-	})
 }
 
 func newSetupAuth(t *testing.T, dir string) AuthService {
@@ -204,4 +164,34 @@ func newSetupAuth(t *testing.T, dir string) AuthService {
 		t.Fatal(err)
 	}
 	return auth
+}
+
+type failingSignIn struct{ AuthService }
+
+func (failingSignIn) LoginSSO(context.Context, string) (*TokenPair, error) {
+	return nil, errors.New("session store is unavailable")
+}
+
+func TestSetupKeepsTheAccountWhenSignInFails(t *testing.T) {
+	dir := t.TempDir()
+	fsys := filesystem.NewOsFS()
+	auth := newSetupAuth(t, dir)
+	connect, err := NewConnectService(fsys, auth, ConnectServiceConfig{DataDir: dir})
+	if err != nil {
+		t.Fatal(err)
+	}
+	setup := NewSetup(fsys, dir, failingSignIn{auth}, "", connect.NoteAccount)
+	const password = "setup-password"
+	if _, err := setup.Complete(context.Background(), "admin", password, password, ""); !errors.Is(err, ErrSetupSignIn) {
+		t.Fatalf("Complete() = %v", err)
+	}
+	if setup.Required() {
+		t.Fatal("setup reopened after the account was saved")
+	}
+	if _, err := auth.Login(context.Background(), "admin", password); err != nil {
+		t.Fatalf("login after failed setup sign-in: %v", err)
+	}
+	if _, err := connect.EnablePairing(context.Background(), "admin", password); err != nil {
+		t.Fatalf("pairing after failed setup sign-in: %v", err)
+	}
 }

@@ -40,13 +40,14 @@ The [desktop app guide](desktop.md) covers Windows and Linux downloads, runtime 
 
 ## Required Credentials
 
-BoxBox refuses to start without a JWT secret of at least 32 bytes. A password hash is optional: with none set, the first browser visit chooses the username and password.
+BoxBox refuses to start without a user, a bcrypt password hash, and a JWT secret of at least 32 bytes:
 
 ```bash
 BOXBOX_JWT_SECRET="$(openssl rand -base64 32)"
+BOXBOX_USERS_admin='paste-a-bcrypt-hash-here'
 ```
 
-To set the account before startup instead, add `BOXBOX_USERS_admin` with a hash from `htpasswd -bnBC 12 admin 'your-password' | cut -d: -f2`.
+Generate the hash with `htpasswd -bnBC 12 admin 'your-password' | cut -d: -f2`.
 
 ## Scope
 

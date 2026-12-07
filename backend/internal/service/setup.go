@@ -1,13 +1,11 @@
 package service
 
 import (
-	"crypto/rand"
+	"context"
 	"crypto/sha256"
 	"crypto/subtle"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -25,86 +23,49 @@ import (
 )
 
 const (
-	setupTokenLogValue = "log"
-	minSetupTokenRunes = 16
-	minSetupPassword   = 8
-	maxSetupPassword   = 72 // bcrypt ignores bytes past this
+	minSetupPassword = 8
+	maxSetupPassword = 72 // bcrypt ignores bytes past this
 )
 
 // Setup failures the HTTP layer maps to status codes.
 var (
-	ErrSetupComplete  = errors.New("setup is already complete")
-	ErrSetupToken     = errors.New("setup token is incorrect")
-	ErrSetupUsername  = errors.New("username is invalid")
-	ErrSetupPassword  = errors.New("password is invalid")
-	ErrSetupConfirm   = errors.New("passwords do not match")
-	ErrSetupStorage   = errors.New("setup could not be saved")
-	ErrSetupSignIn    = errors.New("setup account was saved but sign-in failed")
-	ErrSetupTokenConf = errors.New("setup token configuration is invalid")
+	ErrSetupComplete = errors.New("setup is already complete")
+	ErrSetupToken    = errors.New("setup token is incorrect")
+	ErrSetupUsername = errors.New("username is invalid")
+	ErrSetupPassword = errors.New("password is invalid")
+	ErrSetupConfirm  = errors.New("passwords do not match")
+	ErrSetupStorage  = errors.New("setup could not be saved")
+	ErrSetupSignIn   = errors.New("setup account was saved but sign-in failed")
 )
 
-// SetupToken is the optional gate on first-run setup.
-type SetupToken struct {
-	Value     string
-	Required  bool
-	Generated bool
-}
-
-// SetupTokenFromEnvironment reads BOXBOX_SETUP_TOKEN.
-// Unset or empty leaves setup open. "log" generates a token the process prints
-// once and then requires. Any other value is required as given and must be at
-// least 16 characters. The configured value is not returned for logging.
-func SetupTokenFromEnvironment() (SetupToken, error) {
-	raw, set := os.LookupEnv("BOXBOX_SETUP_TOKEN")
-	raw = strings.TrimSpace(raw)
-	if !set || raw == "" {
-		return SetupToken{}, nil
-	}
-	if raw == setupTokenLogValue {
-		token, err := randomSetupToken()
-		if err != nil {
-			return SetupToken{}, err
-		}
-		return SetupToken{Value: token, Required: true, Generated: true}, nil
-	}
-	if utf8.RuneCountInString(raw) < minSetupTokenRunes {
-		return SetupToken{}, fmt.Errorf("%w: BOXBOX_SETUP_TOKEN must be at least %d characters, or %q to print a generated token", ErrSetupTokenConf, minSetupTokenRunes, setupTokenLogValue)
-	}
-	return SetupToken{Value: raw, Required: true}, nil
-}
-
-func randomSetupToken() (string, error) {
-	var buf [32]byte
-	if _, err := rand.Read(buf[:]); err != nil {
-		return "", fmt.Errorf("generate setup token: %w", err)
-	}
-	return hex.EncodeToString(buf[:]), nil
+// SetupTokenFromEnvironment reads BOXBOX_SETUP_TOKEN. Empty leaves setup open.
+func SetupTokenFromEnvironment() string {
+	return strings.TrimSpace(os.Getenv("BOXBOX_SETUP_TOKEN"))
 }
 
 // Setup is the one-time first-run account creation.
 type Setup struct {
-	fs            filesystem.FS
-	path          string
-	auth          AuthService
-	onAccount     func(string)
-	token         string
-	tokenRequired bool
-	done          atomic.Bool
-	mu            sync.Mutex
+	fs        filesystem.FS
+	path      string
+	auth      AuthService
+	onAccount func(string)
+	token     string
+	done      atomic.Bool
+	mu        sync.Mutex
 }
 
-// NewSetup prepares first-run account creation. dataDir is the server's data directory.
-func NewSetup(fsys filesystem.FS, dataDir string, auth AuthService, token SetupToken, onAccount func(string)) *Setup {
+// NewSetup prepares first-run account creation. dataDir is the server's data
+// directory. A non-empty token must accompany the request.
+func NewSetup(fsys filesystem.FS, dataDir string, auth AuthService, token string, onAccount func(string)) *Setup {
 	if dataDir == "" {
 		dataDir = config.DefaultDataDir
 	}
 	return &Setup{
-		fs:            fsys,
-		path:          filepath.Join(dataDir, config.AdminAccountFileName),
-		auth:          auth,
-		onAccount:     onAccount,
-		token:         token.Value,
-		tokenRequired: token.Required,
+		fs:        fsys,
+		path:      filepath.Join(dataDir, config.AdminAccountFileName),
+		auth:      auth,
+		onAccount: onAccount,
+		token:     token,
 	}
 }
 
@@ -115,12 +76,12 @@ func (s *Setup) Required() bool {
 
 // TokenRequired reports that the setup request must include the token.
 func (s *Setup) TokenRequired() bool {
-	return s != nil && s.tokenRequired
+	return s != nil && s.token != ""
 }
 
 // Complete hashes the password, stores the account once, and signs that user in.
 // A second call, including one that races the first, returns ErrSetupComplete.
-func (s *Setup) Complete(username, password, confirm, token string) (*TokenPair, error) {
+func (s *Setup) Complete(ctx context.Context, username, password, confirm, token string) (*TokenPair, error) {
 	if s == nil || !s.Required() {
 		return nil, ErrSetupComplete
 	}
@@ -150,7 +111,6 @@ func (s *Setup) Complete(username, password, confirm, token string) (*TokenPair,
 		return nil, ErrSetupStorage
 	}
 	account := model.AdminAccount{
-		Version:      model.AdminAccountVersion,
 		Username:     username,
 		PasswordHash: string(hash),
 	}
@@ -164,13 +124,19 @@ func (s *Setup) Complete(username, password, confirm, token string) (*TokenPair,
 	}
 	// The file is the source of truth. Do not accept another password if sign-in fails.
 	s.done.Store(true)
-	pair, err := s.auth.AdoptPasswordUser(username, account.PasswordHash)
+	if err := s.auth.AdoptPasswordUser(username, account.PasswordHash); err != nil {
+		log.Error().Err(err).Msg("Saved the setup account but could not adopt it")
+		return nil, ErrSetupSignIn
+	}
+	// Register the account before signing in, so a failed session write still
+	// leaves pairing and password login working.
+	if s.onAccount != nil {
+		s.onAccount(username)
+	}
+	pair, err := s.auth.LoginSSO(ctx, username)
 	if err != nil {
 		log.Error().Err(err).Msg("Saved the setup account but could not sign in")
 		return nil, ErrSetupSignIn
-	}
-	if s.onAccount != nil {
-		s.onAccount(username)
 	}
 	return pair, nil
 }
@@ -189,7 +155,7 @@ func validateSetupAccount(username, password, confirm string) error {
 }
 
 func (s *Setup) checkToken(got string) error {
-	if !s.tokenRequired {
+	if s.token == "" {
 		return nil
 	}
 	sum := sha256.Sum256([]byte(got))
@@ -241,5 +207,10 @@ func (s *Setup) publish(account model.AdminAccount) error {
 		return err
 	}
 	published = true
-	return syncDirectory(s.fs, directory)
+	// The account is visible now. Failing here would leave a saved account that
+	// this process never adopts, so a failed directory sync is only logged.
+	if err := syncDirectory(s.fs, directory); err != nil {
+		log.Warn().Err(err).Msg("Saved the setup account but could not sync its directory")
+	}
+	return nil
 }

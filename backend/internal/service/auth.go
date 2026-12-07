@@ -71,9 +71,9 @@ type AuthService interface {
 	Logout(ctx context.Context, refreshToken string) error
 	// LoginSSO issues a session for a username the identity provider already authenticated.
 	LoginSSO(ctx context.Context, username string) (*TokenPair, error)
-	// AdoptPasswordUser records a bcrypt hash and signs that account in.
+	// AdoptPasswordUser records a bcrypt hash as a new account.
 	// First-run setup calls it once, after the hash is stored.
-	AdoptPasswordUser(username, passwordHash string) (*TokenPair, error)
+	AdoptPasswordUser(username, passwordHash string) error
 	StartCleanup(ctx context.Context)
 	StopCleanup()
 }
@@ -221,9 +221,9 @@ func (s *authService) LoginSSO(ctx context.Context, username string) (*TokenPair
 	return s.loginLocked(username)
 }
 
-// AdoptPasswordUser installs a password account and signs it in.
+// AdoptPasswordUser installs a password account.
 // The maps are replaced, not mutated, so a reader holding an older snapshot stays valid.
-func (s *authService) AdoptPasswordUser(username, passwordHash string) (*TokenPair, error) {
+func (s *authService) AdoptPasswordUser(username, passwordHash string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	users := maps.Clone(s.users)
@@ -231,7 +231,7 @@ func (s *authService) AdoptPasswordUser(username, passwordHash string) (*TokenPa
 		users = map[string]string{}
 	}
 	if _, exists := users[username]; exists {
-		return nil, ErrSetupComplete
+		return ErrSetupComplete
 	}
 	users[username] = passwordHash
 	accounts := maps.Clone(s.accounts)
@@ -241,7 +241,7 @@ func (s *authService) AdoptPasswordUser(username, passwordHash string) (*TokenPa
 	accounts[username] = struct{}{}
 	s.users = users
 	s.accounts = accounts
-	return s.loginLocked(username)
+	return nil
 }
 
 func (s *authService) passwordHash(username string) (string, bool) {

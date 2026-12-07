@@ -7,7 +7,8 @@
 #   1. Copy .env.example to .env and configure your settings.
 #   2. Run: docker compose pull && docker compose up -d
 #   3. Access at http://localhost:${HOST_PORT:-8080}
-#      With no BOXBOX_USERS_* hash, the first visit asks you to choose a password.
+#      On images newer than v0.4.0 with no BOXBOX_USERS_* hash, the first visit
+#      asks you to choose a password.
 #
 # Uses normal host port binding by default.
 # =============================================================================

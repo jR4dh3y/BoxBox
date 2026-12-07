@@ -7,7 +7,7 @@ BoxBox is built for private homelab use. It can modify real host files, so treat
 Before exposing BoxBox beyond your own machine:
 
 - Set `BOXBOX_JWT_SECRET` to a long random value.
-- Set a bcrypt hash in `BOXBOX_USERS_admin` or `config.yaml`, or finish first-run setup from a network you trust before anyone else can open the page.
+- Set a bcrypt hash in `BOXBOX_USERS_admin` or `config.yaml`, or finish first-run setup while nobody else can reach the server, or with `BOXBOX_SETUP_TOKEN` set.
 - Use a reverse proxy with HTTPS.
 - Mount only the directories BoxBox needs.
 - Use `read_only: true` for backups and sensitive locations.
@@ -52,7 +52,7 @@ users:
 BOXBOX_USERS_admin='$2b$12$...'
 ```
 
-Plaintext configured passwords and JWT secrets shorter than 32 bytes are rejected at startup. With no password hash and no single-sign-on account, BoxBox starts in setup mode. The first person to open it chooses the password, and file routes stay closed until then. Set `BOXBOX_SETUP_TOKEN` when the address is reachable by anyone else. `log` prints a one-time token in the server log.
+Plaintext configured passwords and JWT secrets shorter than 32 bytes are rejected at startup. With no password hash and no single-sign-on account, BoxBox starts in setup mode. The first person to open it chooses the password, and file routes stay closed until then. Set `BOXBOX_SETUP_TOKEN` when the address is reachable by anyone else.
 
 ## Mount Point Safety
 

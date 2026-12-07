@@ -71,10 +71,10 @@ Read README.md, docs/quickstart.md, docs/docker.md and docs/configuration.md the
    - which port to use (suggest one that is free)
    - the user name or names
    - whether it should be reachable only from this machine, from my network, or through a domain
-   - a password for each user, or that I will choose it in the browser on first visit
+   - a password for each user
 
-4. Set it up with Docker Compose as the docs describe. Generate a random JWT secret. If I gave you passwords, store each one only as a bcrypt hash. If I did not, leave users unset so the first visit can choose the password. Mount only the folders I chose, and keep the container unprivileged as the project's compose file does. Check that the user the container runs as can read the folders I chose; if it cannot, explain the options and let me decide.
+4. Set it up with Docker Compose as the docs describe. Generate a random JWT secret, store each password only as a bcrypt hash, mount only the folders I chose, and keep the container unprivileged as the project's compose file does. Check that the user the container runs as can read the folders I chose; if it cannot, explain the options and let me decide.
 
-5. Start it. Confirm the container is healthy and that http://localhost:<port>/health answers. Then tell me the address, where the configuration lives, and how to update and remove it. If users were left unset, tell me to open that address and choose the password before anyone else can.
+5. Start it. Confirm the container is healthy and that http://localhost:<port>/health answers. Then tell me the address, the user name, where the configuration lives, and how to update and remove it.
 
 Rules: never print or log a password or the secret. Do not install system packages, open firewall ports, or change file permissions without asking me first. If a step fails, show me the error instead of guessing.`;

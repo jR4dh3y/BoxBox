@@ -103,9 +103,11 @@ Generate a hash with `htpasswd -bnBC 12 admin 'your-password' | cut -d: -f2`. A 
 
 If `users` is empty and there is no single-sign-on account, BoxBox starts in setup mode. The first browser visit asks for a username and password. BoxBox stores the bcrypt hash in `admin-account.json` in the data directory (mode `0600`) and signs that person in. The file is kept across restarts. Setup can be completed once. Until it is, every API route except health and the setup page is closed, including files and share links.
 
-Whoever can open that page first chooses the password. On a BoxBox that other people can reach, finish setup from a network you trust, or set `BOXBOX_SETUP_TOKEN`. Leave it unset for an open setup page. Set it to `log` to print a one-time token in the server log and require that token. Any other value of at least 16 characters is required and is not printed. A short value stops startup.
+Whoever can open that page first chooses the password. If anyone else can reach the server, block their access until setup is done, or set `BOXBOX_SETUP_TOKEN`. When it is set, the setup page asks for that value. Leave it unset for an open setup page. Choose a long random value, such as the output of `openssl rand -hex 32`.
 
-A hash in `users` or `BOXBOX_USERS_<name>` skips setup. That list is the account list: the saved file is not merged with it. To keep the setup account and add another, put every hash in the config. A damaged, empty, or symlinked `admin-account.json` stops startup instead of opening setup again. `oidc.disable_password_login` with no usable account still stops startup, because there is no password to choose.
+First-run setup needs an image newer than `v0.4.0`. Published images through `v0.4.0` still refuse to start without a configured account.
+
+A hash in `users` or `BOXBOX_USERS_<name>` skips setup. That list is the account list: the saved file is not merged with it. To keep the setup account and add another, put every hash in the config. A damaged `admin-account.json` stops startup instead of opening setup again. `oidc.disable_password_login` with no usable account still stops startup, because there is no password to choose.
 
 YAML lowercases `users:` keys, so `Admin:` in YAML becomes the account `admin`. Names from `BOXBOX_USERS_<name>` and `oidc.users` keep their case.
 
@@ -190,7 +192,7 @@ Environment overrides use the `BOXBOX_` prefix:
 | `BOXBOX_ALLOW_ROOT_MOUNT` | `allow_root_mount` |
 | `BOXBOX_DATA_DIR` | `data_dir` |
 | `BOXBOX_USERS_<username>` | `users.<username>` |
-| `BOXBOX_SETUP_TOKEN` | First-run only. Unset leaves setup open. `log` prints a token. Any other value of at least 16 characters is required and is not printed. |
+| `BOXBOX_SETUP_TOKEN` | First-run only. When set, the setup page requires this value. Unset leaves setup open. |
 | `BOXBOX_OIDC_ISSUER_URL` | `oidc.issuer_url` |
 | `BOXBOX_OIDC_CLIENT_ID` | `oidc.client_id` |
 | `BOXBOX_OIDC_CLIENT_SECRET` | `oidc.client_secret` |

@@ -60,7 +60,7 @@ The container side of the port mapping (`HOST_PORT:<container-port>`), the healt
 
 ## First visit asks for a password
 
-With no `BOXBOX_USERS_*` hash and no single-sign-on account, BoxBox starts and the browser asks for a username and password. That account is saved in the data directory. A second setup attempt is refused. File and share routes stay closed until setup finishes. If the page says the setup token is wrong, read `BOXBOX_SETUP_TOKEN` from the server log when it is set to `log`, or use the value you configured. Whoever opens an unset setup page first sets the password.
+With no password hash in `BOXBOX_USERS_*` or `config.yaml`, no saved `admin-account.json` in the data directory, and no single-sign-on account, BoxBox starts and the browser asks for a username and password. That account is saved in the data directory. A second setup attempt is refused. File and share routes stay closed until setup finishes. If the page says the setup token is wrong, enter the value of `BOXBOX_SETUP_TOKEN` from the server's environment. Whoever opens an unset setup page first sets the password.
 
 ## Server Rejects the Configured User
 

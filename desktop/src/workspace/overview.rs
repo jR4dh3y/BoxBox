@@ -154,7 +154,6 @@ impl Workspace {
                 Some(ServerState::Connecting { since }) => ("Connecting…", None, Wait::Since(*since)),
                 None => ("Connecting…", None, Wait::Stopped),
                 Some(ServerState::NeedsPairing(reason)) => ("Not paired", Some(reason.clone()), Wait::Stopped),
-                Some(ServerState::NeedsSetup(reason)) => ("Finish setup in a browser", Some(reason.clone()), Wait::Stopped),
                 Some(ServerState::Offline(reason)) => ("Can’t reach the server", Some(reason.clone()), Wait::Stopped),
             };
             let remembered = self.servers.remembered(&server.id);

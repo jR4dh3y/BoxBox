@@ -11,7 +11,7 @@ use std::time::Instant;
 use anyhow::Result;
 use gpui::Context;
 
-use crate::api::{Api, DriveStats, SetupRequired, SetupStatus, Unauthorized};
+use crate::api::{Api, DriveStats, Unauthorized};
 use crate::settings_state::{SavedConnection, SettingsDialog};
 use crate::ui::SettingsField;
 use crate::workspace::{PaneTarget, SettingsSection, Workspace};
@@ -21,8 +21,6 @@ pub(crate) enum ServerState {
     Ready { api: Arc<Api>, drives: Vec<DriveStats> },
     /// No credential, or the server refused it; a new pairing code fixes both.
     NeedsPairing(String),
-    /// The server has no password yet. Finish that in a browser, then pair.
-    NeedsSetup(String),
     /// The server could not be reached or failed.
     Offline(String),
 }
@@ -115,7 +113,6 @@ impl Servers {
 pub(crate) enum Connected {
     Ready(Arc<Api>, Vec<DriveStats>),
     NeedsPairing(String),
-    NeedsSetup(String),
 }
 
 /// What the server lists among its paired clients.
@@ -129,9 +126,6 @@ fn client_name() -> String {
 
 /// The saved connection with its keyring credential, and its drives once the server accepts it.
 pub(crate) fn connect(connection: &SavedConnection) -> Result<Connected> {
-    if let SetupStatus::Required = Api::setup_status(&connection.url)? {
-        return Ok(Connected::NeedsSetup("Finish setup in a browser before pairing this computer.".into()));
-    }
     let Some(credential) = crate::secrets::lookup(&connection.id)? else {
         return Ok(Connected::NeedsPairing("This computer is not paired with the server yet.".into()));
     };
@@ -145,23 +139,15 @@ pub(crate) fn connect(connection: &SavedConnection) -> Result<Connected> {
 fn listed(api: Arc<Api>, drives: Result<Vec<DriveStats>>) -> Result<Connected> {
     match drives {
         Ok(drives) => Ok(Connected::Ready(api, drives)),
-        Err(error) => {
-            if let Some(SetupRequired(message)) = error.downcast_ref::<SetupRequired>() {
-                return Ok(Connected::NeedsSetup(message.clone()));
-            }
-            match error.downcast_ref::<Unauthorized>() {
-                Some(Unauthorized(message)) => Ok(Connected::NeedsPairing(format!("The server no longer accepts this computer ({message}). Pair it again."))),
-                None => Err(error),
-            }
-        }
+        Err(error) => match error.downcast_ref::<Unauthorized>() {
+            Some(Unauthorized(message)) => Ok(Connected::NeedsPairing(format!("The server no longer accepts this computer ({message}). Pair it again."))),
+            None => Err(error),
+        },
     }
 }
 
 /// Redeems a pairing code and keeps the credential in the keyring.
 pub(crate) fn pair(connection: &SavedConnection, code: &str) -> Result<()> {
-    if let SetupStatus::Required = Api::setup_status(&connection.url)? {
-        anyhow::bail!("Finish setup in a browser before pairing this computer.");
-    }
     let credential = Api::redeem(&connection.url, code.trim(), &client_name())?;
     crate::secrets::store(&connection.id, &format!("BoxBox server “{}”", connection.name), &credential)
 }
@@ -244,16 +230,6 @@ impl Workspace {
                     self.ask_to_pair(connection.clone(), reason.clone(), cx);
                 }
                 ServerState::NeedsPairing(reason)
-            }
-            Ok(Connected::NeedsSetup(reason)) => {
-                if wanted.is_some() {
-                    let shown = format!("{}: {reason}", connection.name);
-                    match self.settings_open {
-                        true => self.settings_panel.error = Some(shown),
-                        false => self.report(Err(shown), cx),
-                    }
-                }
-                ServerState::NeedsSetup(reason)
             }
             Err(error) => {
                 let message = format!("{error:#}");
@@ -383,57 +359,5 @@ impl Workspace {
             }
         })
         .detach();
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use std::io::{BufRead, BufReader, Write};
-
-    use super::*;
-
-    fn auth_config(body: &str) -> String {
-        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let url = format!("http://{}", listener.local_addr().unwrap());
-        let body = body.to_string();
-        std::thread::spawn(move || {
-            let Ok((mut stream, _)) = listener.accept() else { return };
-            let mut reader = BufReader::new(stream.try_clone().unwrap());
-            let mut header = String::new();
-            while reader.read_line(&mut header).is_ok_and(|read| read > 2) {
-                header.clear();
-            }
-            let _ = write!(
-                stream,
-                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-                body.len(),
-            );
-        });
-        url
-    }
-
-    #[test]
-    fn setup_mode_is_reported_before_pairing() {
-        let body = r#"{"passwordLogin":false,"setup":{"tokenRequired":false}}"#;
-        let connection = SavedConnection { id: "nas".into(), name: "Nas".into(), url: auth_config(body) };
-        match connect(&connection).unwrap() {
-            Connected::NeedsSetup(message) => {
-                assert_eq!(message, "Finish setup in a browser before pairing this computer.");
-            }
-            Connected::Ready(_, _) | Connected::NeedsPairing(_) => panic!("setup should win before pairing"),
-        }
-        let connection = SavedConnection { id: "nas".into(), name: "Nas".into(), url: auth_config(body) };
-        let error = pair(&connection, "ABCD-EFGH").unwrap_err();
-        assert!(error.to_string().contains("Finish setup in a browser"), "{error}");
-    }
-
-    #[test]
-    fn a_locked_listing_asks_for_browser_setup() {
-        let api = Arc::new(Api::new("http://127.0.0.1:9", None));
-        let error = SetupRequired("Finish setup in a browser before using this server.".into());
-        match listed(api, Err(error.into())).unwrap() {
-            Connected::NeedsSetup(message) => assert!(message.contains("Finish setup")),
-            Connected::Ready(_, _) | Connected::NeedsPairing(_) => panic!("expected setup"),
-        }
     }
 }

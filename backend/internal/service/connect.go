@@ -14,7 +14,6 @@ import (
 	"slices"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"time"
 	"unicode"
 	"unicode/utf8"
@@ -87,15 +86,11 @@ type pairingWindow struct {
 
 // ConnectService owns one process-local pairing window and durable client digests.
 // As with auth sessions, only one server process may own its storage directory.
-type accountNames struct {
-	names map[string]string
-}
-
 type ConnectService struct {
 	mu          sync.Mutex
 	fs          filesystem.FS
 	path        string
-	accounts    atomic.Pointer[accountNames]
+	users       map[string]string
 	passwords   PasswordVerifier
 	clients     map[string]connectRecord
 	window      *pairingWindow
@@ -110,15 +105,10 @@ func NewConnectService(fsys filesystem.FS, passwords PasswordVerifier, cfg Conne
 	}
 	s := &ConnectService{
 		fs: fsys, path: filepath.Join(cfg.DataDir, "connect", "clients.json"),
-		passwords: passwords,
-		clients:   make(map[string]connectRecord), now: time.Now,
+		users: maps.Clone(cfg.Users), passwords: passwords,
+		clients: make(map[string]connectRecord), now: time.Now,
 		redemptions: rate.NewLimiter(1, 5),
 	}
-	names := maps.Clone(cfg.Users)
-	if names == nil {
-		names = map[string]string{}
-	}
-	s.accounts.Store(&accountNames{names: names})
 	if err := s.loadClients(); err != nil {
 		return nil, fmt.Errorf("initialize connected clients: %w", err)
 	}
@@ -126,7 +116,10 @@ func NewConnectService(fsys filesystem.FS, passwords PasswordVerifier, cfg Conne
 }
 
 func (s *ConnectService) EnablePairing(ctx context.Context, username, password string) (*PairingCode, error) {
-	if !s.accountExists(username) {
+	s.mu.Lock()
+	exists := s.accountExists(username)
+	s.mu.Unlock()
+	if !exists {
 		return nil, ErrInvalidCredentials
 	}
 	if err := s.passwords.VerifyPassword(ctx, username, password); err != nil {
@@ -302,35 +295,21 @@ func (s *ConnectService) RevokeClient(username, id string) error {
 	return s.saveClients(previous)
 }
 
-func (s *ConnectService) accountExists(username string) bool {
-	current := s.accounts.Load()
-	if current == nil {
-		return false
+// NoteAccount records a password account created after startup, so pairing
+// can use it without a restart.
+func (s *ConnectService) NoteAccount(username string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.users == nil {
+		s.users = map[string]string{}
 	}
-	_, ok := current.names[username]
-	return ok && strings.TrimSpace(username) != ""
+	s.users[username] = ""
 }
 
-// NoteAccount records a password account created after startup, so pairing can
-// use it without a restart. The map is replaced, not mutated.
-func (s *ConnectService) NoteAccount(username string) {
-	if strings.TrimSpace(username) == "" {
-		return
-	}
-	for {
-		current := s.accounts.Load()
-		names := map[string]string{}
-		if current != nil {
-			if _, ok := current.names[username]; ok {
-				return
-			}
-			names = maps.Clone(current.names)
-		}
-		names[username] = ""
-		if s.accounts.CompareAndSwap(current, &accountNames{names: names}) {
-			return
-		}
-	}
+// accountExists needs s.mu.
+func (s *ConnectService) accountExists(username string) bool {
+	_, ok := s.users[username]
+	return ok && strings.TrimSpace(username) != ""
 }
 
 func connectCredentialHash(credential string) string {
