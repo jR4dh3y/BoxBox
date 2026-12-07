@@ -219,9 +219,10 @@ func loadWithReport(configPath string, searchPaths []configSearchPath, localIden
 		cfg.OIDC = model.OIDCConfig{}
 	}
 	// A configured hash is the account list. The saved setup account fills in
-	// only when nothing was configured, so NAS identities can name that account.
+	// only when nothing was configured. NAS mode never reads it: the supervisor
+	// runs as root without DAC_OVERRIDE and cannot open the runtime user's file.
 	var savedAdmin string
-	if len(cfg.Users) == 0 {
+	if len(cfg.Users) == 0 && !cfg.NAS.Enabled() {
 		dataDir := cfg.DataDir
 		if dataDir == "" {
 			dataDir = DefaultDataDir

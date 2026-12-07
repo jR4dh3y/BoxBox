@@ -107,7 +107,7 @@ Whoever can open that page first chooses the password. If anyone else can reach 
 
 First-run setup needs an image newer than `v0.4.0`. Published images through `v0.4.0` still refuse to start without a configured account.
 
-A hash in `users` or `BOXBOX_USERS_<name>` skips setup. That list is the account list: the saved file is not merged with it. To keep the setup account and add another, put every hash in the config. A damaged `admin-account.json` stops startup instead of opening setup again. `oidc.disable_password_login` with no usable account still stops startup, because there is no password to choose.
+A hash in `users` or `BOXBOX_USERS_<name>` skips setup. That list is the account list: the saved file is not merged with it. To keep the setup account and add another, put every hash in the config. A damaged `admin-account.json` stops startup instead of opening setup again. `oidc.disable_password_login` with no usable account still stops startup, because there is no password to choose. NAS mode ignores the saved account, so configure a hash there.
 
 YAML lowercases `users:` keys, so `Admin:` in YAML becomes the account `admin`. Names from `BOXBOX_USERS_<name>` and `oidc.users` keep their case.
 

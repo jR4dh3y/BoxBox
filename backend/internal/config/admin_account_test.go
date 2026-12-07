@@ -66,7 +66,7 @@ func TestLoadStartsInSetupWhenNothingIsConfigured(t *testing.T) {
 	}
 }
 
-func TestLoadMatchesNASIdentityToSavedAdmin(t *testing.T) {
+func TestLoadNASModeIgnoresSavedAdmin(t *testing.T) {
 	clearConfigEnv(t)
 	dataDir := t.TempDir()
 	writeAdminAccount(t, dataDir, "admin", testHashA)
@@ -88,8 +88,8 @@ nas:
 	}
 	t.Setenv("BOXBOX_JWT_SECRET", "boxbox-secret-at-least-thirty-two-bytes")
 	t.Setenv("BOXBOX_DATA_DIR", dataDir)
-	if _, err := LoadWithReport(configPath, false); err != nil {
-		t.Fatal(err)
+	if _, err := LoadWithReport(configPath, false); err == nil {
+		t.Fatal("NAS identity matched the saved setup account")
 	}
 }
 
