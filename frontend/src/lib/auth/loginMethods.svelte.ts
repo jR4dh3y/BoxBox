@@ -11,7 +11,13 @@ export class LoginMethodsStore {
 	async load(fetch: () => Promise<LoginMethods> = fetchLoginMethods): Promise<void> {
 		this.state = { kind: 'loading' };
 		try {
-			this.state = { kind: 'ready', methods: await fetch() };
+			const methods = await fetch();
+			// The form is /setup.html, outside the initial script budget.
+			if (methods.kind === 'setup') {
+				location.href = '/setup.html';
+				return;
+			}
+			this.state = { kind: 'ready', methods };
 		} catch (error) {
 			// Older servers answer a missing route with 404 or the HTML app shell.
 			this.state =

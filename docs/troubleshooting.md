@@ -58,6 +58,10 @@ docker compose logs boxbox | grep "Starting HTTP server"
 
 The container side of the port mapping (`HOST_PORT:<container-port>`), the healthcheck URL, and any reverse proxy that reaches the container directly must use the server port from `config.yaml` (or `BOXBOX_PORT`). `HOST_PORT` can differ; browsers on the host use it. See the [v0.3.0 upgrade notes](release-notes.md#v0-3-0-release-notes).
 
+## First visit asks for a password
+
+On images newer than `v0.4.0` (the `v0.4.0` image still requires a hash), with no password hash in `BOXBOX_USERS_*` or `config.yaml`, no saved `admin-account.json` in the data directory, and no single-sign-on account, BoxBox starts and the browser asks for a username and password. That account is saved in the data directory. A second setup attempt is refused. File and share routes stay closed until setup finishes. The page asks for the `setup_token` value from the server log, which changes at each restart, or for `BOXBOX_SETUP_TOKEN` when you set it. NAS mode and `oidc.disable_password_login` never offer setup; configure an account for them.
+
 ## Server Rejects the Configured User
 
 BoxBox requires a bcrypt hash, not a plaintext configured password:

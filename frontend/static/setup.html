@@ -1,0 +1,192 @@
+<!doctype html>
+<html lang="en">
+	<head>
+		<meta charset="utf-8" />
+		<meta name="viewport" content="width=device-width, initial-scale=1" />
+		<title>Set up BoxBox</title>
+		<style>
+			:root {
+				color-scheme: dark;
+				--bg: #1e1e1e;
+				--card: #252525;
+				--line: #2a2a2a;
+				--focus: #4a9eff;
+				--text: #e0e0e0;
+				--muted: #8c8c8c;
+				--danger: #dc3545;
+				--button: #2f6fcf;
+			}
+			* { box-sizing: border-box; }
+			body {
+				margin: 0;
+				min-height: 100vh;
+				display: flex;
+				align-items: center;
+				justify-content: center;
+				background: var(--bg);
+				color: var(--text);
+				font: 13px/1.4 ui-sans-serif, system-ui, sans-serif;
+			}
+			form { width: 300px; display: flex; flex-direction: column; align-items: center; }
+			img { width: 132px; height: auto; margin-bottom: 32px; }
+			.fields {
+				width: 100%;
+				border: 1px solid #333;
+				border-radius: 4px;
+				background: var(--card);
+				overflow: hidden;
+			}
+			.fields:focus-within { border-color: var(--focus); }
+			.fields.bad { border-color: var(--danger); }
+			input {
+				width: 100%;
+				height: 36px;
+				border: 0;
+				border-top: 1px solid var(--line);
+				background: transparent;
+				color: var(--text);
+				padding: 0 12px;
+				font: inherit;
+			}
+			.fields > input:first-of-type { border-top: 0; }
+			input:focus { outline: none; }
+			button {
+				width: 100%;
+				height: 36px;
+				margin-top: 12px;
+				border: 0;
+				border-radius: 4px;
+				background: var(--button);
+				color: white;
+				font: inherit;
+				cursor: pointer;
+			}
+			button:disabled { opacity: 0.6; cursor: default; }
+			.note { margin: 12px 0 0; color: var(--muted); font-size: 12px; text-align: center; }
+			.alert { min-height: 20px; margin: 12px 0 0; color: var(--danger); text-align: center; }
+			.sr {
+				position: absolute;
+				width: 1px;
+				height: 1px;
+				padding: 0;
+				margin: -1px;
+				overflow: hidden;
+				clip: rect(0, 0, 0, 0);
+				border: 0;
+			}
+		</style>
+	</head>
+	<body>
+		<form id="setup" method="post">
+			<img src="/logo-boxbox-3d.svg" alt="BoxBox" />
+			<div class="fields" id="fields">
+				<label class="sr" for="username">Username</label>
+				<input id="username" name="username" autocomplete="username" autocapitalize="none" spellcheck="false" placeholder="Username" required />
+				<label class="sr" for="password">Password</label>
+				<input id="password" name="password" type="password" autocomplete="new-password" placeholder="Password" required />
+				<label class="sr" for="confirm">Confirm password</label>
+				<input id="confirm" name="confirm" type="password" autocomplete="new-password" placeholder="Confirm password" required />
+				<label class="sr" for="token">Setup token</label>
+				<input id="token" name="token" autocomplete="one-time-code" spellcheck="false" placeholder="Setup token" hidden />
+			</div>
+			<button type="submit" id="save" disabled>Save and sign in</button>
+			<p class="note">The setup token is the <code>setup_token</code> value in the BoxBox server log, or BOXBOX_SETUP_TOKEN if you set it.</p>
+			<p class="alert" id="alert" role="alert"></p>
+		</form>
+		<script>
+			const alertBox = document.getElementById('alert');
+			const fields = document.getElementById('fields');
+			const token = document.getElementById('token');
+			const save = document.getElementById('save');
+			let tokenRequired = false;
+
+			function show(message) {
+				alertBox.textContent = message || '';
+				fields.classList.toggle('bad', Boolean(message));
+			}
+
+			function utf8Length(value) {
+				return new TextEncoder().encode(value).length;
+			}
+
+			function fieldError(username, password, confirm, tokenValue) {
+				if (
+					username.length === 0 ||
+					utf8Length(username) > 64 ||
+					username !== username.trim() ||
+					[...username].some((char) => {
+						const code = char.codePointAt(0);
+						return code <= 0x1f || (code >= 0x7f && code <= 0x9f);
+					})
+				) {
+					return 'Username must be 1 to 64 bytes without spaces at the ends or control characters';
+				}
+				if ([...password].length < 8 || utf8Length(password) > 72) {
+					return 'Password must be at least 8 characters and at most 72 bytes';
+				}
+				if (password !== confirm) return 'Passwords do not match';
+				if (tokenRequired && tokenValue.trim() === '') return 'Enter the setup token from the server log.';
+				return '';
+			}
+
+			fetch('/api/v1/auth/config', { credentials: 'same-origin' })
+				.then((response) => response.json())
+				.then((config) => {
+					if (!config || config.setup == null) {
+						location.replace('/login');
+						return;
+					}
+					tokenRequired = config.setup.tokenRequired === true;
+					if (tokenRequired) token.hidden = false;
+					// Saving waits for the options, so a required token field is never missing.
+					save.disabled = false;
+					document.getElementById('username').focus();
+				})
+				.catch(() => show('Could not load setup. Reload the page to try again.'));
+
+			document.getElementById('setup').addEventListener('submit', (event) => {
+				event.preventDefault();
+				const username = document.getElementById('username').value;
+				const password = document.getElementById('password').value;
+				const confirm = document.getElementById('confirm').value;
+				const tokenValue = token.value;
+				const problem = fieldError(username, password, confirm, tokenValue);
+				if (problem) {
+					show(problem);
+					return;
+				}
+				save.disabled = true;
+				show('');
+				fetch('/api/v1/auth/setup', {
+					method: 'POST',
+					credentials: 'same-origin',
+					headers: { 'Content-Type': 'application/json' },
+					body: JSON.stringify({
+						username,
+						password,
+						confirm,
+						token: tokenRequired ? tokenValue : ''
+					})
+				})
+					.then(async (response) => {
+						if (response.ok) {
+							location.replace('/');
+							return;
+						}
+						const body = await response.json().catch(() => null);
+						// The account exists, perhaps from an attempt whose response was lost.
+						if (body && body.code === 'SETUP_COMPLETE') {
+							location.replace('/login');
+							return;
+						}
+						show(body && body.error ? body.error : 'Setup failed');
+						save.disabled = false;
+					})
+					.catch(() => {
+						show('Setup failed');
+						save.disabled = false;
+					});
+			});
+		</script>
+	</body>
+</html>

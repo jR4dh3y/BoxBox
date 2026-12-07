@@ -90,7 +90,7 @@ docker compose pull
 docker compose up -d
 ```
 
-Generate the bcrypt value requested by `.env`, then open `http://localhost:8080` and sign in as `admin` with the plaintext password you hashed. For reverse proxy examples, local source builds, and update workflows, see [docs/docker.md](docs/docker.md).
+Generate the bcrypt value requested by `.env`, then open `http://localhost:8080` and sign in as `admin` with the plaintext password you hashed. On images newer than `v0.4.0`, such as nightly or a source build, you can leave the hash unset and choose the username and password on the first visit, with the setup token from the server log. For reverse proxy examples, local source builds, and update workflows, see [docs/docker.md](docs/docker.md).
 
 ## Screenshots
 

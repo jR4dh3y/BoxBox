@@ -16,7 +16,7 @@
 	const loginMethods = new LoginMethodsStore();
 	const methods = $derived(loginMethods.state.kind === 'ready' ? loginMethods.state.methods : null);
 	const providerName = $derived(
-		methods && methods.kind !== 'password' ? methods.providerName : null
+		methods && 'providerName' in methods ? methods.providerName : null
 	);
 	// Read once: a failed single sign-on lands here with a code, which a reload should not replay.
 	let ssoError = $state(ssoErrorMessage(page.url.searchParams.get('sso_error')));

@@ -13,7 +13,23 @@ Health checks are available at both `/health` and `/api/v1/health`.
 
 ## Authentication
 
-All API routes except auth and health require a JWT access token.
+All API routes except auth and health require a JWT access token. While first-run setup is unfinished, those routes answer `403` with code `SETUP_REQUIRED`. Health, `GET /api/v1/auth/config`, and `POST /api/v1/auth/setup` stay open.
+
+### First-run setup
+
+```http
+POST /api/v1/auth/setup
+Content-Type: application/json
+
+{
+  "username": "admin",
+  "password": "your-password",
+  "confirm": "your-password",
+  "token": ""
+}
+```
+
+The password must be at least 8 characters and at most 72 bytes, and `confirm` must match. `token` is required only when `GET /api/v1/auth/config` returns `setup.tokenRequired: true`. A successful response matches login, including the refresh cookie. A second call returns `409` with code `SETUP_COMPLETE`. The request must be same-origin.
 
 ### Login
 

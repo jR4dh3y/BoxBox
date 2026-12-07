@@ -99,9 +99,17 @@ BOXBOX_USERS_admin='$2b$12$...'
 BOXBOX_USERS_radhey='$2b$12$...'
 ```
 
-Generate a hash with `htpasswd -bnBC 12 admin 'your-password' | cut -d: -f2`. If no users are configured, or a configured value is plaintext, BoxBox fails to start. With single sign-on enabled, accounts listed in `oidc.users` count, so a server can have no password users.
+Generate a hash with `htpasswd -bnBC 12 admin 'your-password' | cut -d: -f2`. A configured value that is not a bcrypt hash makes BoxBox fail to start. With single sign-on enabled, accounts listed in `oidc.users` count, so a server can have no password users.
 
-YAML lowercases `users:` keys, so `Admin:` in YAML becomes the account `admin`. Names from `BOXBOX_USERS_<name>` and `oidc.users` keep their case.
+If `users` is empty and there is no single-sign-on account, BoxBox starts in setup mode. The first browser visit asks for a username and password. BoxBox stores the bcrypt hash in `admin-account.json` in the data directory (mode `0600`) and signs that person in. The file is kept across restarts. Setup can be completed once. Until it is, every API route except health and the setup page is closed, including files and share links.
+
+The setup page also asks for a setup token, so reaching the port is not enough to claim the server. BoxBox prints a new random token in the server log at each start while setup is waiting (`setup_token=...`). To choose the token yourself, set `BOXBOX_SETUP_TOKEN` to at least 16 characters, such as the output of `openssl rand -hex 16`; BoxBox then does not print it. A shorter value stops startup.
+
+First-run setup needs an image newer than `v0.4.0`. Published images through `v0.4.0` still refuse to start without a configured account.
+
+A hash in `users` or `BOXBOX_USERS_<name>` skips setup. That list is the account list: the saved file is not merged with it. To keep the setup account and add another, put every hash in the config. A damaged `admin-account.json` stops startup instead of opening setup again. `oidc.disable_password_login` with no usable account still stops startup, because there is no password to choose. NAS mode ignores the saved account. Each NAS identity account needs a password hash in `users`, or an entry in `oidc.users`.
+
+YAML lowercases `users:` keys, so a setup username `Admin` written as `Admin:` becomes `admin` and no longer matches the saved account. Set that name with `BOXBOX_USERS_Admin`. Names from `BOXBOX_USERS_<name>` and `oidc.users` keep their case.
 
 ## Single Sign-On (OIDC)
 
@@ -184,6 +192,7 @@ Environment overrides use the `BOXBOX_` prefix:
 | `BOXBOX_ALLOW_ROOT_MOUNT` | `allow_root_mount` |
 | `BOXBOX_DATA_DIR` | `data_dir` |
 | `BOXBOX_USERS_<username>` | `users.<username>` |
+| `BOXBOX_SETUP_TOKEN` | First-run only. The token the setup page requires, at least 16 characters. Unset prints a random token in the server log. |
 | `BOXBOX_OIDC_ISSUER_URL` | `oidc.issuer_url` |
 | `BOXBOX_OIDC_CLIENT_ID` | `oidc.client_id` |
 | `BOXBOX_OIDC_CLIENT_SECRET` | `oidc.client_secret` |

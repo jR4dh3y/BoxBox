@@ -7,7 +7,7 @@ BoxBox is built for private homelab use. It can modify real host files, so treat
 Before exposing BoxBox beyond your own machine:
 
 - Set `BOXBOX_JWT_SECRET` to a long random value.
-- Set `BOXBOX_USERS_admin` to a bcrypt hash or configure a bcrypt hash in `config.yaml`.
+- Set a bcrypt hash in `BOXBOX_USERS_admin` or `config.yaml`, or finish first-run setup with the token from the server log. Treat that log line as a secret until setup is done.
 - Use a reverse proxy with HTTPS.
 - Mount only the directories BoxBox needs.
 - Use `read_only: true` for backups and sensitive locations.
@@ -52,7 +52,7 @@ users:
 BOXBOX_USERS_admin='$2b$12$...'
 ```
 
-Plaintext configured passwords and JWT secrets shorter than 32 bytes are rejected at startup. If no users are configured, the server also refuses to start.
+Plaintext configured passwords and JWT secrets shorter than 32 bytes are rejected at startup. With no password hash and no single-sign-on account, BoxBox starts in setup mode, except in NAS mode or with `oidc.disable_password_login`, where startup fails instead. Choosing the password needs a setup token from the server log or from `BOXBOX_SETUP_TOKEN`, so anyone who can read that log or the environment can claim the server. File routes stay closed until then.
 
 ## Mount Point Safety
 

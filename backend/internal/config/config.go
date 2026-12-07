@@ -23,6 +23,8 @@ type MigrationWarning struct {
 type LoadResult struct {
 	Config   *model.ServerConfig
 	Warnings []MigrationWarning
+	// SavedAdmin is set when the only password account came from the data directory.
+	SavedAdmin string
 }
 
 type envAlias struct {
@@ -216,6 +218,24 @@ func loadWithReport(configPath string, searchPaths []configSearchPath, localIden
 		// Local modes have no external callback and never use provider credentials.
 		cfg.OIDC = model.OIDCConfig{}
 	}
+	// A configured hash is the account list. The saved setup account fills in
+	// only when nothing was configured. NAS mode never reads it: the supervisor
+	// runs as root without DAC_OVERRIDE and cannot open the runtime user's file.
+	var savedAdmin string
+	if len(cfg.Users) == 0 && !cfg.NAS.Enabled() {
+		dataDir := cfg.DataDir
+		if dataDir == "" {
+			dataDir = DefaultDataDir
+		}
+		account, found, err := readAdminAccount(dataDir)
+		if err != nil {
+			return nil, err
+		}
+		if found {
+			cfg.Users = map[string]string{account.Username: account.PasswordHash}
+			savedAdmin = account.Username
+		}
+	}
 	if err := cfg.Validate(); err != nil {
 		return nil, err
 	}
@@ -242,8 +262,9 @@ func loadWithReport(configPath string, searchPaths []configSearchPath, localIden
 	cfg.DataDir = dataDir
 
 	return &LoadResult{
-		Config:   &cfg,
-		Warnings: warnings,
+		Config:     &cfg,
+		Warnings:   warnings,
+		SavedAdmin: savedAdmin,
 	}, nil
 }
 

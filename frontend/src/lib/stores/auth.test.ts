@@ -316,6 +316,51 @@ describe('auth store persistence behavior', () => {
 		}
 	});
 
+	test('setup required on startup does not show a session warning', async () => {
+		let refreshRequests = 0;
+		const server = Bun.serve({
+			port: 0,
+			fetch(request) {
+				if (new URL(request.url).pathname === '/api/v1/auth/refresh') {
+					refreshRequests += 1;
+					return Response.json(
+						{
+							error: 'Finish setup in a browser before using this server.',
+							code: 'SETUP_REQUIRED'
+						},
+						{ status: 403 }
+					);
+				}
+				return Response.json({ error: 'Not found', code: 'NOT_FOUND' }, { status: 404 });
+			}
+		});
+		const { previousWindow, previousDocument, previousLocalStorage } = installBrowser(
+			server.url.origin
+		);
+		// A 401 in an earlier test closes the client session; a new token reopens it.
+		setAccessToken('temporary-token');
+		clearTokens();
+		authStore.clearAuthAlert();
+		authStore.isAuthenticated = false;
+		authStore.isDevelopment = false;
+
+		try {
+			await authStore.initialize();
+			assert.equal(refreshRequests, 1);
+			assert.equal(authStore.isAuthenticated, false);
+			assert.equal(authStore.authAlert, null);
+		} finally {
+			authStore.clearAuthAlert();
+			clearTokens();
+			Object.assign(globalThis, {
+				window: previousWindow,
+				localStorage: previousLocalStorage,
+				document: previousDocument
+			});
+			server.stop(true);
+		}
+	});
+
 	test('startup recovery-required 401 keeps a visible terminal warning', async () => {
 		const server = Bun.serve({
 			port: 0,

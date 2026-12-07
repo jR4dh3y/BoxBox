@@ -116,7 +116,10 @@ func NewConnectService(fsys filesystem.FS, passwords PasswordVerifier, cfg Conne
 }
 
 func (s *ConnectService) EnablePairing(ctx context.Context, username, password string) (*PairingCode, error) {
-	if !s.accountExists(username) {
+	s.mu.Lock()
+	exists := s.accountExists(username)
+	s.mu.Unlock()
+	if !exists {
 		return nil, ErrInvalidCredentials
 	}
 	if err := s.passwords.VerifyPassword(ctx, username, password); err != nil {
@@ -292,6 +295,18 @@ func (s *ConnectService) RevokeClient(username, id string) error {
 	return s.saveClients(previous)
 }
 
+// NoteAccount records a password account created after startup, so pairing
+// can use it without a restart.
+func (s *ConnectService) NoteAccount(username string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.users == nil {
+		s.users = map[string]string{}
+	}
+	s.users[username] = ""
+}
+
+// accountExists needs s.mu.
 func (s *ConnectService) accountExists(username string) bool {
 	_, ok := s.users[username]
 	return ok && strings.TrimSpace(username) != ""
