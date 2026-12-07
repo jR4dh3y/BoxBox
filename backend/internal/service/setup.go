@@ -47,7 +47,7 @@ var (
 // claiming a fresh server needs its log or its environment, not just its port.
 func SetupTokenFromEnvironment() (token string, generated bool, err error) {
 	if configured := strings.TrimSpace(os.Getenv("BOXBOX_SETUP_TOKEN")); configured != "" {
-		if len(configured) < minSetupToken {
+		if utf8.RuneCountInString(configured) < minSetupToken {
 			return "", false, fmt.Errorf("BOXBOX_SETUP_TOKEN must be at least %d characters; unset it to get a random token in the log", minSetupToken)
 		}
 		return configured, false, nil

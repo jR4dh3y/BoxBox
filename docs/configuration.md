@@ -109,7 +109,7 @@ First-run setup needs an image newer than `v0.4.0`. Published images through `v0
 
 A hash in `users` or `BOXBOX_USERS_<name>` skips setup. That list is the account list: the saved file is not merged with it. To keep the setup account and add another, put every hash in the config. A damaged `admin-account.json` stops startup instead of opening setup again. `oidc.disable_password_login` with no usable account still stops startup, because there is no password to choose. NAS mode ignores the saved account. Each NAS identity account needs a password hash in `users`, or an entry in `oidc.users`.
 
-YAML lowercases `users:` keys, so `Admin:` in YAML becomes the account `admin`. Names from `BOXBOX_USERS_<name>` and `oidc.users` keep their case.
+YAML lowercases `users:` keys, so a setup username `Admin` written as `Admin:` becomes `admin` and no longer matches the saved account. Set that name with `BOXBOX_USERS_Admin`. Names from `BOXBOX_USERS_<name>` and `oidc.users` keep their case.
 
 ## Single Sign-On (OIDC)
 
