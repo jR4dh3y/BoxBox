@@ -89,7 +89,7 @@
 				<label class="sr" for="token">Setup token</label>
 				<input id="token" name="token" autocomplete="one-time-code" spellcheck="false" placeholder="Setup token" hidden />
 			</div>
-			<button type="submit" id="save">Save and sign in</button>
+			<button type="submit" id="save" disabled>Save and sign in</button>
 			<p class="note">Whoever reaches this BoxBox first sets the password. If other people can reach this address, block their access or set BOXBOX_SETUP_TOKEN until setup is done.</p>
 			<p class="alert" id="alert" role="alert"></p>
 		</form>
@@ -138,9 +138,11 @@
 					}
 					tokenRequired = config.setup.tokenRequired === true;
 					if (tokenRequired) token.hidden = false;
+					// Saving waits for the options, so a required token field is never missing.
+					save.disabled = false;
 					document.getElementById('username').focus();
 				})
-				.catch(() => show('Could not load setup.'));
+				.catch(() => show('Could not load setup. Reload the page to try again.'));
 
 			document.getElementById('setup').addEventListener('submit', (event) => {
 				event.preventDefault();
