@@ -2,15 +2,24 @@
 
 What changed in each release and what to do when you upgrade. To ship a release, see [Release workflow](release.md).
 
-## Unreleased
+## v0.4.1 Release
+
+BoxBox v0.4.1 adds a first-run setup page, optional share link columns, automatic Docker volume permissions, and a smaller, faster desktop app. Existing installs keep working with no changes. See the [v0.4.1 notes](releases/v0.4.1.md) for details and upgrade steps.
 
 ### Added
 
-- A new BoxBox with no password hash and no single-sign-on account starts and asks for a username and password in the browser. That account is saved in the data directory and is still there after a restart. A hash in the environment or config skips that page. Until setup is finished, files and share links stay closed. The setup page requires a token that BoxBox prints in the server log, or the value of `BOXBOX_SETUP_TOKEN`. NAS mode does not offer setup and still needs a configured account.
+- A new BoxBox with no password hash and no single-sign-on account starts and asks for a username and password in the browser. That account is saved in the data directory and is still there after a restart. A hash in the environment or config skips that page. Until setup is finished, files and share links stay closed. The setup page requires a token that BoxBox prints in the server log, or the value of `BOXBOX_SETUP_TOKEN`. NAS mode does not offer setup and still needs a configured account. Pairing the desktop app with a server that is still in setup prompts you to finish setup in a browser.
+- Optional Shared and Expiry columns in the file table, in the web UI and the desktop app, off by default and turned on from the column header's right-click menu. Shared shows whether an item has links, and Expiry shows when its last link ends or Never. Requested by [@vdrover](https://github.com/vdrover) in [#269](https://github.com/jR4dh3y/BoxBox/issues/269).
+- The website adds guides for share links and running Docker without root, plus a comparison with FileBrowser, Filestash, and Nextcloud.
 
 ### Fixes
 
-- Docker images built from source now repair the ownership of `/data` and `/tmp/boxbox` for a custom `PUID`/`PGID` before the server starts. Published images through `v0.4.0` still need the one-time volume initialization in [Docker deployment](docker.md#permission-notes). Reported by [@larpPixel](https://github.com/larpPixel) in [#183](https://github.com/jR4dh3y/BoxBox/issues/183).
+- `v0.4.1` is the first published image that repairs the ownership of `/data` and `/tmp/boxbox` for a custom `PUID`/`PGID` before the server starts. Images through `v0.4.0` still need the one-time volume initialization in [Docker deployment](docker.md#permission-notes). Compose can set `BOXBOX_USER=0:0` so the entrypoint prepares the volumes and then drops privileges. NAS mode skips ownership repair. Fixed by [@Tobi-maru](https://github.com/Tobi-maru), reported by [@larpPixel](https://github.com/larpPixel) in [#183](https://github.com/jR4dh3y/BoxBox/issues/183).
+- The desktop app's local session cookie is now marked Secure, and a vulnerable dependency has been updated.
+
+### Desktop
+
+- The BoxBox desktop app is smaller and faster. The release binary went from 54.58 MiB to 18.03 MiB, and the download archive from 17.01 MiB to 7.65 MiB. First launch does less work, and file listing, sorting, search, file copy, and Open With are faster.
 
 ## v0.4.0 Release
 
