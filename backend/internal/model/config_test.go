@@ -15,16 +15,6 @@ func TestServerConfigRejectsUnsafeAuthDefaults(t *testing.T) {
 		cfg  ServerConfig
 	}{
 		{
-			name: "missing users",
-			cfg: ServerConfig{
-				JWTSecret:   "test-secret",
-				MountPoints: validMounts,
-				Port:        80,
-				MaxUploadMB: 1,
-				ChunkSizeMB: 1,
-			},
-		},
-		{
 			name: "placeholder jwt secret",
 			cfg: ServerConfig{
 				JWTSecret:   "change-me-in-production",
@@ -54,6 +44,26 @@ func TestServerConfigRejectsUnsafeAuthDefaults(t *testing.T) {
 				t.Fatal("expected validation error")
 			}
 		})
+	}
+}
+
+func TestServerConfigAllowsMissingUsersForSetup(t *testing.T) {
+	cfg := ServerConfig{
+		JWTSecret:   "0123456789abcdef0123456789abcdef",
+		MountPoints: []MountPoint{{Name: "home", Path: "/tmp"}},
+		Port:        8080,
+		MaxUploadMB: 1,
+		ChunkSizeMB: 1,
+	}
+	if err := cfg.Validate(); err != nil {
+		t.Fatalf("missing users: %v", err)
+	}
+	if !cfg.NeedsSetup() {
+		t.Fatal("expected setup when no accounts are configured")
+	}
+	cfg.Users = map[string]string{"admin": validTestBcryptHash}
+	if cfg.NeedsSetup() {
+		t.Fatal("a configured hash should skip setup")
 	}
 }
 
@@ -188,7 +198,7 @@ func TestValidateOIDC(t *testing.T) {
 			*c = enabled
 			c.Users = []string{"carol"}
 		}},
-		{name: "no accounts at all", users: map[string]string{}, edit: func(c *OIDCConfig) { *c = enabled }, wantErr: "at least one user"},
+		{name: "oidc with no accounts yet waits for setup", users: map[string]string{}, edit: func(c *OIDCConfig) { *c = enabled }},
 		{name: "settings without issuer", edit: func(c *OIDCConfig) { c.ClientID = "boxbox" }, wantErr: "issuer_url is required"},
 		{name: "relative issuer", edit: func(c *OIDCConfig) { *c = enabled; c.IssuerURL = "auth.example.com" }, wantErr: "issuer_url must be"},
 		{name: "missing client", edit: func(c *OIDCConfig) { *c = enabled; c.ClientID = "" }, wantErr: "client_id is required"},

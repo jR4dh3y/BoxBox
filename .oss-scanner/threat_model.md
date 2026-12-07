@@ -10,7 +10,7 @@ The scan targets the public master branch. The deployed Go server and web client
 are in scope. Website marketing content and developer performance tooling have
 lower priority. Desktop work on other branches is outside this enrollment.
 
-The host administrator controls configuration, bcrypt user hashes, the JWT secret,
+The host administrator controls configuration, bcrypt user hashes (or the first-run account saved in the data directory), the JWT secret,
 mount definitions, and reverse proxy trust. An administrator deliberately granting
 access to a directory is expected behavior. A remote user must not escape those
 mounts, bypass a read-only mount, or acquire access beyond their share's permissions.
@@ -22,6 +22,11 @@ explicitly enforces that distinction.
 - Unauthenticated HTTP clients reach login and refresh, public share routes,
   health checks, and the WebSocket handshake. Check session revocation,
   refresh rotation, cookie handling, origin checks, and rate limiting.
+- A fresh server with no password hash accepts one unauthenticated setup
+  request that chooses the admin password and stores the bcrypt hash in the
+  data directory. Whoever reaches it first sets the account. File and share
+  routes stay closed until then. BOXBOX_SETUP_TOKEN can require a token.
+  Setup is same-origin, single-use, and refused once an account exists.
 - A public share token is a credential for its configured target and permissions.
   Test password protection, expiry, download and upload permissions, share folder
   containment, and access after a share is revoked.

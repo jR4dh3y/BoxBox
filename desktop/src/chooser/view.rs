@@ -693,6 +693,7 @@ impl Chooser {
                 let state = match result {
                     Ok(crate::workspace::servers::Connected::Ready(api, _)) => ServerState::Ready(api),
                     Ok(crate::workspace::servers::Connected::NeedsPairing(reason)) => ServerState::Failed(format!("{reason} Pair it in BoxBox first.")),
+                    Ok(crate::workspace::servers::Connected::NeedsSetup(reason)) => ServerState::Failed(reason),
                     Err(error) => ServerState::Failed(format!("{error:#}")),
                 };
                 let ready = matches!(state, ServerState::Ready(_));

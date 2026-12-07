@@ -90,7 +90,7 @@ docker compose pull
 docker compose up -d
 ```
 
-Generate the bcrypt value requested by `.env`, then open `http://localhost:8080` and sign in as `admin` with the plaintext password you hashed. For reverse proxy examples, local source builds, and update workflows, see [docs/docker.md](docs/docker.md).
+Open `http://localhost:8080`. On a new install, choose a username and password there. To set the account before startup instead, put a bcrypt hash in `BOXBOX_USERS_admin` and sign in with the password you hashed. For reverse proxy examples, local source builds, and update workflows, see [docs/docker.md](docs/docker.md).
 
 ## Screenshots
 

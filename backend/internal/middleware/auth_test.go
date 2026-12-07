@@ -42,6 +42,10 @@ func (s *testAuthService) LoginSSO(ctx context.Context, username string) (*servi
 	return nil, service.ErrSSOAccountNotAllowed
 }
 
+func (s *testAuthService) AdoptPasswordUser(username, passwordHash string) (*service.TokenPair, error) {
+	return nil, service.ErrSetupComplete
+}
+
 func (s *testAuthService) ValidateToken(tokenString string) (*service.Claims, error) {
 	return s.validateToken(tokenString, "")
 }

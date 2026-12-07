@@ -58,6 +58,10 @@ docker compose logs boxbox | grep "Starting HTTP server"
 
 The container side of the port mapping (`HOST_PORT:<container-port>`), the healthcheck URL, and any reverse proxy that reaches the container directly must use the server port from `config.yaml` (or `BOXBOX_PORT`). `HOST_PORT` can differ; browsers on the host use it. See the [v0.3.0 upgrade notes](release-notes.md#v0-3-0-release-notes).
 
+## First visit asks for a password
+
+With no `BOXBOX_USERS_*` hash and no single-sign-on account, BoxBox starts and the browser asks for a username and password. That account is saved in the data directory. A second setup attempt is refused. File and share routes stay closed until setup finishes. If the page says the setup token is wrong, read `BOXBOX_SETUP_TOKEN` from the server log when it is set to `log`, or use the value you configured. Whoever opens an unset setup page first sets the password.
+
 ## Server Rejects the Configured User
 
 BoxBox requires a bcrypt hash, not a plaintext configured password:

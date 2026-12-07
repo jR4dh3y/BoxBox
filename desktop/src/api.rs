@@ -206,6 +206,11 @@ impl Api {
         RemoteApi::new(base, None).redeem(code, client_name)
     }
 
+    /// Whether `base` is waiting for its first password. A missing route is an older server.
+    pub fn setup_status(base: &str) -> Result<SetupStatus> {
+        RemoteApi::new(base, None).setup_status()
+    }
+
     /// Asks the server to forget this computer's credential.
     pub fn revoke_self(&self) -> Result<()> {
         match &self.provider {
@@ -589,6 +594,29 @@ impl std::fmt::Display for Unauthorized {
 
 impl std::error::Error for Unauthorized {}
 
+/// The server has no password yet. Finish setup in a browser before pairing.
+#[derive(Debug)]
+pub struct SetupRequired(pub String);
+
+impl std::fmt::Display for SetupRequired {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for SetupRequired {}
+
+/// What `/auth/config` says about first-run setup.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SetupStatus {
+    /// The first visit still has to choose a password.
+    Required,
+    /// An account already exists, or setup is not offered.
+    Ready,
+    /// This server has no auth config route.
+    Unknown,
+}
+
 fn server_message(body: &str) -> Option<String> {
     #[derive(Deserialize)]
     struct ErrorBody {
@@ -597,6 +625,16 @@ fn server_message(body: &str) -> Option<String> {
     serde_json::from_str::<ErrorBody>(body)
         .ok()
         .map(|body| body.error)
+}
+
+pub(super) fn is_setup_required(body: &str) -> bool {
+    #[derive(Deserialize)]
+    struct ErrorBody {
+        code: String,
+    }
+    serde_json::from_str::<ErrorBody>(body)
+        .ok()
+        .is_some_and(|body| body.code == "SETUP_REQUIRED")
 }
 
 /// `encodeRoutePath`: each segment percent-encoded like `encodeURIComponent`.

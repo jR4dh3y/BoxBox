@@ -8,7 +8,7 @@ host: "0.0.0.0"
 jwt_secret: "change-me-in-production-use-a-long-random-string"
 
 # Users are bcrypt hashes configured here or with BOXBOX_USERS_<username>.
-# At least one user is required.
+# Leave this empty to choose the first account in the browser. A hash set here skips that.
 # users:
 #   admin: "$2b$12$..."
 

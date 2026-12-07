@@ -68,13 +68,7 @@ class AuthStore {
 
 		try {
 			await apiLogin(username, password);
-			browseRequests.reset();
-			browseRequests.startSession();
-			void settingsStore.initialize();
-			this.isAuthenticated = true;
-			this.isLoading = false;
-			this.authAlert = null;
-			this.startTokenRefresh();
+			this.startSignedInSession();
 			return true;
 		} catch (err) {
 			this.error = err instanceof Error ? err.message : 'Login failed';
@@ -125,6 +119,8 @@ class AuthStore {
 
 	handleRefreshFailure(error: unknown, action: 'restore' | 'refresh'): void {
 		if (error instanceof AuthSessionClosedError) return;
+		// A server with no account yet refuses refresh. That is the first visit, not a lost session.
+		if (error instanceof ApiRequestError && error.code === 'SETUP_REQUIRED') return;
 		const isRestoreAttempt =
 			action === 'restore' || this.isRestoringSession || !this.isAuthenticated;
 		if (isTerminalAuthFailure(error)) {
@@ -176,6 +172,16 @@ class AuthStore {
 		this.isDevelopment = false;
 		this.isLoading = false;
 		this.error = null;
+	}
+
+	private startSignedInSession(): void {
+		browseRequests.reset();
+		browseRequests.startSession();
+		void settingsStore.initialize();
+		this.isAuthenticated = true;
+		this.isLoading = false;
+		this.authAlert = null;
+		this.startTokenRefresh();
 	}
 
 	private startTokenRefresh(): void {

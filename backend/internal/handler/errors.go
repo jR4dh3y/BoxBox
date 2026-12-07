@@ -94,6 +94,13 @@ var serviceErrorMappings = []ErrorMapping{
 	{service.ErrSessionRecoveryRequired, "Your session could not be safely recovered. Please sign in again.", model.ErrCodeSessionRecoveryRequired, http.StatusUnauthorized},
 	{service.ErrPasswordLoginDisabled, "Password sign-in is disabled", model.ErrCodePasswordLoginDisabled, http.StatusForbidden},
 	{service.ErrSSOAccountNotAllowed, "Account is not allowed to sign in", model.ErrCodeAccessDenied, http.StatusForbidden},
+	{service.ErrSetupComplete, "Setup is already complete", model.ErrCodeSetupComplete, http.StatusConflict},
+	{service.ErrSetupToken, "Setup token is incorrect", model.ErrCodeSetupToken, http.StatusForbidden},
+	{service.ErrSetupUsername, "Username must be 1 to 64 characters without spaces at the ends or control characters", model.ErrCodeValidationError, http.StatusBadRequest},
+	{service.ErrSetupPassword, "Password must be at least 8 characters and at most 72 bytes", model.ErrCodeValidationError, http.StatusBadRequest},
+	{service.ErrSetupConfirm, "Passwords do not match", model.ErrCodeValidationError, http.StatusBadRequest},
+	{service.ErrSetupStorage, "Setup could not be saved", model.ErrCodeInternalError, http.StatusInternalServerError},
+	{service.ErrSetupSignIn, "The account was saved but sign-in failed. Restart BoxBox and sign in.", model.ErrCodeInternalError, http.StatusInternalServerError},
 }
 
 // ssoErrorCodes maps a failed single sign-on to the code the login page shows; the browser

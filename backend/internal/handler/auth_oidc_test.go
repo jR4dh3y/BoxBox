@@ -45,7 +45,9 @@ func newOIDCFixture(t *testing.T, redirectURL string, mutate func(*service.AuthS
 	})
 	r := chi.NewRouter()
 	r.Route("/api/v1/auth", func(r chi.Router) {
-		r.Get("/config", AuthConfig(AuthConfigResponse{PasswordLogin: true, OIDC: &AuthConfigOIDC{Name: "Authelia"}}))
+		r.Get("/config", AuthConfig(func() AuthConfigResponse {
+			return AuthConfigResponse{PasswordLogin: true, OIDC: &AuthConfigOIDC{Name: "Authelia"}}
+		}))
 		NewAuthHandler(auth, redirectURL).RegisterRoutes(r)
 		NewOIDCHandler(flow, auth, redirectURL).RegisterRoutes(r)
 	})

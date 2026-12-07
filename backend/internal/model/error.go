@@ -25,4 +25,7 @@ const (
 	ErrCodeInternalError           = "INTERNAL_ERROR"
 	ErrCodeSessionRecoveryRequired = "SESSION_RECOVERY_REQUIRED"
 	ErrCodePasswordLoginDisabled   = "PASSWORD_LOGIN_DISABLED"
+	ErrCodeSetupRequired           = "SETUP_REQUIRED"
+	ErrCodeSetupComplete           = "SETUP_COMPLETE"
+	ErrCodeSetupToken              = "SETUP_TOKEN"
 )

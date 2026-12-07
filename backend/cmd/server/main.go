@@ -147,6 +147,9 @@ func main() {
 			Str("replacement", warning.Replacement).
 			Msg(warning.Message)
 	}
+	if loadResult.SavedAdmin != "" {
+		log.Info().Str("user", loadResult.SavedAdmin).Msg("Using the admin account saved by first-run setup")
+	}
 
 	log.Info().
 		Int("port", cfg.Port).
@@ -298,7 +301,6 @@ func initializeServer(cfg *model.ServerConfig, devMode, desktopMode bool, worker
 	if err != nil {
 		return nil, fmt.Errorf("initialize auth service: %w", err)
 	}
-	authConfig := handler.AuthConfigResponse{PasswordLogin: !cfg.OIDC.DisablePasswordLogin}
 	var oidcHandler *handler.OIDCHandler
 	if cfg.OIDC.Enabled() {
 		oidcService := service.NewOIDCService(service.OIDCServiceConfig{
@@ -312,9 +314,8 @@ func initializeServer(cfg *model.ServerConfig, devMode, desktopMode bool, worker
 		})
 		go oidcService.Warm()
 		oidcHandler = handler.NewOIDCHandler(oidcService, authService, cfg.OIDC.RedirectURL)
-		authConfig.OIDC = &handler.AuthConfigOIDC{Name: cfg.OIDC.ProviderName}
 		log.Info().Str("issuer", cfg.OIDC.IssuerURL).Int("sso_only_users", len(cfg.OIDC.Users)).
-			Bool("password_login", authConfig.PasswordLogin).Msg("OIDC sign-in enabled")
+			Bool("password_login", !cfg.OIDC.DisablePasswordLogin).Msg("OIDC sign-in enabled")
 	}
 	var connectService *service.ConnectService
 	if !devMode {
@@ -322,6 +323,19 @@ func initializeServer(cfg *model.ServerConfig, devMode, desktopMode bool, worker
 		if err != nil {
 			return nil, err
 		}
+	}
+	var setup *service.Setup
+	if cfg.NeedsSetup() && !devMode {
+		token, err := service.SetupTokenFromEnvironment()
+		if err != nil {
+			return nil, err
+		}
+		var onAccount func(string)
+		if connectService != nil {
+			onAccount = connectService.NoteAccount
+		}
+		setup = service.NewSetup(fs, cfg.DataDir, authService, token, onAccount)
+		logSetup(token)
 	}
 
 	var stacks fileStacks
@@ -369,6 +383,7 @@ func initializeServer(cfg *model.ServerConfig, devMode, desktopMode bool, worker
 
 	// Create handlers
 	authHandler := handler.NewAuthHandler(authService, cfg.OIDC.RedirectURL)
+	authHandler.SetSetup(setup)
 	wsHandler := handler.NewWebSocketHandler(hub, authService, cfg.AllowedOrigins)
 	wsHandler.SetDevMode(devMode)
 	systemHandler := handler.NewSystemHandler(systemService, cfg.ChunkSizeMB)
@@ -376,7 +391,7 @@ func initializeServer(cfg *model.ServerConfig, devMode, desktopMode bool, worker
 	shareHandler := handler.NewShareHandler(shareService, settingsService, cfg.MaxUploadMB)
 
 	// Create router
-	router := createRouter(cfg, devMode, authService, authHandler, stacks, wsHandler, systemHandler, settingsHandler, shareHandler, shareService, desktopMode, connectService, oidcHandler, authConfig)
+	router := createRouter(cfg, devMode, authService, authHandler, stacks, wsHandler, systemHandler, settingsHandler, shareHandler, shareService, desktopMode, connectService, oidcHandler, setup)
 
 	// Create HTTP server
 	server := &http.Server{
@@ -388,6 +403,28 @@ func initializeServer(cfg *model.ServerConfig, devMode, desktopMode bool, worker
 	}
 
 	return &app{server: server, hub: hub, auth: authService, shares: shareService, stacks: stacks}, nil
+}
+
+func authConfigResponse(cfg *model.ServerConfig, setup *service.Setup) handler.AuthConfigResponse {
+	if setup != nil && setup.Required() {
+		return handler.AuthConfigResponse{Setup: &handler.AuthConfigSetup{TokenRequired: setup.TokenRequired()}}
+	}
+	response := handler.AuthConfigResponse{PasswordLogin: !cfg.OIDC.DisablePasswordLogin}
+	if cfg.OIDC.Enabled() {
+		response.OIDC = &handler.AuthConfigOIDC{Name: cfg.OIDC.ProviderName}
+	}
+	return response
+}
+
+func logSetup(token service.SetupToken) {
+	switch {
+	case token.Generated:
+		log.Warn().Str("setup_token", token.Value).Msg("First-run setup is waiting. Enter this token on the setup page. Anyone who can read this log and reach BoxBox can set the admin password.")
+	case token.Required:
+		log.Warn().Msg("First-run setup is waiting and requires BOXBOX_SETUP_TOKEN. The token is not written here. Anyone who has it and can reach BoxBox can set the admin password.")
+	default:
+		log.Warn().Msg("First-run setup is open. Whoever reaches this BoxBox first sets the admin password. Set BOXBOX_SETUP_TOKEN to require a token.")
+	}
 }
 
 // shareRateLimitRPS bounds the public share-link endpoints. It is higher than
@@ -411,7 +448,7 @@ func createRouter(
 	desktopMode bool,
 	connectService *service.ConnectService,
 	oidcHandler *handler.OIDCHandler,
-	authConfig handler.AuthConfigResponse,
+	setup *service.Setup,
 ) chi.Router {
 	r := chi.NewRouter()
 
@@ -427,6 +464,9 @@ func createRouter(
 	r.Use(middleware.RequestLogger)
 	r.Use(chimiddleware.Recoverer)
 	r.Use(middleware.SecurityHeaders)
+	if setup != nil {
+		r.Use(middleware.SetupGate(setup.Required))
+	}
 
 	// Health check endpoint (no auth required)
 	r.Get("/health", func(w http.ResponseWriter, r *http.Request) {
@@ -448,7 +488,9 @@ func createRouter(
 		r.Route("/auth", func(r chi.Router) {
 			r.Use(middleware.RejectClientCredentials)
 			// Constant and public: loading the login page must not spend the sign-in budget.
-			r.Get("/config", handler.AuthConfig(authConfig))
+			r.Get("/config", handler.AuthConfig(func() handler.AuthConfigResponse {
+				return authConfigResponse(cfg, setup)
+			}))
 			r.Group(func(r chi.Router) {
 				r.Use(middleware.RateLimit(cfg.RateLimitRPS, cfg.TrustedProxies...))
 				authHandler.RegisterRoutes(r)

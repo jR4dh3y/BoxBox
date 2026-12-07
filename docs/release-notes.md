@@ -4,6 +4,10 @@ What changed in each release and what to do when you upgrade. To ship a release,
 
 ## Unreleased
 
+### Added
+
+- A new BoxBox with no password hash starts and asks for a username and password in the browser. That account is saved in the data directory and is still there after a restart. A hash in the environment or config skips that page. Until setup is finished, files and share links stay closed. `BOXBOX_SETUP_TOKEN` can require a token, and `BOXBOX_SETUP_TOKEN=log` prints one in the server log. Whoever reaches an open setup page first sets the password. The desktop app says to finish setup in a browser before pairing.
+
 ### Fixes
 
 - Docker images built from source now repair the ownership of `/data` and `/tmp/boxbox` for a custom `PUID`/`PGID` before the server starts. Published images through `v0.4.0` still need the one-time volume initialization in [Docker deployment](docker.md#permission-notes). Reported by [@larpPixel](https://github.com/larpPixel) in [#183](https://github.com/jR4dh3y/BoxBox/issues/183).

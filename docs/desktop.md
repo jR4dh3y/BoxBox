@@ -91,6 +91,8 @@ To connect a server:
 2. In the server's web UI, open **Settings → Account → Pair a desktop**, confirm your password and generate a single-use code.
 3. In the desktop app, open **Settings → Connections** (Ctrl+Shift+O), enter the server's address and the code.
 
+If the server is still waiting for its first password, BoxBox says to finish setup in a browser before pairing.
+
 BoxBox stores the credential in Windows Credential Manager or the Linux Secret Service. Saved servers connect in the background at launch, and their drives join the sidebar and Overview. Removing a connection revokes it on the server and forgets it here; it does not touch files on the server.
 
 ## Build from source

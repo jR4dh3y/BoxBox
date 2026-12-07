@@ -146,6 +146,9 @@ const (
 	// AuthSessionsFileName is the filename for persisted active auth sessions.
 	AuthSessionsFileName = "auth-sessions.json"
 
+	// AdminAccountFileName is the one password account saved by first-run setup.
+	AdminAccountFileName = "admin-account.json"
+
 	// WallpapersDirName is the data subdirectory holding each user's wallpaper,
 	// which share pages show behind the shared files.
 	WallpapersDirName = "wallpapers"

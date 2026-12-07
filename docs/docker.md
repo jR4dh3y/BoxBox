@@ -31,7 +31,6 @@ Set these values in `.env` before starting:
 
 ```env
 BOXBOX_JWT_SECRET=generate-a-long-random-secret
-BOXBOX_USERS_admin='$2b$12$paste-generated-hash-here'
 HOST_PORT=8080
 # Optional: defaults to the HOME of the user running docker compose.
 # HOME_PATH=/home/your-user
@@ -43,7 +42,7 @@ PGID=10001
 BOXBOX_IMAGE=ghcr.io/jr4dh3y/boxbox:v0.4.0
 ```
 
-Generate the password hash with `htpasswd -bnBC 12 admin 'your-password' | cut -d: -f2`. Keep the hash single-quoted because bcrypt hashes contain `$`.
+Leave users unset and the first visit to `http://localhost:8080` asks for a username and password. To set the account before startup, add `BOXBOX_USERS_admin` with a hash from `htpasswd -bnBC 12 admin 'your-password' | cut -d: -f2`. Keep the hash single-quoted because bcrypt hashes contain `$`. On a BoxBox other people can reach, set `BOXBOX_SETUP_TOKEN` or finish setup only from a network you trust.
 
 For images through `v0.4.0`, Compose uses `PUID` and `PGID` to set the container user directly. If you change these IDs, stop the service and initialize both managed volumes before starting it:
 

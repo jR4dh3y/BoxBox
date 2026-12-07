@@ -125,6 +125,15 @@ func (n NASConfig) validate(accounts map[string]struct{}) error {
 	return nil
 }
 
+// NeedsSetup reports that the server has no password account and no
+// single-sign-on account, so the first visit must choose one.
+func (c *ServerConfig) NeedsSetup() bool {
+	if len(c.Users) > 0 {
+		return false
+	}
+	return !(c.OIDC.Enabled() && len(c.OIDC.Users) > 0)
+}
+
 // Accounts is every name that can sign in: password users, and the accounts
 // that only use single sign-on. Settings keyed by account, such as
 // nas.identities, check against this set.
@@ -159,9 +168,6 @@ func (c *ServerConfig) Validate() error {
 
 	if err := c.OIDC.validate(); err != nil {
 		return err
-	}
-	if len(c.Users) == 0 && !(c.OIDC.Enabled() && len(c.OIDC.Users) > 0) {
-		return fmt.Errorf("at least one user is required: configure users or oidc.users")
 	}
 	for username, password := range c.Users {
 		if username == "" {

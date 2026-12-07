@@ -71,6 +71,9 @@ type AuthService interface {
 	Logout(ctx context.Context, refreshToken string) error
 	// LoginSSO issues a session for a username the identity provider already authenticated.
 	LoginSSO(ctx context.Context, username string) (*TokenPair, error)
+	// AdoptPasswordUser records a bcrypt hash and signs that account in.
+	// First-run setup calls it once, after the hash is stored.
+	AdoptPasswordUser(username, passwordHash string) (*TokenPair, error)
 	StartCleanup(ctx context.Context)
 	StopCleanup()
 }
@@ -171,7 +174,7 @@ func (s *authService) Login(ctx context.Context, username, password string) (*To
 
 // VerifyPassword rechecks an account without issuing a session, sharing login lockout.
 func (s *authService) VerifyPassword(ctx context.Context, username, password string) error {
-	storedHash, exists := s.users[username]
+	storedHash, exists := s.passwordHash(username)
 	configured := exists && strings.TrimSpace(username) != ""
 	hash := []byte(storedHash)
 	if !configured {
@@ -209,13 +212,49 @@ func (s *authService) VerifyPassword(ctx context.Context, username, password str
 
 // LoginSSO issues the same session as a password login for a configured account.
 func (s *authService) LoginSSO(ctx context.Context, username string) (*TokenPair, error) {
-	if _, ok := s.accounts[username]; !ok {
+	if _, ok := s.accountSnapshot()[username]; !ok {
 		return nil, ErrSSOAccountNotAllowed
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
 	return s.loginLocked(username)
+}
+
+// AdoptPasswordUser installs a password account and signs it in.
+// The maps are replaced, not mutated, so a reader holding an older snapshot stays valid.
+func (s *authService) AdoptPasswordUser(username, passwordHash string) (*TokenPair, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	users := maps.Clone(s.users)
+	if users == nil {
+		users = map[string]string{}
+	}
+	if _, exists := users[username]; exists {
+		return nil, ErrSetupComplete
+	}
+	users[username] = passwordHash
+	accounts := maps.Clone(s.accounts)
+	if accounts == nil {
+		accounts = map[string]struct{}{}
+	}
+	accounts[username] = struct{}{}
+	s.users = users
+	s.accounts = accounts
+	return s.loginLocked(username)
+}
+
+func (s *authService) passwordHash(username string) (string, bool) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	hash, ok := s.users[username]
+	return hash, ok
+}
+
+func (s *authService) accountSnapshot() map[string]struct{} {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.accounts
 }
 
 func accountSet(users map[string]string, ssoUsers []string) map[string]struct{} {
@@ -267,7 +306,7 @@ func (s *authService) Refresh(ctx context.Context, refreshToken string) (*TokenP
 	if err != nil {
 		return nil, err
 	}
-	if err := validateClaims(claims, TokenTypeRefresh, s.accounts); err != nil {
+	if err := validateClaims(claims, TokenTypeRefresh, s.accountSnapshot()); err != nil {
 		return nil, err
 	}
 
@@ -321,7 +360,7 @@ func (s *authService) validateToken(tokenString string, expectedType TokenType) 
 	if err != nil {
 		return nil, err
 	}
-	if err := validateClaims(claims, expectedType, s.accounts); err != nil {
+	if err := validateClaims(claims, expectedType, s.accountSnapshot()); err != nil {
 		return nil, err
 	}
 
@@ -428,7 +467,7 @@ func (s *authService) Logout(ctx context.Context, refreshToken string) error {
 	if err != nil {
 		return err
 	}
-	if err := validateClaims(claims, TokenTypeRefresh, s.accounts); err != nil {
+	if err := validateClaims(claims, TokenTypeRefresh, s.accountSnapshot()); err != nil {
 		return err
 	}
 

@@ -8,12 +8,14 @@ import (
 	"time"
 
 	"github.com/go-chi/chi/v5"
+	"github.com/jR4dh3y/BoxBox/backend/internal/model"
 	"github.com/jR4dh3y/BoxBox/backend/internal/service"
 )
 
 // AuthHandler handles authentication-related HTTP requests
 type AuthHandler struct {
 	authService   service.AuthService
+	setup         *service.Setup
 	secureCookies bool
 }
 
@@ -26,11 +28,54 @@ func NewAuthHandler(authService service.AuthService, redirectURL string) *AuthHa
 	}
 }
 
+// SetSetup attaches first-run setup. A nil setup still answers the route with
+// "already complete" so a configured server does not offer the endpoint as missing.
+func (h *AuthHandler) SetSetup(setup *service.Setup) {
+	h.setup = setup
+}
+
 // RegisterRoutes registers auth routes on the given router
 func (h *AuthHandler) RegisterRoutes(r chi.Router) {
 	r.Post("/login", h.Login)
 	r.Post("/refresh", h.Refresh)
 	r.Post("/logout", h.Logout)
+	r.Post("/setup", h.Setup)
+}
+
+// SetupRequest is the first-run account.
+type SetupRequest struct {
+	Username string `json:"username"`
+	Password string `json:"password"`
+	Confirm  string `json:"confirm"`
+	Token    string `json:"token"`
+}
+
+// Setup handles first-run account creation.
+// POST /api/v1/auth/setup
+func (h *AuthHandler) Setup(w http.ResponseWriter, r *http.Request) {
+	if !sameOriginRequest(r) {
+		writeError(w, "Cross-origin authentication request rejected", "FORBIDDEN", http.StatusForbidden)
+		return
+	}
+	if h.setup == nil {
+		writeError(w, "Setup is already complete", model.ErrCodeSetupComplete, http.StatusConflict)
+		return
+	}
+	var req SetupRequest
+	if err := decodeJSONBody(w, r, &req); err != nil {
+		writeError(w, "Invalid request body", "VALIDATION_ERROR", http.StatusBadRequest)
+		return
+	}
+	tokenPair, err := h.setup.Complete(req.Username, req.Password, req.Confirm, req.Token)
+	if err != nil {
+		HandleServiceError(w, err)
+		return
+	}
+	setRefreshCookie(w, tokenPair.RefreshToken, tokenPair.RefreshExpiresAt, h.secureCookies || requestIsHTTPS(r))
+	writeJSON(w, LoginResponse{
+		AccessToken: tokenPair.AccessToken,
+		ExpiresAt:   tokenPair.ExpiresAt.Format(time.RFC3339),
+	}, http.StatusOK)
 }
 
 // LoginRequest represents the login request body

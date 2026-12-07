@@ -61,6 +61,20 @@ impl RemoteApi {
         self.server_url.as_deref()
     }
 
+    /// `GET /auth/config`: whether first-run setup is still open.
+    /// A 404 is an older server that has no such route.
+    pub(super) fn setup_status(&self) -> Result<super::SetupStatus> {
+        let request = self.request("GET", "/auth/config")?;
+        match request.call() {
+            Ok(response) => {
+                let bytes = read_limited(response, MAX_JSON_BYTES, "server response")?;
+                interpret_auth_config(&bytes)
+            }
+            Err(ureq::Error::Status(404, _)) => Ok(super::SetupStatus::Unknown),
+            Err(error) => Err(handle_result(Err(error)).expect_err("a status error stays an error")),
+        }
+    }
+
     /// `POST /connect/redeem`: trades a pairing code for this computer's credential.
     pub(super) fn redeem(&self, code: &str, client_name: &str) -> Result<String> {
         #[derive(Deserialize)]
@@ -554,6 +568,18 @@ impl RemoteApi {
     }
 }
 
+fn interpret_auth_config(bytes: &[u8]) -> Result<super::SetupStatus> {
+    #[derive(Deserialize)]
+    struct AuthConfig {
+        setup: Option<Value>,
+    }
+    let config: AuthConfig = serde_json::from_slice(bytes).context("invalid JSON response from BoxBox server")?;
+    match config.setup {
+        Some(value) if !value.is_null() => Ok(super::SetupStatus::Required),
+        _ => Ok(super::SetupStatus::Ready),
+    }
+}
+
 fn handle_result(
     result: std::result::Result<ureq::Response, ureq::Error>,
 ) -> Result<ureq::Response> {
@@ -562,12 +588,13 @@ fn handle_result(
         Err(ureq::Error::Status(code, response)) => {
             let body =
                 read_limited(response, MAX_ERROR_BYTES, "error response").unwrap_or_default();
-            let message = std::str::from_utf8(&body)
-                .ok()
-                .and_then(super::server_message)
-                .unwrap_or_else(|| format!("HTTP {code}"));
+            let text = std::str::from_utf8(&body).ok();
+            let message = text.and_then(super::server_message).unwrap_or_else(|| format!("HTTP {code}"));
             if code == 401 {
                 return Err(super::Unauthorized(message).into());
+            }
+            if code == 403 && text.is_some_and(super::is_setup_required) {
+                return Err(super::SetupRequired(message).into());
             }
             anyhow::bail!(message)
         }
@@ -783,6 +810,48 @@ mod tests {
             }
         });
         (url, received)
+    }
+
+    fn reply_once(status: &str, body: &str) -> String {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let status = status.to_string();
+        let body = body.to_string();
+        std::thread::spawn(move || {
+            let Ok((mut stream, _)) = listener.accept() else { return };
+            let mut reader = BufReader::new(stream.try_clone().unwrap());
+            let mut header = String::new();
+            while reader.read_line(&mut header).is_ok_and(|read| read > 2) {
+                header.clear();
+            }
+            let _ = write!(
+                stream,
+                "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len(),
+            );
+        });
+        url
+    }
+
+    #[test]
+    fn setup_status_reads_the_auth_config() {
+        let required = reply_once("200 OK", r#"{"passwordLogin":false,"setup":{"tokenRequired":false}}"#);
+        assert_eq!(RemoteApi::new(&required, None).setup_status().unwrap(), super::super::SetupStatus::Required);
+        let ready = reply_once("200 OK", r#"{"passwordLogin":true,"setup":null}"#);
+        assert_eq!(RemoteApi::new(&ready, None).setup_status().unwrap(), super::super::SetupStatus::Ready);
+        let missing = reply_once("404 Not Found", "missing");
+        assert_eq!(RemoteApi::new(&missing, None).setup_status().unwrap(), super::super::SetupStatus::Unknown);
+    }
+
+    #[test]
+    fn a_setup_lock_is_not_a_refused_credential() {
+        let url = reply_once(
+            "403 Forbidden",
+            r#"{"error":"Finish setup in a browser before using this server.","code":"SETUP_REQUIRED"}"#,
+        );
+        let error = RemoteApi::new(&url, None).drives().unwrap_err();
+        let message = error.downcast_ref::<super::super::SetupRequired>().expect("setup required");
+        assert_eq!(message.0, "Finish setup in a browser before using this server.");
     }
 
     #[test]

@@ -55,7 +55,6 @@ docker run -d \
   --security-opt no-new-privileges:true \
   -p 127.0.0.1:8080:8080 \
   -e BOXBOX_JWT_SECRET="$(openssl rand -base64 32)" \
-  -e BOXBOX_USERS_admin='paste-a-bcrypt-hash-here' \
   -e PUID=10001 \
   -e PGID=10001 \
   -v "$PWD/config.yaml:/app/config.yaml:ro" \
@@ -67,7 +66,7 @@ docker run -d \
 
 `CHOWN` lets the root entrypoint give the data directory and `/tmp/boxbox` to `PUID` and `PGID`. `DAC_OVERRIDE` lets it open and traverse directories owned by another user, including bind mounts with mode `0700`. `SETPCAP` lets the entrypoint shrink the capability bounding set before starting the NAS supervisor.
 
-Open `http://localhost:8080` and sign in as `admin` with the plaintext password used to generate the hash. The port is bound to `127.0.0.1`, so only this machine can reach it.
+Open `http://localhost:8080` and choose a username and password. To skip that page, pass `BOXBOX_USERS_admin` with a bcrypt hash and sign in as that user. The port is bound to `127.0.0.1`, so only this machine can reach it.
 
 Published images through `v0.4.0`, including the tag in this example, ignore `PUID` and `PGID` and run as `10001:10001`. To use a custom identity with automatic ownership repair before the supporting release is published, [build the image from source](#local-source-builds) and substitute `boxbox:local`. Set `PUID` and `PGID` to the identity that can access the mounted home folder. See [Permission notes](docker.md#permission-notes) for storage and file mount ownership.
 

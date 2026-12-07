@@ -127,8 +127,9 @@ func (h *OIDCHandler) flowCookie(value string, maxAge int) *http.Cookie {
 
 // AuthConfigResponse tells the login page which sign-in methods to show.
 type AuthConfigResponse struct {
-	PasswordLogin bool            `json:"passwordLogin"`
-	OIDC          *AuthConfigOIDC `json:"oidc"`
+	PasswordLogin bool             `json:"passwordLogin"`
+	OIDC          *AuthConfigOIDC  `json:"oidc"`
+	Setup         *AuthConfigSetup `json:"setup"`
 }
 
 // AuthConfigOIDC describes the single sign-on button.
@@ -136,11 +137,17 @@ type AuthConfigOIDC struct {
 	Name string `json:"name"`
 }
 
-// AuthConfig serves the constant sign-in options.
+// AuthConfigSetup tells the first-run page whether a setup token is required.
+type AuthConfigSetup struct {
+	TokenRequired bool `json:"tokenRequired"`
+}
+
+// AuthConfig serves the sign-in options. The function is called per request so
+// a finished setup stops advertising the first-run page without a restart.
 // GET /api/v1/auth/config
-func AuthConfig(config AuthConfigResponse) http.HandlerFunc {
+func AuthConfig(current func() AuthConfigResponse) http.HandlerFunc {
 	return func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Cache-Control", "no-cache")
-		writeJSON(w, config, http.StatusOK)
+		writeJSON(w, current(), http.StatusOK)
 	}
 }
