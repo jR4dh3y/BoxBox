@@ -166,9 +166,15 @@ func TestSetupTokenIsGeneratedWhenUnset(t *testing.T) {
 	if first == second {
 		t.Fatal("generated tokens repeat")
 	}
-	t.Setenv("BOXBOX_SETUP_TOKEN", " configured ")
-	if token, generated, _ := SetupTokenFromEnvironment(); token != "configured" || generated {
+	t.Setenv("BOXBOX_SETUP_TOKEN", " "+testSetupToken+" ")
+	if token, generated, _ := SetupTokenFromEnvironment(); token != testSetupToken || generated {
 		t.Fatalf("token = %q generated = %v", token, generated)
+	}
+	for _, weak := range []string{"log", "1234"} {
+		t.Setenv("BOXBOX_SETUP_TOKEN", weak)
+		if _, _, err := SetupTokenFromEnvironment(); err == nil {
+			t.Fatalf("accepted the short token %q", weak)
+		}
 	}
 }
 
