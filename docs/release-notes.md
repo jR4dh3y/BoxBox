@@ -6,7 +6,7 @@ What changed in each release and what to do when you upgrade. To ship a release,
 
 ### Added
 
-- A new BoxBox with no password hash starts and asks for a username and password in the browser. That account is saved in the data directory and is still there after a restart. A hash in the environment or config skips that page. Until setup is finished, files and share links stay closed. The setup page requires a token that BoxBox prints in the server log, or the value of `BOXBOX_SETUP_TOKEN`.
+- A new BoxBox with no password hash and no single-sign-on account starts and asks for a username and password in the browser. That account is saved in the data directory and is still there after a restart. A hash in the environment or config skips that page. Until setup is finished, files and share links stay closed. The setup page requires a token that BoxBox prints in the server log, or the value of `BOXBOX_SETUP_TOKEN`. NAS mode does not offer setup and still needs a configured account.
 
 ### Fixes
 

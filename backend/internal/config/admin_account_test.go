@@ -100,3 +100,16 @@ func writeAdminAccount(t *testing.T, dataDir, username, hash string) {
 		t.Fatal(err)
 	}
 }
+
+func TestLoadRejectsADanglingSavedAdminSymlink(t *testing.T) {
+	clearConfigEnv(t)
+	dataDir := t.TempDir()
+	if err := os.Symlink(filepath.Join(dataDir, "missing"), filepath.Join(dataDir, AdminAccountFileName)); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("BOXBOX_JWT_SECRET", "boxbox-secret-at-least-thirty-two-bytes")
+	t.Setenv("BOXBOX_DATA_DIR", dataDir)
+	if _, err := LoadWithReport(writeMinimalConfig(t), false); err == nil {
+		t.Fatal("dangling symlink opened setup")
+	}
+}

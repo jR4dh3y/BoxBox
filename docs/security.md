@@ -52,7 +52,7 @@ users:
 BOXBOX_USERS_admin='$2b$12$...'
 ```
 
-Plaintext configured passwords and JWT secrets shorter than 32 bytes are rejected at startup. With no password hash and no single-sign-on account, BoxBox starts in setup mode. Choosing the password needs a setup token from the server log or from `BOXBOX_SETUP_TOKEN`, so anyone who can read that log or the environment can claim the server. File routes stay closed until then.
+Plaintext configured passwords and JWT secrets shorter than 32 bytes are rejected at startup. With no password hash and no single-sign-on account, BoxBox starts in setup mode, except in NAS mode or with `oidc.disable_password_login`, where startup fails instead. Choosing the password needs a setup token from the server log or from `BOXBOX_SETUP_TOKEN`, so anyone who can read that log or the environment can claim the server. File routes stay closed until then.
 
 ## Mount Point Safety
 
