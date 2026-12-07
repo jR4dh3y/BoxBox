@@ -43,7 +43,7 @@ PGID=10001
 BOXBOX_IMAGE=ghcr.io/jr4dh3y/boxbox:v0.4.0
 ```
 
-Generate the password hash with `htpasswd -bnBC 12 admin 'your-password' | cut -d: -f2`. Keep the hash single-quoted because bcrypt hashes contain `$`. On images newer than `v0.4.0`, such as nightly or a source build, you can leave users unset and the first visit to `http://localhost:8080` asks for a username and password. Keep the server unreachable by others or set `BOXBOX_SETUP_TOKEN` until that setup is done.
+Generate the password hash with `htpasswd -bnBC 12 admin 'your-password' | cut -d: -f2`. Keep the hash single-quoted because bcrypt hashes contain `$`. On images newer than `v0.4.0`, such as nightly or a source build, you can leave users unset and the first visit to `http://localhost:8080` asks for a username, a password, and the setup token printed in the server log (`docker compose logs boxbox | grep setup_token`).
 
 For images through `v0.4.0`, Compose uses `PUID` and `PGID` to set the container user directly. If you change these IDs, stop the service and initialize both managed volumes before starting it:
 

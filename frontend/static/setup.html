@@ -90,7 +90,7 @@
 				<input id="token" name="token" autocomplete="one-time-code" spellcheck="false" placeholder="Setup token" hidden />
 			</div>
 			<button type="submit" id="save" disabled>Save and sign in</button>
-			<p class="note">Whoever reaches this BoxBox first sets the password. If other people can reach this address, block their access or set BOXBOX_SETUP_TOKEN until setup is done.</p>
+			<p class="note">The setup token is the <code>setup_token</code> value in the BoxBox server log, or BOXBOX_SETUP_TOKEN if you set it.</p>
 			<p class="alert" id="alert" role="alert"></p>
 		</form>
 		<script>
@@ -125,7 +125,7 @@
 					return 'Password must be at least 8 characters and at most 72 bytes';
 				}
 				if (password !== confirm) return 'Passwords do not match';
-				if (tokenRequired && tokenValue.trim() === '') return 'Enter the setup token.';
+				if (tokenRequired && tokenValue.trim() === '') return 'Enter the setup token from the server log.';
 				return '';
 			}
 

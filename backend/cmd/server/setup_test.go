@@ -15,7 +15,7 @@ import (
 )
 
 func TestServerSetupModeLocksRoutesUntilOneAccountIsSaved(t *testing.T) {
-	t.Setenv("BOXBOX_SETUP_TOKEN", "")
+	t.Setenv("BOXBOX_SETUP_TOKEN", "server-setup-token")
 	dataDir := t.TempDir()
 	mount := t.TempDir()
 	cfg := &model.ServerConfig{
@@ -68,7 +68,7 @@ func TestServerSetupModeLocksRoutesUntilOneAccountIsSaved(t *testing.T) {
 	if err := json.Unmarshal(configResponse.Body.Bytes(), &options); err != nil {
 		t.Fatal(err)
 	}
-	if options.PasswordLogin || options.Setup == nil || options.Setup.TokenRequired {
+	if options.PasswordLogin || options.Setup == nil || !options.Setup.TokenRequired {
 		t.Fatalf("auth config = %+v", options)
 	}
 
@@ -84,10 +84,14 @@ func TestServerSetupModeLocksRoutesUntilOneAccountIsSaved(t *testing.T) {
 		t.Fatalf("cross-origin setup wrote an account: %v", err)
 	}
 
+	untokened := httptest.NewRecorder()
+	handler.ServeHTTP(untokened, httptest.NewRequest(http.MethodPost, "/api/v1/auth/setup", bytes.NewBufferString(`{"username":"admin","password":"setup-password","confirm":"setup-password"}`)))
+	assertStatusCode(t, untokened, http.StatusForbidden, model.ErrCodeSetupToken)
+
 	setupRequest := httptest.NewRequest(
 		http.MethodPost,
 		"http://boxbox.example/api/v1/auth/setup",
-		bytes.NewBufferString(`{"username":"admin","password":"setup-password","confirm":"setup-password"}`),
+		bytes.NewBufferString(`{"username":"admin","password":"setup-password","confirm":"setup-password","token":"server-setup-token"}`),
 	)
 	setupResponse := httptest.NewRecorder()
 	handler.ServeHTTP(setupResponse, setupRequest)

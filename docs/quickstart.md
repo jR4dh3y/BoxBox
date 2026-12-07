@@ -34,7 +34,7 @@ BOXBOX_USERS_admin='paste-a-bcrypt-hash-here'
 HOST_PORT=8080
 ```
 
-Generate the hash with `htpasswd -bnBC 12 admin 'your-password' | cut -d: -f2`. Keep hashes single-quoted in `.env` so Docker Compose treats `$` literally. On images newer than `v0.4.0`, such as nightly or a source build, `BOXBOX_USERS_admin` is optional: leave it unset and choose the password in the browser. Whoever opens an unset setup page first sets the password, so keep the server unreachable by others or set `BOXBOX_SETUP_TOKEN` until setup is done.
+Generate the hash with `htpasswd -bnBC 12 admin 'your-password' | cut -d: -f2`. Keep hashes single-quoted in `.env` so Docker Compose treats `$` literally. On images newer than `v0.4.0`, such as nightly or a source build, `BOXBOX_USERS_admin` is optional: leave it unset and choose the password in the browser with the setup token printed in the server log (`docker compose logs boxbox | grep setup_token`).
 
 Also edit `backend/config.yaml` if you want to expose different paths. The default sidebar folders map to `$HOME/Desktop`, `$HOME/Downloads`, and the other standard home folders unless you set `HOME_PATH`; override `DESKTOP_PATH`, `DOWNLOADS_PATH`, `DOCUMENTS_PATH`, `MUSIC_PATH`, `PICTURES_PATH`, or `VIDEOS_PATH` in `.env` to point one shortcut somewhere custom.
 

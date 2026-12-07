@@ -326,13 +326,16 @@ func initializeServer(cfg *model.ServerConfig, devMode, desktopMode bool, worker
 	}
 	var setup *service.Setup
 	if cfg.NeedsSetup() && !devMode {
-		token := service.SetupTokenFromEnvironment()
+		token, generated, err := service.SetupTokenFromEnvironment()
+		if err != nil {
+			return nil, err
+		}
 		var onAccount func(string)
 		if connectService != nil {
 			onAccount = connectService.NoteAccount
 		}
 		setup = service.NewSetup(fs, cfg.DataDir, authService, token, onAccount)
-		logSetup(token != "")
+		logSetup(token, generated)
 	}
 
 	var stacks fileStacks
@@ -413,12 +416,12 @@ func authConfigResponse(cfg *model.ServerConfig, setup *service.Setup) handler.A
 	return response
 }
 
-func logSetup(tokenRequired bool) {
-	if tokenRequired {
-		log.Warn().Msg("First-run setup is waiting and requires BOXBOX_SETUP_TOKEN. Anyone who has it and can reach BoxBox can set the admin password.")
+func logSetup(token string, generated bool) {
+	if generated {
+		log.Warn().Str("setup_token", token).Msg("First-run setup is waiting. Enter this token on the setup page to choose the admin password.")
 		return
 	}
-	log.Warn().Msg("First-run setup is open. Whoever reaches this BoxBox first sets the admin password. Set BOXBOX_SETUP_TOKEN to require a token.")
+	log.Warn().Msg("First-run setup is waiting. Enter BOXBOX_SETUP_TOKEN on the setup page to choose the admin password.")
 }
 
 // shareRateLimitRPS bounds the public share-link endpoints. It is higher than

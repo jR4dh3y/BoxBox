@@ -2,10 +2,13 @@ package service
 
 import (
 	"context"
+	"crypto/rand"
 	"crypto/sha256"
 	"crypto/subtle"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -38,9 +41,18 @@ var (
 	ErrSetupSignIn   = errors.New("setup account was saved but sign-in failed")
 )
 
-// SetupTokenFromEnvironment reads BOXBOX_SETUP_TOKEN. Empty leaves setup open.
-func SetupTokenFromEnvironment() string {
-	return strings.TrimSpace(os.Getenv("BOXBOX_SETUP_TOKEN"))
+// SetupTokenFromEnvironment returns the token first-run setup requires:
+// BOXBOX_SETUP_TOKEN when set, otherwise a random one the caller must log, so
+// claiming a fresh server needs its log or its environment, not just its port.
+func SetupTokenFromEnvironment() (token string, generated bool, err error) {
+	if configured := strings.TrimSpace(os.Getenv("BOXBOX_SETUP_TOKEN")); configured != "" {
+		return configured, false, nil
+	}
+	var buf [16]byte
+	if _, err := rand.Read(buf[:]); err != nil {
+		return "", false, fmt.Errorf("generate setup token: %w", err)
+	}
+	return hex.EncodeToString(buf[:]), true, nil
 }
 
 // Setup is the one-time first-run account creation.
@@ -55,7 +67,7 @@ type Setup struct {
 }
 
 // NewSetup prepares first-run account creation. dataDir is the server's data
-// directory. A non-empty token must accompany the request.
+// directory. Every request must carry token.
 func NewSetup(fsys filesystem.FS, dataDir string, auth AuthService, token string, onAccount func(string)) *Setup {
 	if dataDir == "" {
 		dataDir = config.DefaultDataDir
@@ -155,9 +167,6 @@ func validateSetupAccount(username, password, confirm string) error {
 }
 
 func (s *Setup) checkToken(got string) error {
-	if s.token == "" {
-		return nil
-	}
 	sum := sha256.Sum256([]byte(got))
 	expected := sha256.Sum256([]byte(s.token))
 	if subtle.ConstantTimeCompare(sum[:], expected[:]) != 1 {

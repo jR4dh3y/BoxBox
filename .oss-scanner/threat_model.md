@@ -22,10 +22,11 @@ explicitly enforces that distinction.
 - Unauthenticated HTTP clients reach login and refresh, public share routes,
   health checks, and the WebSocket handshake. Check session revocation,
   refresh rotation, cookie handling, origin checks, and rate limiting.
-- A fresh server with no password hash accepts one unauthenticated setup
-  request that chooses the admin password and stores the bcrypt hash in the
-  data directory. Whoever reaches it first sets the account. File and share
-  routes stay closed until then. BOXBOX_SETUP_TOKEN can require a token.
+- A fresh server with no password hash accepts one setup request that chooses
+  the admin password and stores the bcrypt hash in the data directory. The
+  request needs the setup token from the server log or BOXBOX_SETUP_TOKEN, so
+  reaching the port alone cannot claim the server. File and share routes stay
+  closed until then.
   Setup is same-origin, single-use, and refused once an account exists.
 - A public share token is a credential for its configured target and permissions.
   Test password protection, expiry, download and upload permissions, share folder
