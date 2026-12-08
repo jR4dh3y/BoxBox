@@ -1,0 +1,56 @@
+# local test manifest, builds the checkout this file sits in. not the flathub one.
+# regen cargo-sources.json after Cargo.lock changes:
+#   python3 flatpak-cargo-generator.py desktop/Cargo.lock -o packaging/flatpak/cargo-sources.json
+# then: flatpak-builder --user --install --force-clean build-dir packaging/flatpak/dev.radhey.BoxBox.yml
+id: dev.radhey.BoxBox
+runtime: org.freedesktop.Platform
+runtime-version: '26.08'
+sdk: org.freedesktop.Sdk
+sdk-extensions:
+  - org.freedesktop.Sdk.Extension.rust-stable
+command: boxbox
+finish-args:
+  - --share=ipc
+  - --socket=wayland
+  - --socket=fallback-x11
+  - --device=dri
+  # talking to boxbox servers, plus avahi to find them on the lan
+  - --share=network
+  - --system-talk-name=org.freedesktop.Avahi
+  # it's a file manager, it needs to see home, mounts and external drives
+  - --filesystem=host
+  # drives in the sidebar
+  - --system-talk-name=org.freedesktop.UDisks2
+  # phones, smb and other network places
+  - --talk-name=org.gtk.vfs.*
+  - --filesystem=xdg-run/gvfs
+  - --filesystem=xdg-run/gvfsd
+build-options:
+  append-path: /usr/lib/sdk/rust-stable/bin
+  env:
+    CARGO_HOME: /run/build/boxbox/cargo
+    CARGO_NET_OFFLINE: 'true'
+modules:
+  - name: boxbox
+    buildsystem: simple
+    build-commands:
+      - cargo --offline fetch --manifest-path desktop/Cargo.toml --verbose
+      - cargo --offline build --release --locked --manifest-path desktop/Cargo.toml
+      - install -Dm755 desktop/target/release/boxbox-gpui ${FLATPAK_DEST}/bin/boxbox
+      - sed 's|@EXEC@|boxbox|' desktop/packaging/${FLATPAK_ID}.desktop > ${FLATPAK_ID}.desktop
+      - install -Dm644 ${FLATPAK_ID}.desktop -t ${FLATPAK_DEST}/share/applications
+      - install -Dm644 desktop/packaging/${FLATPAK_ID}.metainfo.xml -t ${FLATPAK_DEST}/share/metainfo
+      - for size in 16 24 32 48 64 128 256 512; do install -Dm644 desktop/packaging/icons/${size}.png
+        ${FLATPAK_DEST}/share/icons/hicolor/${size}x${size}/apps/${FLATPAK_ID}.png; done
+      - install -Dm644 LICENSE -t ${FLATPAK_DEST}/share/licenses/${FLATPAK_ID}
+    sources:
+      - type: dir
+        path: ../..
+        skip:
+          - desktop/target
+          - frontend/node_modules
+          - node_modules
+          - website
+          - build-dir
+          - .flatpak-builder
+      - cargo-sources.json

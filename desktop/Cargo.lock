@@ -768,7 +768,9 @@ name = "boxbox-gpui"
 version = "0.0.0"
 dependencies = [
  "anyhow",
+ "ashpd 0.11.1",
  "async-channel 2.5.0",
+ "async-io",
  "async-lock",
  "backhand",
  "boxbox-thumbnail",
@@ -784,6 +786,7 @@ dependencies = [
  "log",
  "material-colors",
  "md-5",
+ "oo7",
  "raw-window-handle",
  "resvg",
  "roxmltree",

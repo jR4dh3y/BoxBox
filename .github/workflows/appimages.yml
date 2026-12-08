@@ -86,7 +86,7 @@ jobs:
           sha256sum --check ./*.sha256
           image="$PWD/boxbox-desktop-${RELEASE_TAG}-${ARCH}.AppImage"
           timeout 60 "$image" --appimage-extract
-          desktop-file-validate squashfs-root/io.boxbox.desktop
+          desktop-file-validate squashfs-root/dev.radhey.BoxBox.desktop
           # FUSE-free startup on X11 with software Vulkan, until a folder is painted.
           # The smoke script stops the app and everything it started; the timeout is a last resort.
           APPIMAGE_EXTRACT_AND_RUN=1 WAYLAND_DISPLAY= timeout --kill-after=10 180 xvfb-run -a bun "$GITHUB_WORKSPACE/tooling/scripts/desktop-smoke.ts" "$image"

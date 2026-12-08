@@ -1,6 +1,7 @@
 #!/bin/sh
 # Installs BoxBox for the current user, under ~/.local. No root needed. Its
-# entry, io.boxbox.desktop, takes the place of the Electrobun app's.
+# entry, dev.radhey.BoxBox.desktop, takes the place of io.boxbox.desktop and the
+# Electrobun app's.
 #   ./install.sh                 install or update
 #   ./install.sh --set-default   also make it the default file manager
 #   ./install.sh --set-picker    also use it for other apps' Open and Save dialogs
@@ -9,12 +10,14 @@ set -eu
 base=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 bin="${XDG_BIN_HOME:-$HOME/.local/bin}"
 data="${XDG_DATA_HOME:-$HOME/.local/share}"
-desktop="$data/applications/io.boxbox.desktop"
+desktop="$data/applications/dev.radhey.BoxBox.desktop"
 icons="$data/icons/hicolor"
 sizes="16 24 32 48 64 128 256 512"
 # What earlier installs left: SVG icons that Qt shells draw black.
+# Before v0.4.1 the entry and icons were named io.boxbox.desktop.
 remove_stale_entries() {
-	rm -f "$icons/scalable/apps/io.boxbox.desktop.svg"
+	rm -f "$icons/scalable/apps/io.boxbox.desktop.svg" "$data/applications/io.boxbox.desktop"
+	for size in $sizes; do rm -f "$icons/${size}x$size/apps/io.boxbox.desktop.png"; done
 }
 
 # A release archive holds every file beside this script; a checkout builds them.
@@ -25,7 +28,7 @@ case "${1:-}" in
 	[ -x "$bin/boxbox" ] && "$bin/boxbox" --disable-picker || true
 	rm -f "$bin/boxbox" "$desktop"
 	remove_stale_entries
-	for size in $sizes; do rm -f "$icons/${size}x$size/apps/io.boxbox.desktop.png"; done
+	for size in $sizes; do rm -f "$icons/${size}x$size/apps/dev.radhey.BoxBox.png"; done
 	echo "Removed BoxBox. Settings stay in ${XDG_CONFIG_HOME:-$HOME/.config}/boxbox-gpui."
 	exit 0
 	;;
@@ -46,16 +49,17 @@ while IFS= read -r line; do
 	Exec=@EXEC@*) printf 'Exec="%s"%s\n' "$exec_path" "${line#Exec=@EXEC@}" ;;
 	*) printf '%s\n' "$line" ;;
 	esac
-done <"$base/io.boxbox.desktop" >"$desktop"
+done <"$base/dev.radhey.BoxBox.desktop" >"$desktop"
 remove_stale_entries
 for size in $sizes; do
-	install -Dm644 "$base/icons/$size.png" "$icons/${size}x$size/apps/io.boxbox.desktop.png"
+	install -Dm644 "$base/icons/$size.png" "$icons/${size}x$size/apps/dev.radhey.BoxBox.png"
 done
 # A theme cache hides icons it does not list; refresh one only where it exists.
 [ -f "$icons/icon-theme.cache" ] && command -v gtk-update-icon-cache >/dev/null && gtk-update-icon-cache -qtf "$icons" || true
 command -v update-desktop-database >/dev/null && update-desktop-database "$data/applications" || true
-if [ "${1:-}" = --set-default ]; then
-	xdg-mime default io.boxbox.desktop inode/directory
+# A default set by an older install names the old entry; move it to the new one.
+if [ "${1:-}" = --set-default ] || { command -v xdg-mime >/dev/null && [ "$(xdg-mime query default inode/directory 2>/dev/null)" = io.boxbox.desktop ]; }; then
+	xdg-mime default dev.radhey.BoxBox.desktop inode/directory
 fi
 if [ "${1:-}" = --set-picker ]; then
 	"$bin/boxbox" --enable-picker

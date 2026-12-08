@@ -157,7 +157,9 @@ fn safe_staged_name(name: &str) -> String {
 
 fn open_default_application(path: &Path) -> Result<()> {
     #[cfg(target_os = "linux")]
-    {
+    if crate::sandbox::flatpak() {
+        crate::sandbox::open_file(path, false)?;
+    } else {
         Command::new("xdg-open")
             .arg(path)
             .spawn()

@@ -37,6 +37,8 @@ mod open_with;
 mod os_clipboard;
 #[cfg(target_os = "linux")]
 mod package_icons;
+#[cfg(target_os = "linux")]
+mod sandbox;
 mod pane;
 mod progress;
 #[cfg(target_os = "linux")]
@@ -201,7 +203,7 @@ fn main() {
                         appears_transparent: start.integrates_window_controls(),
                         traffic_light_position: Some(point(px(9.), px(9.))),
                     }),
-                    app_id: Some("boxbox-gpui".into()),
+                    app_id: Some("dev.radhey.BoxBox".into()),
                     window_min_size: Some(size(px(640.), px(400.))),
                     window_decorations: Some(WindowDecorations::Server),
                     ..Default::default()

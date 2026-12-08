@@ -26,6 +26,19 @@ impl Workspace {
             self.report(Err("Open With works for files on this computer.".into()), cx);
             return;
         };
+        // Inside Flatpak the host's apps are out of reach; the portal asks instead.
+        #[cfg(target_os = "linux")]
+        if crate::sandbox::flatpak() {
+            let name = item.name.clone();
+            cx.spawn(async move |this, cx| {
+                let result = cx.background_executor().spawn(async move { crate::sandbox::open_file(&path, true) }).await;
+                if let Err(error) = result {
+                    this.update(cx, |this, cx| this.report(Err(format!("Could not open {name}: {error:#}")), cx)).ok();
+                }
+            })
+            .detach();
+            return;
+        }
         self.open_with = Some(OpenWith { item, path: path.clone(), apps: Load::Loading, selected: None, make_default: false, launching: false });
         self.open_with_search.update(cx, |field, cx| field.set_text("", 0..0, cx));
         self.open_with_search.read(cx).focus(window);

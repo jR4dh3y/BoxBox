@@ -39,16 +39,16 @@ try {
   await cp(binary, join(appdir, "usr/bin/boxbox"));
   await symlink("usr/bin/boxbox", join(appdir, "AppRun"));
   const entry = await readFile(
-    join(root, "desktop/packaging/io.boxbox.desktop"),
+    join(root, "desktop/packaging/dev.radhey.BoxBox.desktop"),
     "utf8",
   );
   await writeFile(
-    join(appdir, "io.boxbox.desktop"),
+    join(appdir, "dev.radhey.BoxBox.desktop"),
     entry.replace("@EXEC@", "boxbox"),
   );
   await cp(
     join(root, "desktop/packaging/icons/256.png"),
-    join(appdir, "io.boxbox.desktop.png"),
+    join(appdir, "dev.radhey.BoxBox.png"),
   );
   const file = `boxbox-desktop-v${version}-${arch}.AppImage`;
   const child = Bun.spawn(

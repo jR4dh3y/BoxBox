@@ -5,13 +5,14 @@
 //!
 //! On Wayland this owns the clipboard through the data-control protocol
 //! (wlroots compositors, Niri, Hyprland, KDE). GNOME has no such protocol,
-//! and X11 offers files in GNOME's format. X11 reads use `xclip`. Every call here
-//! blocks, so it runs off the UI thread.
+//! and X11 offers files in GNOME's format. X11 reads go through a window of our
+//! own, as `xclip` would, since GPUI's clipboard carries only text and images.
+//! Every call here blocks, so it runs off the UI thread.
 
 use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
 use std::sync::Mutex;
+use std::time::Duration;
 
 use anyhow::{Context as _, Result};
 
@@ -25,6 +26,8 @@ const URI_LIST: &str = "text/uri-list";
 const KDE_CUT: &str = "application/x-kde-cutselection";
 /// More than enough for a file list; a larger clipboard is not files.
 const MAX_BYTES: u64 = 16 * 1024 * 1024;
+/// How long an X11 clipboard owner gets to answer one request.
+const X11_TIMEOUT: Duration = Duration::from_secs(2);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FileOp {
@@ -173,18 +176,27 @@ pub fn read() -> Result<Option<Files>> {
     if cfg!(test) {
         return Ok(None);
     }
+    // One reader window for every X11 request; without an X server there is nothing to paste.
+    let x11 = match wayland() {
+        true => None,
+        false => match x11_clipboard::Clipboard::new() {
+            Ok(clipboard) => Some(clipboard),
+            Err(_) => return Ok(None),
+        },
+    };
     let fetch = |mime: &str| -> Option<Vec<u8>> {
         let mut bytes = Vec::new();
-        if wayland() {
-            use wl_clipboard_rs::paste::{get_contents, ClipboardType, MimeType, Seat};
-            let (pipe, _) = get_contents(ClipboardType::Regular, Seat::Unspecified, MimeType::Specific(mime)).ok()?;
-            pipe.take(MAX_BYTES).read_to_end(&mut bytes).ok()?;
-        } else {
-            let output = Command::new("xclip").args(["-selection", "clipboard", "-o", "-t", mime]).stderr(Stdio::null()).output().ok()?;
-            if !output.status.success() {
-                return None;
+        match &x11 {
+            None => {
+                use wl_clipboard_rs::paste::{get_contents, ClipboardType, MimeType, Seat};
+                let (pipe, _) = get_contents(ClipboardType::Regular, Seat::Unspecified, MimeType::Specific(mime)).ok()?;
+                pipe.take(MAX_BYTES).read_to_end(&mut bytes).ok()?;
             }
-            bytes = output.stdout;
+            Some(clipboard) => {
+                let atoms = &clipboard.getter.atoms;
+                let target = clipboard.getter.get_atom(mime).ok()?;
+                bytes = clipboard.load(atoms.clipboard, target, atoms.property, X11_TIMEOUT).ok()?;
+            }
         }
         Some(bytes)
     };
@@ -196,8 +208,8 @@ pub fn read() -> Result<Option<Files>> {
             Err(error) => return Err(error).context("cannot read the clipboard"),
         }
     } else {
-        match fetch("TARGETS") {
-            Some(targets) => String::from_utf8_lossy(&targets).lines().map(str::to_string).collect(),
+        match x11.as_ref().and_then(x11_targets) {
+            Some(targets) => targets,
             None => return Ok(None),
         }
     };
@@ -206,6 +218,18 @@ pub fn read() -> Result<Option<Files>> {
     let uri_list = (gnome.is_none() && has(URI_LIST)).then(|| fetch(URI_LIST)).flatten();
     let kde_cut = has(KDE_CUT).then(|| fetch(KDE_CUT)).flatten();
     Ok(decode(gnome.as_deref(), uri_list.as_deref(), kde_cut.as_deref()))
+}
+
+/// The formats the X11 clipboard's owner offers, by name.
+fn x11_targets(clipboard: &x11_clipboard::Clipboard) -> Option<Vec<String>> {
+    use x11rb::protocol::xproto::ConnectionExt as _;
+    let atoms = &clipboard.getter.atoms;
+    let bytes = clipboard.load(atoms.clipboard, atoms.targets, atoms.property, X11_TIMEOUT).ok()?;
+    let connection = &clipboard.getter.connection;
+    // TARGETS is a list of 32-bit atoms; ask for every name before waiting on any.
+    let cookies: Vec<_> = bytes.as_chunks::<4>().0.iter().filter_map(|chunk| connection.get_atom_name(u32::from_ne_bytes(*chunk)).ok()).collect();
+    let names: Vec<String> = cookies.into_iter().filter_map(|cookie| String::from_utf8(cookie.reply().ok()?.name).ok()).collect();
+    (!names.is_empty()).then_some(names)
 }
 
 #[cfg(test)]

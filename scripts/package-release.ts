@@ -69,7 +69,7 @@ try {
     join(root, "desktop/target/release/boxbox-gpui"),
     join(desktopRoot, "boxbox"),
   );
-  for (const file of ["install.sh", "io.boxbox.desktop", "icons"])
+  for (const file of ["install.sh", "dev.radhey.BoxBox.desktop", "icons"])
     await cp(join(root, "desktop/packaging", file), join(desktopRoot, file), {
       recursive: true,
     });
