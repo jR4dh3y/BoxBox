@@ -14,7 +14,6 @@ import {
   existsSync,
   mkdirSync,
   mkdtempSync,
-  readdirSync,
   rmSync,
   writeFileSync,
 } from "node:fs";
@@ -67,10 +66,6 @@ const dataDir = process.env.BOXBOX_LOCAL_DATA_DIR
   ? resolve(process.env.BOXBOX_LOCAL_DATA_DIR)
   : join(tempDir, "data");
 const quickAccessStubRoot = join(tempDir, "home-folders");
-const viteConfigPath = join(
-  frontendRoot,
-  `.boxbox-local-vite.${process.pid}.config.ts`,
-);
 let shuttingDown = false;
 let actualFrontendUrl = "";
 
@@ -157,14 +152,6 @@ function writeQuickAccessMounts(): string {
     .join("\n");
 }
 
-function cleanupStaleViteConfigs(): void {
-  for (const file of readdirSync(frontendRoot)) {
-    if (file.startsWith(".boxbox-local-vite.") && file.endsWith(".config.ts")) {
-      rmSync(join(frontendRoot, file), { force: true });
-    }
-  }
-}
-
 async function writeLocalConfig(): Promise<string> {
   const configPath = join(tempDir, "config.yaml");
   quickAccessMounts = getQuickAccessMounts();
@@ -198,38 +185,6 @@ ${writeQuickAccessMounts()}
 
   writeFileSync(configPath, config);
   return configPath;
-}
-
-function writeViteConfig(): string {
-  const config = `import tailwindcss from '@tailwindcss/vite';
-import { sveltekit } from '@sveltejs/kit/vite';
-import { defineConfig } from 'vite';
-
-export default defineConfig({
-  plugins: [tailwindcss(), sveltekit()],
-  server: {
-    host: ${JSON.stringify(frontendHost)},
-    port: ${frontendPort},
-    strictPort: true,
-    proxy: {
-      '/api': {
-        target: ${JSON.stringify(`http://${backendHost}:${backendPort}`)},
-        // Keep the browser's Host header so the backend's same-origin check
-        // (auth + websocket) sees Origin matching Host instead of the proxy target.
-        changeOrigin: false,
-        ws: true
-      },
-      '/health': {
-        target: ${JSON.stringify(`http://${backendHost}:${backendPort}`)},
-        changeOrigin: false
-      }
-    }
-  }
-});
-`;
-
-  writeFileSync(viteConfigPath, config);
-  return viteConfigPath;
 }
 
 function prefixStream(
@@ -447,8 +402,6 @@ async function cleanupProcesses(): Promise<void> {
 }
 
 async function cleanupTempFiles(): Promise<void> {
-  rmSync(viteConfigPath, { force: true });
-
   rmSync(tempDir, { recursive: true, force: true });
 }
 
@@ -548,7 +501,6 @@ async function main(): Promise<void> {
     );
   }
 
-  cleanupStaleViteConfigs();
   mkdirSync(dataDir, { recursive: true });
 
   await ensureCommand("go", "Install Go to run the backend locally.");
@@ -562,12 +514,10 @@ async function main(): Promise<void> {
   );
 
   const configPath = await writeLocalConfig();
-  writeViteConfig();
 
   process.on("SIGINT", () => shutdown("SIGINT"));
   process.on("SIGTERM", () => shutdown("SIGTERM"));
   process.on("exit", () => {
-    rmSync(viteConfigPath, { force: true });
     rmSync(tempDir, { recursive: true, force: true });
   });
 
@@ -605,9 +555,19 @@ Data:     ${dataDir}
 
   const frontend = spawnWithPrefix(
     "frontend",
-    ["bunx", "vite", "--config", viteConfigPath],
+    [
+      "bunx",
+      "vite",
+      "dev",
+      "--host",
+      frontendHost,
+      "--port",
+      String(frontendPort),
+      "--strictPort",
+    ],
     frontendRoot,
     {
+      BOXBOX_BACKEND_URL: `http://${backendHost}:${backendPort}`,
       NODE_OPTIONS: `${process.env.NODE_OPTIONS ?? ""} --no-deprecation`.trim(),
     },
     (line) => {

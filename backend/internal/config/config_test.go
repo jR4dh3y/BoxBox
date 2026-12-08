@@ -381,3 +381,39 @@ func TestLoadReadsPublicURLFromEnvironment(t *testing.T) {
 		t.Fatalf("PublicURL = %q, want trailing slash trimmed", result.Config.PublicURL)
 	}
 }
+
+func TestLoadResolvesRelativeMountPathsFromConfigDir(t *testing.T) {
+	clearConfigEnv(t)
+	root := t.TempDir()
+	configDir := filepath.Join(root, "backend")
+	if err := os.MkdirAll(configDir, 0o755); err != nil {
+		t.Fatalf("mkdir configDir: %v", err)
+	}
+	configPath := filepath.Join(configDir, "config.dev.yaml")
+	content := []byte(`mount_points:
+  - name: project
+    path: ..
+    read_only: false
+  - name: tmp
+    path: /tmp
+    read_only: false
+`)
+	if err := os.WriteFile(configPath, content, 0o600); err != nil {
+		t.Fatalf("write config: %v", err)
+	}
+	t.Setenv("BOXBOX_JWT_SECRET", "boxbox-secret-at-least-thirty-two-bytes")
+
+	cfg, err := Load(configPath)
+	if err != nil {
+		t.Fatalf("Load() error = %v", err)
+	}
+	if len(cfg.MountPoints) != 2 {
+		t.Fatalf("MountPoints len = %d, want 2", len(cfg.MountPoints))
+	}
+	if cfg.MountPoints[0].Path != root {
+		t.Fatalf("MountPoints[0].Path = %q, want %q", cfg.MountPoints[0].Path, root)
+	}
+	if cfg.MountPoints[1].Path != "/tmp" {
+		t.Fatalf("MountPoints[1].Path = %q, want /tmp", cfg.MountPoints[1].Path)
+	}
+}

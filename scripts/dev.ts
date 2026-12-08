@@ -72,7 +72,8 @@ function prefixStream(
 function spawnWithPrefix(
   name: keyof typeof prefixes,
   cmd: string[],
-  cwd?: string
+  cwd?: string,
+  env: Record<string, string> = {}
 ): Subprocess {
   const prefix = prefixes[name];
 
@@ -87,6 +88,7 @@ function spawnWithPrefix(
     stderr: "pipe",
     env: {
       ...process.env,
+      ...env,
       FORCE_COLOR: "1", // Enable colors in child processes
     },
   });
@@ -149,26 +151,35 @@ ${colors.bold}${colors.cyan}BoxBox - Development Mode${colors.reset}
 ${colors.dim}━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━${colors.reset}
 `);
 
-  // Check for air installation
-  const airCheck = spawn({
-    cmd: ["which", "air"],
-    stdout: "pipe",
-    stderr: "pipe",
+  const backendPort = process.env.BOXBOX_PORT || "8080";
+  const backendUrl =
+    process.env.BOXBOX_BACKEND_URL || `http://127.0.0.1:${backendPort}`;
+  const frontendCmd = process.env.BOXBOX_FRONTEND_PORT
+    ? ["bun", "run", "dev", "--", "--port", process.env.BOXBOX_FRONTEND_PORT]
+    : ["bun", "run", "dev"];
+
+  // Start frontend (Vite dev server with /api and /health proxy)
+  spawnWithPrefix("frontend", frontendCmd, "./frontend", {
+    BOXBOX_BACKEND_URL: backendUrl,
   });
-  await airCheck.exited;
 
-  if (airCheck.exitCode !== 0) {
-    console.log(`${colors.red}${colors.bold}Error:${colors.reset} 'air' is not installed.`);
-    console.log(`${colors.dim}Install it with: go install github.com/air-verse/air@latest${colors.reset}`);
-    console.log(`${colors.dim}Make sure $GOPATH/bin is in your PATH${colors.reset}\n`);
-    process.exit(1);
+  // Start backend with air hot reload when installed, or fall back to go run
+  const goRun = [
+    "go",
+    "run",
+    "./cmd/server",
+    "--dev",
+    "-config",
+    "config.dev.yaml",
+  ];
+  if (Bun.which("air")) {
+    spawnWithPrefix("backend", ["air", "-c", ".air.toml"], "./backend");
+  } else {
+    console.log(
+      `${prefixes.backend} ${colors.dim}'air' not found; using go run (install air for Go hot reload)${colors.reset}`
+    );
+    spawnWithPrefix("backend", goRun, "./backend");
   }
-
-  // Start frontend (Vite dev server)
-  spawnWithPrefix("frontend", ["bun", "run", "dev"], "./frontend");
-
-  // Start backend (Go with air hot reload)
-  spawnWithPrefix("backend", ["air", "-c", ".air.toml"], "./backend");
 
   // Keep the process alive
   await new Promise(() => {});
