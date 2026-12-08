@@ -54,6 +54,17 @@ BoxBox is a self-hosted file manager for homelab and NAS-style servers. It provi
   <sub>Watch BoxBox in 40 seconds. Music: <a href="https://www.youtube.com/watch?v=LL9VJAljSQs">“the kill 2” by Lex Amarni &amp; 2muchmotion</a>.</sub>
 </p>
 
+## Windows desktop install
+
+Once accepted into WinGet, install with `winget install Radhey.BoxBox`. To install from this repository's Scoop bucket:
+
+```powershell
+scoop bucket add boxbox https://github.com/jR4dh3y/BoxBox
+scoop install boxbox/boxbox
+```
+
+See the [desktop guide](docs/desktop.md) for manual installation and system requirements.
+
 ## Community mentions
 
 - [MadeWithSvelte](https://x.com/MadeWithSvelte/status/2079891741117669698) featured BoxBox as a self-hosted file manager built with Svelte.

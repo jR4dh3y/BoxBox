@@ -1,0 +1,14 @@
+# yaml-language-server: $schema=https://aka.ms/winget-manifest.installer.1.31.0.schema.json
+PackageIdentifier: Radhey.BoxBox
+PackageVersion: 0.4.1
+InstallerType: zip
+NestedInstallerType: portable
+NestedInstallerFiles:
+  - RelativeFilePath: boxbox-desktop-v0.4.1-windows-amd64\boxbox.exe
+    PortableCommandAlias: boxbox
+Installers:
+  - Architecture: x64
+    InstallerUrl: https://github.com/jR4dh3y/BoxBox/releases/download/v0.4.1/boxbox-desktop-v0.4.1-windows-amd64.zip
+    InstallerSha256: 1BEAE63F3B9DE35302B29822CA706841ACDC23642E7FDE3306D93C987BFEDC9D
+ManifestType: installer
+ManifestVersion: 1.31.0
