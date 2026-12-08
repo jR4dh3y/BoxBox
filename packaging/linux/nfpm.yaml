@@ -50,6 +50,7 @@ contents:
     type: license
 # The binary links libxcb, libxkbcommon(-x11), libgcc_s and glibc 2.39, and
 # opens Vulkan, Wayland and fontconfig at runtime, so those are listed too.
+# Open With runs gio (libglib2.0-bin, glib2) and falls back to xdg-open.
 overrides:
   deb:
     depends:
@@ -61,9 +62,10 @@ overrides:
       - libvulkan1
       - libwayland-client0
       - libfontconfig1
+      - libglib2.0-bin
+      - xdg-utils
     recommends:
       - mesa-vulkan-drivers
-      - xdg-utils
       - hicolor-icon-theme
     suggests:
       - udisks2
@@ -82,9 +84,10 @@ overrides:
       - vulkan-loader
       - libwayland-client
       - fontconfig
+      - glib2
+      - xdg-utils
     recommends:
       - mesa-vulkan-drivers
-      - xdg-utils
       - hicolor-icon-theme
     suggests:
       - udisks2

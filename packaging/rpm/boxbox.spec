@@ -37,8 +37,10 @@ Requires:       vulkan-loader
 Requires:       libwayland-client
 Requires:       fontconfig
 Requires:       hicolor-icon-theme
+# Open With runs gio and falls back to xdg-open.
+Requires:       glib2
+Requires:       xdg-utils
 Recommends:     mesa-vulkan-drivers
-Recommends:     xdg-utils
 Suggests:       udisks2
 Suggests:       gvfs
 Suggests:       gvfs-smb

@@ -113,10 +113,12 @@ jobs:
           NFPM="$RUNNER_TEMP/nfpm" bash tooling/scripts/package-linux.sh desktop/target/release/boxbox-gpui dist/linux-packages "$GITHUB_WORKSPACE"
           # Install each on a clean Ubuntu 24.04 and Fedora, check libraries and metadata.
           bash tooling/scripts/check-linux-packages.sh dist/linux-packages
+          # One flat folder, so the artifact and the release upload see every file.
+          mv dist/linux-packages/* dist/appimages/
       - name: Leave out unverified packages
         if: steps.linux_packages.outcome != 'success'
         run: |
-          rm -rf dist/linux-packages
+          rm -f dist/appimages/*.deb dist/appimages/*.deb.sha256 dist/appimages/*.rpm dist/appimages/*.rpm.sha256
           echo "::warning::The .deb and .rpm failed to build or verify; publishing the AppImages without them."
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
@@ -125,9 +127,8 @@ jobs:
             dist/appimages/*.AppImage
             dist/appimages/*.sha256
             dist/appimages/*.zsync
-            dist/linux-packages/*.deb
-            dist/linux-packages/*.rpm
-            dist/linux-packages/*.sha256
+            dist/appimages/*.deb
+            dist/appimages/*.rpm
           if-no-files-found: error
           retention-days: 14
 
