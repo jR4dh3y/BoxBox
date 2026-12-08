@@ -8,7 +8,7 @@
 Name:           boxbox
 Version:        0.4.1
 Release:        1%{?dist}
-Summary:        Native file manager for local files and self-hosted BoxBox servers
+Summary:        Native file manager for local files and self-hosted servers
 
 # BoxBox is MIT. The vendored Rust crates in Source1 keep their own licenses
 # (mostly MIT or Apache-2.0); each crate's license file ships in that tarball.
@@ -58,6 +58,9 @@ window. Local file management works without a server.
 
 %build
 cd desktop
+# Fedora's RUSTFLAGS add full debuginfo, which with the release profile's fat
+# LTO needs more memory than many builders have; use the profile as it is.
+unset RUSTFLAGS
 # desktop/.cargo/config.toml (from Source1) points crates.io and git sources at
 # desktop/cargo-vendor; the patched crates in desktop/vendor stay path patches.
 cargo build --release --locked --offline
