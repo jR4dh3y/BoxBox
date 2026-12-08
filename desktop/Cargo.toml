@@ -19,7 +19,7 @@ env_logger = { version = "0.11", default-features = false, features = ["auto-col
 flate2 = "1"
 gpui = "0.2.2"
 image = { version = "=0.25.10", default-features = false, features = ["jpeg", "png", "gif", "webp", "bmp", "tiff", "ico", "qoi"] }
-libc = "=0.2.189"
+libc = "=0.2.191"
 log = "0.4"
 material-colors = "0.4.2"
 resvg = { version = "=0.45.1", default-features = false }
