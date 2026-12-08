@@ -139,11 +139,20 @@ git push origin v0.4.1-rc.1
 
 Set `VERSION` to `0.4.1-rc.1` and add matching release notes before creating that tag. It publishes `ghcr.io/jr4dh3y/boxbox:v0.4.1-rc.1` but does not update `latest`.
 
-## Desktop AppImages
+## Desktop AppImages and Linux packages
 
-After GitHub downloads are published, the release workflow calls [Publish desktop AppImages](../.github/workflows/appimages.yml). Native Ubuntu 24.04 runners build x86_64 and ARM64 desktop AppImages and launch each one under Xvfb with software Vulkan until it paints a folder, before uploading both architectures and their `.sha256` files. This job does not modify the GHCR images or existing archive checksums.
+After GitHub downloads are published, the release workflow calls [Publish desktop AppImages and Linux packages](../.github/workflows/appimages.yml). Native Ubuntu 24.04 runners build the x86_64 and ARM64 desktop app, then for each architecture:
 
-For an existing release that ships the GPUI app, manually run **Publish desktop AppImages** and provide that tag. Tags up to `v0.3.2` hold the Electrobun app and cannot be packaged by the current tools. Packaging tools come from the workflow revision; application code comes from the release tag. Uploads refuse to overwrite existing assets. If a run fails before uploading, fix the failure and rerun it. See the [desktop guide](desktop.md#appimage) for runtime dependencies and launch instructions.
+- an AppImage with its AppStream metadata, update information and `.zsync` file, launched under Xvfb with software Vulkan until it paints a folder;
+- a `.deb` and an `.rpm` from the same binary (`scripts/package-linux.sh`, using nfpm), installed on clean Ubuntu 24.04 and Fedora containers to check that every library resolves and the desktop entry and metainfo validate (`scripts/check-linux-packages.sh`).
+
+Each file gets a `.sha256` beside it. If the .deb or .rpm fails, the AppImages still publish without them. This job does not modify the GHCR images, `SHA256SUMS` or `release-manifest.json`, which are published before it runs.
+
+Build the packages locally from a built desktop binary with `NFPM=/path/to/nfpm bash scripts/package-linux.sh desktop/target/release/boxbox-gpui dist/linux-packages`, then `ENGINE=podman bash scripts/check-linux-packages.sh dist/linux-packages` to test them.
+
+The apt repository job and the Fedora COPR package are off until their one-time setup is done; see [packaging/apt/README.md](https://github.com/jR4dh3y/BoxBox/blob/master/packaging/apt/README.md) and [packaging/rpm/README.md](https://github.com/jR4dh3y/BoxBox/blob/master/packaging/rpm/README.md).
+
+For an existing release that ships the GPUI app, manually run **Publish desktop AppImages and Linux packages** and provide that tag. Tags up to `v0.3.2` hold the Electrobun app and cannot be packaged by the current tools. Packaging tools come from the workflow revision; application code comes from the release tag. Uploads refuse to overwrite existing assets. If a run fails before uploading, fix the failure and rerun it. See the [desktop guide](desktop.md#appimage) for runtime dependencies and launch instructions.
 
 ## AUR publishing
 

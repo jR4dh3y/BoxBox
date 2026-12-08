@@ -1,4 +1,4 @@
-name: Publish desktop AppImages
+name: Publish desktop AppImages and Linux packages
 
 on:
   workflow_call:
@@ -31,10 +31,14 @@ jobs:
             runner: ubuntu-24.04
             tool_sha256: ed4ce84f0d9caff66f50bcca6ff6f35aae54ce8135408b3fa33abfc3cb384eb0
             runtime_sha256: 2fca8b443c92510f1483a883f60061ad09b46b978b2631c807cd873a47ec260d
+            nfpm_arch: x86_64
+            nfpm_sha256: 2afaa5ffb5e3493402e31e7c67a5a1fb42133e3f66fc315ca0051934125561c7
           - arch: aarch64
             runner: ubuntu-24.04-arm
             tool_sha256: f0837e7448a0c1e4e650a93bb3e85802546e60654ef287576f46c71c126a9158
             runtime_sha256: 00cbdfcf917cc6c0ff6d3347d59e0ca1f7f45a6df1a428a0d6d8a78664d87444
+            nfpm_arch: arm64
+            nfpm_sha256: d4eee71839e92c68cbd3b101640bad32d2856fc551acae0635be9118e48c9d9c
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 60
     env:
@@ -59,7 +63,7 @@ jobs:
         uses: ./.github/actions/setup-desktop
       - name: Install package verification tools
         run: |
-          sudo apt-get install -y --no-install-recommends xvfb xauth desktop-file-utils librsvg2-bin mesa-vulkan-drivers
+          sudo apt-get install -y --no-install-recommends xvfb xauth desktop-file-utils librsvg2-bin mesa-vulkan-drivers appstream zsync
           curl --fail --location --retry 3 "https://github.com/AppImage/appimagetool/releases/download/1.9.1/appimagetool-${ARCH}.AppImage" -o "$RUNNER_TEMP/appimagetool"
           echo "$TOOL_SHA256  $RUNNER_TEMP/appimagetool" | sha256sum --check
           chmod +x "$RUNNER_TEMP/appimagetool"
@@ -87,20 +91,48 @@ jobs:
           image="$PWD/boxbox-desktop-${RELEASE_TAG}-${ARCH}.AppImage"
           timeout 60 "$image" --appimage-extract
           desktop-file-validate squashfs-root/dev.radhey.BoxBox.desktop
+          appstreamcli validate --no-net squashfs-root/usr/share/metainfo/dev.radhey.BoxBox.appdata.xml
+          test -s "$image.zsync"
+          "$image" --appimage-updateinformation | grep -Fx "gh-releases-zsync|jR4dh3y|BoxBox|latest|boxbox-desktop-*-${ARCH}.AppImage.zsync"
           # FUSE-free startup on X11 with software Vulkan, until a folder is painted.
           # The smoke script stops the app and everything it started; the timeout is a last resort.
           APPIMAGE_EXTRACT_AND_RUN=1 WAYLAND_DISPLAY= timeout --kill-after=10 180 xvfb-run -a bun "$GITHUB_WORKSPACE/tooling/scripts/desktop-smoke.ts" "$image"
+      # The .deb and .rpm are extra: if building or checking them fails, the
+      # AppImages above still publish without them.
+      - name: Build .deb and .rpm
+        id: linux_packages
+        continue-on-error: true
+        env:
+          NFPM_ARCH: ${{ matrix.nfpm_arch }}
+          NFPM_SHA256: ${{ matrix.nfpm_sha256 }}
+        run: |
+          archive="nfpm_2.49.0_Linux_${NFPM_ARCH}.tar.gz"
+          curl --fail --location --retry 3 "https://github.com/goreleaser/nfpm/releases/download/v2.49.0/$archive" -o "$RUNNER_TEMP/$archive"
+          echo "$NFPM_SHA256  $RUNNER_TEMP/$archive" | sha256sum --check
+          tar -xzf "$RUNNER_TEMP/$archive" -C "$RUNNER_TEMP" nfpm
+          NFPM="$RUNNER_TEMP/nfpm" bash tooling/scripts/package-linux.sh desktop/target/release/boxbox-gpui dist/linux-packages "$GITHUB_WORKSPACE"
+          # Install each on a clean Ubuntu 24.04 and Fedora, check libraries and metadata.
+          bash tooling/scripts/check-linux-packages.sh dist/linux-packages
+      - name: Leave out unverified packages
+        if: steps.linux_packages.outcome != 'success'
+        run: |
+          rm -rf dist/linux-packages
+          echo "::warning::The .deb and .rpm failed to build or verify; publishing the AppImages without them."
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: appimage-${{ matrix.arch }}
           path: |
             dist/appimages/*.AppImage
             dist/appimages/*.sha256
+            dist/appimages/*.zsync
+            dist/linux-packages/*.deb
+            dist/linux-packages/*.rpm
+            dist/linux-packages/*.sha256
           if-no-files-found: error
           retention-days: 14
 
   publish:
-    name: Attach both AppImages to release
+    name: Attach AppImages and Linux packages to release
     needs: build
     runs-on: ubuntu-24.04
     permissions:
@@ -118,7 +150,8 @@ jobs:
       - name: Publish verified downloads
         working-directory: release
         run: |
+          shopt -s nullglob
           sha256sum --check ./*.sha256
           gh release view "$RELEASE_TAG"
           # Do not overwrite existing published assets on a retry.
-          gh release upload "$RELEASE_TAG" ./*.AppImage ./*.sha256
+          gh release upload "$RELEASE_TAG" ./*.AppImage ./*.zsync ./*.deb ./*.rpm ./*.sha256

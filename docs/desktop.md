@@ -25,7 +25,7 @@ Windows applications keep using their own Open and Save dialogs. Windows Explore
 
 ## Linux
 
-Desktop builds target **Linux with glibc**, built on Ubuntu 24.04. The archive and the AUR package are x86_64; AppImages are x86_64 and ARM64. It runs as a native Wayland client (tested on Niri, Hyprland and sway) or on X11. The server remains available for Linux amd64 and arm64.
+Desktop builds target **Linux with glibc 2.39 or newer** (Ubuntu 24.04, Debian 13, Fedora 40 and later), built on Ubuntu 24.04. The archive and the AUR package are x86_64; the .deb, .rpm and AppImage are x86_64 and ARM64. It runs as a native Wayland client (tested on Niri, Hyprland and sway) or on X11. The server remains available for Linux amd64 and arm64.
 
 It draws with Vulkan. On Ubuntu 24.04 install:
 
@@ -49,6 +49,16 @@ Arch Linux users can install from the AUR:
 ```bash
 paru -S boxbox-bin
 ```
+
+On Ubuntu, Debian and Fedora, download the package for your system from the [GitHub release](https://github.com/jR4dh3y/BoxBox/releases) with its `.sha256` file and install it. The package manager pulls in the libraries above:
+
+```bash
+sha256sum --check boxbox-desktop-v<version>-amd64.deb.sha256
+sudo apt install ./boxbox-desktop-v<version>-amd64.deb        # Ubuntu, Debian
+sudo dnf install ./boxbox-desktop-v<version>-x86_64.rpm       # Fedora
+```
+
+ARM64 machines take `boxbox-desktop-v<version>-arm64.deb` or `boxbox-desktop-v<version>-aarch64.rpm`. To update, install the newer package the same way; to remove it, run `sudo apt remove boxbox` or `sudo dnf remove boxbox`.
 
 Otherwise, open [Downloads](/download/) or the [GitHub release](https://github.com/jR4dh3y/BoxBox/releases) and download `boxbox-desktop-v<version>-linux-amd64.tar.gz` with `SHA256SUMS`. Verify, extract and install:
 
@@ -79,7 +89,7 @@ chmod +x boxbox-desktop-v<version>-x86_64.AppImage
 ./boxbox-desktop-v<version>-x86_64.AppImage
 ```
 
-If FUSE is unavailable, add `--appimage-extract-and-run`. AppImages do not install a desktop entry or change the default file manager. The host still needs the Vulkan and windowing libraries above.
+If FUSE is unavailable, add `--appimage-extract-and-run`. AppImages do not install a desktop entry or change the default file manager. Each one carries update information, so AppImageUpdate and AppImage managers such as Gear Lever can update it to the newest release. The host still needs the Vulkan and windowing libraries above.
 
 ## Local files and connected servers
 

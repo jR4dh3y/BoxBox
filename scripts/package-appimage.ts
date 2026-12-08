@@ -1,4 +1,4 @@
-import { cp, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
+import { cp, mkdir, mkdtemp, readFile, rename, rm, symlink, writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { createHash } from "node:crypto";
 
@@ -38,24 +38,44 @@ try {
   await mkdir(join(appdir, "usr/bin"), { recursive: true });
   await cp(binary, join(appdir, "usr/bin/boxbox"));
   await symlink("usr/bin/boxbox", join(appdir, "AppRun"));
-  const entry = await readFile(
-    join(root, "desktop/packaging/dev.radhey.BoxBox.desktop"),
-    "utf8",
-  );
-  await writeFile(
-    join(appdir, "dev.radhey.BoxBox.desktop"),
-    entry.replace("@EXEC@", "boxbox"),
-  );
+  const entry = (
+    await readFile(
+      join(root, "desktop/packaging/dev.radhey.BoxBox.desktop"),
+      "utf8",
+    )
+  ).replace("@EXEC@", "boxbox");
+  await writeFile(join(appdir, "dev.radhey.BoxBox.desktop"), entry);
   await cp(
     join(root, "desktop/packaging/icons/256.png"),
     join(appdir, "dev.radhey.BoxBox.png"),
   );
+  // AppStream metadata, so appimagetool validates it and catalogs such as
+  // AppImageHub can read the name, description and screenshots from the image.
+  const share = join(appdir, "usr/share");
+  await mkdir(join(share, "applications"), { recursive: true });
+  await writeFile(join(share, "applications/dev.radhey.BoxBox.desktop"), entry);
+  await mkdir(join(share, "metainfo"), { recursive: true });
+  await cp(
+    join(root, "desktop/packaging/dev.radhey.BoxBox.metainfo.xml"),
+    join(share, "metainfo/dev.radhey.BoxBox.appdata.xml"),
+  );
+  for (const size of [16, 24, 32, 48, 64, 128, 256, 512]) {
+    const icons = join(share, `icons/hicolor/${size}x${size}/apps`);
+    await mkdir(icons, { recursive: true });
+    await cp(
+      join(root, `desktop/packaging/icons/${size}.png`),
+      join(icons, "dev.radhey.BoxBox.png"),
+    );
+  }
   const file = `boxbox-desktop-v${version}-${arch}.AppImage`;
+  // AppImageUpdate and other updaters find the newest release's .zsync file.
+  const updateInfo = `gh-releases-zsync|jR4dh3y|BoxBox|latest|boxbox-desktop-*-${arch}.AppImage.zsync`;
   const child = Bun.spawn(
     [
       resolve(tool),
       "--appimage-extract-and-run",
-      "--no-appstream",
+      "--updateinformation",
+      updateInfo,
       "--runtime-file",
       resolve(runtimeFile),
       appdir,
@@ -69,6 +89,12 @@ try {
     },
   );
   if ((await child.exited) !== 0) throw new Error("AppImage packaging failed");
+  // appimagetool writes the .zsync into its working directory, and only when
+  // zsyncmake is installed.
+  const zsync = join(stage, `${file}.zsync`);
+  if (!(await Bun.file(zsync).exists()))
+    throw new Error("No .zsync file; install zsync (zsyncmake) and rebuild");
+  await rename(zsync, join(output, `${file}.zsync`));
   const hash = createHash("sha256");
   for await (const chunk of Bun.file(join(output, file)).stream())
     hash.update(chunk);

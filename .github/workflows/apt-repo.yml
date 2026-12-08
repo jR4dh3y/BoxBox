@@ -1,0 +1,81 @@
+name: Publish apt repository
+
+# Off until it is set up: the release workflow only calls this when the
+# repository variable APT_REPO names the GitHub repository that serves the apt
+# repo (for example jR4dh3y/boxbox-apt). See packaging/apt/README.md.
+on:
+  workflow_call:
+    inputs:
+      tag:
+        required: true
+        type: string
+    secrets:
+      APT_SIGNING_KEY:
+        required: true
+      APT_REPO_TOKEN:
+        required: true
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Published stable release tag whose .deb files to add
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: publish-apt
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    if: ${{ vars.APT_REPO != '' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      RELEASE_TAG: ${{ inputs.tag }}
+      APT_REPO: ${{ vars.APT_REPO }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Download verified packages
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          [[ "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          mkdir debs
+          gh release download "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --dir debs --pattern '*.deb' --pattern '*.deb.sha256'
+          cd debs
+          sha256sum --check ./*.sha256
+      - name: Import signing key
+        env:
+          APT_SIGNING_KEY: ${{ secrets.APT_SIGNING_KEY }}
+        shell: bash
+        run: |
+          test -n "$APT_SIGNING_KEY"
+          printf '%s\n' "$APT_SIGNING_KEY" | gpg --batch --import
+          fingerprint=$(gpg --batch --list-secret-keys --with-colons | awk -F: '$1 == "fpr" {print $10; exit}')
+          test -n "$fingerprint"
+          echo "APT_SIGNING_KEY_ID=$fingerprint" >> "$GITHUB_ENV"
+      - name: Update and push the apt repository
+        env:
+          APT_REPO_TOKEN: ${{ secrets.APT_REPO_TOKEN }}
+        shell: bash
+        run: |
+          test -n "$APT_REPO_TOKEN"
+          sudo apt-get install -y --no-install-recommends apt-utils
+          git clone --depth 1 "https://x-access-token:${APT_REPO_TOKEN}@github.com/${APT_REPO}.git" apt-repo
+          bash packaging/apt/publish.sh apt-repo debs/*.deb
+          cd apt-repo
+          git config user.name 'Radhey Kalra'
+          git config user.email 'radheykalra901@gmail.com'
+          git add -A
+          if git diff --cached --quiet; then
+            echo 'apt repository already has this release'
+            exit 0
+          fi
+          git commit -m "BoxBox $RELEASE_TAG"
+          git push origin HEAD
