@@ -72,6 +72,19 @@ pub struct Outcome {
     pub skipped: usize,
 }
 
+/// Adds the job's bytes to the current progress before it runs. A server's
+/// folders are measured as the transfer walks them, and bytes that stay on
+/// one provider are not counted, since nothing reports them.
+pub fn measure(job: &Job) {
+    for (api, item) in &job.items {
+        match api.local_path(&item.path) {
+            Ok(Some(path)) => crate::progress::measure(&path),
+            _ if !item.is_dir && !same_provider(api, &job.destination) => crate::progress::add_total(item.size),
+            _ => {}
+        }
+    }
+}
+
 pub fn run(job: &Job, ask: &Ask) -> Result<Outcome> {
     let mut run = Run { job, ask, policy: Policy::default(), outcome: Outcome::default(), fat: false };
     if let Ok(Some(folder)) = job.destination.local_path(&job.parent) {
@@ -217,6 +230,10 @@ impl Run<'_> {
             require_real_folder(&destination, target)?;
             source.list(&item.path)
         })? else { return Ok(()) };
+        // Bytes are counted only when they cross to another provider.
+        if !source.is_local() && !same_provider(source, &destination) {
+            crate::progress::add_total(children.iter().filter(|child| !child.is_dir).map(|child| child.size).sum());
+        }
         for child in &children {
             crate::progress::check()?;
             self.put(source, child, target, true)?;
@@ -346,13 +363,20 @@ impl Run<'_> {
             }
             dest.create_directory(parent, name).with_context(|| format!("cannot create folder {name}"))?;
             let inside = join(parent, name);
-            for child in source.list(&item.path).with_context(|| format!("cannot list {}", item.path))? {
+            let children = source.list(&item.path).with_context(|| format!("cannot list {}", item.path))?;
+            // A local tree was measured before the transfer; a server's is measured as it is walked.
+            if !source.is_local() {
+                crate::progress::add_total(children.iter().filter(|child| !child.is_dir).map(|child| child.size).sum());
+            }
+            for child in children {
                 let child_name = if fat { fat_safe(&child.name) } else { child.name.clone() };
                 Self::between_providers(job, fat, source, &child, &inside, &child_name)?;
             }
             return Ok(());
         }
         // Imports take the file's own name, so it is staged under the name it gets.
+        // Each file moves twice, through the staging folder, and one leg counts:
+        // the download when it lands here, else the upload.
         let temp = temp_dir()?;
         let stage = temp.0.clone();
         let staged = stage.join(name);
@@ -361,7 +385,12 @@ impl Run<'_> {
                 fs::copy(&path, &staged).with_context(|| format!("cannot stage {}", item.name))?;
             }
             None => {
-                let downloaded = source.download(item, &stage).with_context(|| format!("cannot download {}", item.name))?;
+                let download = || source.download(item, &stage);
+                let downloaded = match dest.is_local() {
+                    true => download(),
+                    false => crate::progress::uncounted(download),
+                }
+                .with_context(|| format!("cannot download {}", item.name))?;
                 if !downloaded.starts_with(&stage) || !downloaded.is_file() {
                     bail!("the server sent {} somewhere unexpected", item.name);
                 }
@@ -371,7 +400,13 @@ impl Run<'_> {
             }
         }
         // Dropping `temp` removes the staged copy.
-        dest.import_file(&staged, parent).map(|_| ()).with_context(|| format!("cannot copy {}", item.name))
+        let import = || dest.import_file(&staged, parent);
+        match dest.is_local() {
+            true => crate::progress::uncounted(import),
+            false => import(),
+        }
+        .map(|_| ())
+        .with_context(|| format!("cannot copy {}", item.name))
     }
 
     /// `name (copy N)`, free in `parent`.
@@ -549,6 +584,9 @@ fn temp_dir() -> Result<TempDir> {
     }
     bail!("could not make a staging folder")
 }
+
+#[cfg(test)]
+pub(crate) mod server_moves_test;
 
 #[cfg(test)]
 mod tests {

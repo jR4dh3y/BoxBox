@@ -24,8 +24,8 @@ pub(crate) enum DropTarget {
     Pane(PaneTarget),
     /// A folder's row or tile in a pane.
     Folder { pane: PaneTarget, path: String },
-    /// A sidebar entry, on the active pane's provider.
-    Place { path: String },
+    /// A sidebar entry: a drive, place or favorite of `provider`, which need not be the pane's.
+    Place { provider: Provider, path: String },
     /// The sidebar's Trash: dropped local items are moved there.
     Trash,
     /// A breadcrumb of a pane's location. Held there while dragging, it opens.
@@ -34,6 +34,25 @@ pub(crate) enum DropTarget {
     Back(PaneTarget),
     /// The sidebar's Favorites: dropped folders are pinned there.
     Favorites,
+}
+
+/// The provider a sidebar entry belongs to: this computer or a paired server.
+/// Two handles to one provider are the same place.
+#[derive(Clone)]
+pub(crate) struct Provider(pub Arc<Api>);
+
+impl PartialEq for Provider {
+    fn eq(&self, other: &Self) -> bool {
+        same_provider(&self.0, &other.0)
+    }
+}
+
+impl Eq for Provider {}
+
+impl std::fmt::Debug for Provider {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(self.0.server_url().unwrap_or("local"))
+    }
 }
 
 /// How long a drag rests on a breadcrumb, folder or place before it opens, as
@@ -168,7 +187,14 @@ impl Workspace {
                 }
                 let (pane, path) = match target {
                     DropTarget::Crumb { pane, path } | DropTarget::Folder { pane, path } => (pane, path),
-                    DropTarget::Place { path } => (this.active_pane, path),
+                    DropTarget::Place { provider, path } => {
+                        // The pane goes to the place's provider, as a click on the row does.
+                        let pane = this.active_pane;
+                        if this.pane_by_id(pane.0).is_some_and(|found| !same_provider(&found.api, &provider.0) || found.path != path) {
+                            this.navigate_to(pane, provider.0, path, cx);
+                        }
+                        return;
+                    }
                     DropTarget::Back(pane) => {
                         this.travel(pane, true, 1, cx);
                         // Still resting there, it goes back again.
@@ -314,7 +340,7 @@ impl Workspace {
             DropTarget::Folder { pane, path } | DropTarget::Crumb { pane, path } => {
                 self.pane_by_id(pane.0).map(|found| (*pane, found.api.clone(), path.clone()))
             }
-            DropTarget::Place { path } => Some((self.active_pane, self.active_api(), path.clone())),
+            DropTarget::Place { provider, path } => Some((self.active_pane, provider.0.clone(), path.clone())),
             DropTarget::Trash | DropTarget::Back(_) | DropTarget::Favorites => None,
         }
     }

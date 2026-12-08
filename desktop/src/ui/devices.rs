@@ -54,8 +54,12 @@ impl Workspace {
                 let label = format!("{} {}", if volume.ejectable { "Eject" } else { "Unmount" }, self.volume_name(volume));
                 row = row.trailing("arrow-up-from-line", label, cx.listener(move |this, _, _, cx| this.eject_volume(eject.clone(), cx)));
             }
-            // A mounted volume takes drops into its top folder.
-            let root = volume.mount_point().and_then(|point| self.pane().api.virtual_path(point));
+            // A mounted volume takes drops into its top folder, whichever provider the pane is on.
+            let home = &self.home.api;
+            let root = volume
+                .mount_point()
+                .and_then(|point| home.virtual_path(point))
+                .map(|path| crate::workspace::drag_drop::DropTarget::Place { provider: crate::workspace::drag_drop::Provider(home.clone()), path });
             let row = self.sidebar_row(row, root, crate::workspace::place_menu::Place::Device(volume.clone()), cx);
             div().debug_selector(move || format!("volume-{index}")).child(row)
         }).collect()

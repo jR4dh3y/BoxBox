@@ -6,7 +6,7 @@ use super::{TextScale, SIDEBAR_WIDTH};
 use crate::api::RootKind;
 use crate::components::{self, SidebarSection};
 use crate::theme::*;
-use crate::workspace::drag_drop::{drop_zone, DropTarget};
+use crate::workspace::drag_drop::{drop_zone, DropTarget, Provider};
 use crate::workspace::overview::Storage;
 use crate::drag_out::DragPreview;
 use crate::workspace::bookmarks::FavoriteDrag;
@@ -65,8 +65,8 @@ impl Workspace {
     }
 
     /// A row for a drive or place of the window's own provider. While the pane is
-    /// on a server it still opens here, but takes no drops and has no menu, which
-    /// act on the pane's provider.
+    /// on a server it still opens here and takes drops, which go to this
+    /// computer, but has no menu, whose actions are on the pane's provider.
     fn nav_item(&self, id: String, item: NavItem, current: &str, cx: &mut Context<Self>) -> impl IntoElement {
         let path = item.path;
         let home = std::sync::Arc::ptr_eq(&self.pane().api, &self.home.api);
@@ -84,15 +84,16 @@ impl Workspace {
             })
         });
         let selector = move || format!("sidebar-{id}");
+        // Recent and Network are listings: nothing is dropped into them.
+        let folder = (path != crate::local::RECENT && path != crate::local::NETWORK)
+            .then(|| DropTarget::Place { provider: Provider(self.home.api.clone()), path: path.clone() });
         if !home {
-            return div().child(row).debug_selector(selector);
+            return self.place_drop(row, folder, cx).debug_selector(selector);
         }
         let menu = match item.own {
             Some(own) => Place::Drive { key: DriveKey::root(&self.home.api, &path), own, folder: Some(path.clone()) },
             None => Place::Folder { pane: self.active_pane, path: path.clone() },
         };
-        // Recent and Network are listings: nothing is dropped into them.
-        let folder = (path != crate::local::RECENT && path != crate::local::NETWORK).then(|| path.clone());
         self.sidebar_row(row, folder, menu, cx).debug_selector(selector)
     }
 
@@ -127,10 +128,17 @@ impl Workspace {
                     None => row,
                 };
                 let menu = self.drive_key(&entry).map(|(key, own)| Place::Drive { key, own, folder: None });
+                // A drive that answered takes files dropped from here or from another app.
+                let folder = match &entry {
+                    Storage::ServerDrive { api, drive, .. } if !drive.read_only => {
+                        Some(DropTarget::Place { provider: Provider(api.clone()), path: drive.name.clone() })
+                    }
+                    _ => None,
+                };
                 let row = row.on_click(cx.listener(move |this, _, window, cx| this.open_storage(entry.clone(), window, cx)));
+                let row = self.place_drop(row, folder, cx).debug_selector(move || format!("sidebar-server-{index}"));
                 match menu {
-                    Some(menu) => div()
-                        .child(row)
+                    Some(menu) => row
                         .on_mouse_down(gpui::MouseButton::Right, cx.listener(move |this, event: &gpui::MouseDownEvent, _, cx| {
                             cx.stop_propagation();
                             this.open_place_menu(menu.clone(), event.position, cx);
@@ -142,17 +150,20 @@ impl Workspace {
             .collect()
     }
 
-    /// A sidebar row with its right-click menu, taking files dropped into `folder`.
-    pub(crate) fn sidebar_row(&self, row: components::NavItem, folder: Option<String>, menu: Place, cx: &mut Context<Self>) -> gpui::Div {
-        let element = match folder {
-            Some(path) => {
-                let target = DropTarget::Place { path };
+    /// A sidebar row that takes files dropped on `target`, highlighted while they hover.
+    fn place_drop(&self, row: components::NavItem, target: Option<DropTarget>, cx: &mut Context<Self>) -> gpui::Div {
+        match target {
+            Some(target) => {
                 let row = row.drop_target(self.drop_hover(cx) == Some(&target));
                 drop_zone(div(), target, cx.entity().downgrade()).child(row)
             }
             None => div().child(row),
-        };
-        element.on_mouse_down(gpui::MouseButton::Right, cx.listener(move |this, event: &gpui::MouseDownEvent, _, cx| {
+        }
+    }
+
+    /// A sidebar row with its right-click menu, taking files dropped on `target`.
+    pub(crate) fn sidebar_row(&self, row: components::NavItem, target: Option<DropTarget>, menu: Place, cx: &mut Context<Self>) -> gpui::Div {
+        self.place_drop(row, target, cx).on_mouse_down(gpui::MouseButton::Right, cx.listener(move |this, event: &gpui::MouseDownEvent, _, cx| {
             cx.stop_propagation();
             this.open_place_menu(menu.clone(), event.position, cx);
         }))
@@ -210,7 +221,7 @@ impl Workspace {
                     .trailing("x", format!("Unpin {}", favorite.name), cx.listener(move |this, _, _, cx| this.remove_favorite(index, cx)))
                     .on_click(cx.listener(move |this, _, _, cx| this.open_favorite(index, cx)));
                 // A favorite on another provider is not a folder this pane can write to.
-                let folder = (favorite.provider == provider).then(|| favorite.path.clone());
+                let folder = (favorite.provider == provider).then(|| DropTarget::Place { provider: Provider(pane.api.clone()), path: favorite.path.clone() });
                 let row = self.sidebar_row(row, folder, Place::Favorite(index), cx);
                 // Dragged onto another favorite, it takes that one's place.
                 let name: SharedString = favorite.name.clone().into();

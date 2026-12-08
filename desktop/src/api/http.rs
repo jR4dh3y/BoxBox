@@ -187,6 +187,7 @@ impl RemoteApi {
                     return Ok(());
                 }
                 std::io::Write::write_all(&mut file, &buffer[..read])?;
+                crate::progress::advance(read as u64);
             }
         })();
         if let Err(error) = copied {
@@ -426,6 +427,7 @@ impl RemoteApi {
                 &buffer[..bytes_this_chunk],
             )?;
             let result: UploadResponse = self.decode_json(response)?;
+            crate::progress::advance(bytes_this_chunk as u64);
             if index == total_chunks - 1 {
                 anyhow::ensure!(result.complete, "server did not complete file upload");
             }
