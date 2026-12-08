@@ -1724,6 +1724,46 @@ fn a_folder_tile_shows_what_it_holds_pictures_first(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn a_folder_tile_renders_subfolder_and_file_icons_for_non_thumbnail_items(cx: &mut TestAppContext) {
+    use crate::components::PeekCard;
+
+    let (view, cx, _fixture) = open(cx, &["docs/sub/", "docs/README.md", "docs/notes.txt"]);
+    view.update(cx, |workspace, cx| {
+        workspace.preferences.file_icons = crate::workspace::IconStyle::Tinted;
+        // Disable OS app icons so the assertion does not depend on desktop entries on this machine.
+        workspace.preferences.app_icons = false;
+        workspace.pane_mut().set_view_mode(ViewMode::Grid);
+        cx.notify();
+    });
+    let ready = |view: &Entity<Workspace>, cx: &mut VisualTestContext| {
+        view.read_with(cx, |workspace, _| {
+            let pane = workspace.pane();
+            let folder = pane.items.iter().find(|item| item.name == "docs").unwrap();
+            workspace.folder_peek(&pane.api, folder).is_some()
+        })
+    };
+    for _ in 0..500 {
+        settle(cx);
+        if ready(&view, cx) {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    view.read_with(cx, |workspace, _| {
+        let pane = workspace.pane();
+        let folder = pane.items.iter().find(|item| item.name == "docs").unwrap();
+        let peeked: Vec<&str> = workspace.folder_peek(&pane.api, folder).unwrap().iter().map(|item| item.name.as_str()).collect();
+        assert_eq!(peeked, ["sub", "notes.txt", "README.md"]);
+
+        let cards = workspace.peek_cards(&pane.api, folder, None, workspace.grid_metrics().peek_icon());
+        assert_eq!(cards.len(), 3);
+        assert!(matches!(cards[0], PeekCard::Glyph { icon: "folder", is_dir: true, .. }));
+        assert!(matches!(cards[1], PeekCard::Glyph { icon: "file-text", is_dir: false, .. }));
+        assert!(matches!(cards[2], PeekCard::Glyph { icon: "file-code", is_dir: false, .. }));
+    });
+}
+
+#[gpui::test]
 fn a_customised_folder_shows_its_icon_and_colours_by_every_path(cx: &mut TestAppContext) {
     use crate::components::Emblem;
     let (view, cx, fixture) = open(cx, &["Desktop/sub/a.txt", "other/sub/b.txt"]);
