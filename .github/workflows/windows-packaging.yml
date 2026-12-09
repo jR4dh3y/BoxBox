@@ -41,6 +41,61 @@ jobs:
               print(f'Validated {path}')
           PY
 
+  winget-install:
+    name: Install WinGet manifest
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Set up WinGet
+        shell: pwsh
+        run: |
+          $env:Path = "$env:LOCALAPPDATA\Microsoft\WindowsApps;$env:Path"
+          "$env:LOCALAPPDATA\Microsoft\WindowsApps" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+          $version = $null
+          if (Get-Command winget.exe -ErrorAction SilentlyContinue) {
+            $output = & winget.exe --version
+            if ($LASTEXITCODE -eq 0 -and $output -match '^v?(\d+\.\d+\.\d+)') {
+              $version = [version]$Matches[1]
+              Write-Host "Existing WinGet version: $version"
+            }
+          }
+          if (-not $version -or $version -lt [version]'1.30.0') {
+            Install-Module Microsoft.WinGet.Client -RequiredVersion 1.29.380 -Scope CurrentUser -Force -Repository PSGallery
+            Import-Module Microsoft.WinGet.Client -RequiredVersion 1.29.380
+            Repair-WinGetPackageManager -Force -Latest
+          }
+          $output = & winget.exe --version
+          if ($LASTEXITCODE -ne 0) { throw 'WinGet version check failed' }
+          Write-Host "WinGet version: $output"
+          if ($output -notmatch '^v?(\d+\.\d+\.\d+)' -or [version]$Matches[1] -lt [version]'1.30.0') {
+            throw 'WinGet 1.30 or newer is required'
+          }
+          & winget.exe source list
+          if ($LASTEXITCODE -ne 0) { throw 'WinGet source list failed' }
+      - name: Validate and install BoxBox
+        shell: pwsh
+        run: |
+          $manifest = 'packaging/winget/manifests/r/Radhey/BoxBox/0.4.1'
+          # WinGet 1.30 warns about the newer 1.31 schema header.
+          & winget.exe validate --manifest $manifest --ignore-warnings
+          if ($LASTEXITCODE -ne 0) { throw 'WinGet manifest validation failed' }
+          # GitHub-hosted Windows runners run as administrators.
+          & winget.exe settings --enable LocalManifestFiles
+          if ($LASTEXITCODE -ne 0) { throw 'Could not enable local manifest files' }
+          & winget.exe install --manifest $manifest --scope user --accept-source-agreements --accept-package-agreements --disable-interactivity
+          if ($LASTEXITCODE -ne 0) { throw 'WinGet install failed' }
+          $alias = Join-Path $env:LOCALAPPDATA 'Microsoft/WinGet/Links/boxbox.exe'
+          if (-not (Test-Path $alias)) { throw "WinGet alias missing: $alias" }
+          Write-Host "WinGet alias exists: $alias"
+      - name: Uninstall BoxBox and check alias
+        shell: pwsh
+        run: |
+          & winget.exe uninstall --id Radhey.BoxBox --exact --disable-interactivity
+          if ($LASTEXITCODE -ne 0) { throw 'WinGet uninstall failed' }
+          $alias = Join-Path $env:LOCALAPPDATA 'Microsoft/WinGet/Links/boxbox.exe'
+          if (Test-Path $alias) { throw "WinGet alias remains: $alias" }
+          Write-Host 'WinGet alias removed'
+
   scoop:
     name: Install Scoop manifest
     runs-on: windows-latest
