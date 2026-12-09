@@ -90,7 +90,10 @@ jobs:
       - name: Uninstall BoxBox and check alias
         shell: pwsh
         run: |
-          & winget.exe uninstall --id Radhey.BoxBox --exact --accept-source-agreements --disable-interactivity
+          & winget.exe list --accept-source-agreements --disable-interactivity
+          if ($LASTEXITCODE -ne 0) { throw 'WinGet list failed' }
+          $manifest = 'packaging/winget/manifests/r/Radhey/BoxBox/0.4.1'
+          & winget.exe uninstall --manifest $manifest --accept-source-agreements --disable-interactivity
           if ($LASTEXITCODE -ne 0) { throw 'WinGet uninstall failed' }
           $alias = Join-Path $env:LOCALAPPDATA 'Microsoft/WinGet/Links/boxbox.exe'
           if (Test-Path $alias) { throw "WinGet alias remains: $alias" }
