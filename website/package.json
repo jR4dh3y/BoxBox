@@ -14,13 +14,13 @@
   "dependencies": {
     "@astrojs/sitemap": "^3.7.7",
     "@astrojs/vercel": "^12.0.0",
-    "@lucide/astro": "^1.81.0",
+    "@lucide/astro": "^1.88.0",
     "@tailwindcss/vite": "^4.3.5",
-    "astro": "^7.4.13",
+    "astro": "^7.4.14",
     "entities": "^9.0.0",
-    "marked": "^18.3.0",
+    "marked": "^18.4.0",
     "sanitize-html": "^2.18.2",
-    "shiki": "^4.6.0",
+    "shiki": "^4.6.1",
     "tailwindcss": "^4.3.5"
   },
   "devDependencies": {
