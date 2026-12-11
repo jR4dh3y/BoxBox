@@ -3,40 +3,11 @@ name: CodeQL
 # Replaces GitHub's CodeQL "default setup" (turn that off in Settings > Code security first,
 # the two cannot run together). Default setup ran on every PR push and master push, 81 runs in
 # 4 days, ~14 job-min each, 10.7 of them in the Rust analysis. Rust moves to codeql-rust.yml.
-# Desktop Rust sources are ignored here; Python and TypeScript under desktop/scripts are not.
+# Keep routine scans off the PR path. Rust is handled by codeql-rust.yml.
 on:
-  pull_request:
-    paths-ignore:
-      - "**/*.md"
-      - "docs/**"
-      - "website/public/**"
-      - "desktop/*.rs"
-      - "desktop/**/*.rs"
-      - "desktop/*.toml"
-      - "desktop/**/*.toml"
-      - "desktop/Cargo.lock"
-      - "desktop/**/Cargo.lock"
-      - "desktop/**/*.svg"
-      - "desktop/**/*.png"
-      - "desktop/**/*.tsv"
-      - "desktop/vendor/**"
-  push:
-    branches: [master]
-    paths-ignore:
-      - "**/*.md"
-      - "docs/**"
-      - "desktop/*.rs"
-      - "desktop/**/*.rs"
-      - "desktop/*.toml"
-      - "desktop/**/*.toml"
-      - "desktop/Cargo.lock"
-      - "desktop/**/Cargo.lock"
-      - "desktop/**/*.svg"
-      - "desktop/**/*.png"
-      - "desktop/**/*.tsv"
-      - "desktop/vendor/**"
   schedule:
     - cron: "17 3 * * 1"
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -44,7 +15,7 @@ permissions:
   actions: read
 
 concurrency:
-  group: codeql-${{ github.event.pull_request.number || github.ref }}
+  group: codeql-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
