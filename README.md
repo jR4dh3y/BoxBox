@@ -104,6 +104,18 @@ docker compose up -d
 
 Generate the bcrypt value requested by `.env`, then open `http://localhost:8080` and sign in as `admin` with the plaintext password you hashed. On images newer than `v0.4.0`, such as nightly or a source build, you can leave the hash unset and choose the username and password on the first visit, with the setup token from the server log. For reverse proxy examples, local source builds, and update workflows, see [docs/docker.md](docs/docker.md).
 
+## Desktop App
+
+Get the native desktop app from the [latest release](https://github.com/jR4dh3y/BoxBox/releases/latest):
+
+- **Ubuntu 24.04+ and Debian 13+:** `sudo apt install ./boxbox-desktop-v<version>-amd64.deb`
+- **Fedora:** `sudo dnf install ./boxbox-desktop-v<version>-x86_64.rpm`
+- **Arch Linux:** `paru -S boxbox-bin`
+- **Any other distro:** the AppImage, or the `linux-amd64.tar.gz` archive with its `install.sh`
+- **Windows:** the portable `windows-amd64.zip`
+
+The .deb, .rpm and AppImage also come in ARM64 builds. Linux builds need glibc 2.39 or newer. See the [desktop guide](docs/desktop.md) for details.
+
 ## Screenshots
 
 <details>
