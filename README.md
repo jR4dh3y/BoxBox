@@ -130,10 +130,22 @@ Generate the bcrypt value requested by `.env`, then open `http://localhost:8080`
 ```text
 backend/      Go API server and embedded frontend host
 frontend/     SvelteKit application
+desktop/      Native Windows and Linux file manager (Rust, GPUI)
+website/      Astro marketing site
 docs/         Public project documentation
 scripts/      Local development helpers
 Dockerfile    Unified frontend/backend production image
 ```
+
+## Development
+
+Install dependencies (`bun install --cwd frontend` and `cd backend && go mod download`), then start the web app and Go API locally with:
+
+```bash
+bun run dev
+```
+
+See [docs/development.md](docs/development.md) and [CONTRIBUTING.md](CONTRIBUTING.md) for individual service commands (`bun run dev:backend`, `bun run dev:frontend`, `bun run dev:desktop`), tests, and contribution guidelines.
 
 ## Documentation
 
