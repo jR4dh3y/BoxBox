@@ -298,4 +298,50 @@ mod tests {
         );
         let _ = std::fs::remove_dir_all(&root);
     }
+
+    #[cfg(unix)]
+    #[test]
+    fn read_does_not_reserve_subfolder_slot_for_external_dir_symlink() {
+        let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+        let base = std::env::temp_dir().join(format!("boxbox-folder-peek-symlink-{}-{stamp}", std::process::id()));
+        let outside = base.join("outside");
+        let root = base.join("mount");
+        let folder = root.join("project");
+        let inside_target = root.join("inside_target");
+        std::fs::create_dir_all(&outside).unwrap();
+        std::fs::create_dir_all(&inside_target).unwrap();
+        std::fs::create_dir_all(folder.join("sub_b")).unwrap();
+        std::fs::write(folder.join("cover.png"), b"png").unwrap();
+        std::fs::write(folder.join("notes.md"), b"# Notes").unwrap();
+        std::os::unix::fs::symlink(&outside, folder.join("aaa_external")).unwrap();
+
+        let api = Api::local_with_root(root.clone()).unwrap();
+        let names = || -> Vec<(String, bool)> {
+            read(&api, "home/project", false)
+                .unwrap()
+                .into_iter()
+                .map(|item| (item.name, item.is_dir))
+                .collect()
+        };
+
+        assert_eq!(
+            names(),
+            vec![
+                ("sub_b".to_string(), true),
+                ("cover.png".to_string(), false),
+                ("aaa_external".to_string(), false),
+            ]
+        );
+
+        std::os::unix::fs::symlink(&inside_target, folder.join("aaa_internal")).unwrap();
+        assert_eq!(
+            names(),
+            vec![
+                ("aaa_internal".to_string(), true),
+                ("cover.png".to_string(), false),
+                ("aaa_external".to_string(), false),
+            ]
+        );
+        let _ = std::fs::remove_dir_all(&base);
+    }
 }
