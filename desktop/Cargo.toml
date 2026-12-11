@@ -98,3 +98,5 @@ blade-graphics = { path = "vendor/blade-graphics" }
 # GPUI pins Taffy 0.9.0. The vendored crates.io release uses grid 1.0.1
 # for GHSA-38c5-483c-4qqp. Remove this patch when GPUI accepts a fixed release.
 taffy = { path = "vendor/taffy" }
+# GPUI's zed-async-tar still requires xattr 0.2.3, which uses a removed libc alias.
+xattr = { path = "vendor/xattr" }
