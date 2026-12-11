@@ -148,11 +148,19 @@ After GitHub downloads are published, the release workflow calls [Publish deskto
 
 Each file gets a `.sha256` beside it. If the .deb or .rpm fails, the AppImages still publish without them. This job does not modify the GHCR images, `SHA256SUMS` or `release-manifest.json`, which are published before it runs.
 
-Build the packages locally from a built desktop binary with `NFPM=/path/to/nfpm bash scripts/package-linux.sh desktop/target/release/boxbox-gpui dist/linux-packages`, then `ENGINE=podman bash scripts/check-linux-packages.sh dist/linux-packages` to test them.
+Use a fresh output directory for each local build. The validation script expects exactly one Debian package and one RPM.
+
+```bash
+output=$(mktemp -d)
+NFPM=/path/to/nfpm bash scripts/package-linux.sh desktop/target/release/boxbox-gpui "$output"
+ENGINE=podman bash scripts/check-linux-packages.sh "$output"
+```
 
 The apt repository job and the Fedora COPR package are off until their one-time setup is done; see [packaging/apt/README.md](https://github.com/jR4dh3y/BoxBox/blob/master/packaging/apt/README.md) and [packaging/rpm/README.md](https://github.com/jR4dh3y/BoxBox/blob/master/packaging/rpm/README.md).
 
-For an existing release that ships the GPUI app, manually run **Publish desktop AppImages and Linux packages** and provide that tag. Tags up to `v0.3.2` hold the Electrobun app and cannot be packaged by the current tools. Packaging tools come from the workflow revision; application code comes from the release tag. Uploads refuse to overwrite existing assets. If a run fails before uploading, fix the failure and rerun it. See the [desktop guide](desktop.md#appimage) for runtime dependencies and launch instructions.
+For an existing release that ships the GPUI app, manually run **Publish desktop AppImages and Linux packages** and provide that tag. Tags up to `v0.3.2` hold the Electrobun app and cannot be packaged by the current tools. Packaging tools come from the workflow revision; application code comes from the release tag. Uploads refuse to overwrite existing assets. If a run fails before uploading, fix the failure and rerun it.
+
+If the release already has AppImages and is missing a Debian package or RPM, run the packaging workflow for the same tag after fixing package validation. Download the `appimage-*` artifacts from that run even if its release-upload job failed because the AppImages already exist. Confirm each missing package against its accompanying checksum from the same artifact, then upload only the missing package files and their missing checksum files with `gh release upload <tag> <files...>`. Leave existing AppImages and checksums in place. For an APT backfill, use packages attested from a workflow run on the release tag. See the [desktop guide](desktop.md#appimage) for runtime dependencies and launch instructions.
 
 ## AUR publishing
 
