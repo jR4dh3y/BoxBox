@@ -551,7 +551,8 @@
 							</div>
 
 							<div class="mt-1.5 min-w-0 overflow-hidden">
-								<div class="text-center text-[13px] leading-4 text-text-primary">
+								<!-- Always two lines tall, so the size under it lines up across a row. -->
+								<div class="h-8 text-center text-[13px] leading-4 text-text-primary">
 									{#if renameEditor?.path === item.path}
 										{#await import('./InlineNameEditor.svelte') then { default: InlineNameEditor }}
 											<InlineNameEditor
