@@ -4,9 +4,39 @@ What changed in each release and what to do when you upgrade. To ship a release,
 
 ## v0.4.2 Release
 
-<!-- Final write-up will replace this before merge. -->
+This release brings direct file transfers between your computer and paired BoxBox servers, folder tile previews in the desktop app, and a much broader set of Linux and Windows packages. See the [v0.4.2 notes](releases/v0.4.2.md).
 
-BoxBox v0.4.2 adds file moves between computers and paired servers, richer folder previews, and progress while browser uploads are prepared. See the [v0.4.2 notes](releases/v0.4.2.md).
+### New
+
+#### Desktop
+
+- **Move files between desktop and paired servers (#327):** Added a Move To menu covering local places, drives, and paired server drives, plus sidebar drag-and-drop between this computer and a server (plain drop copies, Shift moves, Alt asks). Uploads and downloads now show real byte progress, and moves only remove the original file after the copy is confirmed.
+- **Folder tile previews (#328):** Folder tiles in BoxBox now show file icons and subfolder previews.
+- **Flatpak readiness and `dev.radhey.BoxBox` app ID (#323):** Includes sandbox and portal fixes along with a consistent `dev.radhey.BoxBox` desktop entry, icons, and AppStream metadata across Linux packages.
+
+#### Packaging & downloads
+
+- **More Linux packages (#329):** Added `.deb` and `.rpm` packages for x86_64 and ARM64, AppStream metadata and zsync update info in AppImages, checksums, and optional signed APT and COPR repo support.
+- **Windows package managers (#330):** Added a Scoop manifest (`bucket/boxbox.json`) and WinGet manifests.
+- **Updated download page (#336):** [boxbox.radhey.dev/download](https://boxbox.radhey.dev/download) now surfaces AppImage, `.deb`, `.rpm`, Linux tarball, and Windows zip downloads, plus install instructions for AUR, APT, COPR, Scoop, and WinGet.
+
+### Quality of life
+
+- **Upload preparation progress (#326):** Shows preparation progress while large uploads are being hashed.
+- **Simpler local dev setup (#325):** `bun run dev` now works out of the box without Air or manual config edits.
+
+### Fixes
+
+- **Grid tile file size alignment (#333):** File sizes now line up across grid tiles in the web UI. Reported by Aabish Malik (@CierCier) in #186.
+- **AUR package metadata (#336):** Updated the AUR PKGBUILD to install the `dev.radhey.BoxBox` desktop entry, icons, and AppStream metadata.
+
+### Upgrading
+
+- **Docker:** Pull `ghcr.io/jr4dh3y/boxbox:v0.4.2` (or `latest`). Existing installs continue to work with no changes required.
+
+### Thanks
+
+Thanks to Aabish Malik (@CierCier) for the report in this release.
 
 ## v0.4.1 Release
 
