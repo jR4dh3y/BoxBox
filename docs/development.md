@@ -8,13 +8,13 @@ This guide covers the local BoxBox development workflow.
 - Bun 1.1+
 - Node.js 22+ for Svelte tooling compatibility
 - Rust (stable) for the native desktop app in `desktop/`
-- `air` for backend hot reload:
+- Optional: `air` for Go backend hot reload (`bun run dev` and `bun run dev:backend` build and run the backend directly when `air` is not installed):
 
 ```bash
 go install github.com/air-verse/air@latest
 ```
 
-Make sure `$GOPATH/bin` is on your `PATH`.
+Make sure `$GOPATH/bin` is on your `PATH` if you install `air`.
 
 ## Repository Layout
 
@@ -50,42 +50,25 @@ bun run dev
 
 This starts:
 
-- SvelteKit frontend through Vite.
-- Go backend through `air -c backend/.air.toml`.
+- SvelteKit frontend through Vite, which proxies `/api` and `/health` to the backend (default `http://127.0.0.1:8080`, override with `BOXBOX_BACKEND_URL` or `BOXBOX_PORT`).
+- Go backend in `--dev` mode using `backend/config.dev.yaml` (via `air` if installed, or built and run directly otherwise). No manual edits to `backend/config.yaml` are needed.
 
-The backend uses `backend/config.yaml`. For a safer local setup, edit that file to point at temporary directories instead of broad host paths:
+`backend/config.dev.yaml` binds to `127.0.0.1`, disables authentication, stores local state under `/tmp/boxbox-dev`, and mounts `backend/` (the folder the server runs in) as `workspace` and `/tmp` as `tmp`.
 
-```bash
-mkdir -p /tmp/boxbox/media /tmp/boxbox/documents
-```
-
-```yaml
-mount_points:
-  - name: "media"
-    path: "/tmp/boxbox/media"
-    read_only: false
-  - name: "documents"
-    path: "/tmp/boxbox/documents"
-    read_only: false
-```
-
-Run `bun run local:test` to start the web app and backend without Air or
-Docker. Sign in with the values you set in `BOXBOX_LOCAL_USER` and
-`BOXBOX_LOCAL_PASSWORD`. Each defaults to `admin` for loopback testing.
+Run `bun run local:test` (or `bun run dev:test`) to start the web app and backend with password authentication enabled and a temporary config mounting the filesystem root read-only, the repository read-write, and your configured home folders and drives. Sign in with the values you set in `BOXBOX_LOCAL_USER` and `BOXBOX_LOCAL_PASSWORD` (each defaults to `admin` for loopback testing).
 
 ## Run Pieces Separately
 
-Backend:
+Backend (uses `air` when installed, otherwise builds and runs the server with `--dev -config config.dev.yaml`):
 
 ```bash
-cd backend
-go run ./cmd/server -config config.yaml
+bun run dev:backend
 ```
 
-Frontend:
+Frontend (proxies `/api` and `/health` to `BOXBOX_BACKEND_URL`, defaulting to `http://127.0.0.1:8080`):
 
 ```bash
-bun run --cwd frontend dev
+bun run dev:frontend
 ```
 
 Native desktop app (from the repository root; install the [source-build prerequisites](desktop.md#build-from-source) first):

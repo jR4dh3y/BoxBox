@@ -15,10 +15,10 @@ data_dir: "/tmp/boxbox-dev"
 allowed_origins: []
 
 mount_points:
-  - name: "home"
-    path: "/home/radhey"
+  - name: "workspace"
+    path: "."
     read_only: false
 
-  - name: "project"
-    path: "/home/radhey/code/BoxBox"
+  - name: "tmp"
+    path: "/tmp"
     read_only: false

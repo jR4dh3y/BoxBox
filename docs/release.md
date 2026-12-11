@@ -150,3 +150,11 @@ For an existing release that ships the GPUI app, manually run **Publish desktop 
 Stable releases also call **Publish AUR package**, which generates `boxbox-bin` metadata from the published desktop archive and its SHA-256 checksum. GitHub Actions builds the package in an Arch Linux container, runs namcap, and pushes the packaging files to `aur.archlinux.org/boxbox-bin.git`. The template lives in `packaging/aur/PKGBUILD` and installs the binary, desktop entry and icon from the release archive. Only x86_64 is supported because the desktop archive is x86_64.
 
 The repository secret `AUR_SSH_PRIVATE_KEY` must contain a key authorized for the AUR maintainer account. The workflow uses an SSH agent and the pinned AUR host key; it does not commit credentials. Publishing occurs only through GitHub Actions. Use the workflow's manual tag input to publish an existing stable release that ships the GPUI app. Prereleases do not update AUR. Install or update with `paru -S boxbox-bin`.
+
+## Windows package managers
+
+The first WinGet submission is manual. Copy `packaging/winget/manifests/r/Radhey/BoxBox/0.4.1/` into a fork of `microsoft/winget-pkgs` and open a PR, or submit it with wingetcreate. After it is accepted, create a classic GitHub PAT with `public_repo` scope for an account with a `microsoft/winget-pkgs` fork, and save it as the repository secret `WINGET_TOKEN`. The fork must belong to the repository owner, or the action's `fork-user` input must be set to the account that owns it.
+
+After each stable GitHub release is published, the optional WinGet job submits an update PR. It skips when the secret is absent and cannot fail the release. Review the submitted manifest, including the versioned path inside the ZIP.
+
+The Scoop bucket manifest is `bucket/boxbox.json`. After each stable release, use a Scoop bucket updater with `checkver` and `autoupdate`, or manually update the version, URL, extract directory and SHA-256 from the release's `SHA256SUMS`. There is no updater bot configured in this repository. The manifest can also be submitted to Scoop Extras.

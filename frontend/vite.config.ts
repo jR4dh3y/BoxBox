@@ -22,7 +22,24 @@ const minifyClient: Plugin = {
 	}
 };
 
+const backendTarget = process.env.BOXBOX_BACKEND_URL || 'http://127.0.0.1:8080';
+
 export default defineConfig({
+	server: {
+		proxy: {
+			'/api': {
+				target: backendTarget,
+				// Keep the browser's Host header so the backend's same-origin check
+				// (auth + websocket) sees Origin matching Host instead of the proxy target.
+				changeOrigin: false,
+				ws: true
+			},
+			'/health': {
+				target: backendTarget,
+				changeOrigin: false
+			}
+		}
+	},
 	plugins: [
 		lucideSprite(),
 		minifyClient,
