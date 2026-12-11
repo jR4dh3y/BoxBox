@@ -265,7 +265,7 @@ fn history_menus_list_and_back_skips_folders_that_are_gone(cx: &mut TestAppConte
     view.read_with(cx, |workspace, _| assert_eq!(workspace.pane().path, "home"));
 }
 
-fn drag(cx: &mut VisualTestContext, from: &'static str, to: &'static str) {
+pub(super) fn drag(cx: &mut VisualTestContext, from: &'static str, to: &'static str) {
     let start = cx.debug_bounds(from).unwrap().center();
     let end = cx.debug_bounds(to).unwrap().center();
     cx.simulate_mouse_down(start, MouseButton::Left, Modifiers::default());
@@ -904,7 +904,7 @@ fn new_files_come_from_templates_and_open_for_renaming(cx: &mut TestAppContext) 
     assert_eq!(fs::read(fixture.root.join("work/Reply.odt")).unwrap(), b"Templates/Letter.odt");
 }
 
-fn menu_on(cx: &mut VisualTestContext, row: &'static str) {
+pub(super) fn menu_on(cx: &mut VisualTestContext, row: &'static str) {
     let at = cx.debug_bounds(row).unwrap().center();
     cx.simulate_mouse_down(at, MouseButton::Right, Modifiers::default());
 }

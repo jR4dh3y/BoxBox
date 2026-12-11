@@ -82,11 +82,7 @@ impl Workspace {
                 answer.recv().unwrap_or((Answer::Cancel, false))
             };
             let result = measured.scope(|| {
-                for (api, item) in &job_spec.items {
-                    if let Ok(Some(path)) = api.local_path(&item.path) {
-                        crate::progress::measure(&path);
-                    }
-                }
+                transfer::measure(&job_spec);
                 transfer::run(&job_spec, &ask)
             });
             let _ = done.send_blocking(result);
