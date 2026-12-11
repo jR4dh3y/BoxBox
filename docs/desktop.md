@@ -44,6 +44,8 @@ On a laptop with two GPUs it draws on the GPU the compositor uses. Set `ZED_DEVI
 
 ### Download and install on Linux
 
+Download AppImage, Debian, and RPM packages for x86_64 or ARM64 from [Downloads](/download/). If you have access to a configured package repository, see the [APT guide](https://github.com/jR4dh3y/BoxBox/blob/master/packaging/apt/README.md#what-users-run) for Debian and Ubuntu or the [COPR guide](https://github.com/jR4dh3y/BoxBox/blob/master/packaging/rpm/README.md#one-time-copr-setup) for Fedora.
+
 Arch Linux users can install from the AUR:
 
 ```bash

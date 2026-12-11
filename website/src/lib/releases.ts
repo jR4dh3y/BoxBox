@@ -1,3 +1,12 @@
+import {
+boxBoxRepository,
+  desktopFilename,
+  isRecord,
+  isReleaseTag,
+  linuxPackages,
+  releaseAssetUrl,
+} from "./desktop-downloads";
+
 export interface DesktopDownload {
   fileName: string;
   url: string;
@@ -12,41 +21,31 @@ export interface LatestRelease {
   summary: string;
   desktop: DesktopDownload | null;
   windowsDesktop: DesktopDownload | null;
+  linuxPackages: Partial<Record<keyof typeof linuxPackages, DesktopDownload>>;
   checksumsUrl: string | null;
 }
 
-const repository = "https://github.com/jR4dh3y/BoxBox";
 export const CACHE_TTL_MS = 60 * 60 * 1000;
 let cache: { data: LatestRelease; fetchedAt: number } | null = null;
 
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
-
 /** A release without the desktop asset must never produce a desktop download link. */
 export function parseRelease(payload: unknown): LatestRelease | null {
-  if (
-    !isRecord(payload) ||
-    typeof payload.tag_name !== "string" ||
-    !/^v\d+\.\d+\.\d+(?:-[A-Za-z0-9.-]+)?$/.test(payload.tag_name)
-  )
-    return null;
+  if (!isRecord(payload) || !isReleaseTag(payload.tag_name)) return null;
   const tagName = payload.tag_name;
-  const prefix = `${repository}/releases/download/${tagName}/`;
   const assets = Array.isArray(payload.assets)
     ? payload.assets.filter(isRecord)
     : [];
   const asset = (name: string) =>
     assets.find(
       (item) =>
-        item.name === name && item.browser_download_url === prefix + name,
+        item.name === name && item.browser_download_url === releaseAssetUrl(tagName, name),
     );
-  const desktopAsset = (platform: "linux-amd64.tar.gz" | "windows-amd64.zip") => {
-    const fileName = `boxbox-desktop-${tagName}-${platform}`;
+  const desktopAsset = (suffix: string): DesktopDownload | null => {
+    const fileName = desktopFilename(tagName, suffix);
     const match = asset(fileName);
     const size = match?.size;
     return typeof size === "number" && Number.isSafeInteger(size) && size > 0
-      ? { fileName, url: prefix + fileName, size }
+      ? { fileName, url: releaseAssetUrl(tagName, fileName), size }
       : null;
   };
   const body = typeof payload.body === "string" ? payload.body.trim() : "";
@@ -56,11 +55,17 @@ export function parseRelease(payload: unknown): LatestRelease | null {
       typeof payload.name === "string" && payload.name ? payload.name : tagName,
     publishedAt:
       typeof payload.published_at === "string" ? payload.published_at : "",
-    htmlUrl: `${repository}/releases/tag/${tagName}`,
+    htmlUrl: `${boxBoxRepository}/releases/tag/${tagName}`,
     summary: body.split(/\r?\n\r?\n/)[0]?.trim() ?? "",
     desktop: desktopAsset("linux-amd64.tar.gz"),
     windowsDesktop: desktopAsset("windows-amd64.zip"),
-    checksumsUrl: asset("SHA256SUMS") ? prefix + "SHA256SUMS" : null,
+    linuxPackages: Object.fromEntries(
+      Object.entries(linuxPackages).flatMap(([key, { suffix }]) => {
+        const download = desktopAsset(suffix);
+        return download ? [[key, download]] : [];
+      }),
+    ),
+    checksumsUrl: asset("SHA256SUMS") ? releaseAssetUrl(tagName, "SHA256SUMS") : null,
   };
 }
 

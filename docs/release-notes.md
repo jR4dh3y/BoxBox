@@ -2,6 +2,12 @@
 
 What changed in each release and what to do when you upgrade. To ship a release, see [Release workflow](release.md).
 
+## v0.4.2 Release
+
+<!-- Final write-up will replace this before merge. -->
+
+BoxBox v0.4.2 adds file moves between computers and paired servers, richer folder previews, and progress while browser uploads are prepared. See the [v0.4.2 notes](releases/v0.4.2.md).
+
 ## v0.4.1 Release
 
 BoxBox v0.4.1 adds a first-run setup page, optional share link columns, automatic Docker volume permissions, and a smaller, faster desktop app. Existing installs keep working with no changes. See the [v0.4.1 notes](releases/v0.4.1.md) for details and upgrade steps.

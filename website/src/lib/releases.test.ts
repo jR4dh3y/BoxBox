@@ -52,3 +52,33 @@ test("Windows downloads require an exact asset from the current release", () => 
   assert.equal(parse([]), null);
   assert.equal(parse([{ ...asset, browser_download_url: asset.browser_download_url.replace("/v0.3.2/", "/v0.3.1/") }]), null);
 });
+
+test("published AppImages, Debian packages, and RPMs are discovered for both architectures", () => {
+  const tag = "v0.4.2";
+  const downloadRoot = prefix.replace("v0.3.2", tag);
+  const packages = {
+    appImageX64: "x86_64.AppImage",
+    appImageArm64: "aarch64.AppImage",
+    debX64: "amd64.deb",
+    debArm64: "arm64.deb",
+    rpmX64: "x86_64.rpm",
+    rpmArm64: "aarch64.rpm",
+  };
+  const downloads = Object.entries(packages).map(([key, suffix]) => {
+    const fileName = `boxbox-desktop-${tag}-${suffix}`;
+    return { key, fileName, url: downloadRoot + fileName, size: 42 };
+  });
+  const assets = downloads.map(({ fileName, url, size }) => ({
+    name: fileName, browser_download_url: url, size,
+  }));
+  const parse = (assets: unknown[]) => parseRelease({ tag_name: tag, assets })?.linuxPackages;
+
+  assert.deepEqual(parse(assets), Object.fromEntries(
+    downloads.map(({ key, ...download }) => [key, download]),
+  ));
+  assert.deepEqual(parse([]), {});
+  assert.deepEqual(parse(assets.map(asset => ({
+    ...asset, browser_download_url: asset.browser_download_url + "?unexpected",
+  }))), {});
+  assert.deepEqual(parse(assets.map(asset => ({ ...asset, size: 0 }))), {});
+});

@@ -1,28 +1,54 @@
 ---
 import { Download, ArrowUpRight } from '@lucide/astro';
+import { linuxPackages } from '../lib/desktop-downloads';
+
+const archiveLinks = [
+  { key: 'desktop', suffix: 'linux-amd64.tar.gz', label: 'Linux x86_64 archive' },
+  { key: 'windowsDesktop', suffix: 'windows-amd64.zip', label: 'Windows x64 ZIP' },
+];
 ---
 <div id="desktop-download" class="mt-8 flex flex-1 flex-col">
   <div class="flex flex-wrap gap-3">
-    <a
-      id="desktop-release-download"
-      hidden
-      aria-label="Download BoxBox desktop app for Linux x86_64"
-      class="inline-flex min-h-12 items-center justify-center gap-2 rounded-lg border-2 border-accent bg-accent px-6 py-3 font-display text-base font-bold text-[#0d0d0d] transition-colors hover:border-white hover:bg-white"
-      href="/docs/desktop/"
-    >
-      <Download class="h-4 w-4 shrink-0" aria-hidden="true" />
-      Linux x86_64
-    </a>
-    <a
-      id="desktop-release-windows"
-      hidden
-      aria-label="Download BoxBox desktop app for Windows x64"
-      class="inline-flex min-h-12 items-center justify-center gap-2 rounded-lg border-2 border-accent bg-accent/12 px-6 py-3 font-display text-base font-bold text-accent transition-colors hover:bg-accent hover:text-[#0d0d0d]"
-      href="/docs/desktop/#windows"
-    >
-      <Download class="h-4 w-4 shrink-0" aria-hidden="true" />
-      Windows x64
-    </a>
+    {archiveLinks.map(({ key, suffix, label }) => (
+      <a
+        data-release-asset={key}
+        data-release-suffix={suffix}
+        hidden
+        class:list={[
+          "inline-flex min-h-12 items-center justify-center gap-2 rounded-lg border-2 border-accent px-6 py-3 font-display text-base font-bold transition-colors",
+          key === 'desktop' ? "bg-accent text-[#0d0d0d] hover:border-white hover:bg-white" : "bg-accent/12 text-accent hover:bg-accent hover:text-[#0d0d0d]",
+        ]}
+      >
+        <Download class="h-4 w-4 shrink-0" aria-hidden="true" />
+        {label}
+      </a>
+    ))}
+  </div>
+
+  <div class="grid grid-cols-2 gap-2 has-[a:not([hidden])]:mt-4">
+    {Object.entries(linuxPackages).map(([key, { label, suffix }]) => (
+      <a
+        data-release-asset={key}
+        data-release-suffix={suffix}
+        data-linux-package
+        hidden
+        class="inline-flex min-h-10 items-center gap-2 rounded-lg border border-border-primary px-3 py-2 text-sm font-medium text-text-secondary transition-colors hover:border-accent hover:text-white"
+      >
+        <Download class="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+        {label}
+      </a>
+    ))}
+  </div>
+
+  <div class="mt-6 space-y-2 text-sm text-text-secondary">
+    <p>
+      <a href="/docs/desktop/#download-and-install-on-linux" class="text-accent hover:text-white hover:underline">Linux package managers</a>
+      <span class="block">AUR <code>paru -S boxbox-bin</code> · APT · COPR</span>
+    </p>
+    <p>
+      <a href="/docs/desktop/#windows" class="text-accent hover:text-white hover:underline">Windows package managers</a>
+      <span class="block">Scoop <code>scoop install boxbox/boxbox</code> after adding the bucket. WinGet <code>winget install Radhey.BoxBox</code> once listed.</span>
+    </p>
   </div>
 
   <div class="mt-6 flex flex-wrap gap-x-6 gap-y-2.5 text-sm">
@@ -30,12 +56,7 @@ import { Download, ArrowUpRight } from '@lucide/astro';
       Install &amp; pair guide
       <ArrowUpRight class="h-4 w-4" aria-hidden="true" />
     </a>
-    <a
-      id="desktop-release-checksums"
-      hidden
-      href="https://github.com/jR4dh3y/BoxBox/releases"
-      class="text-text-secondary transition-colors hover:text-white hover:underline"
-    >
+    <a id="desktop-release-checksums" hidden class="text-text-secondary transition-colors hover:text-white hover:underline">
       SHA-256 checksums
     </a>
     <a href="https://github.com/jR4dh3y/BoxBox/releases" target="_blank" rel="noopener" class="text-text-secondary transition-colors hover:text-white hover:underline">
@@ -43,54 +64,52 @@ import { Download, ArrowUpRight } from '@lucide/astro';
     </a>
   </div>
 
-  <div class="mt-auto pt-8">
-    <div class="border-t border-border-secondary pt-5 text-sm text-text-muted">
-      <p id="desktop-release-status" role="status">
-        Packages on GitHub Releases. AppImage &amp; AUR in the install guide.
-      </p>
-      <noscript>
-        <p>
-          Visit <a href="https://github.com/jR4dh3y/BoxBox/releases" class="text-accent underline">GitHub Releases</a> for packages.
-        </p>
-      </noscript>
-    </div>
-  </div>
+  <p id="desktop-release-status" role="status" class="mt-auto pt-5 text-sm text-text-muted">
+    Visit GitHub Releases for downloads.
+  </p>
 </div>
 
 <script>
+  import { desktopFilename, isRecord, isReleaseTag, releaseAssetUrl } from '../lib/desktop-downloads';
+
   const status = document.getElementById('desktop-release-status');
-  const download = document.querySelector<HTMLAnchorElement>('#desktop-release-download');
   const checksums = document.querySelector<HTMLAnchorElement>('#desktop-release-checksums');
-  const windowsDownload = document.querySelector<HTMLAnchorElement>('#desktop-release-windows');
-  if (status && download && windowsDownload && checksums) {
+  const links = document.querySelectorAll<HTMLAnchorElement>('#desktop-download [data-release-asset]');
+
+  if (status && checksums) {
     status.textContent = 'Checking the latest release…';
     fetch('/api/releases.json').then(async response => {
       if (!response.ok) throw new Error('Release service unavailable');
       const release: unknown = await response.json();
-      if (typeof release !== 'object' || release === null || !('tagName' in release) ||
-          typeof release.tagName !== 'string' || !/^v\d+\.\d+\.\d+(?:-[A-Za-z0-9.-]+)?$/.test(release.tagName)) {
-        throw new Error('Invalid release');
+      if (!isRecord(release) || !isReleaseTag(release.tagName)) throw new Error('Invalid release');
+
+      const packages = isRecord(release.linuxPackages) ? release.linuxPackages : {};
+      let found = false;
+      for (const link of links) {
+        const { releaseAsset, releaseSuffix } = link.dataset;
+        if (!releaseAsset || !releaseSuffix) continue;
+        const asset = (link.hasAttribute('data-linux-package') ? packages : release)[releaseAsset];
+        const url = releaseAssetUrl(release.tagName, desktopFilename(release.tagName, releaseSuffix));
+        if (!isRecord(asset) || asset.url !== url) continue;
+        link.href = url;
+        link.hidden = false;
+        found = true;
       }
-      const tag = release.tagName;
-      const prefix = `https://github.com/jR4dh3y/BoxBox/releases/download/${tag}/boxbox-desktop-${tag}-`;
-      // Only the exact asset of the current release is linked.
-      const display = (link: HTMLAnchorElement, asset: unknown, file: string) => {
-        if (typeof asset === 'object' && asset !== null && 'url' in asset && asset.url === prefix + file) {
-          link.href = asset.url;
-          link.hidden = false;
-        }
-      };
-      display(download, 'desktop' in release ? release.desktop : null, 'linux-amd64.tar.gz');
-      display(windowsDownload, 'windowsDesktop' in release ? release.windowsDesktop : null, 'windows-amd64.zip');
-      status.textContent = download.hidden && windowsDownload.hidden
-        ? 'Desktop packages are not in the latest release yet. See the install guide to build from source.'
-        : 'AppImage & AUR in the install guide · no macOS build.';
-      if ('checksumsUrl' in release && typeof release.checksumsUrl === 'string' && /^https:\/\/github\.com\/jR4dh3y\/BoxBox\/releases\/download\/v[\w.-]+\/SHA256SUMS$/.test(release.checksumsUrl)) {
-        checksums.href = release.checksumsUrl; checksums.hidden = false;
+
+      const checksumUrl = releaseAssetUrl(release.tagName, 'SHA256SUMS');
+      if (release.checksumsUrl === checksumUrl) {
+        checksums.href = checksumUrl;
+        checksums.hidden = false;
       }
-    }).catch(() => { status.textContent = 'Release lookup unavailable — check GitHub Releases or the install guide.'; });
+
+      status.textContent = found ? '' : 'There are no desktop packages in the latest release.';
+      status.hidden = found;
+    }).catch(() => {
+      status.textContent = 'Release lookup unavailable. Check GitHub Releases or the install guide.';
+    });
   }
 </script>
+
 <style>
   [hidden] { display: none !important; }
 </style>

@@ -106,13 +106,14 @@ Generate the bcrypt value requested by `.env`, then open `http://localhost:8080`
 
 ## Desktop App
 
-Get the native desktop app from the [latest release](https://github.com/jR4dh3y/BoxBox/releases/latest):
+Get the native desktop app from the [downloads page](https://boxbox.radhey.dev/download/) or the [latest release](https://github.com/jR4dh3y/BoxBox/releases/latest):
 
 - **Ubuntu 24.04+ and Debian 13+:** `sudo apt install ./boxbox-desktop-v<version>-amd64.deb`
 - **Fedora:** `sudo dnf install ./boxbox-desktop-v<version>-x86_64.rpm`
 - **Arch Linux:** `paru -S boxbox-bin`
 - **Any other distro:** the AppImage, or the `linux-amd64.tar.gz` archive with its `install.sh`
-- **Windows:** the portable `windows-amd64.zip`
+- **Windows:** the portable `windows-amd64.zip`, [Scoop or WinGet](#windows-desktop-install)
+- **Package repositories:** [APT for Debian and Ubuntu](packaging/apt/README.md#what-users-run) and [COPR for Fedora](packaging/rpm/README.md#one-time-copr-setup) where configured
 
 The .deb, .rpm and AppImage also come in ARM64 builds. Linux builds need glibc 2.39 or newer. See the [desktop guide](docs/desktop.md) for details.
 
