@@ -225,6 +225,8 @@ jobs:
     needs: github-release
     permissions:
       contents: write
+      id-token: write
+      attestations: write
     uses: ./.github/workflows/appimages.yml
     with:
       tag: ${{ github.ref_name }}
@@ -236,6 +238,7 @@ jobs:
     if: ${{ vars.APT_REPO != '' && !contains(github.ref_name, '-') }}
     permissions:
       contents: read
+      attestations: read
     uses: ./.github/workflows/apt-repo.yml
     with:
       tag: ${{ github.ref_name }}

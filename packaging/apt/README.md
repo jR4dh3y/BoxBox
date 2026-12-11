@@ -31,8 +31,10 @@ below is done.
    - secret `APT_REPO_TOKEN`: the token from step 3
    - variable `APT_REPO`: `jR4dh3y/boxbox-apt`
 5. **Fill it for the current release**: run **Publish apt repository** from
-   the Actions tab with the latest stable tag. Later releases publish on
-   their own.
+   the Actions tab with a stable tag whose `.deb` packages were built and
+   attested by `.github/workflows/appimages.yml` on that release tag. Later
+   stable releases publish on their own from the same-run build artifacts after
+   verifying CI provenance before the signing key is loaded.
 
 ## What users run
 
