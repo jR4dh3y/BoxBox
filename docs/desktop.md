@@ -89,7 +89,7 @@ chmod +x boxbox-desktop-v<version>-x86_64.AppImage
 ./boxbox-desktop-v<version>-x86_64.AppImage
 ```
 
-If FUSE is unavailable, add `--appimage-extract-and-run`. AppImages do not install a desktop entry or change the default file manager. Each one carries update information, so AppImageUpdate and AppImage managers such as Gear Lever can update it to the newest release. The host still needs the Vulkan and windowing libraries above.
+If FUSE is unavailable, add `--appimage-extract-and-run`. AppImages do not install a desktop entry or change the default file manager. The host still needs the Vulkan and windowing libraries above.
 
 ## Local files and connected servers
 
