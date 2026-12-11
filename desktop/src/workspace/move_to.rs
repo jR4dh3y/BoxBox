@@ -39,7 +39,10 @@ impl Workspace {
         }
         if home.is_local() {
             for volume in self.devices.volumes() {
-                if let Some(folder) = volume.mount_point().and_then(|point| home.virtual_path(point)) {
+                let crate::devices::State::Mounted { point, read_only: false, .. } = &volume.state else {
+                    continue;
+                };
+                if let Some(folder) = home.virtual_path(point) {
                     destinations.push(MoveDestination { label: self.volume_name(volume).to_string(), icon: super::overview::volume_glyph(volume), api: home.clone(), folder });
                 }
             }

@@ -293,7 +293,7 @@ impl Run<'_> {
 
     fn attempt_value<T>(&mut self, name: &str, step: impl Fn() -> Result<T>) -> Result<Option<T>> {
         loop {
-            let error = match step() {
+            let error = match crate::progress::attempt(&step) {
                 Ok(value) => return Ok(Some(value)),
                 Err(error) => error,
             };

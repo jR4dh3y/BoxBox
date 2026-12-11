@@ -68,6 +68,20 @@ pub fn advance(bytes: u64) {
     });
 }
 
+/// Rolls back byte accounting when an attempt fails and can start over.
+pub fn attempt<T>(work: impl FnOnce() -> Result<T>) -> Result<T> {
+    let mut before = (0, 0);
+    with_current(|progress| before = (progress.done(), progress.total()));
+    let result = work();
+    if result.is_err() {
+        with_current(|progress| {
+            progress.done.store(before.0, Ordering::Relaxed);
+            progress.total.store(before.1, Ordering::Relaxed);
+        });
+    }
+    result
+}
+
 /// Runs `work` without counting its bytes, still cancellable. A file staged
 /// through this computer moves twice, and only one of the two may count.
 pub fn uncounted<T>(work: impl FnOnce() -> T) -> T {
