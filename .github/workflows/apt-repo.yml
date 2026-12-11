@@ -1,0 +1,155 @@
+name: Publish apt repository
+
+# Off until it is set up: the release workflow only calls this when the
+# repository variable APT_REPO names the GitHub repository that serves the apt
+# repo (for example jR4dh3y/boxbox-apt). See packaging/apt/README.md.
+on:
+  workflow_call:
+    inputs:
+      tag:
+        required: true
+        type: string
+    secrets:
+      APT_SIGNING_KEY:
+        required: true
+      APT_REPO_TOKEN:
+        required: true
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Published stable release tag whose .deb files to add
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: publish-apt
+  cancel-in-progress: false
+
+jobs:
+  # Runs without APT_SIGNING_KEY or APT_REPO_TOKEN so every package passes
+  # metadata and CI provenance verification before any signing key is loaded.
+  verify:
+    if: ${{ vars.APT_REPO != '' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      attestations: read
+    outputs:
+      manifest_sha256: ${{ steps.verify.outputs.manifest_sha256 }}
+    env:
+      RELEASE_TAG: ${{ inputs.tag }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Validate release tag
+        shell: bash
+        run: |
+          [[ "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+      # Automated releases consume the immutable same-run build artifacts from
+      # appimages.yml instead of pulling back from the mutable GitHub Release.
+      - name: Download same-run build artifacts
+        if: github.event_name == 'push'
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          pattern: appimage-*
+          merge-multiple: true
+          path: debs
+      # Manual backfill fetches only the expected .deb filenames and verifies
+      # their build provenance attestations rather than trusting release checksums.
+      - name: Download release packages
+        if: github.event_name == 'workflow_dispatch'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          mkdir -p debs
+          gh release download "$RELEASE_TAG" \
+            --repo "$GITHUB_REPOSITORY" \
+            --dir debs \
+            --pattern "boxbox-desktop-${RELEASE_TAG}-amd64.deb" \
+            --pattern "boxbox-desktop-${RELEASE_TAG}-arm64.deb"
+      - name: Verify package metadata and CI provenance
+        id: verify
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          python3 .github/scripts/verify_apt_debs.py \
+            --tag "$RELEASE_TAG" \
+            --source-dir debs \
+            --stage-dir verified-debs
+      - name: Stage verified packages
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: apt-verified-debs
+          path: verified-debs/*
+          if-no-files-found: error
+          retention-days: 1
+
+  publish:
+    needs: verify
+    if: ${{ success() && vars.APT_REPO != '' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    env:
+      RELEASE_TAG: ${{ inputs.tag }}
+      APT_REPO: ${{ vars.APT_REPO }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Download verified packages
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: apt-verified-debs
+          path: debs
+      - name: Verify staged packages
+        env:
+          EXPECTED_MANIFEST_SHA256: ${{ needs.verify.outputs.manifest_sha256 }}
+        shell: bash
+        run: |
+          [[ "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          python3 .github/scripts/verify_apt_debs.py \
+            --check-staged \
+            --tag "$RELEASE_TAG" \
+            --stage-dir debs \
+            --expected-manifest-sha256 "$EXPECTED_MANIFEST_SHA256"
+      - name: Import signing key
+        env:
+          APT_SIGNING_KEY: ${{ secrets.APT_SIGNING_KEY }}
+        shell: bash
+        run: |
+          test -n "$APT_SIGNING_KEY"
+          printf '%s\n' "$APT_SIGNING_KEY" | gpg --batch --import
+          fingerprint=$(gpg --batch --list-secret-keys --with-colons | awk -F: '$1 == "fpr" {print $10; exit}')
+          test -n "$fingerprint"
+          echo "APT_SIGNING_KEY_ID=$fingerprint" >> "$GITHUB_ENV"
+      - name: Update and push the apt repository
+        env:
+          APT_REPO_TOKEN: ${{ secrets.APT_REPO_TOKEN }}
+        shell: bash
+        run: |
+          test -n "$APT_REPO_TOKEN"
+          [[ "$APT_REPO" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]]
+          sudo apt-get install -y --no-install-recommends apt-utils
+          git clone --depth 1 "https://x-access-token:${APT_REPO_TOKEN}@github.com/${APT_REPO}.git" apt-repo
+          bash packaging/apt/publish.sh apt-repo \
+            "debs/boxbox-desktop-${RELEASE_TAG}-amd64.deb" \
+            "debs/boxbox-desktop-${RELEASE_TAG}-arm64.deb"
+          cd apt-repo
+          git config user.name 'Radhey Kalra'
+          git config user.email 'radheykalra901@gmail.com'
+          git add -A
+          if git diff --cached --quiet; then
+            echo 'apt repository already has this release'
+            exit 0
+          fi
+          git commit -m "BoxBox $RELEASE_TAG"
+          git push origin HEAD

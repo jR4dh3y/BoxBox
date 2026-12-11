@@ -225,9 +225,26 @@ jobs:
     needs: github-release
     permissions:
       contents: write
+      id-token: write
+      attestations: write
     uses: ./.github/workflows/appimages.yml
     with:
       tag: ${{ github.ref_name }}
+
+  apt-repo:
+    name: Publish apt repository
+    needs: appimages
+    # Off until the apt repository is set up; see packaging/apt/README.md.
+    if: ${{ vars.APT_REPO != '' && !contains(github.ref_name, '-') }}
+    permissions:
+      contents: read
+      attestations: read
+    uses: ./.github/workflows/apt-repo.yml
+    with:
+      tag: ${{ github.ref_name }}
+    secrets:
+      APT_SIGNING_KEY: ${{ secrets.APT_SIGNING_KEY }}
+      APT_REPO_TOKEN: ${{ secrets.APT_REPO_TOKEN }}
 
   aur:
     name: Publish AUR package
