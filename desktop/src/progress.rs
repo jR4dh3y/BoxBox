@@ -159,4 +159,26 @@ mod tests {
         });
         assert_eq!((progress.done(), progress.total()), (8, 8));
     }
+
+    #[test]
+    fn an_attempt_rolls_back_bytes_when_it_fails() {
+        let progress = Progress::default();
+        progress.scope(|| {
+            add_total(10);
+            advance(3);
+            let failed: Result<()> = attempt(|| {
+                add_total(5);
+                advance(4);
+                bail!("network cut")
+            });
+            assert!(failed.is_err());
+            assert_eq!((progress.done(), progress.total()), (3, 10));
+            let succeeded = attempt(|| {
+                advance(7);
+                Ok(())
+            });
+            assert!(succeeded.is_ok());
+        });
+        assert_eq!((progress.done(), progress.total()), (10, 10));
+    }
 }

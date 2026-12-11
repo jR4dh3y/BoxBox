@@ -178,7 +178,7 @@ impl RemoteApi {
             })?;
         // In chunks, so a cancelled transfer stops mid-file.
         let mut reader = response.into_reader();
-        let copied = (|| -> Result<()> {
+        let copied = crate::progress::attempt(|| -> Result<()> {
             let mut buffer = vec![0u8; 1024 * 1024];
             loop {
                 crate::progress::check()?;
@@ -189,7 +189,7 @@ impl RemoteApi {
                 std::io::Write::write_all(&mut file, &buffer[..read])?;
                 crate::progress::advance(read as u64);
             }
-        })();
+        });
         if let Err(error) = copied {
             drop(file);
             let _ = fs::remove_file(&target);
@@ -394,45 +394,47 @@ impl RemoteApi {
             .with_context(|| format!("cannot open import source {}", source.display()))?;
         let mut buffer = vec![0u8; UPLOAD_CHUNK_SIZE];
 
-        for index in 0..total_chunks {
-            crate::progress::check()?;
-            let offset = index * chunk_size;
-            let bytes_this_chunk = (total_size - offset).min(chunk_size) as usize;
-            file.read_exact(&mut buffer[..bytes_this_chunk])
-                .with_context(|| format!("cannot read import source {}", source.display()))?;
-            if index == total_chunks - 1 {
-                let mut extra = [0u8; 1];
-                anyhow::ensure!(
-                    file.read(&mut extra)? == 0,
-                    "import source changed while it was being uploaded"
-                );
-            }
+        crate::progress::attempt(|| -> Result<()> {
+            for index in 0..total_chunks {
+                crate::progress::check()?;
+                let offset = index * chunk_size;
+                let bytes_this_chunk = (total_size - offset).min(chunk_size) as usize;
+                file.read_exact(&mut buffer[..bytes_this_chunk])
+                    .with_context(|| format!("cannot read import source {}", source.display()))?;
+                if index == total_chunks - 1 {
+                    let mut extra = [0u8; 1];
+                    anyhow::ensure!(
+                        file.read(&mut extra)? == 0,
+                        "import source changed while it was being uploaded"
+                    );
+                }
 
-            let index_header = index.to_string();
-            let headers = [
-                ("Content-Type", "application/octet-stream"),
-                ("X-Upload-ID", upload_id.as_str()),
-                ("X-Chunk-Index", index_header.as_str()),
-                ("X-Total-Chunks", chunks_header.as_str()),
-                ("X-Chunk-Size", chunk_size_header.as_str()),
-                ("X-Total-Size", total_size_header.as_str()),
-                ("X-Create-Only", "true"),
-                ("X-Checksum", checksum_header.as_str()),
-            ];
-            let header_count = if index == total_chunks - 1 { 8 } else { 7 };
-            let response = self.call_bytes(
-                "POST",
-                &endpoint,
-                &headers[..header_count],
-                &buffer[..bytes_this_chunk],
-            )?;
-            let result: UploadResponse = self.decode_json(response)?;
-            crate::progress::advance(bytes_this_chunk as u64);
-            if index == total_chunks - 1 {
-                anyhow::ensure!(result.complete, "server did not complete file upload");
+                let index_header = index.to_string();
+                let headers = [
+                    ("Content-Type", "application/octet-stream"),
+                    ("X-Upload-ID", upload_id.as_str()),
+                    ("X-Chunk-Index", index_header.as_str()),
+                    ("X-Total-Chunks", chunks_header.as_str()),
+                    ("X-Chunk-Size", chunk_size_header.as_str()),
+                    ("X-Total-Size", total_size_header.as_str()),
+                    ("X-Create-Only", "true"),
+                    ("X-Checksum", checksum_header.as_str()),
+                ];
+                let header_count = if index == total_chunks - 1 { 8 } else { 7 };
+                let response = self.call_bytes(
+                    "POST",
+                    &endpoint,
+                    &headers[..header_count],
+                    &buffer[..bytes_this_chunk],
+                )?;
+                let result: UploadResponse = self.decode_json(response)?;
+                crate::progress::advance(bytes_this_chunk as u64);
+                if index == total_chunks - 1 {
+                    anyhow::ensure!(result.complete, "server did not complete file upload");
+                }
             }
-        }
-        Ok(())
+            Ok(())
+        })
     }
 
     fn get<T: DeserializeOwned>(&self, endpoint: &str) -> Result<T> {

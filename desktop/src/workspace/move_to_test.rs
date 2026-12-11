@@ -151,3 +151,67 @@ fn files_and_folders_from_another_app_upload_to_a_server(cx: &mut TestAppContext
     assert!(outside.join("song.flac").is_file(), "a drop from another app copies");
     let _ = fs::remove_dir_all(outside);
 }
+
+#[gpui::test]
+fn move_to_omits_known_read_only_local_drives_and_volumes(cx: &mut TestAppContext) {
+    let (view, cx, fixture) = open(cx, &["Desktop/", "ro_usb/", "rw_usb/"]);
+    let volume = |id: &str, name: &str, point: std::path::PathBuf, read_only: bool| crate::devices::Volume {
+        id: id.into(),
+        key: id.into(),
+        name: name.into(),
+        kind: crate::devices::Kind::Disk,
+        state: crate::devices::State::Mounted { point, space: None, read_only },
+        source: crate::devices::Source::Block { object: format!("/org/freedesktop/UDisks2/block_devices/{id}"), crypto: None },
+        device: Some(format!("/dev/{id}")),
+        fs_type: Some("ext4".into()),
+        size: Some(100),
+        ejectable: true,
+    };
+
+    // Read-only mounted volumes are omitted while writable ones stay.
+    view.update(cx, |workspace, cx| {
+        workspace.devices.set_disks(vec![
+            volume("ro1", "Read-Only USB", fixture.root.join("ro_usb"), true),
+            volume("rw1", "Writable USB", fixture.root.join("rw_usb"), false),
+        ]);
+        cx.notify();
+    });
+    let labels = |view: &Entity<Workspace>, cx: &mut VisualTestContext| {
+        view.read_with(cx, |workspace, _| workspace.move_destinations().into_iter().map(|d| d.label).collect::<Vec<_>>())
+    };
+    let initial = labels(&view, cx);
+    assert!(initial.iter().any(|l| l == "Home"), "{initial:?}");
+    assert!(initial.iter().any(|l| l == "Desktop"), "{initial:?}");
+    assert!(initial.iter().any(|l| l == "Writable USB"), "{initial:?}");
+    assert!(!initial.iter().any(|l| l == "Read-Only USB"), "{initial:?}");
+
+    // Marking a mounted local drive (including Home) read-only in home.drives omits it and places inside it.
+    view.update(cx, |workspace, cx| {
+        workspace.home.roots = crate::pane::Load::Loaded(vec![
+            crate::api::MountPoint { name: "home".into(), label: Some("Home".into()), kind: crate::api::RootKind::Drive },
+            crate::api::MountPoint { name: "desktop".into(), label: Some("Desktop".into()), kind: crate::api::RootKind::Place },
+            crate::api::MountPoint { name: "archive".into(), label: Some("Archive".into()), kind: crate::api::RootKind::Drive },
+        ]);
+        workspace.home.drives = crate::pane::Load::Loaded(vec![
+            crate::api::DriveStats { name: "home".into(), label: Some("Home".into()), device: None, fs_type: None, total_bytes: 100, free_bytes: 50, used_bytes: 50, used_pct: 50., read_only: true },
+            crate::api::DriveStats { name: "archive".into(), label: Some("Archive".into()), device: None, fs_type: None, total_bytes: 100, free_bytes: 50, used_bytes: 50, used_pct: 50., read_only: true },
+        ]);
+        cx.notify();
+    });
+    let after_ro_drives = labels(&view, cx);
+    assert!(!after_ro_drives.iter().any(|l| l == "Home"), "read-only Home drive must be omitted: {after_ro_drives:?}");
+    assert!(!after_ro_drives.iter().any(|l| l == "Desktop"), "place inside read-only Home drive must be omitted: {after_ro_drives:?}");
+    assert!(!after_ro_drives.iter().any(|l| l == "Archive"), "read-only local drive must be omitted: {after_ro_drives:?}");
+
+    // Even if home.drives says writable, a read-only mounted volume covering Home omits Home and its places.
+    view.update(cx, |workspace, cx| {
+        workspace.home.drives = crate::pane::Load::Loaded(vec![
+            crate::api::DriveStats { name: "home".into(), label: Some("Home".into()), device: None, fs_type: None, total_bytes: 100, free_bytes: 50, used_bytes: 50, used_pct: 50., read_only: false },
+        ]);
+        workspace.devices.set_disks(vec![volume("ro_home", "Home Partition", fixture.root.clone(), true)]);
+        cx.notify();
+    });
+    let after_ro_home_volume = labels(&view, cx);
+    assert!(!after_ro_home_volume.iter().any(|l| l == "Home"), "Home on read-only mounted volume must be omitted: {after_ro_home_volume:?}");
+    assert!(!after_ro_home_volume.iter().any(|l| l == "Desktop"), "Desktop on read-only mounted volume must be omitted: {after_ro_home_volume:?}");
+}

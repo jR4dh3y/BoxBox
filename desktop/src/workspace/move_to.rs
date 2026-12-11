@@ -24,6 +24,38 @@ pub(crate) struct MoveDestination {
 }
 
 impl Workspace {
+    /// Whether `name` in `self.home` is known to sit on a read-only drive or volume.
+    fn home_root_read_only(&self, name: &str) -> bool {
+        let drive_read_only = |drive_name: &str| match &self.home.drives {
+            crate::pane::Load::Loaded(drives) => drives.iter().any(|drive| drive.name == drive_name && drive.read_only),
+            _ => false,
+        };
+        if drive_read_only(name) {
+            return true;
+        }
+        if let Some(holder) = self.home.api.place_parent(name).and_then(|parent| parent.split('/').next().map(str::to_string)) {
+            if drive_read_only(&holder) {
+                return true;
+            }
+        }
+        if self.home.api.is_local() {
+            if let Some(real) = self.home.api.lexical_path(name) {
+                let deepest = self
+                    .devices
+                    .volumes()
+                    .filter_map(|volume| match &volume.state {
+                        crate::devices::State::Mounted { point, read_only, .. } if real.starts_with(point) => Some((point.components().count(), *read_only)),
+                        _ => None,
+                    })
+                    .max_by_key(|(depth, _)| *depth);
+                if matches!(deepest, Some((_, true))) {
+                    return true;
+                }
+            }
+        }
+        false
+    }
+
     pub(crate) fn move_destinations(&self) -> Vec<MoveDestination> {
         let home = &self.home.api;
         let mut destinations = Vec::new();
@@ -32,6 +64,9 @@ impl Workspace {
             let places = roots.iter().filter(|root| root.kind == RootKind::Place && root.name != crate::local::RECENT && root.name != crate::local::NETWORK);
             let drives = roots.iter().filter(|root| root.kind == RootKind::Drive);
             for root in places.chain(drives) {
+                if self.home_root_read_only(&root.name) {
+                    continue;
+                }
                 let label = self.drive_names.name(&super::drive_names::DriveKey::root(home, &root.name), root.display_name()).to_string();
                 let icon = if root.kind == RootKind::Place { "folder" } else { "hard-drive" };
                 destinations.push(MoveDestination { label, icon, api: home.clone(), folder: root.name.clone() });

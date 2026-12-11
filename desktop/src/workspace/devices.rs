@@ -28,6 +28,11 @@ impl Devices {
     pub fn volumes(&self) -> impl Iterator<Item = &Volume> {
         self.disks.iter().chain(&self.gvfs)
     }
+
+    #[cfg(test)]
+    pub(super) fn set_disks(&mut self, disks: Vec<Volume>) {
+        self.disks = disks;
+    }
 }
 
 /// The dialog that asks for a passphrase or a login.
