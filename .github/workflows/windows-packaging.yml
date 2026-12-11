@@ -108,7 +108,10 @@ jobs:
         shell: pwsh
         run: |
           Set-ExecutionPolicy RemoteSigned -Scope CurrentUser -Force
-          Invoke-RestMethod https://get.scoop.sh | Invoke-Expression
+          $installer = [scriptblock]::Create((Invoke-RestMethod https://get.scoop.sh))
+          $principal = [Security.Principal.WindowsPrincipal]::new([Security.Principal.WindowsIdentity]::GetCurrent())
+          $isElevated = $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
+          & $installer -RunAsAdmin:$isElevated
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Install and check BoxBox
         shell: pwsh
