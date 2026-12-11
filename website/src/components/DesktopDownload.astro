@@ -27,16 +27,19 @@ const archiveLinks = [
 
   <div class="grid grid-cols-2 gap-2 has-[a:not([hidden])]:mt-4">
     {Object.entries(linuxPackages).map(([key, { label, suffix }]) => (
-      <a
-        data-release-asset={key}
-        data-release-suffix={suffix}
-        data-linux-package
-        hidden
-        class="inline-flex min-h-10 items-center gap-2 rounded-lg border border-border-primary px-3 py-2 text-sm font-medium text-text-secondary transition-colors hover:border-accent hover:text-white"
-      >
-        <Download class="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-        {label}
-      </a>
+      <div class="flex flex-col gap-1">
+        <a
+          data-release-asset={key}
+          data-release-suffix={suffix}
+          data-linux-package
+          hidden
+          class="inline-flex min-h-10 items-center gap-2 rounded-lg border border-border-primary px-3 py-2 text-sm font-medium text-text-secondary transition-colors hover:border-accent hover:text-white"
+        >
+          <Download class="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+          {label}
+        </a>
+        <a data-package-checksum={key} hidden class="px-3 text-xs text-text-secondary transition-colors hover:text-white hover:underline">{label} SHA-256</a>
+      </div>
     ))}
   </div>
 
@@ -57,7 +60,7 @@ const archiveLinks = [
       <ArrowUpRight class="h-4 w-4" aria-hidden="true" />
     </a>
     <a id="desktop-release-checksums" hidden class="text-text-secondary transition-colors hover:text-white hover:underline">
-      SHA-256 checksums
+      SHA256SUMS (archives and Windows zip)
     </a>
     <a href="https://github.com/jR4dh3y/BoxBox/releases" target="_blank" rel="noopener" class="text-text-secondary transition-colors hover:text-white hover:underline">
       All releases
@@ -93,6 +96,14 @@ const archiveLinks = [
         if (!isRecord(asset) || asset.url !== url) continue;
         link.href = url;
         link.hidden = false;
+        if (link.hasAttribute('data-linux-package')) {
+          const checksumUrl = releaseAssetUrl(release.tagName, `${desktopFilename(release.tagName, releaseSuffix)}.sha256`);
+          const checksumLink = document.querySelector<HTMLAnchorElement>(`[data-package-checksum="${releaseAsset}"]`);
+          if (checksumLink && asset.checksumUrl === checksumUrl) {
+            checksumLink.href = checksumUrl;
+            checksumLink.hidden = false;
+          }
+        }
         found = true;
       }
 

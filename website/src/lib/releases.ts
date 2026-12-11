@@ -13,6 +13,10 @@ export interface DesktopDownload {
   size: number;
 }
 
+export interface LinuxDownload extends DesktopDownload {
+  checksumUrl: string | null;
+}
+
 export interface LatestRelease {
   tagName: string;
   name: string;
@@ -21,7 +25,7 @@ export interface LatestRelease {
   summary: string;
   desktop: DesktopDownload | null;
   windowsDesktop: DesktopDownload | null;
-  linuxPackages: Partial<Record<keyof typeof linuxPackages, DesktopDownload>>;
+  linuxPackages: Partial<Record<keyof typeof linuxPackages, LinuxDownload>>;
   checksumsUrl: string | null;
 }
 
@@ -62,7 +66,10 @@ export function parseRelease(payload: unknown): LatestRelease | null {
     linuxPackages: Object.fromEntries(
       Object.entries(linuxPackages).flatMap(([key, { suffix }]) => {
         const download = desktopAsset(suffix);
-        return download ? [[key, download]] : [];
+        if (!download) return [];
+        const checksumName = `${download.fileName}.sha256`;
+        const checksumUrl = asset(checksumName) ? releaseAssetUrl(tagName, checksumName) : null;
+        return [[key, { ...download, checksumUrl }]];
       }),
     ),
     checksumsUrl: asset("SHA256SUMS") ? releaseAssetUrl(tagName, "SHA256SUMS") : null,

@@ -74,11 +74,25 @@ test("published AppImages, Debian packages, and RPMs are discovered for both arc
   const parse = (assets: unknown[]) => parseRelease({ tag_name: tag, assets })?.linuxPackages;
 
   assert.deepEqual(parse(assets), Object.fromEntries(
-    downloads.map(({ key, ...download }) => [key, download]),
+    downloads.map(({ key, ...download }) => [key, { ...download, checksumUrl: null }]),
   ));
   assert.deepEqual(parse([]), {});
   assert.deepEqual(parse(assets.map(asset => ({
     ...asset, browser_download_url: asset.browser_download_url + "?unexpected",
   }))), {});
   assert.deepEqual(parse(assets.map(asset => ({ ...asset, size: 0 }))), {});
+});
+
+
+test("Linux checksums require a matching package and exact release URL", () => {
+  const tag = "v0.4.2";
+  const root = prefix.replace("v0.3.2", tag);
+  const fileName = `boxbox-desktop-${tag}-amd64.deb`;
+  const packageAsset = { name: fileName, browser_download_url: root + fileName, size: 42 };
+  const checksum = { name: `${fileName}.sha256`, browser_download_url: `${root}${fileName}.sha256` };
+  const parse = (assets: unknown[]) => parseRelease({ tag_name: tag, assets })?.linuxPackages.debX64;
+  assert.equal(parse([packageAsset, checksum])?.checksumUrl, checksum.browser_download_url);
+  assert.equal(parse([packageAsset])?.checksumUrl, null);
+  assert.equal(parse([packageAsset, { ...checksum, browser_download_url: checksum.browser_download_url + "?unexpected" }])?.checksumUrl, null);
+  assert.equal(parse([checksum]), undefined);
 });
