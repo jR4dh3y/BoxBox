@@ -72,16 +72,33 @@ impl Workspace {
     }
 
     /// The items drawn inside a folder's tile, front first. A folder with an emblem keeps it instead.
-    fn peek_cards(&self, api: &std::sync::Arc<crate::api::Api>, item: &crate::api::FileInfo, emblem: Option<crate::components::Emblem>) -> Vec<PeekCard> {
+    pub(crate) fn peek_cards(
+        &self,
+        api: &std::sync::Arc<crate::api::Api>,
+        item: &crate::api::FileInfo,
+        emblem: Option<crate::components::Emblem>,
+        icon_size: f32,
+    ) -> Vec<PeekCard> {
         if !item.is_dir || emblem.is_some() || !self.folder_previews_shown() {
             return Vec::new();
         }
         let Some(items) = self.folder_peek(api, item) else { return Vec::new() };
         items
             .iter()
-            .map(|inside| match self.thumbnail(api, inside) {
-                Some(image) => PeekCard::Image(image),
-                None => PeekCard::Sheet,
+            .map(|inside| {
+                if !inside.is_dir {
+                    if let Some(image) = self.thumbnail(api, inside) {
+                        return PeekCard::Thumbnail(image);
+                    }
+                }
+                match self.item_icon(api, inside, icon_size) {
+                    EntryIcon::Theme(image) => PeekCard::Icon(image),
+                    EntryIcon::Waiting => PeekCard::Waiting,
+                    EntryIcon::Glyph => {
+                        let style = self.glyph_style(api, inside);
+                        PeekCard::Glyph { icon: style.glyph, tint: style.tint, emblem: style.emblem, is_dir: inside.is_dir }
+                    }
+                }
             })
             .collect()
     }
@@ -93,6 +110,7 @@ impl Workspace {
         let thumbnail = self.thumbnail(&pane.api, &item);
         let folder = DropTarget::Folder { pane: target, path: path.clone() };
         let style = self.glyph_style(&pane.api, &item);
+        let metrics = self.grid_metrics();
         let tile = FileTile::new(
             ("tile", index),
             display_name(&item.name, is_dir, self.preferences.show_file_extensions),
@@ -108,8 +126,8 @@ impl Workspace {
             (false, true) => gpui::SharedString::default(),
             (false, false) => file_size(item.size).into(),
         })
-        .badge(thumbnail.as_ref().and_then(|_| self.app_badge(&pane.api, &item, crate::components::GridMetrics::new(self.preferences.grid_zoom).theme_icon())))
-        .peek(self.peek_cards(&pane.api, &item, style.emblem))
+        .badge(thumbnail.as_ref().and_then(|_| self.app_badge(&pane.api, &item, metrics.theme_icon())))
+        .peek(self.peek_cards(&pane.api, &item, style.emblem, metrics.peek_icon()))
         .thumbnail(thumbnail)
         .selected(pane.is_selected(&item.path))
         .active(pane.active == Some(index))

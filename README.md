@@ -54,6 +54,17 @@ BoxBox is a self-hosted file manager for homelab and NAS-style servers. It provi
   <sub>Watch BoxBox in 40 seconds. Music: <a href="https://www.youtube.com/watch?v=LL9VJAljSQs">“the kill 2” by Lex Amarni &amp; 2muchmotion</a>.</sub>
 </p>
 
+## Windows desktop install
+
+Once accepted into WinGet, install with `winget install Radhey.BoxBox`. To install from this repository's Scoop bucket:
+
+```powershell
+scoop bucket add boxbox https://github.com/jR4dh3y/BoxBox
+scoop install boxbox/boxbox
+```
+
+See the [desktop guide](docs/desktop.md) for manual installation and system requirements.
+
 ## Community mentions
 
 - [MadeWithSvelte](https://x.com/MadeWithSvelte/status/2079891741117669698) featured BoxBox as a self-hosted file manager built with Svelte.
@@ -119,10 +130,22 @@ Generate the bcrypt value requested by `.env`, then open `http://localhost:8080`
 ```text
 backend/      Go API server and embedded frontend host
 frontend/     SvelteKit application
+desktop/      Native Windows and Linux file manager (Rust, GPUI)
+website/      Astro marketing site
 docs/         Public project documentation
 scripts/      Local development helpers
 Dockerfile    Unified frontend/backend production image
 ```
+
+## Development
+
+Install dependencies (`bun install --cwd frontend` and `cd backend && go mod download`), then start the web app and Go API locally with:
+
+```bash
+bun run dev
+```
+
+See [docs/development.md](docs/development.md) and [CONTRIBUTING.md](CONTRIBUTING.md) for individual service commands (`bun run dev:backend`, `bun run dev:frontend`, `bun run dev:desktop`), tests, and contribution guidelines.
 
 ## Documentation
 

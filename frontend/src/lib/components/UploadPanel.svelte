@@ -5,6 +5,7 @@
 	 */
 	import { createUploadAnnouncements } from '#lib/browse/uploadAnnouncements.svelte.js';
 	import { uploadStore } from '#lib/stores/upload.svelte.js';
+	import { uploadHeader } from '#lib/utils/uploadStatus.js';
 	import UploadProgress from '#lib/components/UploadProgress.svelte';
 	import { ChevronDown, ChevronUp, X } from 'lucide-svelte';
 	import { slide } from 'svelte/transition';
@@ -51,24 +52,7 @@
 	}
 
 	// Header text shows upload status
-	const headerText = $derived.by(() => {
-		const active = uploadStore.activeCount;
-		const total = uploadStore.uploads.length;
-
-		if (active === 0 && total === 0) {
-			return 'Uploads';
-		}
-
-		if (active === 0) {
-			return `${total} upload${total !== 1 ? 's' : ''} complete`;
-		}
-
-		if (total === 1) {
-			return 'Uploading 1 file';
-		}
-
-		return `Uploading ${active} of ${total}`;
-	});
+	const headerText = $derived(uploadHeader(uploadStore.uploads));
 
 	// Only show if visible AND has uploads
 	const shouldShow = $derived(isVisible && uploadStore.hasUploads);
@@ -90,8 +74,10 @@
 				type="button"
 				class="flex h-full flex-1 cursor-pointer items-center text-left text-[13px] font-medium text-text-primary"
 				onclick={handleToggleMinimize}
-				aria-expanded={!isMinimized}>{headerText}</button
+				aria-expanded={!isMinimized}
 			>
+				{headerText}
+			</button>
 
 			<div class="flex items-center gap-1">
 				{#if uploadStore.uploads.some((upload) => upload.status === 'complete' || upload.status === 'error' || upload.status === 'cancelled')}
