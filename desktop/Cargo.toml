@@ -18,6 +18,7 @@ crc32fast = "1.5.4"
 env_logger = { version = "0.11", default-features = false, features = ["auto-color", "humantime"] }
 flate2 = "1"
 gpui = "0.2.2"
+hex = "0.4"
 image = { version = "=0.25.10", default-features = false, features = ["jpeg", "png", "gif", "webp", "bmp", "tiff", "ico", "qoi"] }
 libc = "=0.2.189"
 log = "0.4"
