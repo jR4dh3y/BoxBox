@@ -1,6 +1,7 @@
 package config
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -390,14 +391,15 @@ func TestLoadResolvesRelativeMountPathsFromConfigDir(t *testing.T) {
 		t.Fatalf("mkdir configDir: %v", err)
 	}
 	configPath := filepath.Join(configDir, "config.dev.yaml")
-	content := []byte(`mount_points:
+	absoluteMount := filepath.Join(root, "absolute")
+	content := []byte(fmt.Sprintf(`mount_points:
   - name: project
     path: ..
     read_only: false
   - name: tmp
-    path: /tmp
+    path: %q
     read_only: false
-`)
+`, absoluteMount))
 	if err := os.WriteFile(configPath, content, 0o600); err != nil {
 		t.Fatalf("write config: %v", err)
 	}
@@ -413,7 +415,7 @@ func TestLoadResolvesRelativeMountPathsFromConfigDir(t *testing.T) {
 	if cfg.MountPoints[0].Path != root {
 		t.Fatalf("MountPoints[0].Path = %q, want %q", cfg.MountPoints[0].Path, root)
 	}
-	if cfg.MountPoints[1].Path != "/tmp" {
-		t.Fatalf("MountPoints[1].Path = %q, want /tmp", cfg.MountPoints[1].Path)
+	if cfg.MountPoints[1].Path != absoluteMount {
+		t.Fatalf("MountPoints[1].Path = %q, want %q", cfg.MountPoints[1].Path, absoluteMount)
 	}
 }

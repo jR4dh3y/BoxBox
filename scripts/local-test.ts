@@ -568,6 +568,7 @@ Data:     ${dataDir}
     frontendRoot,
     {
       BOXBOX_BACKEND_URL: `http://${backendHost}:${backendPort}`,
+      VITE_BOXBOX_LOCAL_DEV: "0",
       NODE_OPTIONS: `${process.env.NODE_OPTIONS ?? ""} --no-deprecation`.trim(),
     },
     (line) => {

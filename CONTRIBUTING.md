@@ -38,7 +38,7 @@ You can also run the backend or frontend on its own with `bun run dev:backend` o
 Run the checks that match your change:
 
 ```bash
-cd backend && go vet ./... && go test ./...
+(cd backend && go vet ./... && go test ./...)
 bun run --cwd frontend check
 bun run --cwd frontend lint
 bun run --cwd frontend test

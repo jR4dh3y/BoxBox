@@ -7,6 +7,9 @@
  */
 
 import { spawn, type Subprocess } from "bun";
+import { mkdtempSync, rmdirSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 
 // ANSI color codes
 const colors = {
@@ -25,6 +28,18 @@ const prefixes = {
 
 // Track child processes for cleanup
 const processes: Subprocess[] = [];
+let tempDir: string | undefined;
+let binary: string | undefined;
+let shuttingDown = false;
+
+process.on("exit", () => {
+  try {
+    if (binary) rmSync(binary, { force: true });
+    if (tempDir) rmdirSync(tempDir);
+  } catch {
+    // Windows may still be releasing the executable after termination.
+  }
+});
 
 /**
  * Prefix each line of output with a colored label
@@ -112,7 +127,9 @@ function spawnWithPrefix(
 /**
  * Graceful shutdown handler
  */
-async function shutdown(signal: string): Promise<void> {
+async function shutdown(signal: string, code = 0): Promise<void> {
+  if (shuttingDown) return;
+  shuttingDown = true;
   console.log(
     `\n${colors.dim}Received ${signal}, shutting down...${colors.reset}`
   );
@@ -137,7 +154,8 @@ async function shutdown(signal: string): Promise<void> {
     }
   }
 
-  process.exit(0);
+  await Promise.race([Promise.all(processes.map((proc) => proc.exited)), Bun.sleep(500)]);
+  process.exit(code);
 }
 
 // Register signal handlers
@@ -151,38 +169,36 @@ ${colors.bold}${colors.cyan}BoxBox - Development Mode${colors.reset}
 ${colors.dim}━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━${colors.reset}
 `);
 
-  const backendPort = process.env.BOXBOX_PORT || "8080";
+  const backendPort = process.env.BOXBOX_PORT || process.env.FM_PORT || "8080";
   const backendUrl =
     process.env.BOXBOX_BACKEND_URL || `http://127.0.0.1:${backendPort}`;
   const frontendCmd = process.env.BOXBOX_FRONTEND_PORT
     ? ["bun", "run", "dev", "--", "--port", process.env.BOXBOX_FRONTEND_PORT]
     : ["bun", "run", "dev"];
 
-  // Start frontend (Vite dev server with /api and /health proxy)
-  spawnWithPrefix("frontend", frontendCmd, "./frontend", {
-    BOXBOX_BACKEND_URL: backendUrl,
-  });
-
-  // Start backend with air hot reload when installed, or fall back to go run
-  const goRun = [
-    "go",
-    "run",
-    "./cmd/server",
-    "--dev",
-    "-config",
-    "config.dev.yaml",
-  ];
+  let backend: Subprocess;
   if (Bun.which("air")) {
-    spawnWithPrefix("backend", ["air", "-c", ".air.toml"], "./backend");
+    backend = spawnWithPrefix("backend", ["air", "-c", ".air.toml"], "./backend");
   } else {
-    console.log(
-      `${prefixes.backend} ${colors.dim}'air' not found; using go run (install air for Go hot reload)${colors.reset}`
-    );
-    spawnWithPrefix("backend", goRun, "./backend");
+    // Spawn the server itself so stopping this runner also stops the listener.
+    tempDir = mkdtempSync(join(tmpdir(), "boxbox-dev-"));
+    binary = join(tempDir, process.platform === "win32" ? "server.exe" : "server");
+    const build = spawnWithPrefix("backend", ["go", "build", "-o", binary, "./cmd/server"], "./backend");
+    if (await build.exited !== 0) throw new Error("Backend build failed");
+    backend = spawnWithPrefix("backend", [binary, "--dev", "-config", "config.dev.yaml"], "./backend");
   }
 
-  // Keep the process alive
-  await new Promise(() => {});
+  if (process.argv.includes("--backend-only")) {
+    process.exit(await backend.exited);
+  }
+
+  // Vite only skips the login UI for the local backend started by this runner.
+  const frontend = spawnWithPrefix("frontend", frontendCmd, "./frontend", {
+    BOXBOX_BACKEND_URL: backendUrl,
+    VITE_BOXBOX_LOCAL_DEV: process.env.BOXBOX_BACKEND_URL ? "0" : "1",
+  });
+  const code = await Promise.race([backend.exited, frontend.exited]);
+  await shutdown("child exit", code);
 }
 
 main().catch((err) => {

@@ -8,7 +8,7 @@ This guide covers the local BoxBox development workflow.
 - Bun 1.1+
 - Node.js 22+ for Svelte tooling compatibility
 - Rust (stable) for the native desktop app in `desktop/`
-- Optional: `air` for Go backend hot reload (`bun run dev` and `bun run dev:backend` fall back to `go run` when `air` is not installed):
+- Optional: `air` for Go backend hot reload (`bun run dev` and `bun run dev:backend` build and run the backend directly when `air` is not installed):
 
 ```bash
 go install github.com/air-verse/air@latest
@@ -51,15 +51,15 @@ bun run dev
 This starts:
 
 - SvelteKit frontend through Vite, which proxies `/api` and `/health` to the backend (default `http://127.0.0.1:8080`, override with `BOXBOX_BACKEND_URL` or `BOXBOX_PORT`).
-- Go backend in `--dev` mode using `backend/config.dev.yaml` (via `air` if installed, or `go run` otherwise). No manual edits to `backend/config.yaml` are needed.
+- Go backend in `--dev` mode using `backend/config.dev.yaml` (via `air` if installed, or built and run directly otherwise). No manual edits to `backend/config.yaml` are needed.
 
 `backend/config.dev.yaml` binds to `127.0.0.1`, disables authentication, stores local state under `/tmp/boxbox-dev`, and mounts `backend/` (the folder the server runs in) as `workspace` and `/tmp` as `tmp`.
 
-Run `bun run local:test` (or `bun run dev:test`) to start the web app and backend with password authentication enabled and a temporary config mounting your local home folders and drives. Sign in with the values you set in `BOXBOX_LOCAL_USER` and `BOXBOX_LOCAL_PASSWORD` (each defaults to `admin` for loopback testing).
+Run `bun run local:test` (or `bun run dev:test`) to start the web app and backend with password authentication enabled and a temporary config mounting the filesystem root read-only, the repository read-write, and your configured home folders and drives. Sign in with the values you set in `BOXBOX_LOCAL_USER` and `BOXBOX_LOCAL_PASSWORD` (each defaults to `admin` for loopback testing).
 
 ## Run Pieces Separately
 
-Backend (uses `air` when installed, otherwise `go run ./cmd/server --dev -config config.dev.yaml`):
+Backend (uses `air` when installed, otherwise builds and runs the server with `--dev -config config.dev.yaml`):
 
 ```bash
 bun run dev:backend
