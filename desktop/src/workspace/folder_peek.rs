@@ -104,7 +104,9 @@ fn read(api: &Api, folder: &str, show_hidden: bool) -> Result<Vec<FileInfo>> {
         }
         let is_dir = match entry.file_type() {
             Ok(ft) if ft.is_dir() => true,
-            Ok(ft) if ft.is_symlink() => entry.path().is_dir(),
+            Ok(ft) if ft.is_symlink() => api
+                .stat(&format!("{folder}/{name}"))
+                .is_ok_and(|item| item.is_dir),
             _ => false,
         };
         if is_dir {
@@ -120,7 +122,7 @@ fn read(api: &Api, folder: &str, show_hidden: bool) -> Result<Vec<FileInfo>> {
             .ok()
             .filter(|item| show_hidden || !item.is_hidden())
     };
-    let dir_items = dirs.into_iter().filter_map(stat_visible);
+    let dir_items = dirs.into_iter().filter_map(stat_visible).filter(|item| item.is_dir);
     let file_items = files.into_iter().filter_map(stat_visible);
     Ok(fill_preview_slots(dir_items, file_items))
 }
