@@ -63,7 +63,7 @@ jobs:
         uses: ./.github/actions/setup-desktop
       - name: Install package verification tools
         run: |
-          sudo apt-get install -y --no-install-recommends xvfb xauth desktop-file-utils librsvg2-bin mesa-vulkan-drivers appstream zsync
+          sudo apt-get install -y --no-install-recommends xvfb xauth desktop-file-utils librsvg2-bin mesa-vulkan-drivers appstream
           curl --fail --location --retry 3 "https://github.com/AppImage/appimagetool/releases/download/1.9.1/appimagetool-${ARCH}.AppImage" -o "$RUNNER_TEMP/appimagetool"
           echo "$TOOL_SHA256  $RUNNER_TEMP/appimagetool" | sha256sum --check
           chmod +x "$RUNNER_TEMP/appimagetool"
@@ -92,8 +92,6 @@ jobs:
           timeout 60 "$image" --appimage-extract
           desktop-file-validate squashfs-root/dev.radhey.BoxBox.desktop
           appstreamcli validate --no-net squashfs-root/usr/share/metainfo/dev.radhey.BoxBox.appdata.xml
-          test -s "$image.zsync"
-          "$image" --appimage-updateinformation | grep -Fx "gh-releases-zsync|jR4dh3y|BoxBox|latest|boxbox-desktop-*-${ARCH}.AppImage.zsync"
           # FUSE-free startup on X11 with software Vulkan, until a folder is painted.
           # The smoke script stops the app and everything it started; the timeout is a last resort.
           APPIMAGE_EXTRACT_AND_RUN=1 WAYLAND_DISPLAY= timeout --kill-after=10 180 xvfb-run -a bun "$GITHUB_WORKSPACE/tooling/scripts/desktop-smoke.ts" "$image"
@@ -126,7 +124,6 @@ jobs:
           path: |
             dist/appimages/*.AppImage
             dist/appimages/*.sha256
-            dist/appimages/*.zsync
             dist/appimages/*.deb
             dist/appimages/*.rpm
           if-no-files-found: error
@@ -155,4 +152,4 @@ jobs:
           sha256sum --check ./*.sha256
           gh release view "$RELEASE_TAG"
           # Do not overwrite existing published assets on a retry.
-          gh release upload "$RELEASE_TAG" ./*.AppImage ./*.zsync ./*.deb ./*.rpm ./*.sha256
+          gh release upload "$RELEASE_TAG" ./*.AppImage ./*.deb ./*.rpm ./*.sha256

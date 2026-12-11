@@ -12,7 +12,7 @@ below is done.
    passphrase so CI can use it:
 
    ```bash
-   gpg --batch --quick-gen-key "BoxBox apt repository <radheykalra901@gmail.com>" ed25519 sign 5y
+   gpg --batch --pinentry-mode loopback --passphrase '' --quick-gen-key "BoxBox apt repository <radheykalra901@gmail.com>" ed25519 sign 5y
    gpg --armor --export-secret-keys "BoxBox apt repository" > boxbox-apt-private.asc
    ```
 

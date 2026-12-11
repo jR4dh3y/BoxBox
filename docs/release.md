@@ -143,7 +143,7 @@ Set `VERSION` to `0.4.1-rc.1` and add matching release notes before creating tha
 
 After GitHub downloads are published, the release workflow calls [Publish desktop AppImages and Linux packages](../.github/workflows/appimages.yml). Native Ubuntu 24.04 runners build the x86_64 and ARM64 desktop app, then for each architecture:
 
-- an AppImage with its AppStream metadata, update information and `.zsync` file, launched under Xvfb with software Vulkan until it paints a folder;
+- an AppImage with its AppStream metadata, launched under Xvfb with software Vulkan until it paints a folder;
 - a `.deb` and an `.rpm` from the same binary (`scripts/package-linux.sh`, using nfpm), installed on clean Ubuntu 24.04 and Fedora containers to check that every library resolves and the desktop entry and metainfo validate (`scripts/check-linux-packages.sh`).
 
 Each file gets a `.sha256` beside it. If the .deb or .rpm fails, the AppImages still publish without them. This job does not modify the GHCR images, `SHA256SUMS` or `release-manifest.json`, which are published before it runs.

@@ -1,4 +1,4 @@
-import { cp, mkdir, mkdtemp, readFile, rename, rm, symlink, writeFile } from "node:fs/promises";
+import { cp, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { createHash } from "node:crypto";
 
@@ -68,14 +68,10 @@ try {
     );
   }
   const file = `boxbox-desktop-v${version}-${arch}.AppImage`;
-  // AppImageUpdate and other updaters find the newest release's .zsync file.
-  const updateInfo = `gh-releases-zsync|jR4dh3y|BoxBox|latest|boxbox-desktop-*-${arch}.AppImage.zsync`;
   const child = Bun.spawn(
     [
       resolve(tool),
       "--appimage-extract-and-run",
-      "--updateinformation",
-      updateInfo,
       "--runtime-file",
       resolve(runtimeFile),
       appdir,
@@ -89,12 +85,6 @@ try {
     },
   );
   if ((await child.exited) !== 0) throw new Error("AppImage packaging failed");
-  // appimagetool writes the .zsync into its working directory, and only when
-  // zsyncmake is installed.
-  const zsync = join(stage, `${file}.zsync`);
-  if (!(await Bun.file(zsync).exists()))
-    throw new Error("No .zsync file; install zsync (zsyncmake) and rebuild");
-  await rename(zsync, join(output, `${file}.zsync`));
   const hash = createHash("sha256");
   for await (const chunk of Bun.file(join(output, file)).stream())
     hash.update(chunk);

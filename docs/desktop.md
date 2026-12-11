@@ -58,7 +58,7 @@ sudo apt install ./boxbox-desktop-v<version>-amd64.deb        # Ubuntu, Debian
 sudo dnf install ./boxbox-desktop-v<version>-x86_64.rpm       # Fedora
 ```
 
-ARM64 machines take `boxbox-desktop-v<version>-arm64.deb` or `boxbox-desktop-v<version>-aarch64.rpm`. To update, install the newer package the same way; to remove it, run `sudo apt remove boxbox` or `sudo dnf remove boxbox`.
+ARM64 machines take `boxbox-desktop-v<version>-arm64.deb` or `boxbox-desktop-v<version>-aarch64.rpm`. To update, install the newer package the same way. If you enabled the file picker override, run `boxbox --disable-picker` before removing the package. Then run `sudo apt remove boxbox` or `sudo dnf remove boxbox`.
 
 Otherwise, open [Downloads](/download/) or the [GitHub release](https://github.com/jR4dh3y/BoxBox/releases) and download `boxbox-desktop-v<version>-linux-amd64.tar.gz` with `SHA256SUMS`. Verify, extract and install:
 
