@@ -42,7 +42,7 @@
 	import { settingsStore } from '#lib/stores/settings.svelte.js';
 	import { hoverPoint, type HoverTarget } from '#lib/browse/hoverPoint.js';
 	import RoundCheck from './RoundCheck.svelte';
-	import { longPress, touchScreen } from '#lib/browse/touch.js';
+	import { holdItems, touchScreen } from '#lib/browse/touch.svelte.js';
 
 	const PLAIN_FOLDER: FolderAppearance = { color: null, emblem: null, emblemColor: null };
 
@@ -371,6 +371,10 @@
 <div
 	class="file-surface relative h-full w-full overflow-auto bg-surface-primary [overflow-anchor:none]"
 	use:attachRowWindow
+	{@attach holdItems((path) => {
+		const held = items.find((item) => item.path === path);
+		if (held) cursor.hold(held);
+	})}
 	use:attachBand={viewKey}
 	onscroll={handleViewportScroll}
 	ondragovercapture={(event) => {
@@ -479,7 +483,6 @@
 								if (event.pointerType !== 'touch') cursor.activePath = item.path;
 							}}
 							onclick={(e) => handleItemClick(item, e)}
-							use:longPress={() => cursor.hold(item)}
 							onpointerenter={(event) => {
 								if (item.isDir) onFolderHover?.(item.path);
 								hover?.rest(item, hoverPoint(event));

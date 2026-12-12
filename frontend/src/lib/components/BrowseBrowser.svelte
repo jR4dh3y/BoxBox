@@ -17,7 +17,7 @@
 	import StatusBar from '#lib/components/StatusBar.svelte';
 	import LoadError from '#lib/components/LoadError.svelte';
 	import Notifications from '#lib/components/Notifications.svelte';
-	import { Button } from '#lib/components/ui/index.js';
+	import Button from '#lib/components/ui/Button.svelte';
 	import { settingsStore } from '#lib/stores/settings.svelte.js';
 	import { uploadQueue } from '#lib/stores/uploadQueue.svelte.js';
 	import { jobsStore } from '#lib/stores/jobs.svelte.js';
@@ -38,7 +38,7 @@
 	import { parentFolder } from '#lib/browse/details.js';
 	import { getFileShortcut, isTextEntryTarget } from '#lib/browse/fileShortcuts.js';
 	import { WheelZoom } from '#lib/browse/zoom.js';
-	import { touchScreen } from '#lib/browse/touch.js';
+	import { touchScreen } from '#lib/browse/touch.svelte.js';
 
 	let {
 		pane,

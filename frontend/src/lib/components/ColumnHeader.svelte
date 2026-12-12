@@ -32,19 +32,6 @@
 	} = $props();
 
 	let menu = $state<{ x: number; y: number } | null>(null);
-	let sortMenu = $state<{ x: number; y: number } | null>(null);
-	const sortItems = $derived(
-		sortable.map((column) => ({
-			id: column,
-			label: columnLabel(column),
-			icon: sortedBy === column ? Check : undefined
-		}))
-	);
-
-	function chooseSort(id: string): void {
-		const column = sortable.find((candidate) => candidate === id);
-		if (column) onSort?.(column);
-	}
 	const menuItems = $derived(
 		AVAILABLE_COLUMNS.map((column) => ({
 			id: column,
@@ -69,24 +56,10 @@
 </colgroup>
 <thead>
 	{#if columns.narrow}
-		<!-- No headers to tap in one column: sorting moves to a menu, as phone file managers keep it. -->
-		<tr aria-rowindex="1" style="height: {height}px">
-			<th class="{thClass} px-0" role="columnheader" data-file-header="true">
-				<button
-					type="button"
-					class="flex h-full w-full items-center gap-1 px-3 text-left font-medium text-text-secondary"
-					aria-haspopup="menu"
-					aria-expanded={sortMenu !== null}
-					onclick={(event) => {
-						const bounds = event.currentTarget.getBoundingClientRect();
-						sortMenu = { x: bounds.left + 8, y: bounds.bottom };
-					}}
-				>
-					<span>Sort by {columnLabel(sortedBy ?? 'name').toLowerCase()}</span>
-					{#if sortDir === 'asc'}<ChevronUp size={12} />{:else}<ChevronDown size={12} />{/if}
-				</button>
-			</th>
-		</tr>
+		<!-- One column has no headers to tap, so sorting moves to a menu. Phones alone load it. -->
+		{#await import('./SortByRow.svelte') then { default: SortByRow }}
+			<SortByRow {height} {thClass} {sortedBy} {sortDir} {sortable} {onSort} />
+		{/await}
 	{:else}
 		<tr
 			aria-rowindex="1"
@@ -158,19 +131,5 @@
 		/>
 	{:catch}
 		<LoadError label="column menu" onClose={() => (menu = null)} />
-	{/await}
-{/if}
-
-{#if sortMenu}
-	{#await import('./ui/ContextMenu.svelte') then { default: ContextMenu }}
-		<ContextMenu
-			items={sortItems}
-			x={sortMenu.x}
-			y={sortMenu.y}
-			onSelect={chooseSort}
-			onClose={() => (sortMenu = null)}
-		/>
-	{:catch}
-		<LoadError label="sort menu" onClose={() => (sortMenu = null)} />
 	{/await}
 {/if}

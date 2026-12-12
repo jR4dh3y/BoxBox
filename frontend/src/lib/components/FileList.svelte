@@ -16,7 +16,7 @@
 	import { getFileTypeDescription, getFileIcon, getFileTint } from '#lib/utils/fileTypes.js';
 	import { SvelteSet } from 'svelte/reactivity';
 	import { untrack } from 'svelte';
-	import { Spinner } from '#lib/components/ui/index.js';
+	import Spinner from '#lib/components/ui/Spinner.svelte';
 	import LoadError from '#lib/components/LoadError.svelte';
 	import { Ellipsis, FolderOpen } from 'lucide-svelte';
 	import { CONFIG } from '#lib/config.js';
@@ -35,7 +35,7 @@
 	import type { Column } from '#lib/browse/columns.js';
 	import ColumnHeader from './ColumnHeader.svelte';
 	import RoundCheck from './RoundCheck.svelte';
-	import { longPress, touchScreen } from '#lib/browse/touch.js';
+	import { holdItems, touchScreen } from '#lib/browse/touch.svelte.js';
 
 	const PLAIN_FOLDER: FolderAppearance = { color: null, emblem: null, emblemColor: null };
 
@@ -435,6 +435,10 @@
 	class="file-surface relative h-full w-full overflow-auto bg-surface-primary [overflow-anchor:none]"
 	use:attachRowWindow
 	use:observeColumns
+	{@attach holdItems((path) => {
+		const held = items.find((item) => item.path === path);
+		if (held) cursor.hold(held);
+	})}
 	use:attachBand={viewKey}
 	onscroll={handleViewportScroll}
 	ondragovercapture={(event) => {
@@ -533,7 +537,6 @@
 							if (event.pointerType !== 'touch') cursor.activePath = item.path;
 						}}
 						onclick={(e) => handleRowClick(item, e)}
-						use:longPress={() => cursor.hold(item)}
 						onpointerenter={(event) => {
 							if (item.isDir) onFolderHover?.(item.path);
 							hover?.rest(item, hoverPoint(event));

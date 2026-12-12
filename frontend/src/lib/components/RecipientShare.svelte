@@ -12,7 +12,9 @@
 		Trash2,
 		Upload
 	} from 'lucide-svelte';
-	import { Button, ProgressBar, Spinner } from '#lib/components/ui/index.js';
+	import Button from '#lib/components/ui/Button.svelte';
+	import ProgressBar from '#lib/components/ui/ProgressBar.svelte';
+	import Spinner from '#lib/components/ui/Spinner.svelte';
 	import Notifications from '#lib/components/Notifications.svelte';
 	import {
 		ApiRequestError,
