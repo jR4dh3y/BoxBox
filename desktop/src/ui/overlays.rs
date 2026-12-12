@@ -125,6 +125,7 @@ impl Workspace {
                 self.menu_item("context-cut", "Cut", "scissors", |this, _, cx| this.context_cut(cx), cx).shortcut("Ctrl+X").disabled(read_only),
             );
             entries.push(paste);
+            entries.extend(self.move_to_menu(crate::workspace::operations::PaneTarget(pane.id), items, read_only, cx));
             if single_folder {
                 let pinned = self.context_favorite_index().is_some();
                 entries.push(self.menu_item(

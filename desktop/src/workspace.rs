@@ -40,6 +40,7 @@ pub(crate) mod place_menu;
 pub(crate) mod bookmarks;
 pub(crate) mod templates;
 pub(crate) mod item_actions;
+pub(crate) mod move_to;
 pub(crate) mod run;
 pub(crate) mod startup;
 pub(crate) mod properties;
@@ -1783,3 +1784,5 @@ impl Render for Workspace {
 pub(crate) mod parity_test;
 #[cfg(all(test, target_os = "linux"))]
 mod features_test;
+#[cfg(all(test, target_os = "linux"))]
+mod move_to_test;

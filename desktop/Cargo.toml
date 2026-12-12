@@ -18,15 +18,16 @@ crc32fast = "1.5.4"
 env_logger = { version = "0.11", default-features = false, features = ["auto-color", "humantime"] }
 flate2 = "1"
 gpui = "0.2.2"
+hex = "0.4"
 image = { version = "=0.25.10", default-features = false, features = ["jpeg", "png", "gif", "webp", "bmp", "tiff", "ico", "qoi"] }
-libc = "=0.2.189"
+libc = "=0.2.191"
 log = "0.4"
 material-colors = "0.4.2"
 resvg = { version = "=0.45.1", default-features = false }
 roxmltree = "0.20"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-sha2 = "0.10"
+sha2 = "0.11"
 shlex = "2"
 unicode-segmentation = "1"
 ureq = { version = "2", features = ["json"] }
@@ -98,3 +99,5 @@ blade-graphics = { path = "vendor/blade-graphics" }
 # GPUI pins Taffy 0.9.0. The vendored crates.io release uses grid 1.0.1
 # for GHSA-38c5-483c-4qqp. Remove this patch when GPUI accepts a fixed release.
 taffy = { path = "vendor/taffy" }
+# GPUI's zed-async-tar still requires xattr 0.2.3, which uses a removed libc alias.
+xattr = { path = "vendor/xattr" }

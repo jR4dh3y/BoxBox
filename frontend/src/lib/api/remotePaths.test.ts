@@ -236,4 +236,42 @@ describe('live HTTP boundaries', () => {
 		const complete = await resumeUpload(upload, 'media/a.txt', 'upload-1');
 		assert.equal(complete.path, 'media/a.txt');
 	});
+
+	test('reports checksum bytes as preparing and switches to uploading at the first request', async () => {
+		completeUpload = false;
+		const seen: { status: string; prepared: number; sent: number; uploadRequests: number }[] = [];
+		const uploadRequests = () =>
+			requests.filter(
+				(request) => request.method === 'POST' && request.path.includes('/stream/upload/')
+			).length;
+		const before = uploadRequests();
+		const result = await uploadFile(new File(['abcdefgh'], 'b.txt'), 'media/b.txt', {
+			chunkSize: 3,
+			onProgress: (progress) =>
+				seen.push({
+					status: progress.status,
+					prepared: progress.preparedSize,
+					sent: progress.uploadedSize,
+					uploadRequests: uploadRequests() - before
+				})
+		});
+		assert.equal(result.success, true);
+
+		const preparing = seen.filter((event) => event.status === 'preparing');
+		assert.deepEqual(
+			preparing.map((event) => event.prepared),
+			[0, 3, 6, 8]
+		);
+		assert.ok(preparing.every((event) => event.sent === 0 && event.uploadRequests === 0));
+
+		const firstUpload = seen.findIndex((event) => event.status === 'uploading');
+		assert.equal(firstUpload, preparing.length);
+		assert.deepEqual(seen[firstUpload], {
+			status: 'uploading',
+			prepared: 8,
+			sent: 0,
+			uploadRequests: 0
+		});
+		assert.equal(seen.at(-1)?.status, 'complete');
+	});
 });

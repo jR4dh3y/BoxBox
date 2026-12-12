@@ -38,24 +38,40 @@ try {
   await mkdir(join(appdir, "usr/bin"), { recursive: true });
   await cp(binary, join(appdir, "usr/bin/boxbox"));
   await symlink("usr/bin/boxbox", join(appdir, "AppRun"));
-  const entry = await readFile(
-    join(root, "desktop/packaging/dev.radhey.BoxBox.desktop"),
-    "utf8",
-  );
-  await writeFile(
-    join(appdir, "dev.radhey.BoxBox.desktop"),
-    entry.replace("@EXEC@", "boxbox"),
-  );
+  const entry = (
+    await readFile(
+      join(root, "desktop/packaging/dev.radhey.BoxBox.desktop"),
+      "utf8",
+    )
+  ).replace("@EXEC@", "boxbox");
+  await writeFile(join(appdir, "dev.radhey.BoxBox.desktop"), entry);
   await cp(
     join(root, "desktop/packaging/icons/256.png"),
     join(appdir, "dev.radhey.BoxBox.png"),
   );
+  // AppStream metadata, so appimagetool validates it and catalogs such as
+  // AppImageHub can read the name, description and screenshots from the image.
+  const share = join(appdir, "usr/share");
+  await mkdir(join(share, "applications"), { recursive: true });
+  await writeFile(join(share, "applications/dev.radhey.BoxBox.desktop"), entry);
+  await mkdir(join(share, "metainfo"), { recursive: true });
+  await cp(
+    join(root, "desktop/packaging/dev.radhey.BoxBox.metainfo.xml"),
+    join(share, "metainfo/dev.radhey.BoxBox.appdata.xml"),
+  );
+  for (const size of [16, 24, 32, 48, 64, 128, 256, 512]) {
+    const icons = join(share, `icons/hicolor/${size}x${size}/apps`);
+    await mkdir(icons, { recursive: true });
+    await cp(
+      join(root, `desktop/packaging/icons/${size}.png`),
+      join(icons, "dev.radhey.BoxBox.png"),
+    );
+  }
   const file = `boxbox-desktop-v${version}-${arch}.AppImage`;
   const child = Bun.spawn(
     [
       resolve(tool),
       "--appimage-extract-and-run",
-      "--no-appstream",
       "--runtime-file",
       resolve(runtimeFile),
       appdir,

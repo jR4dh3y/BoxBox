@@ -169,6 +169,9 @@ func loadWithReport(configPath string, searchPaths []configSearchPath, localIden
 	if err := source.Unmarshal(&cfg); err != nil {
 		return nil, fmt.Errorf("error unmarshaling config: %w", err)
 	}
+	if err := resolveMountPointPaths(cfg.MountPoints, v.ConfigFileUsed()); err != nil {
+		return nil, err
+	}
 	cfg.MountPoints = model.ClassifyMountPoints(cfg.MountPoints)
 
 	// Parse BOXBOX_USERS_* environment variables into the Users map.
@@ -266,6 +269,36 @@ func loadWithReport(configPath string, searchPaths []configSearchPath, localIden
 		Warnings:   warnings,
 		SavedAdmin: savedAdmin,
 	}, nil
+}
+
+// resolveMountPointPaths turns relative mount paths into absolute paths anchored
+// at the config file's directory (or the current directory if none was read),
+// before validation and filesystem adapters reject ".." components or prepend "/".
+func resolveMountPointPaths(mounts []model.MountPoint, configFile string) error {
+	baseDir := ""
+	if configFile != "" {
+		absConfig, err := filepath.Abs(configFile)
+		if err != nil {
+			return fmt.Errorf("resolve config path: %w", err)
+		}
+		baseDir = filepath.Dir(absConfig)
+	}
+
+	for i := range mounts {
+		path := mounts[i].Path
+		if path == "" || filepath.IsAbs(path) {
+			continue
+		}
+		if baseDir != "" {
+			path = filepath.Join(baseDir, path)
+		}
+		absPath, err := filepath.Abs(path)
+		if err != nil {
+			return fmt.Errorf("resolve mount_point[%d].path: %w", i, err)
+		}
+		mounts[i].Path = absPath
+	}
+	return nil
 }
 
 func splitEnvList(value string) []string {

@@ -7,7 +7,7 @@
     "dev:test": "bun run scripts/local-test.ts",
     "local:test": "bun run scripts/local-test.ts",
     "dev:frontend": "bun run --cwd frontend dev",
-    "dev:backend": "air -c backend/.air.toml",
+    "dev:backend": "bun run scripts/dev.ts --backend-only",
     "build": "bun run build:frontend",
     "build:single": "bash scripts/build-single.sh",
     "build:frontend": "bun run --cwd frontend build",

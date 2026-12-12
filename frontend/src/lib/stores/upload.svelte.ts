@@ -4,6 +4,7 @@
  */
 
 import type { UploadProgress, UploadOptions } from '#lib/utils/upload.js';
+import { isActiveUpload } from '#lib/utils/uploadStatus.js';
 import { generateUploadId, getChunkCount } from '#lib/utils/uploadIds.js';
 import { uploadChunkSize } from '#lib/utils/uploadConfig.js';
 import { CONFIG } from '#lib/config.js';
@@ -50,13 +51,6 @@ class UploadStore {
 	}
 
 	/**
-	 * Derived: count of active (pending/uploading) uploads
-	 */
-	get activeCount(): number {
-		return this.uploads.filter((u) => u.status === 'pending' || u.status === 'uploading').length;
-	}
-
-	/**
 	 * Derived: count of completed/error/cancelled uploads
 	 */
 	get completedCount(): number {
@@ -84,6 +78,7 @@ class UploadStore {
 				uploadId,
 				fileName: relativePath,
 				totalSize: file.size,
+				preparedSize: 0,
 				uploadedSize: 0,
 				percentage: 0,
 				currentChunk: 0,
@@ -145,6 +140,7 @@ class UploadStore {
 					uploadId: item.uploadId,
 					fileName: item.displayName,
 					totalSize: item.file.size,
+					preparedSize: item.file.size,
 					uploadedSize: item.file.size,
 					percentage: 100,
 					currentChunk: totalChunks,
@@ -181,6 +177,7 @@ class UploadStore {
 			uploadId: item.uploadId,
 			fileName: item.displayName,
 			totalSize: item.file.size,
+			preparedSize: 0,
 			uploadedSize: 0,
 			percentage: 0,
 			currentChunk: 0,
@@ -213,7 +210,7 @@ class UploadStore {
 
 		// Update status
 		this.uploads = this.uploads.map((u) =>
-			u.uploadId === uploadId && (u.status === 'pending' || u.status === 'uploading')
+			u.uploadId === uploadId && isActiveUpload(u.status)
 				? { ...u, status: 'cancelled' as const }
 				: u
 		);
@@ -236,7 +233,7 @@ class UploadStore {
 	 * Clear all completed/error/cancelled uploads
 	 */
 	clearFinished(): void {
-		this.uploads = this.uploads.filter((u) => u.status === 'pending' || u.status === 'uploading');
+		this.uploads = this.uploads.filter((u) => isActiveUpload(u.status));
 	}
 
 	/**

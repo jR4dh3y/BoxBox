@@ -15,6 +15,7 @@ import {
 } from '#lib/api/remotePaths.js';
 import { CONFIG } from '#lib/config.js';
 import { generateUploadId, getChunkCount } from './uploadIds';
+import type { UploadStatus } from './uploadStatus';
 
 const DEFAULT_CHUNK_SIZE = CONFIG.upload.defaultChunkSize;
 
@@ -30,11 +31,13 @@ export interface UploadProgress {
 	uploadId: string;
 	fileName: string;
 	totalSize: number;
+	/** Bytes read for the checksum before the first chunk is sent. */
+	preparedSize: number;
 	uploadedSize: number;
 	percentage: number;
 	currentChunk: number;
 	totalChunks: number;
-	status: 'pending' | 'uploading' | 'complete' | 'error' | 'cancelled';
+	status: UploadStatus;
 	error?: string;
 }
 
@@ -116,7 +119,8 @@ export async function calculateChecksum(file: File): Promise<string> {
 export async function calculateChecksumStreaming(
 	file: File,
 	chunkSize: number = DEFAULT_CHUNK_SIZE,
-	signal?: AbortSignal
+	signal?: AbortSignal,
+	onProcessed?: (bytes: number) => void
 ): Promise<string> {
 	const hasher = sha256.create();
 	const safeChunkSize = Math.max(1, chunkSize);
@@ -127,8 +131,9 @@ export async function calculateChecksumStreaming(
 			throw new Error('Upload cancelled');
 		}
 
-		const chunk = file.slice(offset, Math.min(offset + safeChunkSize, file.size));
-		hasher.update(new Uint8Array(await chunk.arrayBuffer()));
+		const end = Math.min(offset + safeChunkSize, file.size);
+		hasher.update(new Uint8Array(await file.slice(offset, end).arrayBuffer()));
+		onProcessed?.(end);
 
 		chunksRead++;
 		if (chunksRead % 8 === 0) {
@@ -167,6 +172,25 @@ function calculateUploadedSize(
 	chunkSize: number
 ): number {
 	return Math.min(uploadedChunks * chunkSize, fileSize);
+}
+
+/** Hashes the file while reporting bytes read, then hands the row to the sending phase. */
+async function prepareUpload(
+	file: File,
+	chunkSize: number,
+	signal: AbortSignal | undefined,
+	progress: UploadProgress,
+	reportProgress: () => void
+): Promise<string> {
+	progress.status = 'preparing';
+	progress.preparedSize = 0;
+	reportProgress();
+	const checksum = await calculateChecksumStreaming(file, chunkSize, signal, (bytes) => {
+		progress.preparedSize = bytes;
+		reportProgress();
+	});
+	progress.preparedSize = file.size;
+	return checksum;
 }
 
 /**
@@ -323,6 +347,7 @@ export async function uploadFile(
 		uploadId,
 		fileName: file.name,
 		totalSize: file.size,
+		preparedSize: 0,
 		uploadedSize: 0,
 		percentage: 0,
 		currentChunk: 0,
@@ -337,11 +362,7 @@ export async function uploadFile(
 	};
 
 	try {
-		// Calculate checksum before starting upload
-		progress.status = 'uploading';
-		reportProgress();
-
-		const checksum = await calculateChecksumStreaming(file, chunkSize, signal);
+		const checksum = await prepareUpload(file, chunkSize, signal, progress, reportProgress);
 
 		// Upload chunks
 		for (const chunk of splitFileIntoChunks(file, chunkSize)) {
@@ -352,6 +373,7 @@ export async function uploadFile(
 				return { success: false, error: 'Upload cancelled' };
 			}
 
+			progress.status = 'uploading';
 			progress.currentChunk = chunk.index;
 			reportProgress();
 
@@ -427,15 +449,17 @@ export async function resumeUpload(
 	const missingChunks = new Set(status.missingChunks);
 
 	// Initialize progress
+	const uploadedSize = calculateUploadedSize(status.receivedChunks, file.size, chunkSize);
 	const progress: UploadProgress = {
 		uploadId,
 		fileName: file.name,
 		totalSize: file.size,
-		uploadedSize: status.receivedChunks * chunkSize,
-		percentage: Math.round((status.receivedChunks / totalChunks) * 100),
+		preparedSize: 0,
+		uploadedSize,
+		percentage: file.size === 0 ? 0 : Math.round((uploadedSize / file.size) * 100),
 		currentChunk: status.receivedChunks,
 		totalChunks,
-		status: 'uploading'
+		status: 'pending'
 	};
 
 	const reportProgress = () => {
@@ -445,10 +469,7 @@ export async function resumeUpload(
 	};
 
 	try {
-		reportProgress();
-
-		// Calculate checksum
-		const checksum = await calculateChecksumStreaming(file, chunkSize, signal);
+		const checksum = await prepareUpload(file, chunkSize, signal, progress, reportProgress);
 
 		// Upload only missing chunks
 		for (const chunk of splitFileIntoChunks(file, chunkSize)) {
@@ -464,6 +485,7 @@ export async function resumeUpload(
 				return { success: false, error: 'Upload cancelled' };
 			}
 
+			progress.status = 'uploading';
 			progress.currentChunk = chunk.index;
 			reportProgress();
 

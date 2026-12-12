@@ -55,7 +55,7 @@ jobs:
         run: bun run build
 
       - name: Set up Node for Astro
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
         with:
           node-version: 24
 
@@ -225,9 +225,26 @@ jobs:
     needs: github-release
     permissions:
       contents: write
+      id-token: write
+      attestations: write
     uses: ./.github/workflows/appimages.yml
     with:
       tag: ${{ github.ref_name }}
+
+  apt-repo:
+    name: Publish apt repository
+    needs: appimages
+    # Off until the apt repository is set up; see packaging/apt/README.md.
+    if: ${{ vars.APT_REPO != '' && !contains(github.ref_name, '-') }}
+    permissions:
+      contents: read
+      attestations: read
+    uses: ./.github/workflows/apt-repo.yml
+    with:
+      tag: ${{ github.ref_name }}
+    secrets:
+      APT_SIGNING_KEY: ${{ secrets.APT_SIGNING_KEY }}
+      APT_REPO_TOKEN: ${{ secrets.APT_REPO_TOKEN }}
 
   aur:
     name: Publish AUR package
@@ -238,3 +255,20 @@ jobs:
       tag: ${{ github.ref_name }}
     secrets:
       AUR_SSH_PRIVATE_KEY: ${{ secrets.AUR_SSH_PRIVATE_KEY }}
+
+  winget:
+    name: Submit WinGet package
+    needs: github-release
+    if: ${{ !contains(github.ref_name, '-') }}
+    runs-on: windows-latest
+    continue-on-error: true
+    env:
+      WINGET_TOKEN: ${{ secrets.WINGET_TOKEN }}
+    steps:
+      - name: Submit update to winget-pkgs
+        if: ${{ env.WINGET_TOKEN != '' }}
+        uses: vedantmgoyal9/winget-releaser@b7370d4d152efdce803a26cc6ca9eee58cb2ad54 # v2
+        with:
+          identifier: Radhey.BoxBox
+          installers-regex: '^boxbox-desktop-v.*-windows-amd64\.zip$'
+          token: ${{ env.WINGET_TOKEN }}

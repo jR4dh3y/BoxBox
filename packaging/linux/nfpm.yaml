@@ -1,0 +1,99 @@
+# The BoxBox desktop .deb and .rpm. scripts/package-linux.sh stages the files
+# and runs nfpm from the staging directory, so the src paths are relative to it.
+name: boxbox
+arch: ${NFPM_ARCH}
+platform: linux
+version: ${VERSION}
+release: "1"
+section: utils
+priority: optional
+maintainer: Radhey Kalra <radheykalra901@gmail.com>
+vendor: Radhey Kalra
+homepage: https://boxbox.radhey.dev/
+license: MIT
+description: |-
+  Native file manager for local files and self-hosted BoxBox servers
+  Browse folders in list or grid view, open several locations in tabs or
+  split panes, and search folders by file name. Connect to a self-hosted
+  BoxBox server to browse its files from the same window.
+contents:
+  - src: ./usr/bin/boxbox
+    dst: /usr/bin/boxbox
+    file_info:
+      mode: 0755
+  - src: ./usr/share/applications/dev.radhey.BoxBox.desktop
+    dst: /usr/share/applications/dev.radhey.BoxBox.desktop
+  - src: ./usr/share/metainfo/dev.radhey.BoxBox.metainfo.xml
+    dst: /usr/share/metainfo/dev.radhey.BoxBox.metainfo.xml
+  - src: ./usr/share/icons/hicolor/16x16/apps/dev.radhey.BoxBox.png
+    dst: /usr/share/icons/hicolor/16x16/apps/dev.radhey.BoxBox.png
+  - src: ./usr/share/icons/hicolor/24x24/apps/dev.radhey.BoxBox.png
+    dst: /usr/share/icons/hicolor/24x24/apps/dev.radhey.BoxBox.png
+  - src: ./usr/share/icons/hicolor/32x32/apps/dev.radhey.BoxBox.png
+    dst: /usr/share/icons/hicolor/32x32/apps/dev.radhey.BoxBox.png
+  - src: ./usr/share/icons/hicolor/48x48/apps/dev.radhey.BoxBox.png
+    dst: /usr/share/icons/hicolor/48x48/apps/dev.radhey.BoxBox.png
+  - src: ./usr/share/icons/hicolor/64x64/apps/dev.radhey.BoxBox.png
+    dst: /usr/share/icons/hicolor/64x64/apps/dev.radhey.BoxBox.png
+  - src: ./usr/share/icons/hicolor/128x128/apps/dev.radhey.BoxBox.png
+    dst: /usr/share/icons/hicolor/128x128/apps/dev.radhey.BoxBox.png
+  - src: ./usr/share/icons/hicolor/256x256/apps/dev.radhey.BoxBox.png
+    dst: /usr/share/icons/hicolor/256x256/apps/dev.radhey.BoxBox.png
+  - src: ./usr/share/icons/hicolor/512x512/apps/dev.radhey.BoxBox.png
+    dst: /usr/share/icons/hicolor/512x512/apps/dev.radhey.BoxBox.png
+  - src: ./LICENSE
+    dst: /usr/share/doc/boxbox/copyright
+    packager: deb
+  - src: ./LICENSE
+    dst: /usr/share/licenses/boxbox/LICENSE
+    packager: rpm
+    type: license
+# The binary links libxcb, libxkbcommon(-x11), libgcc_s and glibc 2.39, and
+# opens Vulkan, Wayland and fontconfig at runtime, so those are listed too.
+# Open With runs gio (libglib2.0-bin, glib2) and falls back to xdg-open.
+overrides:
+  deb:
+    depends:
+      - libc6 (>= 2.39)
+      - libgcc-s1
+      - libxcb1
+      - libxkbcommon0
+      - libxkbcommon-x11-0
+      - libvulkan1
+      - libwayland-client0
+      - libfontconfig1
+      - libglib2.0-bin
+      - xdg-utils
+    recommends:
+      - mesa-vulkan-drivers
+      - hicolor-icon-theme
+    suggests:
+      - udisks2
+      - gvfs
+      - gvfs-backends
+      - xclip
+      - ffmpeg
+      - poppler-utils
+  rpm:
+    depends:
+      - glibc >= 2.39
+      - libgcc
+      - libxcb
+      - libxkbcommon
+      - libxkbcommon-x11
+      - vulkan-loader
+      - libwayland-client
+      - fontconfig
+      - glib2
+      - xdg-utils
+    recommends:
+      - mesa-vulkan-drivers
+      - hicolor-icon-theme
+    suggests:
+      - udisks2
+      - gvfs
+      - gvfs-smb
+      - gvfs-mtp
+      - xclip
+      - ffmpeg-free
+      - poppler-utils

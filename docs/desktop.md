@@ -6,7 +6,14 @@ It replaced the Electrobun desktop app shipped in v0.3.2. Settings from that app
 
 ## Windows
 
-BoxBox runs on Windows 11 x64 with a Direct3D 11-capable graphics driver. Download `boxbox-desktop-v<version>-windows-amd64.zip` and `SHA256SUMS` from [GitHub Releases](https://github.com/jR4dh3y/BoxBox/releases/) or [Downloads](/download/). To check the archive, compare its SHA-256 from `Get-FileHash` with the matching line in `SHA256SUMS`. Extract the archive and launch `boxbox.exe`. To update, extract the new ZIP and replace the previous app.
+BoxBox runs on Windows 11 x64 with a Direct3D 11-capable graphics driver. Download `boxbox-desktop-v<version>-windows-amd64.zip` and `SHA256SUMS` from [GitHub Releases](https://github.com/jR4dh3y/BoxBox/releases/) or [Downloads](https://boxbox.radhey.dev/download/). To check the archive, compare its SHA-256 from `Get-FileHash` with the matching line in `SHA256SUMS`. Extract the archive and launch `boxbox.exe`. To update, extract the new ZIP and replace the previous app.
+
+Once accepted into WinGet, install with `winget install Radhey.BoxBox`. To install from this repository's Scoop bucket:
+
+```powershell
+scoop bucket add boxbox https://github.com/jR4dh3y/BoxBox
+scoop install boxbox/boxbox
+```
 
 The sidebar lists Windows drives and known folders, including Recent. Use Ctrl+L for drive-letter paths, UNC paths or SMB URLs such as `smb://server/share`. BoxBox uses the Windows credential prompt when a share requires it. Right-click a removable or mapped drive to eject or disconnect it.
 
@@ -18,7 +25,7 @@ Windows applications keep using their own Open and Save dialogs. Windows Explore
 
 ## Linux
 
-Desktop builds target **Linux with glibc**, built on Ubuntu 24.04. The archive and the AUR package are x86_64; AppImages are x86_64 and ARM64. It runs as a native Wayland client (tested on Niri, Hyprland and sway) or on X11. The server remains available for Linux amd64 and arm64.
+Desktop builds target **Linux with glibc 2.39 or newer** (Ubuntu 24.04, Debian 13, Fedora 40 and later), built on Ubuntu 24.04. The archive and the AUR package are x86_64; the .deb, .rpm and AppImage are x86_64 and ARM64. It runs as a native Wayland client (tested on Niri, Hyprland and sway) or on X11. The server remains available for Linux amd64 and arm64.
 
 It draws with Vulkan. On Ubuntu 24.04 install:
 
@@ -37,13 +44,27 @@ On a laptop with two GPUs it draws on the GPU the compositor uses. Set `ZED_DEVI
 
 ### Download and install on Linux
 
+If you previously set BoxBox as the default folder handler using `io.boxbox.desktop`, set it again in your desktop settings after upgrading, or run `xdg-mime default dev.radhey.BoxBox.desktop inode/directory`.
+
+Download AppImage, Debian, and RPM packages for x86_64 or ARM64 from [Downloads](https://boxbox.radhey.dev/download/). If you have access to a configured package repository, see the [APT guide](https://github.com/jR4dh3y/BoxBox/blob/master/packaging/apt/README.md#what-users-run) for Debian and Ubuntu or the [COPR guide](https://github.com/jR4dh3y/BoxBox/blob/master/packaging/rpm/README.md#one-time-copr-setup) for Fedora.
+
 Arch Linux users can install from the AUR:
 
 ```bash
 paru -S boxbox-bin
 ```
 
-Otherwise, open [Downloads](/download/) or the [GitHub release](https://github.com/jR4dh3y/BoxBox/releases) and download `boxbox-desktop-v<version>-linux-amd64.tar.gz` with `SHA256SUMS`. Verify, extract and install:
+On Ubuntu, Debian and Fedora, download the package for your system from the [GitHub release](https://github.com/jR4dh3y/BoxBox/releases) with its `.sha256` file and install it. The package manager pulls in the libraries above:
+
+```bash
+sha256sum --check boxbox-desktop-v<version>-amd64.deb.sha256
+sudo apt install ./boxbox-desktop-v<version>-amd64.deb        # Ubuntu, Debian
+sudo dnf install ./boxbox-desktop-v<version>-x86_64.rpm       # Fedora
+```
+
+ARM64 machines take `boxbox-desktop-v<version>-arm64.deb` or `boxbox-desktop-v<version>-aarch64.rpm`. To update, install the newer package the same way. If you enabled the file picker override, run `boxbox --disable-picker` before removing the package. Then run `sudo apt remove boxbox` or `sudo dnf remove boxbox`.
+
+Otherwise, open [Downloads](https://boxbox.radhey.dev/download/) or the [GitHub release](https://github.com/jR4dh3y/BoxBox/releases) and download `boxbox-desktop-v<version>-linux-amd64.tar.gz` with `SHA256SUMS`. Verify, extract and install:
 
 ```bash
 sha256sum --check --ignore-missing SHA256SUMS

@@ -54,6 +54,17 @@ BoxBox is a self-hosted file manager for homelab and NAS-style servers. It provi
   <sub>Watch BoxBox in 40 seconds. Music: <a href="https://www.youtube.com/watch?v=LL9VJAljSQs">“the kill 2” by Lex Amarni &amp; 2muchmotion</a>.</sub>
 </p>
 
+## Windows desktop install
+
+Once accepted into WinGet, install with `winget install Radhey.BoxBox`. To install from this repository's Scoop bucket:
+
+```powershell
+scoop bucket add boxbox https://github.com/jR4dh3y/BoxBox
+scoop install boxbox/boxbox
+```
+
+See the [desktop guide](docs/desktop.md) for manual installation and system requirements.
+
 ## Community mentions
 
 - [MadeWithSvelte](https://x.com/MadeWithSvelte/status/2079891741117669698) featured BoxBox as a self-hosted file manager built with Svelte.
@@ -93,6 +104,19 @@ docker compose up -d
 
 Generate the bcrypt value requested by `.env`, then open `http://localhost:8080` and sign in as `admin` with the plaintext password you hashed. On images newer than `v0.4.0`, such as nightly or a source build, you can leave the hash unset and choose the username and password on the first visit, with the setup token from the server log. For reverse proxy examples, local source builds, and update workflows, see [docs/docker.md](docs/docker.md).
 
+## Desktop App
+
+Get the native desktop app from the [downloads page](https://boxbox.radhey.dev/download/) or the [latest release](https://github.com/jR4dh3y/BoxBox/releases/latest):
+
+- **Ubuntu 24.04+ and Debian 13+:** `sudo apt install ./boxbox-desktop-v<version>-amd64.deb`
+- **Fedora:** `sudo dnf install ./boxbox-desktop-v<version>-x86_64.rpm`
+- **Arch Linux:** `paru -S boxbox-bin`
+- **Any other distro:** the AppImage, or the `linux-amd64.tar.gz` archive with its `install.sh`
+- **Windows:** the portable `windows-amd64.zip`, [Scoop or WinGet](#windows-desktop-install)
+- **Package repositories:** [APT for Debian and Ubuntu](packaging/apt/README.md#what-users-run) and [COPR for Fedora](packaging/rpm/README.md#one-time-copr-setup) where configured
+
+The .deb, .rpm and AppImage also come in ARM64 builds. Linux builds need glibc 2.39 or newer. See the [desktop guide](docs/desktop.md) for details.
+
 ## Screenshots
 
 <details>
@@ -119,10 +143,22 @@ Generate the bcrypt value requested by `.env`, then open `http://localhost:8080`
 ```text
 backend/      Go API server and embedded frontend host
 frontend/     SvelteKit application
+desktop/      Native Windows and Linux file manager (Rust, GPUI)
+website/      Astro marketing site
 docs/         Public project documentation
 scripts/      Local development helpers
 Dockerfile    Unified frontend/backend production image
 ```
+
+## Development
+
+Install dependencies (`bun install --cwd frontend` and `cd backend && go mod download`), then start the web app and Go API locally with:
+
+```bash
+bun run dev
+```
+
+See [docs/development.md](docs/development.md) and [CONTRIBUTING.md](CONTRIBUTING.md) for individual service commands (`bun run dev:backend`, `bun run dev:frontend`, `bun run dev:desktop`), tests, and contribution guidelines.
 
 ## Documentation
 

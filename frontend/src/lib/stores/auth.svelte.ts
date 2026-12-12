@@ -36,6 +36,7 @@ class AuthStore {
 		this.isRestoringSession = true;
 		try {
 			const isDevelopment =
+				(import.meta.env.DEV && import.meta.env.VITE_BOXBOX_LOCAL_DEV === '1') ||
 				document.querySelector('meta[name="boxbox-dev-mode"]')?.getAttribute('content') === 'true';
 			let isAuthenticated = hasAccessToken();
 

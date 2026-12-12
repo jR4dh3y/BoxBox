@@ -42,6 +42,11 @@ impl GridMetrics {
         (self.preview_height - 8.).min(self.tile_width - 16.)
     }
 
+    /// The edge of an icon drawn inside a folder tile's preview card.
+    pub fn peek_icon(&self) -> f32 {
+        peek_icon_size(self.theme_icon())
+    }
+
     /// A tile's height: the row without the padding folded into it.
     pub fn tile_height(&self) -> f32 {
         self.row_height - self.padding
@@ -54,34 +59,88 @@ impl GridMetrics {
     }
 }
 
-/// An item drawn inside a folder's tile: a picture's thumbnail, or a plain
-/// sheet for anything else, so a folder of documents reads as full but quiet.
+/// An item drawn inside a folder's tile: a picture's thumbnail, or the item's
+/// own file, app, or subfolder icon.
 pub enum PeekCard {
-    Image(Arc<RenderImage>),
-    Sheet,
+    Thumbnail(Arc<RenderImage>),
+    Icon(Arc<RenderImage>),
+    Glyph {
+        icon: &'static str,
+        tint: Option<u32>,
+        emblem: Option<super::Emblem>,
+        is_dir: bool,
+    },
+    Waiting,
+}
+
+fn peek_icon_size(folder_size: f32) -> f32 {
+    (folder_size * 0.36).max(12.)
 }
 
 /// The folder icon of edge `size` in colour `tone`, with `cards` cascaded
 /// inside it, front first: the front one lowest and leftmost.
 fn peeking(folder: impl IntoElement, cards: Vec<PeekCard>, size: f32, tone: gpui::Rgba) -> Div {
     let (width, height, step) = (size * 0.4, size * 0.3, size * 0.055);
+    let icon_size = peek_icon_size(size);
     let count = cards.len();
     // The folder's body, below its tab, in the 24-unit icon: x 2-22, y 6-20.
     let (center_x, center_y) = (size * 0.5, size * 0.56);
-    let cards = cards.into_iter().enumerate().rev().map(|(index, card)| {
+    let cards = cards.into_iter().enumerate().rev().filter_map(|(index, card)| {
         // 0 at the front; the middle card sits at the body's centre.
         let depth = index as f32 - (count as f32 - 1.) / 2.;
-        let frame = div()
-            .absolute()
-            .left(px(center_x - width / 2. + depth * step))
-            .top(px(center_y - height / 2. - depth * step * 0.8))
-            .w(px(width))
-            .h(px(height))
-            .overflow_hidden()
-            .rounded(px(2.));
+        let cx = center_x + depth * step;
+        let cy = center_y - depth * step * 0.8;
         match card {
-            PeekCard::Image(image) => frame.border_1().border_color(alpha_of(tone, 0.35)).child(img(image).size_full().object_fit(ObjectFit::Cover)),
-            PeekCard::Sheet => frame.border_1().border_color(alpha_of(tone, 0.45)).bg(alpha_of(tone, 0.08)),
+            PeekCard::Thumbnail(image) => Some(
+                div()
+                    .absolute()
+                    .left(px(cx - width / 2.))
+                    .top(px(cy - height / 2.))
+                    .w(px(width))
+                    .h(px(height))
+                    .overflow_hidden()
+                    .rounded(px(2.))
+                    .border_1()
+                    .border_color(alpha_of(tone, 0.35))
+                    .child(img(image).size_full().object_fit(ObjectFit::Cover)),
+            ),
+            PeekCard::Icon(image) => Some(
+                div()
+                    .absolute()
+                    .left(px(cx - icon_size / 2.))
+                    .top(px(cy - icon_size / 2.))
+                    .size(px(icon_size))
+                    .child(img(image).size_full()),
+            ),
+            PeekCard::Glyph { icon, tint, emblem, is_dir } => {
+                let glyph_tone = c(tint.unwrap_or(if is_dir { FOLDER } else { TEXT_SECONDARY }));
+                let mask = if is_dir {
+                    Some("icons/folder-fill.svg")
+                } else if icon == "file" || icon.starts_with("file-") {
+                    Some("icons/file-fill.svg")
+                } else {
+                    None
+                };
+                Some(
+                    div()
+                        .absolute()
+                        .left(px(cx - icon_size / 2.))
+                        .top(px(cy - icon_size / 2.))
+                        .size(px(icon_size))
+                        .when_some(mask, |slot, path| {
+                            slot.child(
+                                gpui::svg()
+                                    .path(path)
+                                    .size(px(icon_size))
+                                    .text_color(c(SURFACE_PRIMARY))
+                                    .absolute()
+                                    .inset_0(),
+                            )
+                        })
+                        .child(super::file_list::emblemed(crate::ui::icon(icon, icon_size, glyph_tone), emblem, icon_size, glyph_tone)),
+                )
+            }
+            PeekCard::Waiting => None,
         }
     });
     div().relative().size(px(size)).flex_none().child(folder).children(cards)

@@ -46,6 +46,8 @@ impl Progress {
 
 thread_local! {
     static CURRENT: RefCell<Option<Progress>> = const { RefCell::new(None) };
+    /// Set while a leg of a transfer runs that another leg already counts.
+    static UNCOUNTED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 fn with_current(apply: impl FnOnce(&Progress)) {
@@ -58,8 +60,41 @@ fn with_current(apply: impl FnOnce(&Progress)) {
 
 /// Counts copied bytes towards the current transfer.
 pub fn advance(bytes: u64) {
+    if UNCOUNTED.get() {
+        return;
+    }
     with_current(|progress| {
         progress.done.fetch_add(bytes, Ordering::Relaxed);
+    });
+}
+
+/// Rolls back byte accounting when an attempt fails and can start over.
+pub fn attempt<T>(work: impl FnOnce() -> Result<T>) -> Result<T> {
+    let mut before = (0, 0);
+    with_current(|progress| before = (progress.done(), progress.total()));
+    let result = work();
+    if result.is_err() {
+        with_current(|progress| {
+            progress.done.store(before.0, Ordering::Relaxed);
+            progress.total.store(before.1, Ordering::Relaxed);
+        });
+    }
+    result
+}
+
+/// Runs `work` without counting its bytes, still cancellable. A file staged
+/// through this computer moves twice, and only one of the two may count.
+pub fn uncounted<T>(work: impl FnOnce() -> T) -> T {
+    let outer = UNCOUNTED.replace(true);
+    let result = work();
+    UNCOUNTED.set(outer);
+    result
+}
+
+/// Adds bytes the transfer will copy, for items `measure` cannot reach, such as a server's.
+pub fn add_total(bytes: u64) {
+    with_current(|progress| {
+        progress.total.fetch_add(bytes, Ordering::Relaxed);
     });
 }
 
@@ -108,5 +143,42 @@ mod tests {
         advance(5);
         assert!(check().is_ok());
         assert_eq!(progress.done(), 10);
+    }
+
+    #[test]
+    fn an_uncounted_leg_adds_nothing_but_still_cancels() {
+        let progress = Progress::default();
+        progress.scope(|| {
+            add_total(8);
+            uncounted(|| {
+                advance(8);
+                progress.cancel();
+                assert!(check().is_err());
+            });
+            advance(8);
+        });
+        assert_eq!((progress.done(), progress.total()), (8, 8));
+    }
+
+    #[test]
+    fn an_attempt_rolls_back_bytes_when_it_fails() {
+        let progress = Progress::default();
+        progress.scope(|| {
+            add_total(10);
+            advance(3);
+            let failed: Result<()> = attempt(|| {
+                add_total(5);
+                advance(4);
+                bail!("network cut")
+            });
+            assert!(failed.is_err());
+            assert_eq!((progress.done(), progress.total()), (3, 10));
+            let succeeded = attempt(|| {
+                advance(7);
+                Ok(())
+            });
+            assert!(succeeded.is_ok());
+        });
+        assert_eq!((progress.done(), progress.total()), (10, 10));
     }
 }

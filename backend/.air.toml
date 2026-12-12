@@ -8,7 +8,7 @@ tmp_dir = "tmp"
   # Build command
   cmd = "go build -o ./tmp/server ./cmd/server"
   # Entrypoint (binary + args to run)
-  entrypoint = ["./tmp/server", "-config", "config.yaml"]
+  entrypoint = ["./tmp/server", "--dev", "-config", "config.dev.yaml"]
   # Watch these file extensions
   include_ext = ["go", "yaml", "yml"]
   # Exclude these directories

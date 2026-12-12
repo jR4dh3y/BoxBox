@@ -25,19 +25,23 @@ bun install --cwd website
 cd backend && go mod download
 ```
 
-Run the app locally:
+Run the app locally (no `air` or config edits required; starts Vite with `/api` and `/health` proxying plus the Go backend in `--dev` mode using `backend/config.dev.yaml`):
 
 ```bash
 bun run dev
 ```
+
+You can also run the backend or frontend on its own with `bun run dev:backend` or `bun run dev:frontend`. See [docs/development.md](docs/development.md) for details.
 
 ## Checks before a pull request
 
 Run the checks that match your change:
 
 ```bash
-cd backend && go test ./...
+(cd backend && go vet ./... && go test ./...)
 bun run --cwd frontend check
+bun run --cwd frontend lint
+bun run --cwd frontend test
 bun run --cwd frontend build
 bun run --cwd website build
 ```

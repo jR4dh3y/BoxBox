@@ -4,7 +4,7 @@
 	 */
 
 	import type { UploadProgress as UploadProgressType } from '#lib/utils/upload.js';
-	import { formatFileSize, formatPercentage } from '#lib/utils/format.js';
+	import { uploadRow } from '#lib/utils/uploadStatus.js';
 	import { X } from 'lucide-svelte';
 	import { ProgressBar } from '#lib/components/ui/index.js';
 
@@ -29,23 +29,6 @@
 		}
 	}
 
-	function getStatusText(upload: UploadProgressType): string {
-		switch (upload.status) {
-			case 'pending':
-				return 'Waiting';
-			case 'uploading':
-				return formatPercentage(upload.percentage, 0, false);
-			case 'complete':
-				return 'Done';
-			case 'error':
-				return upload.error || 'Failed';
-			case 'cancelled':
-				return 'Cancelled';
-			default:
-				return '';
-		}
-	}
-
 	function isTerminal(status: UploadProgressType['status']): boolean {
 		return status === 'complete' || status === 'error' || status === 'cancelled';
 	}
@@ -53,6 +36,7 @@
 
 <ul class="m-0 max-h-[300px] list-none overflow-y-auto p-0" role="list">
 	{#each uploads as upload (upload.uploadId)}
+		{@const row = uploadRow(upload)}
 		<li
 			class="flex items-center gap-2 border-b border-border-secondary py-2.5 pr-2 pl-4 last:border-b-0"
 		>
@@ -65,19 +49,13 @@
 						class="max-w-[50%] shrink-0 truncate text-xs {upload.status === 'error'
 							? 'text-danger'
 							: 'text-text-secondary'}"
-						title={getStatusText(upload)}
+						title={row.label}
 					>
-						{getStatusText(upload)}
+						{row.label}
 					</span>
 				</div>
-				<ProgressBar
-					value={upload.percentage}
-					size="sm"
-					variant={getProgressVariant(upload.status)}
-				/>
-				<span class="text-[11px] text-text-muted">
-					{formatFileSize(upload.uploadedSize)} of {formatFileSize(upload.totalSize)}
-				</span>
+				<ProgressBar value={row.percent} size="sm" variant={getProgressVariant(upload.status)} />
+				<span class="text-[11px] text-text-muted">{row.detail}</span>
 			</div>
 			<button
 				type="button"

@@ -7,6 +7,9 @@
  */
 
 import { spawn, type Subprocess } from "bun";
+import { mkdtempSync, rmdirSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 
 // ANSI color codes
 const colors = {
@@ -25,6 +28,18 @@ const prefixes = {
 
 // Track child processes for cleanup
 const processes: Subprocess[] = [];
+let tempDir: string | undefined;
+let binary: string | undefined;
+let shuttingDown = false;
+
+process.on("exit", () => {
+  try {
+    if (binary) rmSync(binary, { force: true });
+    if (tempDir) rmdirSync(tempDir);
+  } catch {
+    // Windows may still be releasing the executable after termination.
+  }
+});
 
 /**
  * Prefix each line of output with a colored label
@@ -72,7 +87,8 @@ function prefixStream(
 function spawnWithPrefix(
   name: keyof typeof prefixes,
   cmd: string[],
-  cwd?: string
+  cwd?: string,
+  env: Record<string, string> = {}
 ): Subprocess {
   const prefix = prefixes[name];
 
@@ -87,6 +103,7 @@ function spawnWithPrefix(
     stderr: "pipe",
     env: {
       ...process.env,
+      ...env,
       FORCE_COLOR: "1", // Enable colors in child processes
     },
   });
@@ -110,7 +127,9 @@ function spawnWithPrefix(
 /**
  * Graceful shutdown handler
  */
-async function shutdown(signal: string): Promise<void> {
+async function shutdown(signal: string, code = 0): Promise<void> {
+  if (shuttingDown) return;
+  shuttingDown = true;
   console.log(
     `\n${colors.dim}Received ${signal}, shutting down...${colors.reset}`
   );
@@ -135,7 +154,8 @@ async function shutdown(signal: string): Promise<void> {
     }
   }
 
-  process.exit(0);
+  await Promise.race([Promise.all(processes.map((proc) => proc.exited)), Bun.sleep(500)]);
+  process.exit(code);
 }
 
 // Register signal handlers
@@ -149,29 +169,36 @@ ${colors.bold}${colors.cyan}BoxBox - Development Mode${colors.reset}
 ${colors.dim}━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━${colors.reset}
 `);
 
-  // Check for air installation
-  const airCheck = spawn({
-    cmd: ["which", "air"],
-    stdout: "pipe",
-    stderr: "pipe",
-  });
-  await airCheck.exited;
+  const backendPort = process.env.BOXBOX_PORT || process.env.FM_PORT || "8080";
+  const backendUrl =
+    process.env.BOXBOX_BACKEND_URL || `http://127.0.0.1:${backendPort}`;
+  const frontendCmd = process.env.BOXBOX_FRONTEND_PORT
+    ? ["bun", "run", "dev", "--", "--port", process.env.BOXBOX_FRONTEND_PORT]
+    : ["bun", "run", "dev"];
 
-  if (airCheck.exitCode !== 0) {
-    console.log(`${colors.red}${colors.bold}Error:${colors.reset} 'air' is not installed.`);
-    console.log(`${colors.dim}Install it with: go install github.com/air-verse/air@latest${colors.reset}`);
-    console.log(`${colors.dim}Make sure $GOPATH/bin is in your PATH${colors.reset}\n`);
-    process.exit(1);
+  let backend: Subprocess;
+  if (Bun.which("air")) {
+    backend = spawnWithPrefix("backend", ["air", "-c", ".air.toml"], "./backend");
+  } else {
+    // Spawn the server itself so stopping this runner also stops the listener.
+    tempDir = mkdtempSync(join(tmpdir(), "boxbox-dev-"));
+    binary = join(tempDir, process.platform === "win32" ? "server.exe" : "server");
+    const build = spawnWithPrefix("backend", ["go", "build", "-o", binary, "./cmd/server"], "./backend");
+    if (await build.exited !== 0) throw new Error("Backend build failed");
+    backend = spawnWithPrefix("backend", [binary, "--dev", "-config", "config.dev.yaml"], "./backend");
   }
 
-  // Start frontend (Vite dev server)
-  spawnWithPrefix("frontend", ["bun", "run", "dev"], "./frontend");
+  if (process.argv.includes("--backend-only")) {
+    process.exit(await backend.exited);
+  }
 
-  // Start backend (Go with air hot reload)
-  spawnWithPrefix("backend", ["air", "-c", ".air.toml"], "./backend");
-
-  // Keep the process alive
-  await new Promise(() => {});
+  // Vite only skips the login UI for the local backend started by this runner.
+  const frontend = spawnWithPrefix("frontend", frontendCmd, "./frontend", {
+    BOXBOX_BACKEND_URL: backendUrl,
+    VITE_BOXBOX_LOCAL_DEV: process.env.BOXBOX_BACKEND_URL ? "0" : "1",
+  });
+  const code = await Promise.race([backend.exited, frontend.exited]);
+  await shutdown("child exit", code);
 }
 
 main().catch((err) => {

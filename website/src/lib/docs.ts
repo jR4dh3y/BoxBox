@@ -63,6 +63,11 @@ const docNav = [
     description: "What changed in each release and what to do when you upgrade.",
   },
   {
+    slug: "v0.4.2",
+    title: "BoxBox v0.4.2",
+    description: "Desktop downloads, paired file moves, and browser upload progress.",
+  },
+  {
     slug: "v0.4.0",
     title: "BoxBox v0.4.0",
     description: "Release details, desktop measurements, and upgrade steps.",
@@ -157,7 +162,7 @@ const docSections: { title: string; slugs: DocSlug[] }[] = [
   { title: "Get started", slugs: ["index", "quickstart", "docker", "docker-options", "desktop"] },
   {
     title: "Run it",
-    slugs: ["configuration", "mounts", "nas", "share-links", "docker-without-root", "security", "troubleshooting", "troubleshooting-files", "release-notes", "v0.4.0"],
+    slugs: ["configuration", "mounts", "nas", "share-links", "docker-without-root", "security", "troubleshooting", "troubleshooting-files", "release-notes", "v0.4.2", "v0.4.0"],
   },
   {
     title: "Learn more",
@@ -170,7 +175,10 @@ const docSections: { title: string; slugs: DocSlug[] }[] = [
   { title: "Contribute", slugs: ["development", "testing", "release"] },
 ];
 
-const docSourceOverrides = new Map<string, string>([["v0.4.0", "releases/v0.4.0.md"]]);
+const docSourceOverrides = new Map<string, string>([
+  ["v0.4.2", "releases/v0.4.2.md"],
+  ["v0.4.0", "releases/v0.4.0.md"],
+]);
 
 const docMeta = new Map<string, Omit<DocNavItem, "slug">>(docNav.map(({ slug, ...meta }) => [slug, meta]));
 

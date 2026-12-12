@@ -39,7 +39,7 @@ fn cache_dir(path: &Path) -> Option<PathBuf> {
         _ => {
             let metadata = std::fs::metadata(path).ok()?;
             let stamp = format!("{}|{}|{:?}", path.display(), metadata.len(), metadata.modified().ok());
-            format!("{:x}", Sha256::digest(stamp.as_bytes()))
+            hex::encode(Sha256::digest(stamp.as_bytes()))
         }
     };
     Some(base.join("wallpapers").join(key))
@@ -133,7 +133,7 @@ impl Workspace {
                 let bytes = read_wallpaper(&path)?;
                 // Refuse an unreadable image before keeping a copy of it.
                 boxbox_thumbnail::decode_supported(Cursor::new(&bytes), Limits::default()).context("Choose a supported image file")?;
-                let digest = format!("{:x}", Sha256::digest(&bytes));
+                let digest = hex::encode(Sha256::digest(&bytes));
                 let stored = crate::settings_state::store_wallpaper(&bytes, &digest).map_err(anyhow::Error::msg)?;
                 let image = load_wallpaper(&stored)?;
                 Ok::<_, anyhow::Error>((stored, image))

@@ -7,7 +7,6 @@ export const GET: APIRoute = async () => {
   const release = await getLatestRelease();
 
   const headers = {
-    "Content-Type": "application/json",
     // Allow the banner to read it from a different origin (e.g. the frontend).
     "Access-Control-Allow-Origin": "*",
     // Tell the browser it may cache the response for a short time; the server
@@ -16,11 +15,11 @@ export const GET: APIRoute = async () => {
   };
 
   if (!release) {
-    return new Response(JSON.stringify({ error: "no release available" }), {
+    return Response.json({ error: "no release available" }, {
       status: 503,
       headers,
     });
   }
 
-  return new Response(JSON.stringify(release), { status: 200, headers });
+  return Response.json(release, { headers });
 };

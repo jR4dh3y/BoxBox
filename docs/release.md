@@ -18,7 +18,7 @@ This builds the desktop binary and its installer archive, both standalone server
 
 On Windows x64, <code>pwsh -File scripts/package-windows.ps1</code> builds the portable ZIP under <code>dist/release/</code>. CI expands that ZIP and launches its executable on a temporary folder. The tag workflow adds the Windows ZIP to the release manifest and <code>SHA256SUMS</code> before publishing.
 
-For a public stable release, merge both the desktop PR and its website/release follow-up into master first. Set `VERSION` to the intended version, keep `docs/releases/v0.4.1.md` current, and tag the tested master commit with `v0.4.1`. The release workflow verifies that the tag matches VERSION and belongs to master. It validates the server, website, Docker build, desktop tests and artifacts before publishing. The GitHub release stays a draft while files upload, then becomes public only after the Docker image succeeds. Published releases are not overwritten.
+For a public stable release, merge both the desktop PR and its website/release follow-up into master first. Set `VERSION` to the intended version, keep `docs/releases/v0.4.2.md` current, and tag the tested master commit with `v0.4.2`. The release workflow verifies that the tag matches VERSION and belongs to master. It validates the server, website, Docker build, desktop tests and artifacts before publishing. The GitHub release stays a draft while files upload, then becomes public only after the Docker image succeeds. Published releases are not overwritten.
 
 Manual workflow dispatch prepares CI artifacts without creating a public release or moving Docker `latest`. Only a version tag publishes. Publishing an unmerged desktop branch as stable is rejected.
 
@@ -116,8 +116,8 @@ When the tested change is merged into `master`, tag the release:
 ```bash
 git switch master
 git pull --ff-only
-git tag v0.4.1
-git push origin v0.4.1
+git tag v0.4.2
+git push origin v0.4.2
 ```
 
 The release workflow runs the preflight again, publishes the version tags, and updates:
@@ -133,20 +133,45 @@ Use a new patch tag if you need a hotfix. Do not retag an already-published vers
 You do not need prerelease tags for normal testing because `test/*` branch images already cover that. Use a prerelease only if you want a named image for other people to test before a stable release:
 
 ```bash
-git tag v0.4.1-rc.1
-git push origin v0.4.1-rc.1
+git tag v0.4.2-rc.1
+git push origin v0.4.2-rc.1
 ```
 
-Set `VERSION` to `0.4.1-rc.1` and add matching release notes before creating that tag. It publishes `ghcr.io/jr4dh3y/boxbox:v0.4.1-rc.1` but does not update `latest`.
+Set `VERSION` to `0.4.2-rc.1` and add matching release notes before creating that tag. It publishes `ghcr.io/jr4dh3y/boxbox:v0.4.2-rc.1` but does not update `latest`.
 
-## Desktop AppImages
+## Desktop AppImages and Linux packages
 
-After GitHub downloads are published, the release workflow calls [Publish desktop AppImages](../.github/workflows/appimages.yml). Native Ubuntu 24.04 runners build x86_64 and ARM64 desktop AppImages and launch each one under Xvfb with software Vulkan until it paints a folder, before uploading both architectures and their `.sha256` files. This job does not modify the GHCR images or existing archive checksums.
+After GitHub downloads are published, the release workflow calls [Publish desktop AppImages and Linux packages](../.github/workflows/appimages.yml). Native Ubuntu 24.04 runners build the x86_64 and ARM64 desktop app, then for each architecture:
 
-For an existing release that ships the GPUI app, manually run **Publish desktop AppImages** and provide that tag. Tags up to `v0.3.2` hold the Electrobun app and cannot be packaged by the current tools. Packaging tools come from the workflow revision; application code comes from the release tag. Uploads refuse to overwrite existing assets. If a run fails before uploading, fix the failure and rerun it. See the [desktop guide](desktop.md#appimage) for runtime dependencies and launch instructions.
+- an AppImage with its AppStream metadata, launched under Xvfb with software Vulkan until it paints a folder;
+- a `.deb` and an `.rpm` from the same binary (`scripts/package-linux.sh`, using nfpm), installed on clean Ubuntu 24.04 and Fedora containers to check that every library resolves and the desktop entry and metainfo validate (`scripts/check-linux-packages.sh`). The verified `.deb` files also receive GitHub Artifact Attestations so the apt publisher can verify CI provenance (repository, `appimages.yml` workflow, release tag and commit) before loading the apt signing key.
+
+Each file gets a `.sha256` beside it. If the .deb or .rpm fails, the AppImages still publish without them. This job does not modify the GHCR images, `SHA256SUMS` or `release-manifest.json`, which are published before it runs.
+
+Use a fresh output directory for each local build. The validation script expects exactly one Debian package and one RPM.
+
+```bash
+output=$(mktemp -d)
+NFPM=/path/to/nfpm bash scripts/package-linux.sh desktop/target/release/boxbox-gpui "$output"
+ENGINE=podman bash scripts/check-linux-packages.sh "$output"
+```
+
+The apt repository job and the Fedora COPR package are off until their one-time setup is done; see [packaging/apt/README.md](https://github.com/jR4dh3y/BoxBox/blob/master/packaging/apt/README.md) and [packaging/rpm/README.md](https://github.com/jR4dh3y/BoxBox/blob/master/packaging/rpm/README.md).
+
+For an existing release that ships the GPUI app, manually run **Publish desktop AppImages and Linux packages** and provide that tag. Tags up to `v0.3.2` hold the Electrobun app and cannot be packaged by the current tools. Packaging tools come from the workflow revision; application code comes from the release tag. Uploads refuse to overwrite existing assets. If a run fails before uploading, fix the failure and rerun it.
+
+If the release already has AppImages and is missing a Debian package or RPM, run the packaging workflow for the same tag after fixing package validation. Download the `appimage-*` artifacts from that run even if its release-upload job failed because the AppImages already exist. Confirm each missing package against its accompanying checksum from the same artifact, then upload only the missing package files and their missing checksum files with `gh release upload <tag> <files...>`. Leave existing AppImages and checksums in place. For an APT backfill, use packages attested from a workflow run on the release tag. See the [desktop guide](desktop.md#appimage) for runtime dependencies and launch instructions.
 
 ## AUR publishing
 
-Stable releases also call **Publish AUR package**, which generates `boxbox-bin` metadata from the published desktop archive and its SHA-256 checksum. GitHub Actions builds the package in an Arch Linux container, runs namcap, and pushes the packaging files to `aur.archlinux.org/boxbox-bin.git`. The template lives in `packaging/aur/PKGBUILD` and installs the binary, desktop entry and icon from the release archive. Only x86_64 is supported because the desktop archive is x86_64.
+Stable releases also call **Publish AUR package**, which generates `boxbox-bin` metadata from the published desktop archive and its SHA-256 checksum. GitHub Actions builds the package in an Arch Linux container, runs namcap, and pushes the packaging files to `aur.archlinux.org/boxbox-bin.git`. The template lives in `packaging/aur/PKGBUILD` and installs the binary, desktop entry, hicolor icons, and AppStream metadata from the release archive. Only x86_64 is supported because the desktop archive is x86_64.
 
 The repository secret `AUR_SSH_PRIVATE_KEY` must contain a key authorized for the AUR maintainer account. The workflow uses an SSH agent and the pinned AUR host key; it does not commit credentials. Publishing occurs only through GitHub Actions. Use the workflow's manual tag input to publish an existing stable release that ships the GPUI app. Prereleases do not update AUR. Install or update with `paru -S boxbox-bin`.
+
+## Windows package managers
+
+The first WinGet submission is manual. After publishing the Windows ZIP, replace the placeholder SHA-256 with the published checksum. Copy `packaging/winget/manifests/r/Radhey/BoxBox/0.4.2/` into a fork of `microsoft/winget-pkgs` and open a PR, or submit it with wingetcreate. After it is accepted, create a classic GitHub PAT with `public_repo` scope for an account with a `microsoft/winget-pkgs` fork, and save it as the repository secret `WINGET_TOKEN`. The fork must belong to the repository owner, or the action's `fork-user` input must be set to the account that owns it.
+
+After each stable GitHub release is published, the optional WinGet job submits an update PR. It skips when the secret is absent and cannot fail the release. Review the submitted manifest, including the versioned path inside the ZIP.
+
+The Scoop bucket manifest is `bucket/boxbox.json`. After each stable release, use a Scoop bucket updater with `checkver` and `autoupdate`, or manually update the version, URL, extract directory and SHA-256 from the release's `SHA256SUMS`. There is no updater bot configured in this repository. The manifest can also be submitted to Scoop Extras.

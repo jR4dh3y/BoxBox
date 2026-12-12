@@ -25,10 +25,21 @@ fn icon_blob() -> &'static [u8] {
 /// Full colour, so it is rasterized (`file_icons::svg_image`) and drawn with `img`.
 pub const LOGO: &[u8] = include_bytes!("../../frontend/static/logo-boxbox-3d.svg");
 
+/// Filled silhouettes of the folder and file outlines, used behind cascaded
+/// vector glyphs inside folder tile previews so overlapping strokes stay crisp.
+const FOLDER_FILL_SVG: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="#000"><path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"/></svg>"##;
+const FILE_FILL_SVG: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="#000"><path d="M6 22a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h8a2.4 2.4 0 0 1 1.704.706l3.588 3.588A2.4 2.4 0 0 1 20 8v12a2 2 0 0 1-2 2z"/></svg>"##;
+
 pub struct Assets;
 
 impl AssetSource for Assets {
     fn load(&self, path: &str) -> Result<Option<Cow<'static, [u8]>>> {
+        if path == "icons/folder-fill.svg" {
+            return Ok(Some(Cow::Borrowed(FOLDER_FILL_SVG)));
+        }
+        if path == "icons/file-fill.svg" {
+            return Ok(Some(Cow::Borrowed(FILE_FILL_SVG)));
+        }
         if path.starts_with("emblems/") {
             return Ok(crate::emblems::svg(path).map(Cow::Owned));
         }
