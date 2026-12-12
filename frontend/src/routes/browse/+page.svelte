@@ -4,7 +4,7 @@
 	import BrowseBrowser from '#lib/components/BrowseBrowser.svelte';
 </script>
 
-<div class="h-screen">
+<div class="h-dvh">
 	{#if isLocalDesktop()}
 		{#await import('#lib/components/desktop/BrowseWorkspace.svelte') then { default: BrowseWorkspace }}
 			<BrowseWorkspace />

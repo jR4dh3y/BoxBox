@@ -342,7 +342,7 @@
 
 <!-- Without an owner wallpaper the page is plain; with one, it shows between the panels. -->
 <div
-	class="flex h-screen flex-col gap-3 p-3 text-text-primary {shareWallpaperStore.current
+	class="flex h-dvh flex-col gap-3 p-3 text-text-primary {shareWallpaperStore.current
 		? ''
 		: 'bg-surface-primary'}"
 >

@@ -79,7 +79,7 @@
 			{:else}
 				<button
 					type="button"
-					class="flex w-full items-center gap-3 px-3 py-2 text-left text-[13px] transition-colors
+					class="flex w-full items-center gap-3 px-3 py-2 text-left text-[13px] transition-colors pointer-coarse:py-2.5
 						{item.disabled
 						? 'cursor-not-allowed text-text-disabled'
 						: 'cursor-pointer text-text-primary hover:bg-surface-secondary'}"
@@ -97,7 +97,7 @@
 					{/if}
 					<span class="flex-1">{item.label}</span>
 					{#if item.shortcut}
-						<span class="text-[11px] text-text-muted">{item.shortcut}</span>
+						<span class="text-[11px] text-text-muted pointer-coarse:hidden">{item.shortcut}</span>
 					{/if}
 				</button>
 			{/if}

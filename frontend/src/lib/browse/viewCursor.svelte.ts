@@ -113,6 +113,28 @@ export class ViewCursor {
 		}
 	}
 
+	/**
+	 * A tap on a touch screen, as phone file managers take it: it opens the item, or picks and
+	 * unpicks it while something is selected. Returns whether to open it.
+	 */
+	tap(item: FileInfo): 'open' | 'picked' {
+		if (this.props().selectedPaths.size === 0) return 'open';
+		this.toggle(item);
+		return 'picked';
+	}
+
+	/** A long press: starts selecting with `item`, or adds it to what is selected. */
+	hold(item: FileInfo): void {
+		if (this.props().selectedPaths.has(item.path)) this.activePath = item.path;
+		else this.toggle(item);
+	}
+
+	/** What a touch item menu acts on: the selection when it holds `item`, else `item` alone. */
+	menuTargets(item: FileInfo): FileInfo[] {
+		const { items, selectedPaths } = this.props();
+		return selectedPaths.has(item.path) ? items.filter((i) => selectedPaths.has(i.path)) : [item];
+	}
+
 	/** Moves for a navigation, toggle or typed key. */
 	key(
 		event: Pick<KeyboardEvent, 'key' | 'ctrlKey' | 'metaKey' | 'shiftKey' | 'altKey'>,

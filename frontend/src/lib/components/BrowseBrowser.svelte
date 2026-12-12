@@ -38,6 +38,7 @@
 	import { parentFolder } from '#lib/browse/details.js';
 	import { getFileShortcut, isTextEntryTarget } from '#lib/browse/fileShortcuts.js';
 	import { WheelZoom } from '#lib/browse/zoom.js';
+	import { touchScreen } from '#lib/browse/touch.js';
 
 	let {
 		pane,
@@ -88,6 +89,7 @@
 	function handleAdd(action: AddAction) {
 		if (action === 'upload-files') uploads.openPicker();
 		else if (action === 'upload-folder') uploads.openFolderPicker();
+		else if (action === 'paste') void files.paste.paste();
 		else void files.handleContextMenuAction(action, []);
 	}
 	// Places are the special folders, such as Downloads, whose folders carry an emblem.
@@ -215,6 +217,10 @@
 	}
 	const selectedItems = $derived(
 		selection.count === 0 ? [] : data.displayItems.filter((item) => selection.paths.has(item.path))
+	);
+	/** Touch selection swaps the toolbar and status bar for its own two bars. */
+	const touchSelecting = $derived(
+		touchScreen.current && selectedItems.length > 0 && !data.isAtRoot && !paneState
 	);
 	let placeMenu = $state<{ x: number; y: number; place: Place } | null>(null);
 	let renamingDrive = $state<string | null>(null);
@@ -402,6 +408,7 @@
 		onToggleSidebar={() => (onToggleSidebar ? onToggleSidebar() : (sidebarOpen = !sidebarOpen))}
 		onAdd={handleAdd}
 		canCreate={data.canCreate}
+		canPaste={files.canPaste}
 		uploadDisabled={data.uploadDisabled}
 		showSearch={!data.isAtRoot && !pageTitle}
 		searchValue={location.searchQuery}
@@ -410,6 +417,25 @@
 		onSearchClear={location.clearSearch}
 		includeHiddenSuggestions={settings.showHiddenFiles}
 	/>
+{/snippet}
+
+{#snippet selectionBar(placement: 'top' | 'bottom')}
+	{#await import('./SelectionBars.svelte') then { default: SelectionBars }}
+		<SelectionBars
+			{placement}
+			selected={selectedItems}
+			total={data.displayItems.length}
+			canPaste={files.canPaste}
+			canCreate={data.canCreate}
+			readOnly={data.isReadOnly}
+			favoritePaths={files.favoritePaths}
+			onSelectAll={() => selection.set(new Set(data.displayItems.map((item) => item.path)))}
+			onClear={selection.clear}
+			onAction={(action, items) => void files.handleContextMenuAction(action, items)}
+		/>
+	{:catch}
+		<LoadError label="selection bar" inline />
+	{/await}
 {/snippet}
 
 <svelte:window
@@ -457,7 +483,13 @@
 	<div class="flex min-h-0 min-w-0 flex-1 flex-col">
 		<!-- Toolbar with navigation and path bar -->
 		{#if paneState?.location.page !== 'trash'}
-			{@render browserToolbar()}
+			<!-- The selection bar covers the toolbar instead of replacing it, so no row moves under the finger. -->
+			<div class="relative">
+				{@render browserToolbar()}
+				{#if touchSelecting}
+					<div class="absolute inset-0 z-[51]">{@render selectionBar('top')}</div>
+				{/if}
+			</div>
 		{/if}
 
 		<!-- The listing, and the Details panel beside it. -->
@@ -552,7 +584,7 @@
 			</div>
 			{#if settings.detailsPanel && !paneState}
 				<!-- It opens by its width, so the columns make room as it comes. -->
-				<div class="details-slot h-full shrink-0 overflow-hidden">
+				<div class="details-slot h-full shrink-0 overflow-hidden max-md:hidden">
 					{#await import('#lib/components/DetailsPanel.svelte') then { default: DetailsPanel }}
 						<DetailsPanel
 							selected={selectedItems}
@@ -569,13 +601,17 @@
 		</div>
 
 		<!-- Status bar -->
-		<StatusBar
-			itemCount={data.itemCount}
-			selectedCount={selection.count}
-			{selectedBytes}
-			viewMode={data.isAtRoot ? location.driveViewMode : location.viewMode}
-			onViewModeChange={location.setViewMode}
-		/>
+		{#if touchSelecting}
+			{@render selectionBar('bottom')}
+		{:else}
+			<StatusBar
+				itemCount={data.itemCount}
+				selectedCount={selection.count}
+				{selectedBytes}
+				viewMode={data.isAtRoot ? location.driveViewMode : location.viewMode}
+				onViewModeChange={location.setViewMode}
+			/>
+		{/if}
 	</div>
 </div>
 
