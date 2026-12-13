@@ -1,7 +1,9 @@
 //! Searching local folders by name: a breadth-first walk, so near results come
 //! first, that reports its best matches while it runs and stops when told to.
 
+#[cfg(not(target_os = "linux"))]
 use std::collections::VecDeque;
+#[cfg(any(test, not(target_os = "linux")))]
 use std::fs;
 use std::path::PathBuf;
 use std::sync::atomic::Ordering;
@@ -50,62 +52,303 @@ impl LocalFiles {
     /// hidden folders are entered only when hidden files are shown.
     pub fn search(&self, request: &Request, progress: &mut dyn FnMut(Vec<FileInfo>)) -> Result<Vec<FileInfo>> {
         let (mount, start) = self.resolve_directory(request.path)?;
+        #[cfg(target_os = "linux")]
+        {
+            return self.search_linux(&mount, start, request, progress);
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            let mut hits: Vec<Found> = Vec::new();
+            let mut pending = VecDeque::from([(start.clone(), request.path.to_owned(), 0usize)]);
+            let (mut reported, mut unreported) = (Instant::now(), false);
+            let mut lower_scratch = String::with_capacity(128);
+            let mut chars_scratch = Vec::new();
+            while let Some((directory, virtual_directory, depth)) = pending.pop_front() {
+                if request.cancel.load(Ordering::Relaxed) {
+                    break;
+                }
+                let entries = match fs::read_dir(&directory) {
+                    Ok(entries) => entries,
+                    Err(error) if directory == start => {
+                        return Err(error).with_context(|| format!("cannot search {}", request.path));
+                    }
+                    // A folder this user cannot read hides its contents, not the search.
+                    Err(_) => continue,
+                };
+                for entry in entries.flatten() {
+                    let name = entry.file_name();
+                    let Some(name) = name.to_str() else { continue };
+                    if !request.hidden && name.starts_with('.') {
+                        continue;
+                    }
+                    #[cfg(windows)]
+                    if !request.hidden && entry.metadata().is_ok_and(|metadata| super::hidden_attribute(&metadata)) {
+                        continue;
+                    }
+                    let is_folder = entry.file_type().is_ok_and(|kind| kind.is_dir());
+                    let rank = request.query.rank_with_scratch(name, &mut lower_scratch, &mut chars_scratch);
+                    if rank.is_none() && !is_folder {
+                        continue;
+                    }
+                    let path = entry.path();
+                    let mut virtual_path = String::with_capacity(virtual_directory.len() + 1 + name.len());
+                    virtual_path.push_str(&virtual_directory);
+                    virtual_path.push('/');
+                    virtual_path.push_str(name);
+                    if let Some(rank) = rank {
+                        let item = FileInfo { name: name.to_owned(), path: virtual_path.clone(), size: 0, is_dir: is_folder, hidden: false, mod_time: None };
+                        hits.push(Found { hit: Hit { item, rank, depth }, real: path.clone(), parent: virtual_directory.clone(), inspected: false });
+                        unreported = true;
+                    }
+                    if is_folder && !skip_search_directory(&mount, &path) {
+                        pending.push_back((path, virtual_path, depth + 1));
+                    }
+                }
+                // Past the limit only better matches matter; keep memory bounded in O(N).
+                if hits.len() > LIMIT * 2 {
+                    prune_by(&mut hits, |found| &found.hit);
+                }
+                if unreported && reported.elapsed() >= REPORT_EVERY {
+                    progress(self.best_items(&mount, &mut hits));
+                    (reported, unreported) = (Instant::now(), false);
+                }
+            }
+            Ok(self.best_items(&mount, &mut hits))
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    fn search_linux(
+        &self,
+        mount: &Mount,
+        start: PathBuf,
+        request: &Request,
+        progress: &mut dyn FnMut(Vec<FileInfo>),
+    ) -> Result<Vec<FileInfo>> {
+        use std::ffi::CString;
+        use std::os::fd::{AsRawFd as _, FromRawFd as _, OwnedFd};
+        use std::os::unix::ffi::OsStrExt as _;
+
+        fn scan_one_dir(
+            mount: &Mount,
+            directory: &std::path::Path,
+            virtual_directory: &str,
+            depth: usize,
+            request: &Request,
+            buf: &mut [u64],
+            lower_scratch: &mut String,
+            chars_scratch: &mut Vec<char>,
+            hits_out: &mut Vec<Found>,
+            next_dirs: &mut Vec<(PathBuf, String, usize)>,
+        ) -> std::io::Result<()> {
+            let Ok(c_dir) = CString::new(directory.as_os_str().as_bytes()) else {
+                return Ok(());
+            };
+            // SAFETY: `c_dir` is NUL-terminated.
+            let raw_fd = unsafe {
+                libc::open(
+                    c_dir.as_ptr(),
+                    libc::O_RDONLY | libc::O_DIRECTORY | libc::O_CLOEXEC,
+                )
+            };
+            if raw_fd < 0 {
+                return Err(std::io::Error::last_os_error());
+            }
+            // SAFETY: `raw_fd` is owned exclusively here.
+            let dir_fd = unsafe { OwnedFd::from_raw_fd(raw_fd) };
+            let fd = dir_fd.as_raw_fd();
+
+            loop {
+                if request.cancel.load(Ordering::Relaxed) {
+                    break;
+                }
+                // SAFETY: `fd` is open and `buf` is writable for `buf.len() * 8` bytes.
+                let n = unsafe {
+                    libc::syscall(
+                        libc::SYS_getdents64,
+                        fd,
+                        buf.as_mut_ptr(),
+                        buf.len() * std::mem::size_of::<u64>(),
+                    )
+                };
+                if n <= 0 {
+                    break;
+                }
+                // SAFETY: kernel wrote `n` bytes into `buf`.
+                let bytes = unsafe { std::slice::from_raw_parts(buf.as_ptr().cast::<u8>(), n as usize) };
+                let mut pos = 0usize;
+                while pos + 19 <= bytes.len() {
+                    let reclen = u16::from_ne_bytes([bytes[pos + 16], bytes[pos + 17]]) as usize;
+                    if reclen < 19 || pos + reclen > bytes.len() {
+                        break;
+                    }
+                    let d_type = bytes[pos + 18];
+                    let name_slice = &bytes[pos + 19..pos + reclen];
+                    let nul = name_slice.iter().position(|&b| b == 0).unwrap_or(name_slice.len());
+                    let raw_name = &name_slice[..nul];
+                    pos += reclen;
+                    if raw_name == b"." || raw_name == b".." || raw_name.is_empty() {
+                        continue;
+                    }
+                    if !request.hidden && raw_name[0] == b'.' {
+                        continue;
+                    }
+                    let Ok(name) = std::str::from_utf8(raw_name) else {
+                        continue;
+                    };
+                    let is_folder = match d_type {
+                        libc::DT_DIR => true,
+                        libc::DT_UNKNOWN => {
+                            let mut st: libc::stat = unsafe { std::mem::zeroed() };
+                            let rc = unsafe {
+                                libc::fstatat(
+                                    fd,
+                                    name_slice.as_ptr().cast::<libc::c_char>(),
+                                    &mut st,
+                                    libc::AT_SYMLINK_NOFOLLOW,
+                                )
+                            };
+                            rc == 0 && (st.st_mode & libc::S_IFMT) == libc::S_IFDIR
+                        }
+                        _ => false,
+                    };
+                    let rank = request.query.rank_with_scratch(name, lower_scratch, chars_scratch);
+                    if rank.is_none() && !is_folder {
+                        continue;
+                    }
+                    let path = directory.join(name);
+                    let mut virtual_path = String::with_capacity(virtual_directory.len() + 1 + name.len());
+                    virtual_path.push_str(virtual_directory);
+                    virtual_path.push('/');
+                    virtual_path.push_str(name);
+                    if let Some(rank) = rank {
+                        let item = FileInfo {
+                            name: name.to_owned(),
+                            path: virtual_path.clone(),
+                            size: 0,
+                            is_dir: is_folder,
+                            hidden: false,
+                            mod_time: None,
+                        };
+                        hits_out.push(Found {
+                            hit: Hit { item, rank, depth },
+                            real: path.clone(),
+                            parent: virtual_directory.to_owned(),
+                            inspected: false,
+                        });
+                    }
+                    if is_folder && !skip_search_directory(mount, &path) {
+                        next_dirs.push((path, virtual_path, depth + 1));
+                    }
+                }
+            }
+            Ok(())
+        }
+
         let mut hits: Vec<Found> = Vec::new();
-        let mut pending = VecDeque::from([(start.clone(), request.path.to_owned(), 0usize)]);
+        let mut frontier: Vec<(PathBuf, String, usize)> = vec![(start.clone(), request.path.to_owned(), 0)];
         let (mut reported, mut unreported) = (Instant::now(), false);
+        let threads = std::thread::available_parallelism().map_or(1, |count| count.get().min(4));
+        let mut buf = vec![0u64; 8192];
         let mut lower_scratch = String::with_capacity(128);
         let mut chars_scratch = Vec::new();
-        while let Some((directory, virtual_directory, depth)) = pending.pop_front() {
-            if request.cancel.load(Ordering::Relaxed) {
-                break;
+
+        while !frontier.is_empty() && !request.cancel.load(Ordering::Relaxed) {
+            let mut next_frontier: Vec<(PathBuf, String, usize)> = Vec::new();
+            if frontier.len() >= 8 && threads >= 2 {
+                let batch_limit = frontier.len().min(64);
+                let batch: Vec<_> = frontier.drain(..batch_limit).collect();
+                let chunk = batch.len().div_ceil(threads);
+                let results: Vec<(Vec<Found>, Vec<(PathBuf, String, usize)>)> = std::thread::scope(|scope| {
+                    let workers: Vec<_> = batch
+                        .chunks(chunk)
+                        .map(|part| {
+                            scope.spawn(move || {
+                                let mut w_buf = vec![0u64; 8192];
+                                let mut w_lower = String::with_capacity(128);
+                                let mut w_chars = Vec::new();
+                                let mut w_hits = Vec::new();
+                                let mut w_next = Vec::new();
+                                for (dir, vdir, depth) in part {
+                                    if request.cancel.load(Ordering::Relaxed) {
+                                        break;
+                                    }
+                                    let _ = scan_one_dir(
+                                        mount,
+                                        dir,
+                                        vdir,
+                                        *depth,
+                                        request,
+                                        &mut w_buf,
+                                        &mut w_lower,
+                                        &mut w_chars,
+                                        &mut w_hits,
+                                        &mut w_next,
+                                    );
+                                }
+                                (w_hits, w_next)
+                            })
+                        })
+                        .collect();
+                    workers.into_iter().filter_map(|w| w.join().ok()).collect()
+                });
+                for (w_hits, w_next) in results {
+                    if !w_hits.is_empty() {
+                        unreported = true;
+                        hits.extend(w_hits);
+                    }
+                    next_frontier.extend(w_next);
+                }
+                if !frontier.is_empty() {
+                    frontier.extend(next_frontier);
+                } else {
+                    frontier = next_frontier;
+                }
+            } else {
+                let mut rest = Vec::new();
+                for (dir, vdir, depth) in frontier.drain(..) {
+                    if request.cancel.load(Ordering::Relaxed) {
+                        break;
+                    }
+                    let before = hits.len();
+                    if let Err(error) = scan_one_dir(
+                        mount,
+                        &dir,
+                        &vdir,
+                        depth,
+                        request,
+                        &mut buf,
+                        &mut lower_scratch,
+                        &mut chars_scratch,
+                        &mut hits,
+                        &mut rest,
+                    ) {
+                        if dir == start {
+                            return Err(error).with_context(|| format!("cannot search {}", request.path));
+                        }
+                    }
+                    if hits.len() > before {
+                        unreported = true;
+                    }
+                    if hits.len() > LIMIT * 2 {
+                        prune_by(&mut hits, |found| &found.hit);
+                    }
+                    if unreported && reported.elapsed() >= REPORT_EVERY {
+                        progress(self.best_items(mount, &mut hits));
+                        (reported, unreported) = (Instant::now(), false);
+                    }
+                }
+                frontier = rest;
             }
-            let entries = match fs::read_dir(&directory) {
-                Ok(entries) => entries,
-                Err(error) if directory == start => {
-                    return Err(error).with_context(|| format!("cannot search {}", request.path));
-                }
-                // A folder this user cannot read hides its contents, not the search.
-                Err(_) => continue,
-            };
-            for entry in entries.flatten() {
-                let name = entry.file_name();
-                let Some(name) = name.to_str() else { continue };
-                if !request.hidden && name.starts_with('.') {
-                    continue;
-                }
-                #[cfg(windows)]
-                if !request.hidden && entry.metadata().is_ok_and(|metadata| super::hidden_attribute(&metadata)) {
-                    continue;
-                }
-                let is_folder = entry.file_type().is_ok_and(|kind| kind.is_dir());
-                let rank = request.query.rank_with_scratch(name, &mut lower_scratch, &mut chars_scratch);
-                if rank.is_none() && !is_folder {
-                    continue;
-                }
-                let path = entry.path();
-                let mut virtual_path = String::with_capacity(virtual_directory.len() + 1 + name.len());
-                virtual_path.push_str(&virtual_directory);
-                virtual_path.push('/');
-                virtual_path.push_str(name);
-                if let Some(rank) = rank {
-                    let item = FileInfo { name: name.to_owned(), path: virtual_path.clone(), size: 0, is_dir: is_folder, hidden: false, mod_time: None };
-                    hits.push(Found { hit: Hit { item, rank, depth }, real: path.clone(), parent: virtual_directory.clone(), inspected: false });
-                    unreported = true;
-                }
-                if is_folder && !skip_search_directory(&mount, &path) {
-                    pending.push_back((path, virtual_path, depth + 1));
-                }
-            }
-            // Past the limit only better matches matter; keep memory bounded in O(N).
             if hits.len() > LIMIT * 2 {
                 prune_by(&mut hits, |found| &found.hit);
             }
             if unreported && reported.elapsed() >= REPORT_EVERY {
-                progress(self.best_items(&mount, &mut hits));
+                progress(self.best_items(mount, &mut hits));
                 (reported, unreported) = (Instant::now(), false);
             }
         }
-        Ok(self.best_items(&mount, &mut hits))
+        Ok(self.best_items(mount, &mut hits))
     }
 }
 

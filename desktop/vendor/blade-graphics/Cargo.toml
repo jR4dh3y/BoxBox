@@ -47,9 +47,6 @@ version = "2"
 version = "1"
 features = ["derive"]
 
-[dependencies.codespan-reporting]
-version = "0.12"
-
 [dependencies.hidden-trait]
 version = "0.1"
 
@@ -59,15 +56,32 @@ version = "0.4"
 [dependencies.mint]
 version = "0.5"
 
-[dependencies.naga]
-version = "25.0"
-features = ["wgsl-in"]
-
 [dependencies.once_cell]
 version = "1"
 
 [dependencies.raw-window-handle]
 version = "0.6"
+
+[target.'cfg(not(all(target_os = "linux", not(gles))))'.dependencies.codespan-reporting]
+version = "0.12"
+
+[target.'cfg(not(all(target_os = "linux", not(gles))))'.dependencies.naga]
+version = "25.0"
+features = ["wgsl-in"]
+
+[target.'cfg(all(target_os = "linux", not(gles)))'.dependencies.flate2]
+version = "1"
+default-features = false
+features = ["rust_backend"]
+
+[build-dependencies.naga]
+version = "25.0"
+features = ["wgsl-in", "spv-out"]
+
+[build-dependencies.flate2]
+version = "1"
+default-features = false
+features = ["rust_backend"]
 
 [target.'cfg(all(gles, not(target_arch = "wasm32")))'.dependencies.egl]
 version = "6.0"
@@ -174,6 +188,8 @@ default-features = false
 
 [target.'cfg(any(vulkan, windows, target_os = "linux", target_os = "android", target_os = "freebsd"))'.dependencies.ash]
 version = "0.38"
+default-features = false
+features = ["loaded", "std"]
 
 [target.'cfg(any(vulkan, windows, target_os = "linux", target_os = "android", target_os = "freebsd"))'.dependencies.ash-window]
 version = "0.13"
@@ -184,7 +200,7 @@ version = "0.6"
 [target.'cfg(any(vulkan, windows, target_os = "linux", target_os = "android", target_os = "freebsd"))'.dependencies.gpu-alloc-ash]
 version = "0.7"
 
-[target.'cfg(any(vulkan, windows, target_os = "linux", target_os = "android", target_os = "freebsd"))'.dependencies.naga]
+[target.'cfg(all(not(target_os = "linux"), any(vulkan, windows, target_os = "android", target_os = "freebsd")))'.dependencies.naga]
 version = "25.0"
 features = [
     "wgsl-in",

@@ -80,17 +80,17 @@ fn load(api: &Api, items: &[FileInfo], folder: Option<PathBuf>, pixels: u32) -> 
         }),
         _ => Vec::new(),
     };
-    let apps = apps.into_iter().map(|app| Row { image: app.icon.as_deref().and_then(|path| image(path, pixels)), value: app }).collect();
+    let apps = apps.into_iter().map(|app| Row { image: app.icon.as_deref().and_then(|path| cached_icon(path, pixels)), value: app }).collect();
     let theme = crate::icon_theme::IconTheme::shared();
     let actions = crate::custom_actions::for_targets(&targets)
         .into_iter()
-        .map(|action| Row { image: action.icon.as_deref().and_then(|icon| theme.find(icon)).and_then(|path| image(&path, pixels)), value: action })
+        .map(|action| Row { image: action.icon.as_deref().and_then(|icon| theme.find(icon)).and_then(|path| cached_icon(&path, pixels)), value: action })
         .collect();
     Ok(Loaded { apps, actions, paths: targets.into_iter().map(|target| target.path).collect() })
 }
 
 /// An icon file as a GPU image, made once per file and size and then shared.
-fn image(path: &Path, pixels: u32) -> Option<Arc<RenderImage>> {
+pub(crate) fn cached_icon(path: &Path, pixels: u32) -> Option<Arc<RenderImage>> {
     type Images = HashMap<(PathBuf, u32), Arc<RenderImage>>;
     static IMAGES: std::sync::Mutex<Option<Images>> = std::sync::Mutex::new(None);
     let key = (path.to_path_buf(), pixels);

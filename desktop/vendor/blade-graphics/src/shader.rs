@@ -1,6 +1,8 @@
 use once_cell::sync::Lazy;
+#[cfg(not(all(target_os = "linux", not(gles))))]
 use std::borrow::Cow;
 
+#[cfg(not(all(target_os = "linux", not(gles))))]
 impl From<naga::ShaderStage> for super::ShaderVisibility {
     fn from(stage: naga::ShaderStage) -> Self {
         match stage {
@@ -12,6 +14,7 @@ impl From<naga::ShaderStage> for super::ShaderVisibility {
     }
 }
 
+#[cfg(not(all(target_os = "linux", not(gles))))]
 fn parse_and_validate(
     source: &str,
     ray_query: bool,
@@ -44,79 +47,82 @@ impl super::Context {
         &self,
         desc: super::ShaderDesc,
     ) -> Result<super::Shader, &'static str> {
-        let ray_query = !self.capabilities().ray_query.is_empty();
-        #[cfg(all(
-            not(gles),
-            any(
-                vulkan,
-                windows,
-                target_os = "linux",
-                target_os = "android",
-                target_os = "freebsd"
-            )
-        ))]
+        #[cfg(all(target_os = "linux", not(gles)))]
         {
-            let source_hash = super::hal::shader_cache::hash_source(desc.source, ray_query);
-            if let Some(structs) =
-                self.shader_cache
-                    .get_structs(source_hash, desc.source.len(), ray_query)
-            {
+            let source_hash = super::hal::precompiled::hash_source(desc.source);
+            let bundle = super::hal::precompiled::bundle();
+            if source_hash == bundle.source_hash && desc.source.len() == bundle.source_len as usize {
                 return Ok(super::Shader {
-                    parsed: std::sync::OnceLock::new(),
+                    source_hash,
+                    cached_structs: &bundle.structs,
+                });
+            }
+            return Err("shader source does not match precompiled GPUI bundle");
+        }
+        #[cfg(not(all(target_os = "linux", not(gles))))]
+        {
+            let ray_query = !self.capabilities().ray_query.is_empty();
+            #[cfg(all(
+                not(gles),
+                any(vulkan, windows, target_os = "android", target_os = "freebsd")
+            ))]
+            {
+                let source_hash = super::hal::shader_cache::hash_source(desc.source, ray_query);
+                if let Some(structs) =
+                    self.shader_cache
+                        .get_structs(source_hash, desc.source.len(), ray_query)
+                {
+                    return Ok(super::Shader {
+                        parsed: std::sync::OnceLock::new(),
+                        source: desc.source.to_owned(),
+                        source_hash,
+                        ray_query,
+                        cached_structs: Some(structs),
+                    });
+                }
+                let (module, info) = parse_and_validate(desc.source, ray_query)?;
+                let structs: Vec<(String, u32)> = module
+                    .types
+                    .iter()
+                    .filter_map(|(_, ty)| match (&ty.name, &ty.inner) {
+                        (Some(name), naga::TypeInner::Struct { span, .. }) => {
+                            Some((name.clone(), *span))
+                        }
+                        _ => None,
+                    })
+                    .collect();
+                self.shader_cache.insert_structs(
+                    source_hash,
+                    desc.source.len(),
+                    ray_query,
+                    structs.clone(),
+                );
+                let parsed = std::sync::OnceLock::new();
+                let _ = parsed.set((module, info));
+                return Ok(super::Shader {
+                    parsed,
                     source: desc.source.to_owned(),
                     source_hash,
                     ray_query,
                     cached_structs: Some(structs),
                 });
             }
-            let (module, info) = parse_and_validate(desc.source, ray_query)?;
-            let structs: Vec<(String, u32)> = module
-                .types
-                .iter()
-                .filter_map(|(_, ty)| match (&ty.name, &ty.inner) {
-                    (Some(name), naga::TypeInner::Struct { span, .. }) => {
-                        Some((name.clone(), *span))
-                    }
-                    _ => None,
+            #[cfg(not(all(
+                not(gles),
+                any(vulkan, windows, target_os = "android", target_os = "freebsd")
+            )))]
+            {
+                let (module, info) = parse_and_validate(desc.source, ray_query)?;
+                let parsed = std::sync::OnceLock::new();
+                let _ = parsed.set((module, info));
+                Ok(super::Shader {
+                    parsed,
+                    source: desc.source.to_owned(),
+                    source_hash: [0, 0],
+                    ray_query,
+                    cached_structs: None,
                 })
-                .collect();
-            self.shader_cache.insert_structs(
-                source_hash,
-                desc.source.len(),
-                ray_query,
-                structs.clone(),
-            );
-            let parsed = std::sync::OnceLock::new();
-            let _ = parsed.set((module, info));
-            return Ok(super::Shader {
-                parsed,
-                source: desc.source.to_owned(),
-                source_hash,
-                ray_query,
-                cached_structs: Some(structs),
-            });
-        }
-        #[cfg(not(all(
-            not(gles),
-            any(
-                vulkan,
-                windows,
-                target_os = "linux",
-                target_os = "android",
-                target_os = "freebsd"
-            )
-        )))]
-        {
-            let (module, info) = parse_and_validate(desc.source, ray_query)?;
-            let parsed = std::sync::OnceLock::new();
-            let _ = parsed.set((module, info));
-            Ok(super::Shader {
-                parsed,
-                source: desc.source.to_owned(),
-                source_hash: [0, 0],
-                ray_query,
-                cached_structs: None,
-            })
+            }
         }
     }
 
@@ -128,6 +134,7 @@ impl super::Context {
 pub static EMPTY_CONSTANTS: Lazy<super::PipelineConstants> = Lazy::new(Default::default);
 
 impl super::Shader {
+    #[cfg(not(all(target_os = "linux", not(gles))))]
     pub(crate) fn module_and_info(&self) -> (&naga::Module, &naga::valid::ModuleInfo) {
         let (module, info) = self.parsed.get_or_init(|| {
             parse_and_validate(&self.source, self.ray_query)
@@ -136,6 +143,7 @@ impl super::Shader {
         (module, info)
     }
 
+    #[cfg(not(all(target_os = "linux", not(gles))))]
     pub(crate) fn module(&self) -> &naga::Module {
         self.module_and_info().0
     }
@@ -160,6 +168,7 @@ impl super::Shader {
         }
     }
 
+    #[cfg(not(all(target_os = "linux", not(gles))))]
     pub fn resolve_constants<'a>(
         &'a self,
         constants: &super::PipelineConstants,
@@ -171,22 +180,33 @@ impl super::Shader {
     }
 
     pub fn get_struct_size(&self, struct_name: &str) -> u32 {
-        if let Some(ref structs) = self.cached_structs {
-            if let Some(&(_, span)) = structs.iter().find(|(name, _)| name == struct_name) {
-                return span;
-            }
-        }
-        match self
-            .module()
-            .types
-            .iter()
-            .find(|&(_, ty)| ty.name.as_deref() == Some(struct_name))
+        #[cfg(all(target_os = "linux", not(gles)))]
         {
-            Some((_, ty)) => match ty.inner {
-                naga::TypeInner::Struct { members: _, span } => span,
-                _ => panic!("Type '{struct_name}' is not a struct in the shader"),
-            },
-            None => panic!("Struct '{struct_name}' is not found in the shader"),
+            self.cached_structs
+                .iter()
+                .find(|(name, _)| name == struct_name)
+                .map(|&(_, span)| span)
+                .unwrap_or_else(|| panic!("Struct '{struct_name}' is not found in the shader"))
+        }
+        #[cfg(not(all(target_os = "linux", not(gles))))]
+        {
+            if let Some(ref structs) = self.cached_structs {
+                if let Some(&(_, span)) = structs.iter().find(|(name, _)| name == struct_name) {
+                    return span;
+                }
+            }
+            match self
+                .module()
+                .types
+                .iter()
+                .find(|&(_, ty)| ty.name.as_deref() == Some(struct_name))
+            {
+                Some((_, ty)) => match ty.inner {
+                    naga::TypeInner::Struct { members: _, span } => span,
+                    _ => panic!("Type '{struct_name}' is not a struct in the shader"),
+                },
+                None => panic!("Struct '{struct_name}' is not found in the shader"),
+            }
         }
     }
 
@@ -200,6 +220,7 @@ impl super::Shader {
         );
     }
 
+    #[cfg(not(all(target_os = "linux", not(gles))))]
     pub(crate) fn fill_resource_bindings(
         module: &mut naga::Module,
         sd_infos: &mut [crate::ShaderDataInfo],
@@ -305,6 +326,7 @@ impl super::Shader {
         }
     }
 
+    #[cfg(not(all(target_os = "linux", not(gles))))]
     pub(crate) fn fill_vertex_locations(
         module: &mut naga::Module,
         selected_ep_index: usize,

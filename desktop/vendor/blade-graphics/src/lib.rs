@@ -25,7 +25,28 @@
     clippy::pattern_type_mismatch,
 )]
 
+#[cfg(not(all(target_os = "linux", not(gles))))]
 pub use naga::{back::PipelineConstants, StorageAccess, VectorSize};
+
+#[cfg(all(target_os = "linux", not(gles)))]
+pub type PipelineConstants = std::collections::HashMap<String, f64>;
+
+#[cfg(all(target_os = "linux", not(gles)))]
+bitflags::bitflags! {
+    #[derive(Copy, Clone, Debug, Default, Hash, Eq, PartialEq)]
+    pub struct StorageAccess: u32 {
+        const LOAD = 1;
+        const STORE = 2;
+    }
+}
+
+#[cfg(all(target_os = "linux", not(gles)))]
+#[derive(Copy, Clone, Debug, Hash, Eq, PartialEq)]
+pub enum VectorSize {
+    Bi = 2,
+    Tri = 3,
+    Quad = 4,
+}
 pub type Transform = mint::RowMatrix3x4<f32>;
 
 pub const IDENTITY_TRANSFORM: Transform = mint::RowMatrix3x4 {
@@ -612,12 +633,19 @@ pub struct AccelerationStructureSizes {
     pub scratch: u64,
 }
 
+#[cfg(not(all(target_os = "linux", not(gles))))]
 pub struct Shader {
     parsed: std::sync::OnceLock<(naga::Module, naga::valid::ModuleInfo)>,
     source: String,
     source_hash: [u64; 2],
     ray_query: bool,
     cached_structs: Option<Vec<(String, u32)>>,
+}
+
+#[cfg(all(target_os = "linux", not(gles)))]
+pub struct Shader {
+    source_hash: [u64; 2],
+    cached_structs: &'static [(String, u32)],
 }
 
 #[derive(Clone, Copy)]
@@ -627,6 +655,7 @@ pub struct ShaderFunction<'a> {
     pub constants: &'a PipelineConstants,
 }
 
+#[cfg(not(all(target_os = "linux", not(gles))))]
 impl ShaderFunction<'_> {
     fn entry_point_index(&self) -> usize {
         self.shader

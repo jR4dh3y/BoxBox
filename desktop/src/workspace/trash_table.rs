@@ -35,25 +35,47 @@ pub(crate) fn location(original: &str) -> String {
 
 /// `items` in `sort`'s order; folders first, as in a folder listing.
 pub(crate) fn sort_trash(items: &mut [TrashItem], (column, dir): (Column, SortDir)) {
-    let key = |item: &TrashItem| -> (i64, String) {
-        match column {
-            Column::Deleted => (deletion_millis(&item.deleted_at).unwrap_or(0), String::new()),
-            Column::Location => (0, location(&item.original_path)),
-            Column::Type => (0, if item.is_dir { "Folder".into() } else { type_description(&item.name).into_owned() }),
-            Column::Name | Column::Size | Column::Modified | Column::Shared | Column::Expiry => (0, String::new()),
+    if items.len() <= 1 {
+        return;
+    }
+    let mut keyed: Vec<(usize, bool, i64, String)> = items
+        .iter()
+        .enumerate()
+        .map(|(idx, item)| {
+            let (value, text) = match column {
+                Column::Deleted => (deletion_millis(&item.deleted_at).unwrap_or(0), String::new()),
+                Column::Location => (0, location(&item.original_path)),
+                Column::Type => (0, if item.is_dir { "Folder".into() } else { type_description(&item.name).into_owned() }),
+                Column::Name | Column::Size | Column::Modified | Column::Shared | Column::Expiry => (0, String::new()),
+            };
+            (idx, item.is_dir, value, text)
+        })
+        .collect();
+    keyed.sort_by(|left, right| {
+        if left.1 != right.1 {
+            return if left.1 { Ordering::Less } else { Ordering::Greater };
         }
-    };
-    items.sort_by(|left, right| {
-        if left.is_dir != right.is_dir {
-            return if left.is_dir { Ordering::Less } else { Ordering::Greater };
-        }
-        let ((left_value, left_text), (right_value, right_text)) = (key(left), key(right));
-        let ordering = left_value.cmp(&right_value).then_with(|| natural_cmp(&left_text, &right_text)).then_with(|| natural_cmp(&left.name, &right.name));
+        let ordering = left
+            .2
+            .cmp(&right.2)
+            .then_with(|| natural_cmp(&left.3, &right.3))
+            .then_with(|| natural_cmp(&items[left.0].name, &items[right.0].name));
         match dir {
             SortDir::Asc => ordering,
             SortDir::Desc => ordering.reverse(),
         }
     });
+    let mut perm: Vec<usize> = keyed.into_iter().map(|(idx, ..)| idx).collect();
+    for i in 0..perm.len() {
+        let mut current = i;
+        while perm[current] != i {
+            let next = perm[current];
+            items.swap(current, next);
+            perm[current] = current;
+            current = next;
+        }
+        perm[current] = current;
+    }
 }
 
 impl Workspace {

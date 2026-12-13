@@ -64,7 +64,7 @@ impl Workspace {
         let items = pane.selected_items();
         let [item] = items.as_slice() else { return };
         let (item, api) = (item.clone(), pane.api.clone());
-        self.request_thumbnail(target, item.clone(), cx);
+        self.request_thumbnail(target, &item, cx);
         self.request_item_icon(&api, &item, ICON_SIZE, cx);
     }
 

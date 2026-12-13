@@ -2,7 +2,10 @@
 mod media;
 mod render;
 
-pub use render::{decode_png, decode_supported, dimensions_supported, encode_png};
+pub use render::{
+    decode_bgra_frames, decode_png, decode_supported, dimensions_supported, encode_png, fit,
+    resize_rgba,
+};
 use render::{MAX_SOURCE_BYTES, RenderError};
 use std::{
     fs::File,
@@ -44,6 +47,23 @@ impl From<RenderError> for ThumbnailError {
             RenderError::Limit => Self::LimitExceeded,
         }
     }
+}
+
+/// Whether `thumbnail_path` recognizes `path`'s extension without opening the file.
+pub fn supports_path(path: &std::path::Path) -> bool {
+    let extension = path
+        .extension()
+        .and_then(|extension| extension.to_str())
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    matches!(
+        extension.as_str(),
+        "bmp" | "gif" | "ico" | "jpg" | "jpeg" | "png" | "qoi" | "tif" | "tiff" | "webp"
+            | "mp4" | "m4v" | "mov" | "mkv" | "webm" | "avi" | "mpeg" | "mpg" | "ts" | "m2ts" | "flv"
+            | "mp3" | "wav" | "flac" | "aac" | "ac3" | "aiff" | "ape" | "wv" | "amr" | "ogg"
+            | "oga" | "opus" | "m4a" | "wma"
+            | "pdf"
+    )
 }
 
 /// Renders a local image, video, audio file, or PDF as bounded PNG thumbnail bytes.

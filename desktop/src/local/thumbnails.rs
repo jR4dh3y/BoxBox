@@ -53,17 +53,12 @@ fn render_with(path: &Path, width: u32, height: u32) -> Result<Vec<u8>, Failure>
     let mime = super::mime::from_name(path);
     let thumbnailer = mime.as_deref().and_then(super::thumbnailers::find);
     let image = mime.as_deref().is_some_and(|mime| mime.starts_with("image/"));
-    let Some(thumbnailer) = thumbnailer.filter(|_| !image || builtin_fails(path, width, height)) else {
+    let Some(thumbnailer) = thumbnailer.filter(|_| !image || !boxbox_thumbnail::supports_path(path)) else {
         return Ok(builtin()?);
     };
     let bytes = thumbnailer.run(path, &file_uri(path), width.max(height))?;
     // Normalised to a bounded PNG, whatever the thumbnailer wrote.
     Ok(boxbox_thumbnail::thumbnail_bytes(&bytes, width, height).with_context(|| format!("cannot read the thumbnail made for {}", path.display()))?)
-}
-
-/// An image format the built-in decoder does not know, such as HEIF or SVG.
-fn builtin_fails(path: &Path, width: u32, height: u32) -> bool {
-    matches!(boxbox_thumbnail::thumbnail_path(path, width, height), Err(boxbox_thumbnail::ThumbnailError::UnsupportedFormat))
 }
 
 fn cached(root: &Path, path: &Path, size: u32) -> Result<Vec<u8>> {

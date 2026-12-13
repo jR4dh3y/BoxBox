@@ -138,7 +138,7 @@ pub struct Chooser {
     zoom_scroll: f32,
     thumbnails: ThumbnailCache,
     /// The app that asked, once its desktop entry is read.
-    caller: Option<crate::open_with::App>,
+    caller: Option<(crate::open_with::App, Option<Arc<gpui::RenderImage>>)>,
     filter: Option<usize>,
     choices: Vec<(String, String)>,
     open_menu: Option<Menu>,
@@ -336,7 +336,14 @@ impl Chooser {
         }
         let app_id = self.request.app_id.clone();
         cx.spawn(async move |this, cx| {
-            let app = cx.background_executor().spawn(async move { crate::open_with::app_by_id(&app_id, 32) }).await;
+            let app = cx
+                .background_executor()
+                .spawn(async move {
+                    let app = crate::open_with::app_by_id(&app_id, 32)?;
+                    let icon = app.icon.as_deref().and_then(|path| crate::workspace::menu_extras::cached_icon(path, 32));
+                    Some((app, icon))
+                })
+                .await;
             let _ = this.update(cx, |this, cx| {
                 this.caller = app;
                 cx.notify();
@@ -1570,8 +1577,8 @@ impl Render for Chooser {
                         .gap(px(6.))
                         .debug_selector(|| "chooser-caller".into())
                         .map(|header| match &self.caller {
-                            Some(app) => header
-                                .children(app.icon.clone().map(|icon| img(icon).size(px(16.)).flex_none().object_fit(ObjectFit::Contain)))
+                            Some((app, icon)) => header
+                                .children(icon.clone().map(|icon| img(icon).size(px(16.)).flex_none().object_fit(ObjectFit::Contain)))
                                 .child(format!("For {}", app.name)),
                             None => header.child(format!("For {}", self.request.app_id)),
                         }),

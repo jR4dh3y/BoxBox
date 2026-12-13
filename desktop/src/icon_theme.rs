@@ -14,11 +14,186 @@ use std::time::Duration;
 const APP_SIZE: u32 = 48;
 
 pub struct IconTheme {
-    /// Every icon folder of every theme in the chain: (theme index, folder).
+    /// Every icon folder of every theme in the chain that lacked a fresh cache: (theme index, folder).
     dirs: Vec<(usize, Dir)>,
     /// Icon name → (index into `dirs`, is SVG), in no order.
     names: HashMap<String, Vec<(usize, bool)>>,
+    /// Memory-mapped GTK `icon-theme.cache` v1.0 files, ordered by theme index.
+    #[cfg(unix)]
+    caches: Vec<MmapIconCache>,
     pixmaps: Vec<PathBuf>,
+}
+
+#[cfg(unix)]
+struct MmapSlice {
+    ptr: *const u8,
+    len: usize,
+}
+
+#[cfg(unix)]
+unsafe impl Send for MmapSlice {}
+#[cfg(unix)]
+unsafe impl Sync for MmapSlice {}
+
+#[cfg(unix)]
+impl MmapSlice {
+    fn open(path: &Path) -> Option<Self> {
+        use std::os::fd::AsRawFd as _;
+        let file = std::fs::File::open(path).ok()?;
+        let len = usize::try_from(file.metadata().ok()?.len()).ok()?;
+        if !(12..=(64 << 20)).contains(&len) {
+            return None;
+        }
+        // SAFETY: read-only private mapping of an open file descriptor with validated non-zero length.
+        let ptr = unsafe {
+            libc::mmap(
+                std::ptr::null_mut(),
+                len,
+                libc::PROT_READ,
+                libc::MAP_PRIVATE,
+                file.as_raw_fd(),
+                0,
+            )
+        };
+        if ptr == libc::MAP_FAILED {
+            return None;
+        }
+        Some(Self { ptr: ptr.cast::<u8>(), len })
+    }
+
+    fn as_bytes(&self) -> &[u8] {
+        // SAFETY: `ptr` is valid for `len` bytes for the lifetime of `self`.
+        unsafe { std::slice::from_raw_parts(self.ptr, self.len) }
+    }
+}
+
+#[cfg(unix)]
+impl Drop for MmapSlice {
+    fn drop(&mut self) {
+        // SAFETY: `ptr` and `len` came from `libc::mmap`.
+        unsafe {
+            libc::munmap(self.ptr.cast_mut().cast(), self.len);
+        }
+    }
+}
+
+#[cfg(unix)]
+struct MmapIconCache {
+    theme_idx: usize,
+    data: MmapSlice,
+    hash_offset: usize,
+    n_buckets: u32,
+    /// Indexed by GTK cache directory index -> `Some(Dir)` if the dir is non-symbolic in `index.theme`.
+    dirs: Vec<Option<Dir>>,
+}
+
+#[cfg(unix)]
+fn gtk_icon_hash(name: &[u8]) -> u32 {
+    let Some((&first, rest)) = name.split_first() else { return 0 };
+    let mut h = first as i8 as i32 as u32;
+    for &byte in rest {
+        h = (h << 5).wrapping_sub(h).wrapping_add(byte as i8 as i32 as u32);
+    }
+    h
+}
+
+#[cfg(unix)]
+fn read_be_u16(bytes: &[u8], off: usize) -> Option<u16> {
+    Some(u16::from_be_bytes(bytes.get(off..off + 2)?.try_into().ok()?))
+}
+
+#[cfg(unix)]
+fn read_be_u32(bytes: &[u8], off: usize) -> Option<u32> {
+    Some(u32::from_be_bytes(bytes.get(off..off + 4)?.try_into().ok()?))
+}
+
+#[cfg(unix)]
+fn read_cstr(bytes: &[u8], off: usize) -> Option<&[u8]> {
+    let tail = bytes.get(off..)?;
+    let end = tail.iter().position(|&b| b == 0)?;
+    Some(&tail[..end])
+}
+
+#[cfg(unix)]
+impl MmapIconCache {
+    fn open(theme_idx: usize, root: &Path, theme_folders: &[Dir]) -> Option<Self> {
+        let cache_path = root.join("icon-theme.cache");
+        let cache_mtime = std::fs::metadata(&cache_path).ok()?.modified().ok()?;
+        let root_mtime = std::fs::metadata(root).ok()?.modified().ok()?;
+        if cache_mtime < root_mtime {
+            return None;
+        }
+        let data = MmapSlice::open(&cache_path)?;
+        let bytes = data.as_bytes();
+        if read_be_u16(bytes, 0)? != 1 || read_be_u16(bytes, 2)? != 0 {
+            return None;
+        }
+        let hash_offset = read_be_u32(bytes, 4)? as usize;
+        let dir_list_offset = read_be_u32(bytes, 8)? as usize;
+        let n_buckets = read_be_u32(bytes, hash_offset)?;
+        if n_buckets == 0 || hash_offset.checked_add(4 + (n_buckets as usize).checked_mul(4)?)? > bytes.len() {
+            return None;
+        }
+        let n_dirs = read_be_u32(bytes, dir_list_offset)? as usize;
+        if dir_list_offset.checked_add(4 + n_dirs.checked_mul(4)?)? > bytes.len() {
+            return None;
+        }
+        let folder_map: HashMap<&str, &Dir> = theme_folders
+            .iter()
+            .filter_map(|dir| Some((dir.path.to_str()?, dir)))
+            .collect();
+        let mut dirs = Vec::with_capacity(n_dirs);
+        for i in 0..n_dirs {
+            let name_off = read_be_u32(bytes, dir_list_offset + 4 + i * 4)? as usize;
+            let raw = read_cstr(bytes, name_off)?;
+            let dir = std::str::from_utf8(raw).ok().and_then(|rel| {
+                let template = folder_map.get(rel)?;
+                Some(Dir { path: root.join(rel), ..(*template).clone() })
+            });
+            dirs.push(dir);
+        }
+        Some(Self { theme_idx, data, hash_offset, n_buckets, dirs })
+    }
+
+    /// Visits every SVG/PNG match for `name` in this cache with `(theme_idx, &Dir, is_svg)`.
+    fn visit<'a>(&'a self, name: &[u8], mut f: impl FnMut(usize, &'a Dir, bool)) {
+        let bytes = self.data.as_bytes();
+        let bucket = (gtk_icon_hash(name) % self.n_buckets) as usize;
+        let Some(mut offset) = read_be_u32(bytes, self.hash_offset + 4 + bucket * 4) else { return };
+        for _ in 0..4096 {
+            if offset == 0xFFFF_FFFF {
+                break;
+            }
+            let off = offset as usize;
+            let (Some(chain), Some(name_off), Some(img_list_off)) = (
+                read_be_u32(bytes, off),
+                read_be_u32(bytes, off + 4),
+                read_be_u32(bytes, off + 8),
+            ) else {
+                break;
+            };
+            if read_cstr(bytes, name_off as usize) == Some(name) {
+                let Some(n_images) = read_be_u32(bytes, img_list_off as usize) else { break };
+                let base = img_list_off as usize + 4;
+                for j in 0..n_images as usize {
+                    let entry_off = base + j * 8;
+                    let (Some(dir_idx), Some(flags)) = (read_be_u16(bytes, entry_off), read_be_u16(bytes, entry_off + 2)) else {
+                        break;
+                    };
+                    if let Some(Some(dir)) = self.dirs.get(dir_idx as usize) {
+                        if flags & 2 != 0 {
+                            f(self.theme_idx, dir, true);
+                        }
+                        if flags & 4 != 0 {
+                            f(self.theme_idx, dir, false);
+                        }
+                    }
+                }
+                break;
+            }
+            offset = chain;
+        }
+    }
 }
 
 #[derive(Clone)]
@@ -70,13 +245,23 @@ impl IconTheme {
             queue.extend(parents.split(',').map(str::trim).filter(|parent| !parent.is_empty() && *parent != "hicolor").rev().map(str::to_string));
             chain.push((theme, theme_dirs(&ini)));
         }
-        // Only check bases where each theme directory actually exists, avoiding
-        // thousands of failed openat calls for absent theme roots.
+        // Prefer GTK's prebuilt `icon-theme.cache` when fresh; fall back to scanning
+        // only theme roots that lack one.
         let mut targets: Vec<(usize, PathBuf, Dir)> = Vec::new();
+        #[cfg(unix)]
+        let mut caches: Vec<MmapIconCache> = Vec::new();
         for (index, (theme, theme_folders)) in chain.into_iter().enumerate() {
-            let roots: Vec<PathBuf> = bases.iter().map(|base| base.join(&theme)).filter(|root| root.is_dir()).collect();
-            for dir in theme_folders {
-                for root in &roots {
+            for base in &bases {
+                let root = base.join(&theme);
+                if !root.is_dir() {
+                    continue;
+                }
+                #[cfg(unix)]
+                if let Some(cache) = MmapIconCache::open(index, &root, &theme_folders) {
+                    caches.push(cache);
+                    continue;
+                }
+                for dir in &theme_folders {
                     targets.push((index, root.join(&dir.path), dir.clone()));
                 }
             }
@@ -126,7 +311,11 @@ impl IconTheme {
             targets.into_iter().filter_map(|(index, path, dir)| scan_dir(index, path, dir)).collect()
         };
         let mut dirs = Vec::with_capacity(scanned.len());
-        let mut names: HashMap<String, Vec<(usize, bool)>> = HashMap::with_capacity(8192);
+        let mut names: HashMap<String, Vec<(usize, bool)>> = if scanned.is_empty() {
+            HashMap::new()
+        } else {
+            HashMap::with_capacity(1024)
+        };
         for (index, dir, found) in scanned {
             let at = dirs.len();
             for (stem, svg) in found {
@@ -134,18 +323,46 @@ impl IconTheme {
             }
             dirs.push((index, dir));
         }
-        Self { dirs, names, pixmaps: data.iter().map(|dir| dir.join("pixmaps")).collect() }
+        Self {
+            dirs,
+            names,
+            #[cfg(unix)]
+            caches,
+            pixmaps: data.iter().map(|dir| dir.join("pixmaps")).collect(),
+        }
     }
 
     /// The file for icon `name` drawn at `size` pixels: from the first theme of
     /// the chain that has it, the folder nearest that size, an SVG on a tie.
     pub fn find_sized(&self, name: &str, size: u32) -> Option<PathBuf> {
-        let candidates = self.names.get(name)?;
-        let (dir, svg) = candidates.iter().copied().min_by_key(|(dir, svg)| {
-            let (theme, folder) = &self.dirs[*dir];
-            (*theme, folder.distance(size), folder.scale != 1, !svg, folder.size.abs_diff(size))
-        })?;
-        Some(self.dirs[dir].1.path.join(format!("{name}.{}", if svg { "svg" } else { "png" })))
+        type Best<'a> = ((usize, u32, bool, bool, u32), &'a Path, bool);
+        fn consider<'a>(best: &mut Option<Best<'a>>, theme: usize, folder: &'a Dir, svg: bool, size: u32) {
+            let key = (theme, folder.distance(size), folder.scale != 1, !svg, folder.size.abs_diff(size));
+            if best.is_none_or(|(best_key, _, _)| key < best_key) {
+                *best = Some((key, &folder.path, svg));
+            }
+        }
+        let mut best: Option<Best<'_>> = None;
+        if let Some(candidates) = self.names.get(name) {
+            for &(dir, svg) in candidates {
+                let (theme, folder) = &self.dirs[dir];
+                consider(&mut best, *theme, folder, svg, size);
+            }
+        }
+        #[cfg(unix)]
+        {
+            let name_bytes = name.as_bytes();
+            for cache in &self.caches {
+                if let Some(((best_theme, _, _, _, _), _, _)) = best {
+                    if cache.theme_idx > best_theme {
+                        break;
+                    }
+                }
+                cache.visit(name_bytes, |theme, folder, svg| consider(&mut best, theme, folder, svg, size));
+            }
+        }
+        let (_, path, svg) = best?;
+        Some(path.join(format!("{name}.{}", if svg { "svg" } else { "png" })))
     }
 
     /// The first of `names` the theme has, at `size`.
@@ -290,6 +507,74 @@ mod tests {
         assert_eq!(found("legacy"), Some(PathBuf::from("icons/hicolor/48x48/apps/legacy.png")));
         assert_eq!(found("old.xpm"), Some(PathBuf::from("pixmaps/old.xpm.png")));
         assert_eq!(found("missing"), None);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn gtk_icon_cache_finds_same_icon_without_scanning_dirs() {
+        let root = std::env::temp_dir().join(format!("boxbox-icon-cache-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let theme_dir = root.join("icons/Cached");
+        std::fs::create_dir_all(&theme_dir).unwrap();
+        std::fs::write(
+            theme_dir.join("index.theme"),
+            "[Icon Theme]\nDirectories=16x16/apps,48x48/apps\n[16x16/apps]\nSize=16\nType=Fixed\n[48x48/apps]\nSize=48\nType=Fixed\n",
+        )
+        .unwrap();
+        // Build a minimal valid GTK icon-theme.cache v1.0 with 1 bucket and 1 icon ("editor") in both dirs.
+        let mut cache = Vec::new();
+        let hash_off = 12u32;
+        let bucket_off = hash_off + 8; // 1 bucket
+        let entry_off = bucket_off; // 12 bytes
+        let img_list_off = entry_off + 12; // 4 + 2*8 = 20 bytes
+        let dir_list_off = img_list_off + 20; // 4 + 2*4 = 12 bytes
+        let str_dir0 = dir_list_off + 12;
+        let d0 = b"16x16/apps\0";
+        let str_dir1 = str_dir0 + d0.len() as u32;
+        let d1 = b"48x48/apps\0";
+        let str_name = str_dir1 + d1.len() as u32;
+        let nm = b"editor\0";
+        cache.extend_from_slice(&1u16.to_be_bytes());
+        cache.extend_from_slice(&0u16.to_be_bytes());
+        cache.extend_from_slice(&hash_off.to_be_bytes());
+        cache.extend_from_slice(&dir_list_off.to_be_bytes());
+        // hash table: 1 bucket -> entry_off
+        cache.extend_from_slice(&1u32.to_be_bytes());
+        cache.extend_from_slice(&entry_off.to_be_bytes());
+        // entry: chain=NONE, name=str_name, img_list=img_list_off
+        cache.extend_from_slice(&0xFFFF_FFFFu32.to_be_bytes());
+        cache.extend_from_slice(&str_name.to_be_bytes());
+        cache.extend_from_slice(&img_list_off.to_be_bytes());
+        // image list: 2 entries (dir 0 PNG=4, dir 1 SVG=2)
+        cache.extend_from_slice(&2u32.to_be_bytes());
+        cache.extend_from_slice(&0u16.to_be_bytes());
+        cache.extend_from_slice(&4u16.to_be_bytes());
+        cache.extend_from_slice(&0u32.to_be_bytes());
+        cache.extend_from_slice(&1u16.to_be_bytes());
+        cache.extend_from_slice(&2u16.to_be_bytes());
+        cache.extend_from_slice(&0u32.to_be_bytes());
+        // dir list
+        cache.extend_from_slice(&2u32.to_be_bytes());
+        cache.extend_from_slice(&str_dir0.to_be_bytes());
+        cache.extend_from_slice(&str_dir1.to_be_bytes());
+        cache.extend_from_slice(d0);
+        cache.extend_from_slice(d1);
+        cache.extend_from_slice(nm);
+        std::fs::write(theme_dir.join("icon-theme.cache"), &cache).unwrap();
+
+        let theme = IconTheme::load(Some("Cached"), &[root.clone()], &root.join("none"));
+        assert_eq!(theme.caches.len(), 1);
+        assert!(theme.names.is_empty());
+        assert_eq!(
+            theme.find_sized("editor", 48).map(|p| p.strip_prefix(&root).unwrap().to_path_buf()),
+            Some(PathBuf::from("icons/Cached/48x48/apps/editor.svg"))
+        );
+        assert_eq!(
+            theme.find_sized("editor", 16).map(|p| p.strip_prefix(&root).unwrap().to_path_buf()),
+            Some(PathBuf::from("icons/Cached/16x16/apps/editor.png"))
+        );
+        assert_eq!(theme.find_sized("missing", 48), None);
         let _ = std::fs::remove_dir_all(&root);
     }
 }

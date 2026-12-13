@@ -180,7 +180,11 @@ fn pixels(bytes: &[u8], svg: bool, size: u32) -> anyhow::Result<image::RgbaImage
     let decoded = boxbox_thumbnail::decode_supported(std::io::Cursor::new(bytes), image::Limits::default())?.into_rgba8();
     // Never scaled up: a small PNG stays sharp at its own size.
     Ok(match decoded.width().max(decoded.height()) > size {
-        true => image::imageops::thumbnail(&decoded, size, size),
+        true => {
+            let (w, h) = boxbox_thumbnail::fit(decoded.width(), decoded.height(), size, size);
+            let raw = boxbox_thumbnail::resize_rgba(decoded.as_raw(), decoded.width(), decoded.height(), w, h);
+            image::RgbaImage::from_raw(w, h, raw).expect("resize_rgba size matches dimensions")
+        }
         false => decoded,
     })
 }

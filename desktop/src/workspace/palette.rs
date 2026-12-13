@@ -1,10 +1,11 @@
-use image::{DynamicImage, imageops::FilterType};
+use image::DynamicImage;
 use material_colors::{color::{Argb, Lab}, hct::Hct, quantize::{Quantizer, QuantizerMap, QuantizerWu}, score::Score};
 
 // Match frontend/src/lib/theme/wallpaperPalette.ts: fixed Wu centers, Lab assignment, HCT scoring.
 pub(crate) fn wallpaper_accent(image: &DynamicImage) -> Option<u32> {
-    let pixels = image.resize_exact(48, 48, FilterType::Triangle).to_rgba8();
-    let opaque: Vec<_> = pixels.pixels().filter(|pixel| pixel[3] >= 128)
+    let rgba = image.to_rgba8();
+    let raw = boxbox_thumbnail::resize_rgba(rgba.as_raw(), rgba.width(), rgba.height(), 48, 48);
+    let opaque: Vec<_> = raw.chunks_exact(4).filter(|pixel| pixel[3] >= 128)
         .map(|pixel| Argb::new(255, pixel[0], pixel[1], pixel[2])).collect();
     if opaque.is_empty() { return None; }
     let centers: Vec<_> = QuantizerWu::quantize(&opaque, 64).color_to_count.keys()

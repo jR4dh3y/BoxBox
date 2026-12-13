@@ -8,7 +8,7 @@ use std::path::Path;
 
 use anyhow::{bail, ensure, Context as _};
 
-use super::archive::{normalize, xz, Flow, Member, Visitor};
+use super::archive::{normalize, xz, zstd, Flow, Member, Visitor};
 
 const PAYLOAD_COMPRESSOR: u32 = 1125;
 const STRING: u32 = 6;
@@ -23,10 +23,22 @@ pub(super) fn walk(path: &Path, visit: Visitor) -> anyhow::Result<()> {
     let (compressor, _) = header(&mut file, Some(PAYLOAD_COMPRESSOR))?;
     // Packages from before the tag are gzip.
     match compressor.as_deref().unwrap_or("gzip") {
-        "gzip" => walk_cpio(flate2::read::MultiGzDecoder::new(file), visit),
-        "xz" => walk_cpio(xz(file, false)?, visit),
-        "lzma" => walk_cpio(xz(file, true)?, visit),
-        "zstd" => walk_cpio(zstd::stream::read::Decoder::new(file)?, visit),
+        "gzip" => {
+            let mut r = flate2::read::MultiGzDecoder::new(file);
+            walk_cpio(&mut r, visit)
+        }
+        "xz" => {
+            let mut r = xz(file, false)?;
+            walk_cpio(&mut r, visit)
+        }
+        "lzma" => {
+            let mut r = xz(file, true)?;
+            walk_cpio(&mut r, visit)
+        }
+        "zstd" => {
+            let mut r = zstd(file)?;
+            walk_cpio(&mut r, visit)
+        }
         other => bail!("{other} payloads are not supported"),
     }
 }
@@ -63,7 +75,7 @@ fn header(file: &mut BufReader<File>, wanted: Option<u32>) -> anyhow::Result<(Op
     Ok((value, 16 + count * 16 + store))
 }
 
-fn walk_cpio(mut reader: impl Read, visit: Visitor) -> anyhow::Result<()> {
+fn walk_cpio(mut reader: &mut dyn Read, visit: Visitor) -> anyhow::Result<()> {
     let skip = |reader: &mut dyn Read, count: u64| io::copy(&mut reader.take(count), &mut io::sink());
     loop {
         let mut header = [0; 110];
@@ -80,7 +92,7 @@ fn walk_cpio(mut reader: impl Read, visit: Visitor) -> anyhow::Result<()> {
             return Ok(());
         }
         let path = normalize(&name);
-        let mut data = reader.by_ref().take(size);
+        let mut data = (&mut reader).take(size);
         let flow = match mode & 0o170000 {
             0o100000 => visit(Member::File { path, size, data: &mut data })?,
             0o120000 if size <= 4096 => {

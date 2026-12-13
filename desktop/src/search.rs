@@ -88,6 +88,18 @@ impl Query {
         if self.terms.is_empty() {
             return None;
         }
+        // Fast zero-alloc ASCII prefilter: 99%+ of walked filenames do not match,
+        // so reject them without copying or lowercasing into `lower`.
+        if name.is_ascii() {
+            let hay = name.as_bytes();
+            for term in &self.terms {
+                if let Term::Text(text) = term {
+                    if !text.is_ascii() || !contains_ascii_icase(hay, text.as_bytes()) {
+                        return None;
+                    }
+                }
+            }
+        }
         lower.clear();
         if name.is_ascii() {
             lower.reserve(name.len());
@@ -115,6 +127,36 @@ impl Query {
         }
         Some(weakest)
     }
+}
+
+/// Checks whether ASCII `hay` contains lowercased ASCII `needle`, ignoring case.
+fn contains_ascii_icase(hay: &[u8], needle: &[u8]) -> bool {
+    let n = needle.len();
+    if n == 0 {
+        return true;
+    }
+    if n > hay.len() {
+        return false;
+    }
+    let first = needle[0];
+    let last = needle[n - 1];
+    let last_off = n - 1;
+    let limit = hay.len() - n;
+    for i in 0..=limit {
+        if hay[i].to_ascii_lowercase() == first && hay[i + last_off].to_ascii_lowercase() == last {
+            let mut matched = true;
+            for j in 1..last_off {
+                if hay[i + j].to_ascii_lowercase() != needle[j] {
+                    matched = false;
+                    break;
+                }
+            }
+            if matched {
+                return true;
+            }
+        }
+    }
+    false
 }
 
 fn rank_text(name: &str, text: &str) -> Option<Rank> {

@@ -159,7 +159,7 @@ impl Workspace {
             let icon_size = self.grid_metrics().peek_icon();
             for item in items {
                 if !item.is_dir {
-                    self.request_thumbnail(target, item.clone(), cx);
+                    self.request_thumbnail(target, &item, cx);
                 }
                 if item.is_dir || self.thumbnail(&api, &item).is_none() {
                     self.request_item_icon(&api, &item, icon_size, cx);

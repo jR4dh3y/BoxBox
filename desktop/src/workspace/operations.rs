@@ -1458,7 +1458,7 @@ impl Workspace {
     pub(crate) fn request_thumbnail(
         &mut self,
         target: PaneTarget,
-        item: FileInfo,
+        item: &FileInfo,
         cx: &mut Context<Self>,
     ) {
         let Some(pane) = self.pane_by_id(target.0) else {
@@ -1469,10 +1469,11 @@ impl Workspace {
         }
         let api = pane.api.clone();
         let edge = self.grid_metrics().thumbnail;
-        let key = ThumbnailKey::new(&api, &item, edge);
+        let key = ThumbnailKey::new(&api, item, edge);
         let Some(generation) = self.thumbnail_cache.request(key.clone()) else {
             return;
         };
+        let item = item.clone();
         let rendered = crate::thumbnail_queue::render(move || {
             crate::media::thumbnail(&api, &item, edge, edge * 3 / 4).and_then(|png| super::thumbnails::decode_thumbnail(&png))
         });
