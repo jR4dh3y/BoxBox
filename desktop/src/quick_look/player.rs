@@ -25,6 +25,9 @@ mod platform {
         pub(crate) fn take_frame(&self) -> Option<VideoFrame> {
             match *self {}
         }
+        pub(crate) fn take_ambient(&self) -> Option<image::RgbaImage> {
+            match *self {}
+        }
         pub(crate) fn status(&self) -> Status {
             match *self {}
         }

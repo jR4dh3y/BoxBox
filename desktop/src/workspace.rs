@@ -417,8 +417,8 @@ pub struct Workspace {
     /// The last move to Trash or rename, for Ctrl+Z.
     pub(crate) last_undo: Option<undo::Undo>,
     pub(crate) shortcuts_open: bool,
-    /// The Quick Look window, while it is open.
-    pub(crate) quick_look: Option<gpui::WindowHandle<crate::quick_look::QuickLook>>,
+    /// Quick Look over the folder, while it is open.
+    pub(crate) quick_look: Option<Entity<crate::quick_look::QuickLook>>,
     /// Text selected in the Details panel, which Ctrl+C copies.
     pub(crate) text_selection: Option<crate::components::TextSelection>,
     /// The folders Tab can complete in the location field.
@@ -1516,6 +1516,7 @@ impl Workspace {
             || self.properties.is_some()
             || self.operation_dialog.is_some()
             || self.customize.is_some()
+            || self.quick_look.is_some()
     }
 
     fn clear_selection(&mut self, _: &ClearSelection, window: &mut Window, cx: &mut Context<Self>) {
@@ -1768,6 +1769,7 @@ impl Render for Workspace {
             .when(self.place_menu.is_some(), |root| root.child(self.render_place_menu(cx)))
             .when(self.drop_menu.is_some(), |root| root.child(self.render_drop_menu(cx)))
             .when(self.properties.is_some(), |root| root.child(self.render_properties(cx)))
+            .when_some(self.quick_look.clone(), |root, look| root.child(look))
             .child(self.render_notices(window, cx))
             .when(cfg!(target_os = "linux"), |root| {
                 #[cfg(target_os = "linux")]

@@ -1,15 +1,17 @@
-//! Quick Look: Space on a file opens a window beside the main one that shows
-//! it, as macOS's Quick Look and GNOME's Sushi do. Pictures, text, PDF pages,
+//! Quick Look: Space on a file shows it over the folder, inside the window,
+//! as macOS's Quick Look and Windows' Peek do. Pictures, text, PDF pages,
 //! video and audio are drawn here; any other type shows the system's
-//! thumbnail or its icon. The window follows the pane's cursor, so arrow keys
-//! in either window step through the folder. Space or Escape closes it, and
-//! Enter opens the file in its app.
+//! thumbnail or its icon. There is no title bar: the name, the controls and a
+//! strip of the folder's items sit on a frosted band at the bottom that fades
+//! away while the pointer rests and comes back when it moves. The preview
+//! follows the pane's cursor, so the arrow keys and the strip step through the
+//! folder. Space or Escape closes it, and Enter opens the file in its app.
 
 mod content;
 #[cfg(target_os = "linux")]
 mod library;
 pub(crate) mod pdf;
-mod picture;
+pub(crate) mod picture;
 pub(crate) mod player;
 mod text;
 mod view;
@@ -20,24 +22,30 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use gpui::{
-    actions, px, size, App, AppContext as _, Bounds, Context, DisplayId, Entity, FocusHandle, KeyBinding, ListAlignment, ListState, Pixels, RenderImage, SharedString,
-    Subscription, TitlebarOptions, WeakEntity, Window, WindowBounds, WindowDecorations, WindowHandle, WindowKind, WindowOptions,
+    actions, px, App, Bounds, Context, Entity, FocusHandle, KeyBinding, ListAlignment, ListState, Pixels, RenderImage, SharedString, Subscription,
+    WeakEntity, Window,
 };
 
 pub(crate) use content::Subject;
-use content::{Load, Loaded};
+pub(crate) use view::{white as glass, STRIP_H};
+use content::{Load, Loaded, Shown};
 use player::{Player, Status};
 
 use crate::workspace::operations::PaneTarget;
 use crate::workspace::Workspace;
 
-actions!(quick_look, [Close, OpenInApp, Previous, Next, PreviousPage, NextPage]);
+actions!(quick_look, [Close, OpenInApp, Previous, Next, PreviousPage, NextPage, TogglePlaying]);
 
 /// "Loading…" waits this long, so a quick load never flashes it.
 const LOADING_DELAY: Duration = Duration::from_millis(150);
-const WINDOW_SIZE: (f32, f32) = (960., 680.);
 /// Scroll that turns one PDF page.
 const PAGE_SCROLL: f32 = 160.;
+/// The controls fade away after the pointer and keys rest this long.
+const CHROME_IDLE: Duration = Duration::from_millis(2500);
+/// How long the controls take to fade in or out.
+const CHROME_FADE: Duration = Duration::from_millis(220);
+/// How long the strip takes to slide to the next item.
+const STRIP_SLIDE: Duration = Duration::from_millis(240);
 
 pub fn bind_keys(cx: &mut App) {
     let context = Some("QuickLook");
@@ -51,32 +59,55 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("down", Next, context),
         KeyBinding::new("pageup", PreviousPage, context),
         KeyBinding::new("pagedown", NextPage, context),
+        KeyBinding::new("k", TogglePlaying, context),
     ]);
 }
 
-/// The look the window shares with the main one.
+/// The look Quick Look takes from the workspace.
 pub(crate) struct Style {
-    pub(crate) sans: SharedString,
     pub(crate) mono: SharedString,
     pub(crate) accent: u32,
 }
 
+/// A picture on the GPU and the frosted copy drawn behind the controls over it.
+pub(crate) struct Drawn {
+    image: Arc<RenderImage>,
+    ambient: Option<Arc<RenderImage>>,
+}
+
+impl Drawn {
+    fn new(frames: Vec<image::Frame>, ambient: Option<image::RgbaImage>) -> Self {
+        Self { image: render(frames), ambient: ambient.map(|ambient| render(vec![image::Frame::new(ambient)])) }
+    }
+
+    fn shown(shown: Shown) -> Self {
+        Self::new(shown.picture.frames, Some(shown.ambient))
+    }
+
+    fn release(self, cx: &mut App) {
+        cx.drop_image(self.image, None);
+        if let Some(ambient) = self.ambient {
+            cx.drop_image(ambient, None);
+        }
+    }
+}
+
 pub(crate) enum Content {
     Loading,
-    Picture { image: Arc<RenderImage>, width: u32, height: u32 },
+    Picture { drawn: Drawn, width: u32, height: u32 },
     Text { lines: Arc<Vec<SharedString>>, truncated: bool, list: ListState },
     Pdf(PdfView),
     Media(MediaView),
     Folder,
-    Other { poster: Option<Arc<RenderImage>>, note: Option<String> },
+    Other { poster: Option<Drawn>, note: Option<String> },
 }
 
 pub(crate) struct PdfView {
     document: Arc<pdf::Document>,
-    /// The page asked for; `image` may still be the one before it.
+    /// The page asked for; `drawn` may still be the one before it.
     page: usize,
     count: usize,
-    image: Option<Arc<RenderImage>>,
+    drawn: Option<Drawn>,
     error: Option<String>,
     /// Wheel movement not yet turned into a page.
     scrolled: f32,
@@ -86,14 +117,13 @@ pub(crate) struct MediaView {
     /// Taken out to be stopped off the UI thread.
     player: Option<Player>,
     frame: Option<Arc<RenderImage>>,
-    poster: Option<Arc<RenderImage>>,
+    ambient: Option<Arc<RenderImage>>,
+    poster: Option<Drawn>,
     status: Status,
 }
 
 pub(crate) struct QuickLook {
-    /// Weak, so closing the main window frees it; this window closes with it.
     workspace: WeakEntity<Workspace>,
-    main_window: WindowHandle<Workspace>,
     subject: Subject,
     content: Content,
     /// Bumped per item, so a late load for an earlier one is dropped.
@@ -102,7 +132,7 @@ pub(crate) struct QuickLook {
     _staged: Option<content::Staged>,
     focus: FocusHandle,
     style: Style,
-    /// Video frames replaced but perhaps still on screen; freed a frame later.
+    /// Images replaced but perhaps still on screen; freed a frame later.
     retired: Vec<Arc<RenderImage>>,
     /// The width PDF pages are drawn at, in device pixels.
     page_width: u32,
@@ -110,48 +140,30 @@ pub(crate) struct QuickLook {
     seek_bar: Rc<Cell<Bounds<Pixels>>>,
     /// Whether the icon shown is still being made by the workspace.
     icon_waiting: Cell<bool>,
-    titled: String,
-    sized: bool,
+    chrome: Chrome,
+    /// Where the strip was centred when it started sliding to the current item.
+    strip_from: (f32, Option<Instant>),
     _subscriptions: Vec<Subscription>,
 }
 
-/// Opens Quick Look for `subject` on the main window's display. Not from inside
-/// an update of the workspace: the new window draws at once, reading it.
-pub(crate) fn open(subject: Subject, workspace: Entity<Workspace>, main_window: WindowHandle<Workspace>, style: Style, display: Option<DisplayId>, cx: &mut App) -> Option<WindowHandle<QuickLook>> {
-    let bounds = Bounds::centered(display, size(px(WINDOW_SIZE.0), px(WINDOW_SIZE.1)), cx);
-    let options = WindowOptions {
-        window_bounds: Some(WindowBounds::Windowed(bounds)),
-        titlebar: Some(TitlebarOptions { title: Some(subject.item.name.clone().into()), appears_transparent: false, traffic_light_position: None }),
-        // A child of the main window, so window managers keep it above and float it.
-        kind: WindowKind::Floating,
-        display_id: display,
-        app_id: Some("dev.radhey.BoxBox".into()),
-        window_min_size: Some(size(px(320.), px(240.))),
-        window_decorations: Some(WindowDecorations::Server),
-        ..Default::default()
-    };
-    match cx.open_window(options, |window, cx| cx.new(|cx| QuickLook::new(subject, workspace, main_window, style, window, cx))) {
-        Ok(handle) => Some(handle),
-        Err(error) => {
-            log::warn!("Could not open Quick Look: {error:#}");
-            None
-        }
-    }
+/// Whether the bottom band shows, and when that last changed, for its fade.
+struct Chrome {
+    shown: bool,
+    changed: Option<Instant>,
+    last_activity: Instant,
+    hovered: bool,
+    hide_armed: bool,
 }
 
 impl QuickLook {
-    fn new(subject: Subject, workspace: Entity<Workspace>, main_window: WindowHandle<Workspace>, style: Style, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub(crate) fn new(subject: Subject, workspace: Entity<Workspace>, style: Style, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let focus = cx.focus_handle();
         window.focus(&focus);
-        let subscriptions = vec![
-            cx.observe(&workspace, |this, workspace, cx| this.follow(workspace, cx)),
-            cx.observe_release_in(&workspace, window, |_, _, window, _| window.remove_window()),
-            cx.on_release(|this, cx| this.release(cx)),
-        ];
-        let page_width = (WINDOW_SIZE.0 * window.scale_factor()) as u32;
+        let subscriptions = vec![cx.observe(&workspace, |this, workspace, cx| this.follow(workspace, cx)), cx.on_release(|this, cx| this.release(cx))];
+        let page_width = (f32::from(window.viewport_size().width) * window.scale_factor()) as u32;
+        let strip_from = (subject.index as f32, None);
         let mut quick_look = Self {
             workspace: workspace.downgrade(),
-            main_window,
             subject: subject.clone(),
             content: Content::Loading,
             generation: 0,
@@ -163,15 +175,16 @@ impl QuickLook {
             page_width,
             seek_bar: Rc::default(),
             icon_waiting: Cell::new(false),
-            titled: String::new(),
-            sized: false,
+            chrome: Chrome { shown: true, changed: None, last_activity: Instant::now(), hovered: false, hide_armed: false },
+            strip_from,
             _subscriptions: subscriptions,
         };
         quick_look.load(subject, cx);
+        quick_look.arm_hide(cx);
         quick_look
     }
 
-    /// What the window shows, in words, for the workspace's tests.
+    /// What the overlay shows, in words, for the workspace's tests.
     #[cfg(all(test, target_os = "linux"))]
     pub(crate) fn shown(&self) -> String {
         let name = &self.subject.item.name;
@@ -190,16 +203,38 @@ impl QuickLook {
     fn follow(&mut self, workspace: Entity<Workspace>, cx: &mut Context<Self>) {
         match workspace.read(cx).quick_look_subject(self.subject.pane) {
             Some(subject) if !subject.same(&self.subject) => self.show(subject, cx),
+            Some(subject) if subject.index != self.subject.index => {
+                self.slide_strip(subject.index);
+                self.subject.index = subject.index;
+                cx.notify();
+            }
             _ if self.icon_waiting.get() => cx.notify(),
             _ => {}
         }
     }
 
-    /// Shows another item, asking the workspace for its thumbnail and icon.
+    /// Shows another item, asking the workspace for its icon.
     fn show(&mut self, subject: Subject, cx: &mut Context<Self>) {
         let target = PaneTarget(subject.pane);
         self.workspace.update(cx, |workspace, cx| workspace.request_quick_look_art(target, &subject.item, cx)).ok();
+        self.slide_strip(subject.index);
         self.load(subject, cx);
+    }
+
+    /// The strip slides from where it is drawn now to `index`.
+    fn slide_strip(&mut self, index: usize) {
+        let from = self.strip_center();
+        if (from - index as f32).abs() > f32::EPSILON {
+            self.strip_from = (from, Some(Instant::now()));
+        }
+    }
+
+    /// Where the strip is centred in this frame: on its way from `strip_from` to the item.
+    fn strip_center(&self) -> f32 {
+        let to = self.subject.index as f32;
+        let (from, Some(at)) = self.strip_from else { return to };
+        let t = (at.elapsed().as_secs_f32() / STRIP_SLIDE.as_secs_f32()).min(1.);
+        from + (to - from) * crate::components::motion::ease_out(t)
     }
 
     fn load(&mut self, subject: Subject, cx: &mut Context<Self>) {
@@ -234,14 +269,22 @@ impl QuickLook {
         }
         self._staged = load._staged;
         self.content = match load.loaded {
-            Loaded::Picture(picture) => Content::Picture { image: render(picture.frames), width: picture.width, height: picture.height },
+            Loaded::Picture(shown) => {
+                let (width, height) = (shown.picture.width, shown.picture.height);
+                Content::Picture { drawn: Drawn::shown(shown), width, height }
+            }
             Loaded::Text(text) => {
                 let list = ListState::new(text.lines.len(), ListAlignment::Top, px(400.));
                 Content::Text { lines: Arc::new(text.lines), truncated: text.truncated, list }
             }
-            Loaded::Pdf(document, page) => {
-                Content::Pdf(PdfView { document, page: 0, count: page.count, image: Some(render(vec![page.frame])), error: None, scrolled: 0. })
-            }
+            Loaded::Pdf(document, page, ambient) => Content::Pdf(PdfView {
+                document,
+                page: 0,
+                count: page.count,
+                drawn: Some(Drawn::new(vec![page.frame], Some(ambient))),
+                error: None,
+                scrolled: 0.,
+            }),
             Loaded::Media(player, poster) => {
                 let changes = player.changes();
                 cx.spawn(async move |this, cx| {
@@ -253,10 +296,10 @@ impl QuickLook {
                 })
                 .detach();
                 let status = player.status();
-                Content::Media(MediaView { player: Some(player), frame: None, poster: poster.map(|poster| render(poster.frames)), status })
+                Content::Media(MediaView { player: Some(player), frame: None, ambient: None, poster: poster.map(Drawn::shown), status })
             }
             Loaded::Folder => Content::Folder,
-            Loaded::Other { poster, note } => Content::Other { poster: poster.map(|poster| render(poster.frames)), note },
+            Loaded::Other { poster, note } => Content::Other { poster: poster.map(Drawn::shown), note },
         };
         cx.notify();
     }
@@ -270,52 +313,104 @@ impl QuickLook {
         media.status = player.status();
         if let Some(frame) = player.take_frame() {
             if let Some(buffer) = image::RgbaImage::from_raw(frame.width, frame.height, frame.bgra) {
-                if let Some(old) = media.frame.replace(render(vec![image::Frame::new(buffer)])) {
-                    self.retired.push(old);
-                }
+                self.retired.extend(media.frame.replace(render(vec![image::Frame::new(buffer)])));
             }
-            while self.retired.len() > 2 {
-                cx.drop_image(self.retired.remove(0), None);
-            }
+        }
+        if let Some(ambient) = player.take_ambient() {
+            self.retired.extend(media.ambient.replace(render(vec![image::Frame::new(ambient)])));
+        }
+        while self.retired.len() > 4 {
+            cx.drop_image(self.retired.remove(0), None);
         }
         cx.notify();
     }
 
     /// Frees what the preview drew and stops its player.
     fn release(&mut self, cx: &mut App) {
-        let images: Vec<Arc<RenderImage>> = match &mut self.content {
-            Content::Picture { image, .. } => vec![image.clone()],
-            Content::Pdf(pdf) => pdf.image.take().into_iter().collect(),
-            Content::Media(media) => {
+        match std::mem::replace(&mut self.content, Content::Loading) {
+            Content::Picture { drawn, .. } => drawn.release(cx),
+            Content::Pdf(pdf) => {
+                if let Some(drawn) = pdf.drawn {
+                    drawn.release(cx);
+                }
+            }
+            Content::Media(mut media) => {
                 if let Some(player) = media.player.take() {
                     stop(player, cx);
                 }
-                media.frame.take().into_iter().chain(media.poster.take()).collect()
+                for image in media.frame.into_iter().chain(media.ambient) {
+                    cx.drop_image(image, None);
+                }
+                if let Some(poster) = media.poster {
+                    poster.release(cx);
+                }
             }
-            Content::Other { poster, .. } => poster.take().into_iter().collect(),
-            Content::Loading | Content::Text { .. } | Content::Folder => Vec::new(),
-        };
-        for image in images.into_iter().chain(self.retired.drain(..)) {
+            Content::Other { poster: Some(poster), .. } => poster.release(cx),
+            Content::Loading | Content::Text { .. } | Content::Folder | Content::Other { poster: None, .. } => {}
+        }
+        for image in self.retired.drain(..) {
             cx.drop_image(image, None);
         }
-        self.content = Content::Loading;
     }
 
     fn close(&mut self, _: &Close, window: &mut Window, cx: &mut Context<Self>) {
-        window.remove_window();
-        self.main_window.update(cx, |_, window, _| window.activate_window()).ok();
+        self.workspace.update(cx, |workspace, cx| workspace.close_quick_look(window, cx)).ok();
     }
 
     fn open_in_app(&mut self, _: &OpenInApp, window: &mut Window, cx: &mut Context<Self>) {
         let (target, item) = (PaneTarget(self.subject.pane), self.subject.item.clone());
-        self.workspace.update(cx, |workspace, cx| workspace.activate_item(target, item, cx)).ok();
         self.close(&Close, window, cx);
+        self.workspace.update(cx, |workspace, cx| workspace.activate_item(target, item, cx)).ok();
     }
 
-    fn step(&mut self, delta: isize, cx: &mut Context<Self>) {
+    fn step(&mut self, delta: isize, window: &mut Window, cx: &mut Context<Self>) {
+        self.activity(cx);
         let pane = self.subject.pane;
         // The workspace moves its cursor; `follow` then shows the new item.
-        self.main_window.update(cx, |workspace, window, cx| workspace.quick_look_step(pane, delta, window, cx)).ok();
+        self.workspace.update(cx, |workspace, cx| workspace.quick_look_step(pane, delta, window, cx)).ok();
+    }
+
+    /// The pointer moved or a key was pressed: the controls show, and fade again later.
+    fn activity(&mut self, cx: &mut Context<Self>) {
+        self.chrome.last_activity = Instant::now();
+        if !self.chrome.shown {
+            self.chrome.shown = true;
+            self.chrome.changed = Some(Instant::now());
+            cx.notify();
+        }
+        self.arm_hide(cx);
+    }
+
+    fn arm_hide(&mut self, cx: &mut Context<Self>) {
+        if std::mem::replace(&mut self.chrome.hide_armed, true) {
+            return;
+        }
+        let wait = CHROME_IDLE.saturating_sub(self.chrome.last_activity.elapsed()).max(Duration::from_millis(100));
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(wait).await;
+            this.update(cx, |this, cx| {
+                this.chrome.hide_armed = false;
+                if this.chrome.hovered {
+                    this.chrome.last_activity = Instant::now();
+                }
+                if this.chrome.last_activity.elapsed() < CHROME_IDLE {
+                    this.arm_hide(cx);
+                } else if this.chrome.shown {
+                    this.chrome.shown = false;
+                    this.chrome.changed = Some(Instant::now());
+                    cx.notify();
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn chrome_hovered(&mut self, hovered: bool, cx: &mut Context<Self>) {
+        self.chrome.hovered = hovered;
+        if hovered {
+            self.activity(cx);
+        }
     }
 
     fn turn_page(&mut self, delta: isize, cx: &mut Context<Self>) {
@@ -327,14 +422,23 @@ impl QuickLook {
         pdf.page = page;
         let (document, width, generation) = (pdf.document.clone(), self.page_width.clamp(600, 2400), self.generation);
         cx.spawn(async move |this, cx| {
-            let drawn = cx.background_executor().spawn(async move { document.render(page, width) }).await;
+            let drawn = cx
+                .background_executor()
+                .spawn(async move {
+                    document.render(page, width).map(|page| {
+                        let ambient = picture::ambient(page.frame.buffer());
+                        (page, ambient)
+                    })
+                })
+                .await;
             this.update(cx, |this, cx| this.page_drawn(generation, page, drawn, cx)).ok();
         })
         .detach();
+        self.activity(cx);
         cx.notify();
     }
 
-    fn page_drawn(&mut self, generation: u64, page: usize, drawn: anyhow::Result<pdf::Page>, cx: &mut Context<Self>) {
+    fn page_drawn(&mut self, generation: u64, page: usize, drawn: anyhow::Result<(pdf::Page, image::RgbaImage)>, cx: &mut Context<Self>) {
         if generation != self.generation {
             return;
         }
@@ -344,9 +448,9 @@ impl QuickLook {
             return;
         }
         match drawn {
-            Ok(drawn) => {
-                if let Some(old) = pdf.image.replace(render(vec![drawn.frame])) {
-                    cx.drop_image(old, None);
+            Ok((drawn, ambient)) => {
+                if let Some(old) = pdf.drawn.replace(Drawn::new(vec![drawn.frame], Some(ambient))) {
+                    old.release(cx);
                 }
                 pdf.error = None;
             }
@@ -382,6 +486,7 @@ impl QuickLook {
         if let Some(player) = self.player() {
             player.set_playing(!playing);
         }
+        self.activity(cx);
         cx.notify();
     }
 

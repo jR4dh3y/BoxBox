@@ -26,6 +26,26 @@ pub(crate) struct Picture {
     pub(crate) height: u32,
 }
 
+/// The longest edge of the frosted copy drawn behind the controls. GPUI scales
+/// it up with linear filtering, which with the blur reads as frosted glass.
+const AMBIENT_EDGE: u32 = 48;
+
+/// A small, blurred copy of `pixels`, in the same channel order.
+pub(crate) fn ambient(pixels: &image::RgbaImage) -> image::RgbaImage {
+    let (width, height) = pixels.dimensions();
+    let (width, height) = fit(width, height, AMBIENT_EDGE);
+    image::imageops::blur(&image::imageops::thumbnail(pixels, width, height), 1.6)
+}
+
+/// `width` x `height` scaled to fit `edge`, at least a pixel each way.
+fn fit(width: u32, height: u32, edge: u32) -> (u32, u32) {
+    let longest = width.max(height).max(1);
+    if longest <= edge {
+        return (width.max(1), height.max(1));
+    }
+    ((u64::from(width) * u64::from(edge) / u64::from(longest)).max(1) as u32, (u64::from(height) * u64::from(edge) / u64::from(longest)).max(1) as u32)
+}
+
 pub(crate) fn decode(path: &Path) -> Result<Picture> {
     let svg = path.extension().and_then(|extension| extension.to_str()).is_some_and(|extension| matches!(extension.to_ascii_lowercase().as_str(), "svg" | "svgz"));
     if svg {
@@ -198,6 +218,15 @@ mod tests {
         std::fs::remove_file(&path).unwrap();
         assert_eq!(picture.frames.len(), 3);
         assert_eq!((picture.width, picture.height), (8, 8));
+    }
+
+    #[test]
+    fn the_frosted_copy_is_small_and_keeps_the_shape() {
+        let wide = image::RgbaImage::from_pixel(1920, 1080, image::Rgba([10, 20, 30, 255]));
+        let small = ambient(&wide);
+        assert_eq!(small.dimensions(), (48, 27));
+        assert_eq!(small.get_pixel(20, 10).0, [10, 20, 30, 255]);
+        assert_eq!(ambient(&image::RgbaImage::new(3, 2)).dimensions(), (3, 2));
     }
 
     #[test]

@@ -21,10 +21,11 @@ const REMOTE_LIMIT: u64 = 256 << 20;
 const SYSTEM_DRAWING_EDGE: u32 = 1024;
 const POSTER_EDGE: u32 = 512;
 
-/// The item a preview shows, and the pane it follows.
+/// The item a preview shows, the pane it follows and where it is in the pane.
 #[derive(Clone)]
 pub(crate) struct Subject {
     pub(crate) pane: usize,
+    pub(crate) index: usize,
     pub(crate) api: Arc<Api>,
     pub(crate) item: FileInfo,
 }
@@ -36,15 +37,28 @@ impl Subject {
     }
 }
 
+/// A picture to show, and its frosted copy for behind the controls.
+pub(crate) struct Shown {
+    pub(crate) picture: Picture,
+    pub(crate) ambient: image::RgbaImage,
+}
+
+impl Shown {
+    fn new(picture: Picture) -> Self {
+        let ambient = picture::ambient(picture.frames[0].buffer());
+        Self { picture, ambient }
+    }
+}
+
 pub(crate) enum Loaded {
-    Picture(Picture),
+    Picture(Shown),
     Text(Text),
-    Pdf(Arc<Document>, Page),
+    Pdf(Arc<Document>, Page, image::RgbaImage),
     /// Audio has no frames; its poster is its cover or waveform.
-    Media(Player, Option<Picture>),
+    Media(Player, Option<Shown>),
     Folder,
     /// No preview of the file itself: its thumbnail when the system has one, and why.
-    Other { poster: Option<Picture>, note: Option<String> },
+    Other { poster: Option<Shown>, note: Option<String> },
 }
 
 /// A server file's private copy, removed with the preview that shows it.
@@ -74,17 +88,20 @@ pub(crate) fn load(subject: &Subject, page_width: u32) -> Load {
     };
     let loaded = match Kind::of(&item.name, false) {
         Kind::Image => match picture::decode(&path) {
-            Ok(picture) => Loaded::Picture(picture),
+            Ok(picture) => Loaded::Picture(Shown::new(picture)),
             Err(error) => {
                 log::debug!("quick look decodes {} itself: {error:#}", path.display());
                 match system_picture(&path) {
-                    Some(picture) => Loaded::Picture(picture),
+                    Some(picture) => Loaded::Picture(Shown::new(picture)),
                     None => Loaded::Other { poster: poster(subject), note: None },
                 }
             }
         },
         Kind::Pdf => match Document::open(&path).and_then(|document| document.render(0, page_width).map(|page| (document, page))) {
-            Ok((document, page)) => Loaded::Pdf(Arc::new(document), page),
+            Ok((document, page)) => {
+                let ambient = picture::ambient(page.frame.buffer());
+                Loaded::Pdf(Arc::new(document), page, ambient)
+            }
             Err(error) => Loaded::Other { poster: poster(subject), note: Some(format!("{error:#}")) },
         },
         kind @ (Kind::Video | Kind::Audio) => match Player::open(&path) {
@@ -123,9 +140,10 @@ fn file(api: &Api, item: &FileInfo) -> Result<(PathBuf, Option<Staged>)> {
 }
 
 /// The thumbnail the grid would show, larger.
-fn poster(subject: &Subject) -> Option<Picture> {
+fn poster(subject: &Subject) -> Option<Shown> {
     crate::media::thumbnail(&subject.api, &subject.item, POSTER_EDGE, POSTER_EDGE)
         .and_then(|png| picture::from_encoded(&png))
+        .map(Shown::new)
         .map_err(|error| log::debug!("no quick look poster for {}: {error:#}", subject.item.path))
         .ok()
 }
