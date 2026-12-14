@@ -1900,31 +1900,44 @@ fn space_shows_the_item_in_quick_look_which_follows_the_cursor(cx: &mut TestAppC
     image::RgbaImage::from_pixel(3, 2, image::Rgba([0, 120, 255, 255])).save(fixture.root.join("photo.png")).unwrap();
     cx.simulate_keystrokes("down space");
     cx.run_until_parked();
-    let look = view.read_with(cx, |workspace, _| workspace.quick_look).expect("Space opens Quick Look");
-    let shown = |cx: &mut VisualTestContext| look.update(cx, |look, _, _| look.shown()).unwrap();
+    let look = view.read_with(cx, |workspace, _| workspace.quick_look.clone()).expect("Space opens Quick Look");
+    let shown = |cx: &mut VisualTestContext| look.read_with(cx, |look, _| look.shown());
     assert_eq!(shown(cx), "folder folder");
+    // It is drawn in the window, with a strip of the folder's items.
+    settle(cx);
+    assert!(cx.debug_bounds("quick-look-tile-3").is_some());
 
     // Its arrow keys move the folder's cursor, and the preview follows it.
-    TestAppContext::simulate_keystrokes(&mut cx.cx, look.into(), "right");
+    cx.simulate_keystrokes("right");
     cx.run_until_parked();
     assert_eq!(cursor(&view, cx), (Some(1), vec!["a.txt".into()]));
     assert_eq!(shown(cx), "text a.txt: a.txt");
-    TestAppContext::simulate_keystrokes(&mut cx.cx, look.into(), "down down");
+    cx.simulate_keystrokes("down down");
     cx.run_until_parked();
     assert_eq!(shown(cx), "picture photo.png: 3x2");
-    // As do the folder's own.
     cx.simulate_keystrokes("up");
     cx.run_until_parked();
     assert_eq!(shown(cx), "text b.txt: b.txt");
+    // A tile in the strip shows its item.
+    settle(cx);
+    click(cx, "quick-look-tile-0");
+    cx.run_until_parked();
+    assert_eq!(shown(cx), "folder folder");
+    // The folder's keys do not act behind it.
+    cx.simulate_keystrokes("delete");
+    cx.run_until_parked();
+    assert!(fixture.root.join("folder").exists());
 
-    // Space closes it, from either window.
-    TestAppContext::simulate_keystrokes(&mut cx.cx, look.into(), "space");
-    cx.run_until_parked();
-    assert!(look.update(cx, |_, _, _| ()).is_err(), "Space closes Quick Look");
+    // Space closes it and gives the keys back to the folder.
     cx.simulate_keystrokes("space");
     cx.run_until_parked();
-    let again = view.read_with(cx, |workspace, _| workspace.quick_look).expect("Space opens it again");
+    assert!(view.read_with(cx, |workspace, _| workspace.quick_look.is_none()), "Space closes Quick Look");
+    cx.simulate_keystrokes("down");
+    assert_eq!(cursor(&view, cx), (Some(1), vec!["a.txt".into()]));
     cx.simulate_keystrokes("space");
     cx.run_until_parked();
-    assert!(again.update(cx, |_, _, _| ()).is_err(), "Space in the folder closes it too");
+    assert!(view.read_with(cx, |workspace, _| workspace.quick_look.is_some()), "Space opens it again");
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+    assert!(view.read_with(cx, |workspace, _| workspace.quick_look.is_none()), "Escape closes it");
 }

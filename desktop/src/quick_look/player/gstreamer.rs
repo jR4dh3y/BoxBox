@@ -138,6 +138,8 @@ const SINKS: [&str; 2] = [
 const STATUS_EVERY: Duration = Duration::from_millis(200);
 /// How long a seek while paused may take to bring its frame.
 const PREROLL_WAIT: Duration = Duration::from_secs(2);
+/// How often the frosted copy behind the controls follows the picture.
+const AMBIENT_EVERY: Duration = Duration::from_millis(400);
 
 fn libraries() -> Result<&'static Libraries> {
     static LIBRARIES: OnceLock<Result<Libraries, String>> = OnceLock::new();
@@ -202,6 +204,8 @@ struct Shared {
     /// A seek while paused: the next frame is the preroll one.
     want_preroll: AtomicBool,
     frame: Mutex<Option<VideoFrame>>,
+    /// A frosted copy of a recent frame, for behind the controls.
+    ambient: Mutex<Option<image::RgbaImage>>,
     status: Mutex<Status>,
     wake: async_channel::Sender<()>,
 }
@@ -326,6 +330,7 @@ impl Shared {
         let app = &self.libraries.app;
         let mut preroll_until: Option<Instant> = None;
         let mut status_at = Instant::now() - STATUS_EVERY;
+        let mut ambient_at: Option<Instant> = None;
         while !self.stop.load(Ordering::Acquire) {
             if self.want_preroll.swap(false, Ordering::AcqRel) {
                 preroll_until = Some(Instant::now() + PREROLL_WAIT);
@@ -349,6 +354,14 @@ impl Shared {
             } else {
                 preroll_until = None;
                 if let Some(frame) = self.take_sample(sample) {
+                    if ambient_at.is_none_or(|at| at.elapsed() >= AMBIENT_EVERY) {
+                        ambient_at = Some(Instant::now());
+                        let pixels = image::ImageBuffer::<image::Rgba<u8>, &[u8]>::from_raw(frame.width, frame.height, &frame.bgra);
+                        if let Some(pixels) = pixels {
+                            let pixels = image::imageops::thumbnail(&pixels, (frame.width / 16).max(1), (frame.height / 16).max(1));
+                            *self.ambient.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(crate::quick_look::picture::ambient(&pixels));
+                        }
+                    }
                     *self.frame.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(frame);
                     self.wake();
                 }
@@ -440,6 +453,7 @@ impl Player {
             stop: AtomicBool::new(false),
             want_preroll: AtomicBool::new(false),
             frame: Mutex::new(None),
+            ambient: Mutex::new(None),
             status: Mutex::new(Status::default()),
             wake,
         });
@@ -469,6 +483,10 @@ impl Player {
 
     pub(crate) fn take_frame(&self) -> Option<VideoFrame> {
         self.shared.frame.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).take()
+    }
+
+    pub(crate) fn take_ambient(&self) -> Option<image::RgbaImage> {
+        self.shared.ambient.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).take()
     }
 
     pub(crate) fn status(&self) -> Status {
