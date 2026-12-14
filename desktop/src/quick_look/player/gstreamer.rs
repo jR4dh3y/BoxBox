@@ -350,7 +350,6 @@ impl Shared {
                 preroll_until = None;
                 if let Some(frame) = self.take_sample(sample) {
                     *self.frame.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(frame);
-                    self.status().has_video = true;
                     self.wake();
                 }
             }
