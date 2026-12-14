@@ -196,7 +196,8 @@ impl QuickLook {
 
     /// The file's icon, as the folder shows it.
     fn icon(&self, cx: &mut Context<Self>) -> AnyElement {
-        let workspace = self.workspace.read(cx);
+        let Some(workspace) = self.workspace.upgrade() else { return div().into_any_element() };
+        let workspace = workspace.read(cx);
         let (api, item) = (&self.subject.api, &self.subject.item);
         match workspace.item_icon(api, item, QUICK_LOOK_ICON) {
             EntryIcon::Theme(image) => img(image).size(px(QUICK_LOOK_ICON)).into_any_element(),

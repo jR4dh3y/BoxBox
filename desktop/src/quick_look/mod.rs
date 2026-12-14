@@ -21,7 +21,7 @@ use std::time::{Duration, Instant};
 
 use gpui::{
     actions, px, size, App, AppContext as _, Bounds, Context, DisplayId, Entity, FocusHandle, KeyBinding, ListAlignment, ListState, Pixels, RenderImage, SharedString,
-    Subscription, TitlebarOptions, Window, WindowBounds, WindowDecorations, WindowHandle, WindowKind, WindowOptions,
+    Subscription, TitlebarOptions, WeakEntity, Window, WindowBounds, WindowDecorations, WindowHandle, WindowKind, WindowOptions,
 };
 
 pub(crate) use content::Subject;
@@ -91,7 +91,8 @@ pub(crate) struct MediaView {
 }
 
 pub(crate) struct QuickLook {
-    workspace: Entity<Workspace>,
+    /// Weak, so closing the main window frees it; this window closes with it.
+    workspace: WeakEntity<Workspace>,
     main_window: WindowHandle<Workspace>,
     subject: Subject,
     content: Content,
@@ -142,10 +143,14 @@ impl QuickLook {
     fn new(subject: Subject, workspace: Entity<Workspace>, main_window: WindowHandle<Workspace>, style: Style, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let focus = cx.focus_handle();
         window.focus(&focus);
-        let subscriptions = vec![cx.observe(&workspace, |this, workspace, cx| this.follow(workspace, cx)), cx.on_release(|this, cx| this.release(cx))];
+        let subscriptions = vec![
+            cx.observe(&workspace, |this, workspace, cx| this.follow(workspace, cx)),
+            cx.observe_release_in(&workspace, window, |_, _, window, _| window.remove_window()),
+            cx.on_release(|this, cx| this.release(cx)),
+        ];
         let page_width = (WINDOW_SIZE.0 * window.scale_factor()) as u32;
         let mut quick_look = Self {
-            workspace,
+            workspace: workspace.downgrade(),
             main_window,
             subject: subject.clone(),
             content: Content::Loading,
@@ -193,7 +198,7 @@ impl QuickLook {
     /// Shows another item, asking the workspace for its thumbnail and icon.
     fn show(&mut self, subject: Subject, cx: &mut Context<Self>) {
         let target = PaneTarget(subject.pane);
-        self.workspace.update(cx, |workspace, cx| workspace.request_quick_look_art(target, &subject.item, cx));
+        self.workspace.update(cx, |workspace, cx| workspace.request_quick_look_art(target, &subject.item, cx)).ok();
         self.load(subject, cx);
     }
 
@@ -303,7 +308,7 @@ impl QuickLook {
 
     fn open_in_app(&mut self, _: &OpenInApp, window: &mut Window, cx: &mut Context<Self>) {
         let (target, item) = (PaneTarget(self.subject.pane), self.subject.item.clone());
-        self.workspace.update(cx, |workspace, cx| workspace.activate_item(target, item, cx));
+        self.workspace.update(cx, |workspace, cx| workspace.activate_item(target, item, cx)).ok();
         self.close(&Close, window, cx);
     }
 
