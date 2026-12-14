@@ -114,15 +114,15 @@ Most valuable first.
 | `ui/InlineRename.svelte` | rename in place | keep | ◐ dialog instead | ✓ `workspace/rename.rs`: the row's or tile's name becomes a field (`rename_box`); Enter or a click elsewhere renames, Escape cancels |
 | `KeyboardShortcutsDialog.svelte` | F1 shortcuts | keep | ✓ claimed | ✓ `ui/shortcuts.rs`, listing the keys this app binds, including the movement keys of `workspace/keyboard.rs` |
 
-## Previews: none; every file opens in its app
+## Previews: Quick Look; files open in their apps
 
-The in-app preview is gone (menu entry, Space, "Preview on single click"):
-it showed text files and, for everything else, only a low-resolution
-thumbnail, which the grid already shows. Files open in their native app.
+The web app's preview modal is not ported. Instead, Space shows the item under
+the cursor in a Quick Look window, as Finder and Nautilus (Sushi) do, and
+Enter or the window's Open in App button hands it to its native app.
 
 | Svelte | Role | Native scope | PR | Local |
 |---|---|---|---|---|
-| `FilePreview.svelte`, `preview/*.svelte` | in-app previews | — native app | ✓ claimed | — removed |
+| `FilePreview.svelte`, `preview/*.svelte` | in-app previews | Quick Look window | ✓ claimed | ◐ `quick_look/`: Space (or the item menu's Quick Look) opens a floating window, a child of the main one, for the item under the cursor; Space or Escape closes it, from either window. Its arrow keys move the folder's cursor and the window follows the cursor, as it does when the folder's own keys or a click move it. Pictures at full size (`picture.rs`: the built-in raster decoders with EXIF orientation, animated GIF, WebP and APNG, SVG through resvg; HEIF, AVIF and RAW from the system thumbnailer at 1024 px on Linux); text and code, the first 1 MB, with line numbers (`text.rs`, UTF-8 and UTF-16, binary files refused); PDF one page at a time with Page Up/Down, the wheel or ‹ › (`pdf/`: Poppler's GLib API on Linux, `Windows.Data.Pdf` in a helper process on Windows); video and audio with play, pause, seek and mute (`player/`: GStreamer's `playbin` into an `appsink`, Linux only). GStreamer and Poppler are opened at runtime, so the app starts without them and the window names what is missing. Any other type, and video on Windows, shows the system thumbnail or the file's icon. A server's file is copied to a private folder first (up to 256 MB) and removed with the preview. Not yet: video on Windows (Media Foundation), zoom and pan, text search, syntax colours, archives' contents |
 
 Thumbnails come from `desktop/thumbnail` (a workspace crate) through the shared
 freedesktop cache (`~/.cache/thumbnails`, `local/thumbnails.rs`), on their own

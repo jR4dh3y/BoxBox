@@ -1,0 +1,210 @@
+//! Pictures at full size for Quick Look: the raster formats the app decodes
+//! itself, animated GIF, WebP and APNG frame by frame, and SVG through resvg.
+//! Other types (HEIF, AVIF, camera RAW) come from the system's thumbnailer.
+
+use std::fs::File;
+use std::io::{BufReader, Read};
+use std::path::Path;
+
+use anyhow::{bail, Context as _, Result};
+use image::codecs::{gif::GifDecoder, png::PngDecoder, webp::WebPDecoder};
+use image::{AnimationDecoder, DynamicImage, ImageDecoder, ImageFormat, ImageReader, Limits};
+
+/// Larger pictures are scaled down to fit: more than a screen, and well under
+/// a GPU texture's limit.
+const MAX_EDGE: u32 = 4096;
+/// SVGs are drawn at least this wide, so small icons stay sharp when enlarged.
+const MIN_VECTOR_EDGE: u32 = 1024;
+/// Decoded frames of one animation, past which only its first frame shows.
+const MAX_ANIMATION_BYTES: u64 = 256 << 20;
+const MAX_SVG_BYTES: u64 = 32 << 20;
+
+/// BGRA frames, as GPUI draws them, and the picture's own size.
+pub(crate) struct Picture {
+    pub(crate) frames: Vec<image::Frame>,
+    pub(crate) width: u32,
+    pub(crate) height: u32,
+}
+
+pub(crate) fn decode(path: &Path) -> Result<Picture> {
+    let svg = path.extension().and_then(|extension| extension.to_str()).is_some_and(|extension| matches!(extension.to_ascii_lowercase().as_str(), "svg" | "svgz"));
+    if svg {
+        return vector(path);
+    }
+    let reader = ImageReader::new(BufReader::new(File::open(path).with_context(|| format!("cannot open {}", path.display()))?)).with_guessed_format()?;
+    let format = reader.format().context("not a picture this app reads")?;
+    let mut limits = Limits::default();
+    limits.max_alloc = Some(1 << 30);
+    match format {
+        ImageFormat::Gif => animated(GifDecoder::new(reader.into_inner())?),
+        ImageFormat::WebP => {
+            let decoder = WebPDecoder::new(reader.into_inner())?;
+            if decoder.has_animation() { animated(decoder) } else { still(decoder, limits) }
+        }
+        ImageFormat::Png => {
+            let decoder = PngDecoder::with_limits(reader.into_inner(), limits.clone())?;
+            if decoder.is_apng()? { animated(decoder.apng()?) } else { still(decoder, limits) }
+        }
+        ImageFormat::Jpeg | ImageFormat::Bmp | ImageFormat::Tiff | ImageFormat::Ico | ImageFormat::Qoi => {
+            let mut reader = reader;
+            reader.limits(limits.clone());
+            still(reader.into_decoder()?, limits)
+        }
+        other => bail!("{other:?} pictures are not decoded here"),
+    }
+}
+
+fn still(mut decoder: impl ImageDecoder, mut limits: Limits) -> Result<Picture> {
+    let orientation = decoder.orientation()?;
+    limits.reserve(decoder.total_bytes())?;
+    decoder.set_limits(limits)?;
+    let mut picture = DynamicImage::from_decoder(decoder)?;
+    // As cameras mean it to be seen, which is how other viewers show it.
+    picture.apply_orientation(orientation);
+    let (width, height) = (picture.width(), picture.height());
+    if width > MAX_EDGE || height > MAX_EDGE {
+        picture = picture.thumbnail(MAX_EDGE, MAX_EDGE);
+    }
+    Ok(Picture { frames: vec![image::Frame::new(bgra(picture.into_rgba8()))], width, height })
+}
+
+fn animated<'a>(decoder: impl AnimationDecoder<'a>) -> Result<Picture> {
+    let mut frames = Vec::new();
+    let mut bytes = 0u64;
+    for frame in decoder.into_frames() {
+        let frame = frame?;
+        bytes += frame.buffer().as_raw().len() as u64;
+        if bytes > MAX_ANIMATION_BYTES && !frames.is_empty() {
+            frames.truncate(1);
+            break;
+        }
+        frames.push(frame);
+    }
+    let first = frames.first().context("the animation has no frames")?;
+    let (width, height) = first.buffer().dimensions();
+    let frames = frames
+        .into_iter()
+        .map(|frame| {
+            let delay = frame.delay();
+            let mut buffer = frame.into_buffer();
+            if buffer.width() > MAX_EDGE || buffer.height() > MAX_EDGE {
+                buffer = DynamicImage::ImageRgba8(buffer).thumbnail(MAX_EDGE, MAX_EDGE).into_rgba8();
+            }
+            image::Frame::from_parts(bgra(buffer), 0, 0, delay)
+        })
+        .collect();
+    Ok(Picture { frames, width, height })
+}
+
+fn vector(path: &Path) -> Result<Picture> {
+    let mut bytes = Vec::new();
+    File::open(path)?.take(MAX_SVG_BYTES + 1).read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > MAX_SVG_BYTES {
+        bail!("the SVG is too large to draw");
+    }
+    let tree = resvg::usvg::Tree::from_data(&bytes, &resvg::usvg::Options::default())?;
+    let natural = tree.size();
+    let longest = natural.width().max(natural.height());
+    if !(longest.is_finite() && longest > 0.) {
+        bail!("the SVG has no size");
+    }
+    let edge = (longest.ceil() as u32).clamp(MIN_VECTOR_EDGE, MAX_EDGE);
+    let scale = edge as f32 / longest;
+    let (width, height) = (((natural.width() * scale).round() as u32).max(1), ((natural.height() * scale).round() as u32).max(1));
+    let mut pixmap = resvg::tiny_skia::Pixmap::new(width, height).context("the SVG has no size")?;
+    resvg::render(&tree, resvg::tiny_skia::Transform::from_scale(scale, scale), &mut pixmap.as_mut());
+    // tiny-skia keeps premultiplied pixels; GPUI takes them straight.
+    let straight = pixmap
+        .pixels()
+        .iter()
+        .flat_map(|pixel| {
+            let color = pixel.demultiply();
+            [color.blue(), color.green(), color.red(), color.alpha()]
+        })
+        .collect();
+    let buffer = image::RgbaImage::from_raw(width, height, straight).context("cannot read the drawn SVG")?;
+    Ok(Picture { frames: vec![image::Frame::new(buffer)], width: natural.width().round() as u32, height: natural.height().round() as u32 })
+}
+
+/// GPUI's channel order.
+fn bgra(mut pixels: image::RgbaImage) -> image::RgbaImage {
+    for pixel in pixels.chunks_exact_mut(4) {
+        pixel.swap(0, 2);
+    }
+    pixels
+}
+
+/// A picture the system's thumbnailer drew, as BGRA.
+pub(crate) fn from_encoded(bytes: &[u8]) -> Result<Picture> {
+    let mut limits = Limits::default();
+    limits.max_alloc = Some(256 << 20);
+    let mut reader = ImageReader::new(std::io::Cursor::new(bytes)).with_guessed_format()?;
+    reader.limits(limits);
+    let picture = reader.decode()?;
+    let (width, height) = (picture.width(), picture.height());
+    Ok(Picture { frames: vec![image::Frame::new(bgra(picture.into_rgba8()))], width, height })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn scratch(name: &str) -> std::path::PathBuf {
+        std::env::temp_dir().join(format!("boxbox-quick-look-{}-{name}", std::process::id()))
+    }
+
+    #[test]
+    fn a_photo_decodes_at_its_size_in_gpui_order() {
+        let path = scratch("photo.png");
+        image::RgbaImage::from_pixel(300, 200, image::Rgba([200, 30, 10, 255])).save(&path).unwrap();
+        let picture = decode(&path).unwrap();
+        std::fs::remove_file(&path).unwrap();
+        assert_eq!((picture.width, picture.height), (300, 200));
+        assert_eq!(picture.frames.len(), 1);
+        assert_eq!(picture.frames[0].buffer().get_pixel(0, 0).0, [10, 30, 200, 255]);
+    }
+
+    #[test]
+    fn a_large_picture_is_scaled_to_fit_and_keeps_its_size() {
+        let path = scratch("wide.png");
+        image::RgbImage::new(MAX_EDGE * 2, 100).save(&path).unwrap();
+        let picture = decode(&path).unwrap();
+        std::fs::remove_file(&path).unwrap();
+        assert_eq!((picture.width, picture.height), (MAX_EDGE * 2, 100));
+        assert_eq!(picture.frames[0].buffer().width(), MAX_EDGE);
+    }
+
+    #[test]
+    fn an_svg_is_drawn_sharp_at_its_shape() {
+        let path = scratch("icon.svg");
+        std::fs::write(&path, r#"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="12"><rect width="24" height="12" fill="red"/></svg>"#).unwrap();
+        let picture = decode(&path).unwrap();
+        std::fs::remove_file(&path).unwrap();
+        assert_eq!((picture.width, picture.height), (24, 12));
+        let buffer = picture.frames[0].buffer();
+        assert_eq!(buffer.dimensions(), (MIN_VECTOR_EDGE, MIN_VECTOR_EDGE / 2));
+        assert_eq!(buffer.get_pixel(5, 5).0, [0, 0, 255, 255]);
+    }
+
+    #[test]
+    fn an_animated_gif_keeps_every_frame() {
+        use image::codecs::gif::GifEncoder;
+        let path = scratch("moving.gif");
+        let mut encoder = GifEncoder::new(File::create(&path).unwrap());
+        let frames = (0..3).map(|shade| image::Frame::new(image::RgbaImage::from_pixel(8, 8, image::Rgba([shade * 80, 0, 0, 255]))));
+        encoder.encode_frames(frames).unwrap();
+        drop(encoder);
+        let picture = decode(&path).unwrap();
+        std::fs::remove_file(&path).unwrap();
+        assert_eq!(picture.frames.len(), 3);
+        assert_eq!((picture.width, picture.height), (8, 8));
+    }
+
+    #[test]
+    fn other_files_are_refused() {
+        let path = scratch("notes.png");
+        std::fs::write(&path, "plain words").unwrap();
+        assert!(decode(&path).is_err());
+        std::fs::remove_file(&path).unwrap();
+    }
+}

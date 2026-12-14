@@ -1893,3 +1893,38 @@ fn a_customised_folder_shows_its_icon_and_colours_by_every_path(cx: &mut TestApp
     click(cx, "customize-done");
     assert_eq!(style(&view, cx, "home/Desktop/sub"), plain);
 }
+
+#[gpui::test]
+fn space_shows_the_item_in_quick_look_which_follows_the_cursor(cx: &mut TestAppContext) {
+    let (view, cx, fixture) = open(cx, &["a.txt", "b.txt", "photo.png", "folder/"]);
+    image::RgbaImage::from_pixel(3, 2, image::Rgba([0, 120, 255, 255])).save(fixture.root.join("photo.png")).unwrap();
+    cx.simulate_keystrokes("down space");
+    cx.run_until_parked();
+    let look = view.read_with(cx, |workspace, _| workspace.quick_look).expect("Space opens Quick Look");
+    let shown = |cx: &mut VisualTestContext| look.update(cx, |look, _, _| look.shown()).unwrap();
+    assert_eq!(shown(cx), "folder folder");
+
+    // Its arrow keys move the folder's cursor, and the preview follows it.
+    TestAppContext::simulate_keystrokes(&mut cx.cx, look.into(), "right");
+    cx.run_until_parked();
+    assert_eq!(cursor(&view, cx), (Some(1), vec!["a.txt".into()]));
+    assert_eq!(shown(cx), "text a.txt: a.txt");
+    TestAppContext::simulate_keystrokes(&mut cx.cx, look.into(), "down down");
+    cx.run_until_parked();
+    assert_eq!(shown(cx), "picture photo.png: 3x2");
+    // As do the folder's own.
+    cx.simulate_keystrokes("up");
+    cx.run_until_parked();
+    assert_eq!(shown(cx), "text b.txt: b.txt");
+
+    // Space closes it, from either window.
+    TestAppContext::simulate_keystrokes(&mut cx.cx, look.into(), "space");
+    cx.run_until_parked();
+    assert!(look.update(cx, |_, _, _| ()).is_err(), "Space closes Quick Look");
+    cx.simulate_keystrokes("space");
+    cx.run_until_parked();
+    let again = view.read_with(cx, |workspace, _| workspace.quick_look).expect("Space opens it again");
+    cx.simulate_keystrokes("space");
+    cx.run_until_parked();
+    assert!(again.update(cx, |_, _, _| ()).is_err(), "Space in the folder closes it too");
+}

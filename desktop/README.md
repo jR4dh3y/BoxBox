@@ -37,6 +37,12 @@ Search matches every word of the query against file names below the open folder,
 
 The sidebar lists disks from UDisks2, and phones and network shares from GVfs, both over D-Bus. A row shows how full a mounted volume is, a mark when it is read-only, and is dimmed while unmounted; an encrypted volume shows a lock and asks for its passphrase. Type `smb://server/share`, `sftp://user@host/path` or `ftp://host` in the location bar (Ctrl+L) to mount and open a network location. Network backends are GVfs packages: `gvfs-smb` for SMB, `gvfs-mtp` for phones.
 
+### Quick Look
+
+Press Space on a file to preview it in a window beside the main one, and Space or Escape to close it. The arrow keys step through the folder, and Enter opens the file in its app. Pictures, text and code show in full, PDFs page by page, and video and audio play with seek and mute. Other types show their thumbnail.
+
+On Linux, playback uses GStreamer and PDF pages use Poppler's GLib library. Both are loaded when Quick Look needs them, so BoxBox starts without them. On Debian and Ubuntu, `sudo apt install gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-libav libpoppler-glib8t64` covers common formats. Windows draws PDF pages with its built-in renderer and does not play video yet.
+
 ## Screenshots
 
 | List | Grid |

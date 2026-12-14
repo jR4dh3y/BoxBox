@@ -61,6 +61,8 @@ ashpd = { version = "0.11", default-features = false, features = ["async-std"] }
 async-io = "2"
 backhand = { version = "0.25.5", default-features = false, features = ["gzip", "xz", "zstd"] }
 liblzma = { version = "0.4", default-features = false }
+# GStreamer and Poppler open at run time for Quick Look; already in through ash and blade.
+libloading = "0.8"
 md-5 = "0.10.6"
 oo7 = { version = "0.5", default-features = false, features = ["async-std", "native_crypto"] }
 raw-window-handle = "0.6"

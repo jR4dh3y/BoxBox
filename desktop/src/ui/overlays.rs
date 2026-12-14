@@ -63,6 +63,9 @@ impl Workspace {
                     }
                 }, cx));
             }
+            if single_file {
+                entries.push(self.menu_item("context-quick-look", "Quick Look", "eye", |this, window, cx| this.context_quick_look(window, cx), cx).shortcut("Space"));
+            }
             #[cfg(target_os = "linux")]
             if single_file && local {
                 entries.extend(self.open_with_entries(&menu.extras, cx));
