@@ -41,6 +41,10 @@ Requires:       hicolor-icon-theme
 Requires:       glib2
 Requires:       xdg-utils
 Recommends:     mesa-vulkan-drivers
+# Quick Look opens these at runtime for video, audio and PDF pages.
+Recommends:     gstreamer1-plugins-base
+Recommends:     gstreamer1-plugins-good
+Recommends:     poppler-glib
 Suggests:       udisks2
 Suggests:       gvfs
 Suggests:       gvfs-smb
@@ -48,6 +52,7 @@ Suggests:       gvfs-mtp
 Suggests:       xclip
 Suggests:       ffmpeg-free
 Suggests:       poppler-utils
+Suggests:       gstreamer1-plugin-libav
 
 %description
 BoxBox is a native file manager. Browse folders in list or grid view, open

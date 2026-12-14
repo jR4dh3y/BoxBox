@@ -783,6 +783,7 @@ dependencies = [
  "hex",
  "image",
  "libc",
+ "libloading",
  "liblzma",
  "log",
  "material-colors",

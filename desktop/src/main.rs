@@ -45,6 +45,7 @@ mod progress;
 mod render_gpu;
 mod persist;
 mod profile;
+mod quick_look;
 mod search;
 mod share_status;
 #[cfg_attr(windows, path = "windows/secrets.rs")]
@@ -70,6 +71,8 @@ use crate::workspace::Workspace;
 fn main() {
     #[cfg(windows)]
     local::thumbnails::dispatch_worker();
+    #[cfg(windows)]
+    quick_look::pdf::dispatch_worker();
     let (initial_path, gallery) = match cli::parse(std::env::args_os().skip(1)) {
         Ok(cli::Command::Open(path)) => (path, false),
         Ok(cli::Command::Gallery) => (String::new(), true),

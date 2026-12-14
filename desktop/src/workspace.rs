@@ -60,6 +60,7 @@ pub(crate) mod file_icons;
 pub(crate) mod folder_views;
 pub(crate) mod drive_names;
 pub(crate) mod about;
+pub(crate) mod quick_look;
 #[cfg(target_os = "linux")]
 pub(crate) mod menu_extras;
 #[cfg(windows)]
@@ -315,6 +316,7 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("up", LocationUp, Some("LocationField")),
     ]);
     keyboard::bind_keys(cx);
+    crate::quick_look::bind_keys(cx);
 }
 
 
@@ -415,6 +417,8 @@ pub struct Workspace {
     /// The last move to Trash or rename, for Ctrl+Z.
     pub(crate) last_undo: Option<undo::Undo>,
     pub(crate) shortcuts_open: bool,
+    /// The Quick Look window, while it is open.
+    pub(crate) quick_look: Option<gpui::WindowHandle<crate::quick_look::QuickLook>>,
     /// Text selected in the Details panel, which Ctrl+C copies.
     pub(crate) text_selection: Option<crate::components::TextSelection>,
     /// The folders Tab can complete in the location field.
@@ -615,6 +619,7 @@ impl Workspace {
             confirm: None,
             last_undo: None,
             shortcuts_open: false,
+            quick_look: None,
             text_selection: None,
             location_completion: None,
             completion_generation: 0,
@@ -1720,6 +1725,7 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::paste_clipboard))
             .on_action(cx.listener(Self::move_cursor))
             .on_action(cx.listener(Self::toggle_active))
+            .on_action(cx.listener(Self::toggle_quick_look))
             .on_action(cx.listener(Self::open_menu_key))
             .on_key_down(cx.listener(Self::type_ahead))
             .on_action(cx.listener(Self::open_active))
