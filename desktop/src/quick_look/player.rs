@@ -66,13 +66,11 @@ pub(crate) struct Status {
     /// Unknown until the stream says, and for live streams.
     pub(crate) duration: Option<Duration>,
     pub(crate) muted: bool,
-    /// Whether a video frame has arrived; audio alone never sends one.
-    pub(crate) has_video: bool,
 }
 
 impl Default for Status {
     fn default() -> Self {
-        Self { playback: Playback::Playing, position: Duration::ZERO, duration: None, muted: false, has_video: false }
+        Self { playback: Playback::Playing, position: Duration::ZERO, duration: None, muted: false }
     }
 }
 

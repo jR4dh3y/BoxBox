@@ -171,8 +171,8 @@ impl QuickLook {
         quick_look
     }
 
-    /// What the window shows, in words, for tests.
-    #[cfg(test)]
+    /// What the window shows, in words, for the workspace's tests.
+    #[cfg(all(test, target_os = "linux"))]
     pub(crate) fn shown(&self) -> String {
         let name = &self.subject.item.name;
         match &self.content {
