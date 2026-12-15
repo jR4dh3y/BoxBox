@@ -1,6 +1,6 @@
 //! Poppler's GLib API, opened at run time. A document is not safe to share
-//! between threads, so each open one lives on its own thread and draws the
-//! pages it is asked for.
+//! between threads, so each open one lives on its own thread, which reads
+//! every page's size when it opens and then draws the pages it is asked for.
 
 use std::ffi::{c_char, c_int, c_void, CStr, CString};
 use std::os::unix::ffi::OsStrExt;
@@ -9,8 +9,8 @@ use std::sync::{mpsc, OnceLock};
 
 use anyhow::{anyhow, bail, Context as _, Result};
 
-use super::{page_pixels, Page};
-use crate::quick_look::library::functions;
+use super::{page_pixels, PageSize};
+use crate::library::functions;
 
 // Mirrors a C layout; some fields are only there for their size.
 #[allow(dead_code)]
@@ -100,10 +100,11 @@ fn take_error(glib: &GLib, error: *mut GError) -> String {
     }
 }
 
-type Request = (usize, u32, mpsc::Sender<Result<Page>>);
+type Request = (usize, u32, mpsc::Sender<Result<image::Frame>>);
 
 pub(crate) struct Document {
     requests: mpsc::Sender<Request>,
+    sizes: Vec<PageSize>,
 }
 
 impl Document {
@@ -117,7 +118,7 @@ impl Document {
             .spawn(move || {
                 let document = match OpenDocument::new(libraries, &path) {
                     Ok(document) => {
-                        let _ = opened.send(Ok(()));
+                        let _ = opened.send(Ok(document.sizes()));
                         document
                     }
                     Err(error) => {
@@ -131,12 +132,17 @@ impl Document {
                 }
             })
             .context("cannot start the PDF renderer")?;
-        ready.recv().context("the PDF renderer stopped")??;
-        Ok(Self { requests })
+        let sizes = ready.recv().context("the PDF renderer stopped")??;
+        Ok(Self { requests, sizes })
+    }
+
+    /// Every page's size, in order.
+    pub(crate) fn sizes(&self) -> &[PageSize] {
+        &self.sizes
     }
 
     /// Draws page `index` (from 0) on white, `width` pixels wide.
-    pub(crate) fn render(&self, index: usize, width: u32) -> Result<Page> {
+    pub(crate) fn render(&self, index: usize, width: u32) -> Result<image::Frame> {
         let (reply, answer) = mpsc::channel();
         self.requests.send((index, width, reply)).map_err(|_| anyhow!("the PDF renderer stopped"))?;
         answer.recv().map_err(|_| anyhow!("the PDF renderer stopped"))?
@@ -177,27 +183,42 @@ impl OpenDocument {
         Ok(document)
     }
 
-    fn render(&self, index: usize, target: u32) -> Result<Page> {
-        let Libraries { poppler, cairo, gobject, .. } = self.libraries;
+    /// Page `index`, released when the guard goes.
+    fn page(&self, index: usize) -> Result<PageRef<'_>> {
         if index >= self.count {
             bail!("the PDF has {} pages", self.count);
         }
-        // SAFETY: the index is in range; the page is a new reference, released below.
-        let page = unsafe { (poppler.poppler_document_get_page)(self.document, index as c_int) };
+        // SAFETY: the index is in range; the page is a new reference, released by the guard.
+        let page = unsafe { (self.libraries.poppler.poppler_document_get_page)(self.document, index as c_int) };
         if page.is_null() {
             bail!("cannot read page {}", index + 1);
         }
-        struct Release<'a>(&'a GObject, *mut c_void);
-        impl Drop for Release<'_> {
-            fn drop(&mut self) {
-                // SAFETY: the reference taken above, released once.
-                unsafe { (self.0.g_object_unref)(self.1) };
-            }
-        }
-        let _page = Release(gobject, page);
+        Ok(PageRef(&self.libraries.gobject, page))
+    }
+
+    fn size(&self, page: &PageRef) -> (f64, f64) {
         let (mut points_wide, mut points_high) = (0., 0.);
         // SAFETY: a live page; Poppler writes both sizes.
-        unsafe { (poppler.poppler_page_get_size)(page, &mut points_wide, &mut points_high) };
+        unsafe { (self.libraries.poppler.poppler_page_get_size)(page.1, &mut points_wide, &mut points_high) };
+        (points_wide, points_high)
+    }
+
+    /// Every page's size; one that cannot be read takes the size of the page before it.
+    fn sizes(&self) -> Vec<PageSize> {
+        let mut sizes: Vec<PageSize> = Vec::with_capacity(self.count);
+        for index in 0..self.count {
+            let read = self.page(index).ok().map(|page| self.size(&page)).filter(|(w, h)| w.is_finite() && h.is_finite() && *w > 0. && *h > 0.);
+            let fallback = sizes.last().copied().unwrap_or((612., 792.));
+            sizes.push(read.map_or(fallback, |(w, h)| (w as f32, h as f32)));
+        }
+        sizes
+    }
+
+    fn render(&self, index: usize, target: u32) -> Result<image::Frame> {
+        let Libraries { poppler, cairo, .. } = self.libraries;
+        let held = self.page(index)?;
+        let (points_wide, points_high) = self.size(&held);
+        let page = held.1;
         let (width, height) = page_pixels(points_wide, points_high, target).context("the page has no size")?;
         let pixels = Surface::new(cairo, width, height)?;
         // SAFETY: a valid surface; the context is destroyed before the pixels are read.
@@ -214,7 +235,16 @@ impl OpenDocument {
             (poppler.poppler_page_render)(page, context);
             (cairo.cairo_destroy)(context);
         }
-        Ok(Page { frame: pixels.frame(width, height)?, count: self.count })
+        pixels.frame(width, height)
+    }
+}
+
+struct PageRef<'a>(&'a GObject, *mut c_void);
+
+impl Drop for PageRef<'_> {
+    fn drop(&mut self) {
+        // SAFETY: the reference `page` took, released once.
+        unsafe { (self.0.g_object_unref)(self.1) };
     }
 }
 
@@ -303,8 +333,8 @@ mod tests {
         let document = Document::open(&path).unwrap();
         let page = document.render(0, 400).unwrap();
         std::fs::remove_file(&path).unwrap();
-        assert_eq!(page.count, 1);
-        let buffer = page.frame.buffer();
+        assert_eq!(document.sizes(), [(200., 100.)]);
+        let buffer = page.buffer();
         assert_eq!(buffer.dimensions(), (400, 200));
         // BGRA: white at the top right, blue at the bottom left.
         assert_eq!(buffer.get_pixel(390, 10).0, [255, 255, 255, 255]);

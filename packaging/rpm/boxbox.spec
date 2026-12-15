@@ -41,10 +41,12 @@ Requires:       hicolor-icon-theme
 Requires:       glib2
 Requires:       xdg-utils
 Recommends:     mesa-vulkan-drivers
-# Quick Look opens these at runtime for video, audio and PDF pages.
+# Quick Look opens these at runtime for video, audio and PDF pages, and
+# Extract opens libarchive.
 Recommends:     gstreamer1-plugins-base
 Recommends:     gstreamer1-plugins-good
 Recommends:     poppler-glib
+Recommends:     libarchive
 Suggests:       udisks2
 Suggests:       gvfs
 Suggests:       gvfs-smb

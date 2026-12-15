@@ -38,6 +38,8 @@ Optional, for the features that use them:
 - `udisks2`: disks and removable drives in the sidebar, with mount, unlock and eject.
 - `gvfs` and `gvfs-backends`: phones (MTP) and network locations (`smb://`, `sftp://`, `ftp://`).
 - `ffmpeg` and `poppler-utils`: video and PDF thumbnails.
+- GStreamer (`gstreamer1.0-plugins-base`, `-good`, `-libav`) and Poppler's GLib library (`libpoppler-glib8t64`): video, audio and PDF pages in Quick Look and the Details panel.
+- `libarchive13`: Extract and Extract to… in an archive's menu.
 - A Secret Service keyring, such as GNOME Keyring or KeePassXC: saved server credentials.
 
 On a laptop with two GPUs it draws on the GPU the compositor uses. Set `ZED_DEVICE_ID` to a PCI device ID to pick one yourself.

@@ -331,6 +331,16 @@ impl Api {
         }
     }
 
+    /// Extracts the archive at `path` into `folder`; returns what it made there.
+    #[cfg(target_os = "linux")]
+    pub fn extract(&self, path: &str, folder: &str) -> Result<String> {
+        let _span = crate::profile::span("api.extract").with(|| path.to_string());
+        match &self.provider {
+            Provider::Local(local) => local.extract(path, folder),
+            Provider::Remote(_) => anyhow::bail!("Extracting is available only for local files"),
+        }
+    }
+
     pub fn create_link(&self, target: &str, link: &str) -> Result<()> {
         let _span = crate::profile::span("api.create_link").with(|| link.to_string());
         match &self.provider {

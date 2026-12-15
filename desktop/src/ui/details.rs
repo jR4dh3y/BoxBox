@@ -1,8 +1,12 @@
 //! The Details panel under the toolbar, as Dolphin's Information panel (F11):
 //! the active pane's selection, or the folder when nothing is selected. From
 //! the top: the preview, the name, then the details as label and value columns.
+//! A single file's preview is the file itself (`quick_look/panel.rs`), with
+//! its thumbnail until that loads. Dragging the panel's left edge sizes it.
 
-use gpui::{div, img, prelude::*, px, AnyElement, Context, ObjectFit, SharedString};
+use std::time::Duration;
+
+use gpui::{div, img, prelude::*, px, AnyElement, Context, DragMoveEvent, ObjectFit, SharedString, Window};
 
 use super::{thin_icon, TextScale};
 use crate::api::FileInfo;
@@ -12,6 +16,14 @@ use crate::theme::*;
 use crate::workspace::Workspace;
 
 pub(crate) const DETAILS_WIDTH: f32 = 260.;
+const MIN_WIDTH: f32 = 200.;
+/// At most this, and half the window.
+const MAX_WIDTH: f32 = 640.;
+const PADDING: f32 = 16.;
+/// The strip at the left edge that a drag sizes the panel by.
+const GRIP: f32 = 6.;
+/// A resize is saved once the edge rests this long.
+const SAVE_DELAY: Duration = Duration::from_millis(400);
 const PREVIEW_HEIGHT: f32 = 128.;
 const ICON_SIZE: f32 = 64.;
 
@@ -49,6 +61,18 @@ fn title(name: impl IntoElement, under: impl Into<SharedString>) -> gpui::Div {
         .when(!under.is_empty(), |title| title.child(div().mt(px(2.)).text_color(c(TEXT_SECONDARY)).child(under)))
 }
 
+/// The panel's left edge being dragged.
+struct DetailsResize;
+
+/// The drag draws nothing under the pointer; the panel itself follows it.
+struct NoPreview;
+
+impl Render for NoPreview {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        gpui::Empty
+    }
+}
+
 fn parent(path: &str) -> String {
     path.rsplit_once('/').map(|(parent, _)| parent.to_string()).unwrap_or_default()
 }
@@ -68,34 +92,74 @@ impl Workspace {
         self.request_item_icon(&api, &item, ICON_SIZE, cx);
     }
 
+    /// The panel's width: as last dragged, within its limits and half the window.
+    pub(crate) fn details_width(&self, window: &Window) -> f32 {
+        let most = MAX_WIDTH.min(f32::from(window.viewport_size().width) / 2.).max(MIN_WIDTH);
+        self.preferences.details_width.clamp(MIN_WIDTH, most)
+    }
+
+    fn resize_details(&mut self, width: f32, window: &Window, cx: &mut Context<Self>) {
+        let most = MAX_WIDTH.min(f32::from(window.viewport_size().width) / 2.).max(MIN_WIDTH);
+        let width = width.round().clamp(MIN_WIDTH, most);
+        if width == self.preferences.details_width {
+            return;
+        }
+        self.preferences.details_width = width;
+        self.details_resized += 1;
+        let resized = self.details_resized;
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(SAVE_DELAY).await;
+            this.update(cx, |this, cx| {
+                if this.details_resized == resized {
+                    this.save_preferences(cx);
+                }
+            })
+            .ok();
+        })
+        .detach();
+        cx.notify();
+    }
+
     /// The panel while it is open, opening or closing.
     pub(crate) fn render_details(&self, window: &gpui::Window, cx: &mut Context<Self>) -> Option<AnyElement> {
         // Asks for frames while it moves; the panel and the panes read one share.
         crate::components::motion::progress(self.details_toggled, crate::components::motion::PANEL, window, cx);
         let open = self.details_share();
+        let pane = self.pane();
+        let selected = if self.trash_open || open <= 0. { Vec::new() } else { pane.selected_items() };
+        if !matches!(selected.as_slice(), [item] if !item.is_dir) {
+            self.details_preview.update(cx, |preview, cx| preview.clear(cx));
+        }
         if open <= 0. {
             return None;
         }
-        let pane = self.pane();
-        let selected = if self.trash_open { Vec::new() } else { pane.selected_items() };
+        let width = self.details_width(window);
         let body = match selected.as_slice() {
-            [item] => self.single_details(item, cx),
+            [item] => self.single_details(item, width - PADDING * 2., window, cx),
             [] => self.folder_details(cx),
             items => self.many_details(items, cx),
         };
+        let grip = div()
+            .id("details-grip")
+            .absolute()
+            .left_0()
+            .top_0()
+            .bottom_0()
+            .w(px(GRIP))
+            .cursor(gpui::CursorStyle::ResizeColumn)
+            .on_drag(DetailsResize, |_, _, _, cx| cx.new(|_| NoPreview));
         let panel = div()
             .id("details-panel")
             .debug_selector(|| "details-panel".into())
-            .w(px(DETAILS_WIDTH))
+            .relative()
+            .w(px(width))
             .flex_none()
             .h_full()
             .border_l_1()
             .border_color(c(BORDER_SECONDARY))
             .bg(self.chrome_background())
-            .overflow_y_scroll()
-            .text_xs_tw()
-            .p(px(16.))
-            .child(body);
+            .child(div().id("details-body").size_full().overflow_y_scroll().text_xs_tw().p(px(PADDING)).child(body))
+            .child(grip);
         // It opens by its width, so the contents beside it make room as it comes
         // and take it back as it goes; the panel itself is drawn whole and slides
         // out from the right edge.
@@ -105,9 +169,14 @@ impl Workspace {
                 .justify_end()
                 .flex_none()
                 .h_full()
-                .w(px(DETAILS_WIDTH * open))
+                .w(px(width * open))
                 .overflow_hidden()
                 .opacity(open)
+                .on_drag_move(cx.listener(|this, event: &DragMoveEvent<DetailsResize>, window, cx| {
+                    // The panel's right edge stays; its left follows the pointer.
+                    let width = f32::from(event.bounds.right() - event.event.position.x);
+                    this.resize_details(width, window, cx);
+                }))
                 .child(panel)
                 .into_any_element(),
         )
@@ -130,7 +199,7 @@ impl Workspace {
         }
     }
 
-    fn single_details(&self, item: &FileInfo, cx: &mut Context<Self>) -> gpui::Div {
+    fn single_details(&self, item: &FileInfo, width: f32, window: &Window, cx: &mut Context<Self>) -> gpui::Div {
         let kind = if item.is_dir { "Folder".to_string() } else { type_description(&item.name).into_owned() };
         let mut details = vec![row("Type", self.selectable("details-type", kind, cx))];
         if !item.is_dir {
@@ -139,7 +208,14 @@ impl Workspace {
         details.push(row("Location", self.selectable("details-location", self.location_label(&parent(&item.path)), cx)));
         details.push(row("Modified", self.selectable("details-modified", full_date(item.mod_time), cx)));
         let name = self.selectable("details-name", item.name.clone(), cx);
-        div().flex().flex_col().child(self.preview(item)).child(div().mt(px(12.)).child(title(name, ""))).child(rows(details))
+        let preview = if item.is_dir {
+            self.preview(item)
+        } else {
+            let (api, accent, scale) = (self.pane().api.clone(), self.accent_hex(), window.scale_factor());
+            self.details_preview.update(cx, |preview, cx| preview.show(&api, item, width, accent, scale, cx));
+            if self.details_preview.read(cx).is_live() { div().child(self.details_preview.clone()) } else { self.preview(item) }
+        };
+        div().flex().flex_col().child(preview).child(div().mt(px(12.)).child(title(name, ""))).child(rows(details))
     }
 
     fn folder_details(&self, cx: &mut Context<Self>) -> gpui::Div {

@@ -3,6 +3,8 @@
 mod archive;
 mod copy;
 #[cfg(target_os = "linux")]
+pub(crate) mod extract;
+#[cfg(target_os = "linux")]
 mod network;
 #[cfg(target_os = "linux")]
 mod recent;
@@ -474,6 +476,17 @@ impl LocalFiles {
             .collect::<Result<Vec<_>>>()?;
         let (_, parent, name) = self.resolve_destination(destination)?;
         archive::write_zip_of(&sources, &parent.join(name))
+    }
+
+    /// Extracts the archive at `path` into the folder at `folder`; returns the
+    /// virtual path of what it made there (`extract.rs`).
+    #[cfg(target_os = "linux")]
+    pub fn extract(&self, path: &str, folder: &str) -> Result<String> {
+        let (_, archive) = self.resolve_entry(path)?;
+        let (_, directory) = self.resolve_directory(folder)?;
+        let made = extract::extract(&archive, &directory)?;
+        let name = made.file_name().and_then(|name| name.to_str()).context("the extracted item's name is not UTF-8")?;
+        Ok(format!("{folder}/{name}"))
     }
 
     /// A symbolic link at `link` to the entry at `target`, in the same folder, so

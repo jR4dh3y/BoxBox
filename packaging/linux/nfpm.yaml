@@ -51,8 +51,9 @@ contents:
 # The binary links libxcb, libxkbcommon(-x11), libgcc_s and glibc 2.39, and
 # opens Vulkan, Wayland and fontconfig at runtime, so those are listed too.
 # Open With runs gio (libglib2.0-bin, glib2) and falls back to xdg-open.
-# Quick Look opens GStreamer and Poppler's GLib library at runtime when they
-# are installed, so they are recommended, not required.
+# Quick Look opens GStreamer and Poppler's GLib library, and Extract opens
+# libarchive, at runtime when they are installed, so they are recommended,
+# not required.
 overrides:
   deb:
     depends:
@@ -73,6 +74,7 @@ overrides:
       - gstreamer1.0-plugins-base
       - gstreamer1.0-plugins-good
       - libpoppler-glib8t64 | libpoppler-glib8
+      - libarchive13t64 | libarchive13
     suggests:
       - udisks2
       - gvfs
@@ -99,6 +101,7 @@ overrides:
       - gstreamer1-plugins-base
       - gstreamer1-plugins-good
       - poppler-glib
+      - libarchive
     suggests:
       - udisks2
       - gvfs

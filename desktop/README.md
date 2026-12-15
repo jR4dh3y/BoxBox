@@ -39,9 +39,13 @@ The sidebar lists disks from UDisks2, and phones and network shares from GVfs, b
 
 ### Quick Look
 
-Press Space on a file to preview it over the folder, and Space or Escape to close it. The arrow keys, or the strip of the folder's items along the bottom, step through the folder, and Enter opens the file in its app. The controls fade away while the pointer rests. Pictures, text and code show in full, PDFs page by page, and video and audio play with seek and mute. Other types show their thumbnail.
+Press Space on a file to preview it over the folder, and Space or Escape to close it. The arrow keys, or the strip of the folder's items along the bottom, step through the folder, and Enter opens the file in its app. The controls fade away while the pointer rests. Pictures zoom with the wheel, `+`, `-` and a double click, move when dragged, and turn with `R`. PDFs scroll through every page and zoom with Ctrl and the wheel. Text sizes up with Ctrl and the wheel or `+`. Video and audio play with seek and mute. Other types show their thumbnail.
 
-On Linux, playback uses GStreamer and PDF pages use Poppler's GLib library. Both are loaded when Quick Look needs them, so BoxBox starts without them. On Debian and Ubuntu, `sudo apt install gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-libav libpoppler-glib8t64` covers common formats. Windows draws PDF pages with its built-in renderer and does not play video yet.
+The Details panel (F11) shows the same preview of the selected file above its details; video and audio wait on their first frame until Play. Drag the panel's left edge to size it.
+
+On Linux, playback uses GStreamer and PDF pages use Poppler's GLib library. Both are loaded when they are needed, so BoxBox starts without them. On Debian and Ubuntu, `sudo apt install gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-libav libpoppler-glib8t64` covers common formats. Windows draws PDF pages with its built-in renderer and does not play video yet.
+
+An archive's menu has Extract and Extract to… on Linux. They use libarchive (`libarchive13`), so they read ZIP, 7z, RAR, tar and its compressions, and ISO. A single item keeps its own name; several go into a folder named after the archive. Windows has no Extract rows of its own yet.
 
 ## Screenshots
 

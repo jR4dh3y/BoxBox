@@ -40,9 +40,11 @@ pub(super) fn open<'a>(cx: &'a mut TestAppContext, files: &[&str]) -> (Entity<Wo
     let api = Api::local_with_root(root.clone()).unwrap();
     cx.update(bind_keys);
     cx.update(crate::components::text_field_bind_keys);
-    let (view, cx) = cx.add_window_view(|window, cx| {
-        Workspace::new(startup::Startup::deferred(api, "home"), Fonts { sans: "sans-serif".into(), mono: "monospace".into() }, window, cx)
+    let (window_root, cx) = cx.add_window_view(|window, cx| {
+        let workspace = cx.new(|cx| Workspace::new(startup::Startup::deferred(api, "home"), Fonts { sans: "sans-serif".into(), mono: "monospace".into() }, window, cx));
+        crate::root::Root::new(workspace)
     });
+    let view = window_root.read_with(cx, |window_root, _| window_root.workspace());
     cx.update(|_, app| {
         view.update(app, |workspace, cx| {
             workspace.preferences = Preferences { default_sort: crate::sort::SortField::Name, default_sort_direction: crate::sort::SortDir::Asc, ..Preferences::default() };

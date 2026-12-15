@@ -280,6 +280,7 @@ impl Workspace {
             || self.confirm.is_some()
             || self.properties.is_some()
             || self.settings_open
+            || self.quick_look.is_some()
     }
 }
 

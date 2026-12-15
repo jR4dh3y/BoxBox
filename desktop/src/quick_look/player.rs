@@ -10,13 +10,13 @@ mod platform;
 
 #[cfg(not(target_os = "linux"))]
 mod platform {
-    use super::{Status, VideoFrame};
+    use super::{Start, Status, VideoFrame};
 
     /// No player on this platform: `open` always fails, so none exists.
     pub(crate) enum Player {}
 
     impl Player {
-        pub(crate) fn open(_: &std::path::Path) -> anyhow::Result<Self> {
+        pub(crate) fn open(_: &std::path::Path, _: Start, _: (u32, u32)) -> anyhow::Result<Self> {
             anyhow::bail!("Playing media here is not available on this system yet")
         }
         pub(crate) fn changes(&self) -> async_channel::Receiver<()> {
@@ -25,7 +25,7 @@ mod platform {
         pub(crate) fn take_frame(&self) -> Option<VideoFrame> {
             match *self {}
         }
-        pub(crate) fn take_ambient(&self) -> Option<image::RgbaImage> {
+        pub(crate) fn fit(&self, _: u32, _: u32) {
             match *self {}
         }
         pub(crate) fn status(&self) -> Status {
@@ -44,6 +44,15 @@ mod platform {
 }
 
 pub(crate) use platform::Player;
+
+/// Whether a player starts playing, as Quick Look's does, or waits on its
+/// first frame, as the Details panel's does.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+pub(crate) enum Start {
+    Playing,
+    Paused,
+}
 
 /// A decoded picture, BGRA, `width * 4` bytes a row.
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]

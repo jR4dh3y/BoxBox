@@ -1,0 +1,338 @@
+//! The preview at the top of the Details panel, as Dolphin's Information
+//! panel and Nautilus' preview pane show one: the selected file itself,
+//! loaded as Quick Look loads it, at the panel's width. Video and audio wait
+//! paused on their first frame or cover until Play. Pictures, pages and text
+//! open Quick Look when clicked. Until the preview is loaded, and for types it
+//! cannot draw, the panel keeps the file's thumbnail or icon.
+
+use std::cell::Cell;
+use std::rc::Rc;
+use std::sync::Arc;
+use std::time::Duration;
+
+use gpui::{
+    div, img, prelude::*, px, relative, Action, AnyElement, App, Bounds, Context, Div, MouseButton, MouseDownEvent, MouseMoveEvent, ObjectFit, Pixels,
+    Render, RenderImage, SharedString, Window,
+};
+
+use super::content::{self, Load, Loaded, Room, Staged, Subject};
+use super::player::{clock, Playback, Player, Start, Status};
+use super::Drawn;
+use crate::api::{Api, FileInfo};
+use crate::theme::*;
+use crate::ui::icon;
+
+/// Selection settles this long before its preview loads, so stepping
+/// through a folder shows thumbnails and loads only where it stops.
+const SETTLE: Duration = Duration::from_millis(180);
+/// Pictures past this edge are scaled down; the panel is never this wide.
+const PICTURE_EDGE: u32 = 1600;
+/// Lines of a text file the panel shows.
+const TEXT_LINES: usize = 40;
+
+/// What the panel shows of the file, once it is loaded.
+enum Live {
+    /// Not loaded yet, or a type the panel draws as its thumbnail.
+    None,
+    Picture(Drawn),
+    Text(Arc<Vec<SharedString>>),
+    Page(Drawn),
+    Media(Media),
+}
+
+struct Media {
+    player: Option<Player>,
+    frame: Option<Arc<RenderImage>>,
+    poster: Option<Drawn>,
+    status: Status,
+}
+
+/// A file, as one listing reported it; a new listing of it keeps its preview.
+#[derive(PartialEq)]
+struct Key {
+    api: usize,
+    path: String,
+    mod_time: Option<i64>,
+    size: u64,
+}
+
+impl Key {
+    fn new(api: &Arc<Api>, item: &FileInfo) -> Self {
+        Self { api: Arc::as_ptr(api) as usize, path: item.path.clone(), mod_time: item.mod_time, size: item.size }
+    }
+}
+
+pub(crate) struct PanelPreview {
+    key: Option<Key>,
+    live: Live,
+    /// Bumped per file, so a late load for an earlier one is dropped.
+    generation: u64,
+    _staged: Option<Staged>,
+    /// The panel's inner width, set by the panel as it draws.
+    width: f32,
+    scale_factor: f32,
+    accent: u32,
+    mono: SharedString,
+    seek_bar: Rc<Cell<Bounds<Pixels>>>,
+    /// Frames replaced but perhaps still on screen; freed a frame later.
+    retired: Vec<Arc<RenderImage>>,
+}
+
+impl PanelPreview {
+    pub(crate) fn new(accent: u32, mono: SharedString) -> Self {
+        Self { key: None, live: Live::None, generation: 0, _staged: None, width: 228., scale_factor: 1., accent, mono, seek_bar: Rc::default(), retired: Vec::new() }
+    }
+
+    /// Whether the file is drawn here; until then the panel shows its thumbnail.
+    pub(crate) fn is_live(&self) -> bool {
+        !matches!(self.live, Live::None)
+    }
+
+    /// Shows `item`, `width` pixels wide, loading it once the selection settles.
+    pub(crate) fn show(&mut self, api: &Arc<Api>, item: &FileInfo, width: f32, accent: u32, scale_factor: f32, cx: &mut Context<Self>) {
+        self.width = width;
+        self.accent = accent;
+        self.scale_factor = scale_factor;
+        if let Live::Media(Media { player: Some(player), .. }) = &self.live {
+            let device = (width * scale_factor) as u32;
+            player.fit(device, device);
+        }
+        let key = Key::new(api, item);
+        if self.key.as_ref() == Some(&key) {
+            return;
+        }
+        self.clear(cx);
+        self.key = Some(key);
+        let generation = self.generation;
+        let subject = Subject { pane: 0, index: 0, api: api.clone(), item: item.clone() };
+        let device = (width * scale_factor) as u32;
+        let room = Room { page_width: device.clamp(256, 1600), picture_edge: PICTURE_EDGE, start: Start::Paused, video: (device, device) };
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(SETTLE).await;
+            if this.update(cx, |this, _| this.generation != generation).unwrap_or(true) {
+                return;
+            }
+            let load = cx.background_executor().spawn(async move { content::load(&subject, room) }).await;
+            this.update(cx, |this, cx| this.loaded(generation, load, cx)).ok();
+        })
+        .detach();
+    }
+
+    /// Nothing selected, or not one file: the preview lets its file go.
+    pub(crate) fn clear(&mut self, cx: &mut App) {
+        if self.key.is_none() && !self.is_live() {
+            return;
+        }
+        self.generation += 1;
+        self.key = None;
+        self._staged = None;
+        match std::mem::replace(&mut self.live, Live::None) {
+            Live::Picture(drawn) | Live::Page(drawn) => drawn.release(cx),
+            Live::Media(mut media) => {
+                if let Some(player) = media.player.take() {
+                    super::stop(player, cx);
+                }
+                if let Some(frame) = media.frame {
+                    cx.drop_image(frame, None);
+                }
+                if let Some(poster) = media.poster {
+                    poster.release(cx);
+                }
+            }
+            Live::None | Live::Text(_) => {}
+        }
+        for image in self.retired.drain(..) {
+            cx.drop_image(image, None);
+        }
+    }
+
+    /// Quick Look opened over it: the panel's player stops talking over it.
+    pub(crate) fn pause(&mut self, cx: &mut Context<Self>) {
+        if let Live::Media(Media { player: Some(player), status, .. }) = &self.live {
+            if status.playback == Playback::Playing {
+                player.set_playing(false);
+                cx.notify();
+            }
+        }
+    }
+
+    fn loaded(&mut self, generation: u64, load: Load, cx: &mut Context<Self>) {
+        if generation != self.generation {
+            if let Loaded::Media(player, _) = load.loaded {
+                super::stop(player, cx);
+            }
+            return;
+        }
+        self._staged = load._staged;
+        self.live = match load.loaded {
+            Loaded::Picture(shown) => Live::Picture(Drawn::new(shown.picture.frames, None)),
+            Loaded::Text(text) => Live::Text(Arc::new(text.lines.into_iter().take(TEXT_LINES).collect())),
+            Loaded::Pdf(_, first) => Live::Page(Drawn::new(vec![first], None)),
+            Loaded::Media(player, poster) => {
+                let changes = player.changes();
+                cx.spawn(async move |this, cx| {
+                    while changes.recv().await.is_ok() {
+                        if this.update(cx, |this, cx| this.media_changed(generation, cx)).is_err() {
+                            break;
+                        }
+                    }
+                })
+                .detach();
+                let status = player.status();
+                Live::Media(Media { player: Some(player), frame: None, poster: poster.map(|poster| Drawn::new(poster.picture.frames, None)), status })
+            }
+            Loaded::Folder | Loaded::Other { .. } => Live::None,
+        };
+        cx.notify();
+    }
+
+    fn media_changed(&mut self, generation: u64, cx: &mut Context<Self>) {
+        if generation != self.generation {
+            return;
+        }
+        let Live::Media(media) = &mut self.live else { return };
+        let Some(player) = &media.player else { return };
+        media.status = player.status();
+        if let Some(frame) = player.take_frame() {
+            if let Some(buffer) = image::RgbaImage::from_raw(frame.width, frame.height, frame.bgra) {
+                self.retired.extend(media.frame.replace(super::render(vec![image::Frame::new(buffer)])));
+            }
+        }
+        while self.retired.len() > 2 {
+            cx.drop_image(self.retired.remove(0), None);
+        }
+        cx.notify();
+    }
+
+    fn toggle_playing(&mut self, cx: &mut Context<Self>) {
+        let Live::Media(Media { player: Some(player), status, .. }) = &self.live else { return };
+        player.set_playing(status.playback != Playback::Playing);
+        cx.notify();
+    }
+
+    fn toggle_muted(&mut self, cx: &mut Context<Self>) {
+        let Live::Media(Media { player: Some(player), status, .. }) = &self.live else { return };
+        player.set_muted(!status.muted);
+        cx.notify();
+    }
+
+    fn seek_at(&mut self, x: Pixels, cx: &mut Context<Self>) {
+        let bar = self.seek_bar.get();
+        let Live::Media(media) = &mut self.live else { return };
+        let (Some(duration), Some(player)) = (media.status.duration, &media.player) else { return };
+        if bar.size.width <= px(0.) {
+            return;
+        }
+        let position = duration.mul_f32(((x - bar.left()) / bar.size.width).clamp(0., 1.));
+        media.status.position = position;
+        player.seek(position);
+        cx.notify();
+    }
+
+    /// A picture, page or frame fitted in the panel's width, no taller than it is wide.
+    fn framed(&self, image: &Arc<RenderImage>, tall: f32) -> Div {
+        let pixels = image.size(0);
+        let (width, height) = (pixels.width.0.max(1) as f32, pixels.height.0.max(1) as f32);
+        let scale = (self.width / width).min(self.width * tall / height);
+        div().flex().justify_center().child(
+            div()
+                .w(px(width * scale))
+                .h(px(height * scale))
+                .rounded(px(6.))
+                .overflow_hidden()
+                .child(img(image.clone()).size_full().object_fit(ObjectFit::Fill)),
+        )
+    }
+
+    fn media(&self, media: &Media, cx: &mut Context<Self>) -> AnyElement {
+        let status = &media.status;
+        if let Playback::Failed(reason) = &status.playback {
+            return div().text_color(c(TEXT_MUTED)).child(reason.clone()).into_any_element();
+        }
+        let playing = status.playback == Playback::Playing;
+        let picture = media.frame.as_ref().or(media.poster.as_ref().map(|poster| &poster.image));
+        let toggle = cx.listener(|this, _: &MouseDownEvent, _, cx| this.toggle_playing(cx));
+        let screen = match picture {
+            Some(image) => self.framed(image, 1.).relative().child(
+                // A paused video says it plays; a playing one keeps its picture clear.
+                div()
+                    .absolute()
+                    .inset_0()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .cursor_pointer()
+                    .on_mouse_down(MouseButton::Left, toggle)
+                    .when(!playing, |cover| cover.child(div().size(px(44.)).rounded_full().bg(gpui::black().opacity(0.55)).flex().items_center().justify_center().child(icon("play", 22., gpui::white().into())))),
+            ),
+            None => div(),
+        };
+        let share = match status.duration {
+            Some(duration) if !duration.is_zero() => (status.position.as_secs_f32() / duration.as_secs_f32()).clamp(0., 1.),
+            _ => 0.,
+        };
+        let bounds = self.seek_bar.clone();
+        let seek = div()
+            .id("details-seek")
+            .relative()
+            .flex_1()
+            .h(px(16.))
+            .flex()
+            .items_center()
+            .cursor_pointer()
+            .child(gpui::canvas(move |area, _, _| bounds.set(area), |_, _, _, _| {}).absolute().inset_0())
+            .child(div().relative().w_full().h(px(3.)).rounded_full().bg(c(BORDER_PRIMARY)).child(div().h_full().w(relative(share)).rounded_full().bg(c(self.accent))))
+            .on_mouse_down(MouseButton::Left, cx.listener(|this, event: &MouseDownEvent, _, cx| this.seek_at(event.position.x, cx)))
+            .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, _, cx| {
+                if event.pressed_button == Some(MouseButton::Left) {
+                    this.seek_at(event.position.x, cx);
+                }
+            }));
+        let button = |id: &'static str, glyph: &'static str| {
+            div().id(id).flex_none().size(px(24.)).flex().items_center().justify_center().rounded(px(4.)).cursor_pointer().hover(|style| style.bg(c(SURFACE_TERTIARY))).child(icon(glyph, 14., c(TEXT_PRIMARY)))
+        };
+        let transport = div()
+            .mt(px(6.))
+            .flex()
+            .items_center()
+            .gap(px(6.))
+            .text_color(c(TEXT_SECONDARY))
+            .child(button("details-play", if playing { "pause" } else { "play" }).on_click(cx.listener(|this, _, _, cx| this.toggle_playing(cx))))
+            .child(seek)
+            .child(div().flex_none().child(format!("{} / {}", clock(status.position), clock(status.duration.unwrap_or_default()))))
+            .child(button("details-mute", if status.muted { "volume-x" } else { "volume-2" }).on_click(cx.listener(|this, _, _, cx| this.toggle_muted(cx))));
+        div().flex().flex_col().child(screen).child(transport).into_any_element()
+    }
+}
+
+/// A click on a picture, page or text: Quick Look, larger.
+fn opens_quick_look(element: Div) -> gpui::Stateful<Div> {
+    element.id("details-preview-open").cursor_pointer().on_click(|_, window, cx| window.dispatch_action(crate::workspace::keyboard::ToggleQuickLook.boxed_clone(), cx))
+}
+
+impl Render for PanelPreview {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        match &self.live {
+            Live::None => div().into_any_element(),
+            Live::Picture(drawn) | Live::Page(drawn) => opens_quick_look(self.framed(&drawn.image, 1.3)).into_any_element(),
+            Live::Text(lines) => opens_quick_look(
+                div()
+                    .w(px(self.width))
+                    .max_h(px(self.width * 1.1))
+                    .overflow_hidden()
+                    .rounded(px(6.))
+                    .border_1()
+                    .border_color(c(BORDER_SECONDARY))
+                    .bg(c(SURFACE_PRIMARY))
+                    .p(px(8.))
+                    .font_family(self.mono.clone())
+                    .text_size(px(10.))
+                    .line_height(px(15.))
+                    .text_color(c(TEXT_SECONDARY))
+                    .children(lines.iter().map(|line| div().whitespace_nowrap().overflow_hidden().child(if line.is_empty() { SharedString::from(" ") } else { line.clone() }))),
+            )
+            .into_any_element(),
+            Live::Media(media) => self.media(media, cx),
+        }
+    }
+}
