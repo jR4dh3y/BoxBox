@@ -121,6 +121,8 @@ The health response is:
 
 ## Permission Notes
 
+The BoxBox server runs without root by default. For the default user and how to pick another one, see [Running Docker without root](docker-without-root.md).
+
 In standard mode, when an image with automatic ownership repair starts its entrypoint as root, it gives the configured data directory (`data_dir` or `BOXBOX_DATA_DIR`, `/data` by default) and `/tmp/boxbox` to `PUID` and `PGID`, then drops privileges. This supports a custom identity on fresh volumes and works with a custom data directory in place of `/data`. NAS mode skips ownership repair and uses its own [service identity and file permissions](nas.md#file-permissions-for-boxbox-itself).
 
 Use the image's default entrypoint for BoxBox. Overriding it can leave the server running as root. If you explicitly set `--user` or Compose `user:`, Docker starts BoxBox as that user and you manage the volume permissions.

@@ -26,9 +26,9 @@ Pick BoxBox when you want a lightweight file manager for homelab or NAS use, and
 - One container with no external database or Redis.
 - A native desktop app that pairs with your server.
 - Live progress for long file operations (copy, move, delete).
-- Running as non-root by default without extra setup.
+- Running as non-root by default without extra setup. See [Running Docker without root](docker-without-root.md).
 
-BoxBox works well for browsing server files, uploading large media collections, and sharing folders with expiring links. It does not replace a full productivity suite.
+BoxBox works well for browsing server files, uploading large media collections, and [sharing folders with expiring links](share-nas-folder.md) that need no account. It does not replace a full productivity suite.
 
 ## When to Choose FileBrowser
 

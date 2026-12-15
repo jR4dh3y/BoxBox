@@ -87,12 +87,17 @@ const docNav = [
   {
     slug: "nas",
     title: "NAS Users",
-    description: "Read and write as each person's NAS user so files get the right owner.",
+    description: "Read and write as each person's NAS user so files get the right owner. Shipped in v0.4.0.",
   },
   {
     slug: "share-links",
     title: "Sharing Files with Links",
-    description: "Share files or folders with expiring, revocable links and control what recipients can do.",
+    description: "Self-hosted file sharing with expiring, revocable links that need no account: access levels, expiry and revoking.",
+  },
+  {
+    slug: "share-nas-folder",
+    title: "Share a NAS Folder with an Expiring Link",
+    description: "Share a NAS folder of photos by link for 7 days, view only, with no account needed, then revoke it.",
   },
   {
     slug: "docker-without-root",
@@ -162,7 +167,7 @@ const docSections: { title: string; slugs: DocSlug[] }[] = [
   { title: "Get started", slugs: ["index", "quickstart", "docker", "docker-options", "desktop"] },
   {
     title: "Run it",
-    slugs: ["configuration", "mounts", "nas", "share-links", "docker-without-root", "security", "troubleshooting", "troubleshooting-files", "release-notes", "v0.4.2", "v0.4.0"],
+    slugs: ["configuration", "mounts", "nas", "share-links", "share-nas-folder", "docker-without-root", "security", "troubleshooting", "troubleshooting-files", "release-notes", "v0.4.2", "v0.4.0"],
   },
   {
     title: "Learn more",

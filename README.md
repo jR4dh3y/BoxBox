@@ -40,7 +40,7 @@ BoxBox is a self-hosted file manager for homelab and NAS-style servers. It provi
 
 - Single Docker container: Go backend embeds a SvelteKit frontend
 - Listens on port 8080
-- Runs the file server as UID and GID 10001 by default. See [how to choose a different runtime user](docs/docker-without-root.md#changing-the-runtime-user).
+- Runs without root: the file server runs as UID and GID 10001 by default. See [Running Docker without root](docs/docker-without-root.md) and [how to choose a different runtime user](docs/docker-without-root.md#changing-the-runtime-user).
 - No separate database or Redis
 - Native desktop app available for Windows and Linux
 
@@ -75,7 +75,8 @@ See the [desktop guide](docs/desktop.md) for manual installation and system requ
 - Browse multiple configured mount points from one web UI, with drives and folder shortcuts (places) listed separately.
 - Upload large files and whole folders with chunked, resumable uploads that keep nested paths intact.
 - Preview images, audio, video, PDF, and documents, and edit text and code in the built-in Monaco editor.
-- Share files and folders with expiring, revocable links. Access levels are View only, Upload only, Upload + delete, and Full access. Recipients see your wallpaper.
+- Share files and folders with expiring, revocable links that recipients open without an account. Access levels are View only, Upload only, Upload + delete, and Full access. Recipients see your wallpaper. See [Share a NAS folder with an expiring link](docs/share-nas-folder.md).
+- Map each account to its own NAS user and groups, so files get the right owner. NAS mode shipped in [v0.4.0](https://github.com/jR4dh3y/BoxBox/releases/tag/v0.4.0) and is in the latest release. See [NAS users](docs/nas.md).
 - Download folders as ZIP archives from the browser or a public share page.
 - Copy, move, and delete files through background jobs with live WebSocket progress.
 - Search directories by file or folder name.

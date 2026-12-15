@@ -1,10 +1,12 @@
 # Sharing Files with Links
 
-Share links let you give someone access to a file or folder without creating an account for them. Each link can expire, be revoked, and control what the recipient can do.
+Share links are BoxBox's self-hosted file sharing: send a link to a file or folder on your own server or NAS, and the recipient opens it in a browser with no account. Each link can expire, be revoked, and control what the recipient can do.
+
+For a step-by-step example, see [Share a NAS folder with an expiring link](share-nas-folder.md).
 
 ## Creating a Share
 
-From the web UI, right-click a file or folder and choose Share. That opens a dialog where you pick the access level and optional expiry. The link works until it expires or you revoke it.
+From the web UI, right-click a file or folder and choose **Share file…** or **Share folder…**. That opens a dialog where you pick the access level and optional expiry, then click **Create link** and **Copy link**. The link works until it expires or you revoke it.
 
 You can also create shares through the [Share Links API](api-shares.md).
 
@@ -21,13 +23,13 @@ File links always use view and download permissions. You can share a folder with
 
 ## Expiry
 
-When you create a share, you can set how long it stays valid. Links without an expiry work until you revoke them. An expired link stops working immediately. The share list shows when each link expires.
+When you create a share, you can set how long it stays valid. The share dialog offers 1 hour, 1 day, 7 days, 30 days, or Never. The [Share Links API](api-shares.md) accepts any duration up to 100 years in `expiresInSeconds`. Links without an expiry work until you revoke them. An expired link stops working immediately. The share list shows when each link expires.
 
 Expired links are removed from the share list automatically, though the file or folder stays on your server unless you used the delete-on-expiry option (see below).
 
 ## Revoking a Share
 
-Revoke a link from the share list in the web UI, or through the API. Revoked links stop working immediately. Revoking never deletes the shared file, even if the link was set to delete on expiry.
+Revoke a link with **Revoke link** in the item's share dialog or under **Settings → Shared links**, which lists every link you created. You can also revoke through the API. Revoked links stop working immediately. Revoking never deletes the shared file, even if the link was set to delete on expiry.
 
 ## Delete on Expiry
 

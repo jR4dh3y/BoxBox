@@ -10,7 +10,8 @@ BoxBox features:
 
 - Browse mounted Linux paths through a web UI
 - Upload large files in chunks and keep folder structure intact
-- Share files or folders with links that can expire and be revoked
+- Share files or folders with links that can expire and be revoked. Recipients open them in a browser and need no account
+- Map each account to its own NAS user and groups (NAS mode, shipped in v0.4.0 and included in the latest stable release)
 - Preview images, video, audio, PDF, and documents without downloading
 - Edit text and code in the browser with Monaco
 - Download folders as ZIP archives
@@ -21,12 +22,15 @@ BoxBox features:
 
 - [Quick start](https://boxbox.radhey.dev/docs/quickstart/)
 - [Docker deployment](https://boxbox.radhey.dev/docs/docker/)
-- [Running without root](https://boxbox.radhey.dev/docs/docker-without-root/)
-- [Share links](https://boxbox.radhey.dev/docs/share-links/)
+- [Running without root](https://boxbox.radhey.dev/docs/docker-without-root/): runs as non-root UID 10001 by default, with PUID/PGID to pick another user
+- [Share links](https://boxbox.radhey.dev/docs/share-links/): self-hosted file sharing with expiring links that need no account
+- [Share a NAS folder with an expiring link](https://boxbox.radhey.dev/docs/share-nas-folder/): step-by-step guide, view only for 7 days, then revoke
+- [NAS users](https://boxbox.radhey.dev/docs/nas/): NAS mode, shipped in [v0.4.0](https://github.com/jR4dh3y/BoxBox/releases/tag/v0.4.0) and included in the [latest release](https://github.com/jR4dh3y/BoxBox/releases/latest)
 - [Desktop app](https://boxbox.radhey.dev/docs/desktop/)
 - [Configuration](https://boxbox.radhey.dev/docs/configuration/)
 - [API reference](https://boxbox.radhey.dev/docs/api/)
 - [Comparison with other file managers](https://boxbox.radhey.dev/docs/comparison/)
+- [Release notes](https://boxbox.radhey.dev/docs/release-notes/)
 
 ## Source code
 
