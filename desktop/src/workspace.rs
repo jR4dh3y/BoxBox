@@ -63,6 +63,8 @@ pub(crate) mod about;
 pub(crate) mod quick_look;
 pub(crate) mod strip_tiles;
 #[cfg(target_os = "linux")]
+pub(crate) mod extract;
+#[cfg(target_os = "linux")]
 pub(crate) mod menu_extras;
 #[cfg(windows)]
 mod windows_menu;
@@ -115,6 +117,8 @@ pub(crate) struct Preferences {
     pub window_controls_in_tab_bar: bool,
     /// The Details panel at the right (F11).
     pub details_panel: bool,
+    /// Its width, which dragging its left edge sets.
+    pub details_width: f32,
     /// The folder lists' columns, as last shown and sized; `None` until changed.
     #[serde(deserialize_with = "crate::components::columns::lenient")]
     pub file_columns: Option<crate::components::ColumnLayout>,
@@ -176,6 +180,7 @@ impl Default for Preferences {
             #[cfg(windows)]
             window_controls_in_tab_bar: true,
             details_panel: false,
+            details_width: crate::ui::DETAILS_WIDTH,
             file_columns: None,
             trash_columns: None,
         }
@@ -422,6 +427,10 @@ pub struct Workspace {
     pub(crate) quick_look: Option<Entity<crate::quick_look::QuickLook>>,
     /// Square crops of the thumbnails in Quick Look's strip.
     pub(crate) strip_tiles: strip_tiles::StripTiles,
+    /// The selected file, drawn at the top of the Details panel.
+    pub(crate) details_preview: Entity<crate::quick_look::panel::PanelPreview>,
+    /// Bumped per Details panel resize, so only the last one saves.
+    pub(crate) details_resized: u64,
     /// Text selected in the Details panel, which Ctrl+C copies.
     pub(crate) text_selection: Option<crate::components::TextSelection>,
     /// The folders Tab can complete in the location field.
@@ -486,6 +495,8 @@ impl Workspace {
         window.focus(&focus_handle, cx);
         let startup::Startup { api, preferences, folder_views, drive_names, path: initial_path, fallback, prefetch } = start;
         let last_location = Some(initial_path.clone());
+        let mono = fonts.mono.clone();
+        let details_preview = cx.new(|_| crate::quick_look::panel::PanelPreview::new(crate::theme::BORDER_FOCUS, mono));
         let mut initial_pane = Pane::with_api(
             0,
             initial_path,
@@ -624,6 +635,8 @@ impl Workspace {
             shortcuts_open: false,
             quick_look: None,
             strip_tiles: Default::default(),
+            details_preview,
+            details_resized: 0,
             text_selection: None,
             location_completion: None,
             completion_generation: 0,
@@ -721,7 +734,7 @@ impl Workspace {
     /// The width a pane's list or grid gets: its share of the window, less the Details panel beside it.
     pub(crate) fn pane_width(&self, target: PaneTarget, window: &Window) -> f32 {
         let details = if self.is_rightmost_pane(target) { self.details_share() } else { 0. };
-        self.browser_width(window) - (crate::ui::DETAILS_WIDTH + 1.) * details
+        self.browser_width(window) - (self.details_width(window) + 1.) * details
     }
 
     /// How much of its width the Details panel has, 0 to 1, as it opens or closes.
@@ -1642,7 +1655,6 @@ fn preference_view(preferences: &Preferences) -> ViewMode {
 
 impl Render for Workspace {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        crate::profile::frame_started();
         self.file_icons.scale = window.scale_factor();
         self.file_icons.frame += 1;
         let _span = crate::profile::span("render");
@@ -1773,7 +1785,6 @@ impl Render for Workspace {
             .when(self.place_menu.is_some(), |root| root.child(self.render_place_menu(cx)))
             .when(self.drop_menu.is_some(), |root| root.child(self.render_drop_menu(cx)))
             .when(self.properties.is_some(), |root| root.child(self.render_properties(cx)))
-            .when_some(self.quick_look.clone(), |root, look| root.child(look))
             .child(self.render_notices(window, cx))
             .when(cfg!(target_os = "linux"), |root| {
                 #[cfg(target_os = "linux")]
@@ -1788,7 +1799,6 @@ impl Render for Workspace {
             .when(self.operation_dialog.is_some(), |root| {
                 root.child(self.render_operation_dialog(window, cx))
             })
-            .children(crate::profile::frame_marker())
     }
 }
 

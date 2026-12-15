@@ -1,11 +1,11 @@
 //! System libraries opened at run time, so the app starts without them and a
-//! preview that needs one says it is missing instead.
+//! preview or action that needs one says it is missing instead.
 
-pub(super) struct Library(libloading::Library);
+pub(crate) struct Library(libloading::Library);
 
 impl Library {
     /// The first of `names` the dynamic loader finds.
-    pub(super) fn open(names: &[&str]) -> Result<Self, String> {
+    pub(crate) fn open(names: &[&str]) -> Result<Self, String> {
         let mut last = String::new();
         for name in names {
             // SAFETY: these are system C libraries whose initialisers have no
@@ -20,7 +20,7 @@ impl Library {
 
     /// # Safety
     /// `T` must be the C type of `symbol`, and the value must not outlive `self`.
-    pub(super) unsafe fn get<T: Copy>(&self, symbol: &str) -> Result<T, String> {
+    pub(crate) unsafe fn get<T: Copy>(&self, symbol: &str) -> Result<T, String> {
         // SAFETY: the caller promises `T` is the symbol's type.
         unsafe { self.0.get::<T>(symbol.as_bytes()) }.map(|symbol| *symbol).map_err(|error| format!("{symbol}: {error}"))
     }
@@ -31,13 +31,13 @@ impl Library {
 macro_rules! functions {
     ($vis:vis struct $name:ident { $($symbol:ident: fn($($arg:ty),* $(,)?) $(-> $ret:ty)?,)* }) => {
         $vis struct $name {
-            _library: $crate::quick_look::library::Library,
+            _library: $crate::library::Library,
             $($symbol: unsafe extern "C" fn($($arg),*) $(-> $ret)?,)*
         }
 
         impl $name {
             fn load(names: &[&str]) -> Result<Self, String> {
-                let library = $crate::quick_look::library::Library::open(names)?;
+                let library = $crate::library::Library::open(names)?;
                 // SAFETY: each field's type is the C declaration of the symbol it is
                 // named after, and the struct keeps the library open as long as it lives.
                 unsafe {
@@ -51,4 +51,4 @@ macro_rules! functions {
     };
 }
 
-pub(super) use functions;
+pub(crate) use functions;

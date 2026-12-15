@@ -45,7 +45,10 @@ mod progress;
 mod render_gpu;
 mod persist;
 mod profile;
+#[cfg(target_os = "linux")]
+mod library;
 mod quick_look;
+mod root;
 mod search;
 mod share_status;
 #[cfg_attr(windows, path = "windows/secrets.rs")]
@@ -217,14 +220,15 @@ fn main() {
                     #[cfg(windows)]
                     windows::context_menu::warm();
                     drag_out::init(window, cx);
-                    cx.new(|cx| {
+                    let workspace = cx.new(|cx| {
                         let _span = profile::span("Workspace::new");
                         let mut workspace = Workspace::new(start, fonts, window, cx);
                         if let Some(launches) = launches {
                             workspace.receive_launches(launches, window, cx);
                         }
                         workspace
-                    })
+                    });
+                    cx.new(|_| root::Root::new(workspace))
                 },
             );
             show(opening, "BoxBox", Some(span), cx);

@@ -312,7 +312,7 @@ pub(super) fn create_temp_file(parent: &Path, purpose: &str) -> Result<(PathBuf,
     bail!("could not reserve a temporary file in {}", parent.display())
 }
 
-fn create_temp_dir(parent: &Path, purpose: &str) -> Result<PathBuf> {
+pub(super) fn create_temp_dir(parent: &Path, purpose: &str) -> Result<PathBuf> {
     for _ in 0..128 {
         let path = unique_path(parent, purpose)?;
         let mut builder = fs::DirBuilder::new();

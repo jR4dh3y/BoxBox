@@ -12,8 +12,8 @@ use std::time::{Duration, Instant};
 
 use anyhow::{anyhow, bail, Context as _, Result};
 
-use super::{Playback, Status, VideoFrame};
-use crate::quick_look::library::{functions, Library};
+use super::{Playback, Start, Status, VideoFrame};
+use crate::library::{functions, Library};
 
 // Mirrors a C layout; some fields are only there for their size.
 #[allow(dead_code)]
@@ -86,6 +86,7 @@ functions! {
         gst_buffer_map: fn(*mut c_void, *mut MapInfo, c_int) -> c_int,
         gst_buffer_unmap: fn(*mut c_void, *mut MapInfo),
         gst_filename_to_uri: fn(*const c_char, *mut *mut GError) -> *mut c_char,
+        gst_caps_from_string: fn(*const c_char) -> *mut c_void,
     }
 }
 
@@ -127,19 +128,20 @@ const MESSAGE_EOS: c_uint = 1;
 const MESSAGE_ERROR: c_uint = 2;
 const MAP_READ: c_int = 1;
 
-/// Frames are scaled down to fit this, which a preview window never outgrows.
+/// Frames are scaled down to fit this, and to the room they are shown in.
 const MAX_EDGE: u32 = 1920;
-/// `videoconvertscale` (GStreamer 1.22) converts and scales in one pass.
+/// `videoconvertscale` (GStreamer 1.22) converts and scales in one pass. The
+/// capsfilter's size follows `Player::fit`.
 const SINKS: [&str; 2] = [
-    "videoconvertscale ! video/x-raw,format=BGRA,pixel-aspect-ratio=1/1,width=[1,1920],height=[1,1920] ! appsink name=sink max-buffers=2 drop=true enable-last-sample=false",
-    "videoscale ! videoconvert ! video/x-raw,format=BGRA,pixel-aspect-ratio=1/1,width=[1,1920],height=[1,1920] ! appsink name=sink max-buffers=2 drop=true enable-last-sample=false",
+    "videoconvertscale ! capsfilter name=size ! appsink name=sink max-buffers=2 drop=true enable-last-sample=false",
+    "videoscale ! videoconvert ! capsfilter name=size ! appsink name=sink max-buffers=2 drop=true enable-last-sample=false",
 ];
+/// Room is rounded up to this, so resizing the window renegotiates now and then, not per pixel.
+const FIT_STEP: u32 = 64;
 /// How often position and duration are read.
 const STATUS_EVERY: Duration = Duration::from_millis(200);
 /// How long a seek while paused may take to bring its frame.
 const PREROLL_WAIT: Duration = Duration::from_secs(2);
-/// How often the frosted copy behind the controls follows the picture.
-const AMBIENT_EVERY: Duration = Duration::from_millis(400);
 
 fn libraries() -> Result<&'static Libraries> {
     static LIBRARIES: OnceLock<Result<Libraries, String>> = OnceLock::new();
@@ -199,13 +201,15 @@ struct Shared {
     libraries: &'static Libraries,
     playbin: Object,
     sink: Object,
+    /// The capsfilter that sets the size frames are scaled to.
+    size: Object,
+    /// The size last asked of `size`.
+    fit: Mutex<(u32, u32)>,
     bus: Object,
     stop: AtomicBool,
     /// A seek while paused: the next frame is the preroll one.
     want_preroll: AtomicBool,
     frame: Mutex<Option<VideoFrame>>,
-    /// A frosted copy of a recent frame, for behind the controls.
-    ambient: Mutex<Option<image::RgbaImage>>,
     status: Mutex<Status>,
     wake: async_channel::Sender<()>,
 }
@@ -330,7 +334,6 @@ impl Shared {
         let app = &self.libraries.app;
         let mut preroll_until: Option<Instant> = None;
         let mut status_at = Instant::now() - STATUS_EVERY;
-        let mut ambient_at: Option<Instant> = None;
         while !self.stop.load(Ordering::Acquire) {
             if self.want_preroll.swap(false, Ordering::AcqRel) {
                 preroll_until = Some(Instant::now() + PREROLL_WAIT);
@@ -354,14 +357,6 @@ impl Shared {
             } else {
                 preroll_until = None;
                 if let Some(frame) = self.take_sample(sample) {
-                    if ambient_at.is_none_or(|at| at.elapsed() >= AMBIENT_EVERY) {
-                        ambient_at = Some(Instant::now());
-                        let pixels = image::ImageBuffer::<image::Rgba<u8>, &[u8]>::from_raw(frame.width, frame.height, &frame.bgra);
-                        if let Some(pixels) = pixels {
-                            let pixels = image::imageops::thumbnail(&pixels, (frame.width / 16).max(1), (frame.height / 16).max(1));
-                            *self.ambient.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(crate::quick_look::picture::ambient(&pixels));
-                        }
-                    }
                     *self.frame.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(frame);
                     self.wake();
                 }
@@ -392,8 +387,8 @@ pub(crate) struct Player {
 }
 
 impl Player {
-    /// Starts playing the file.
-    pub(crate) fn open(path: &Path) -> Result<Self> {
+    /// Opens the file, playing it at once or paused on its first frame.
+    pub(crate) fn open(path: &Path, start: Start, room: (u32, u32)) -> Result<Self> {
         let libraries = libraries()?;
         let Libraries { gst, glib, gobject, .. } = libraries;
         let path = CString::new(path.as_os_str().as_bytes()).context("the path holds a NUL byte")?;
@@ -439,6 +434,14 @@ impl Player {
             bail!("GStreamer has no appsink: install its base plugins (gstreamer1.0-plugins-base)");
         }
         let sink = Object(sink);
+        // SAFETY: as above; a new reference.
+        let size = unsafe { (gst.gst_bin_get_by_name)(bin, c"size".as_ptr()) };
+        if size.is_null() {
+            // SAFETY: still floating and unowned, so sunk and released here.
+            unsafe { (gst.gst_object_unref)((gst.gst_object_ref_sink)(bin)) };
+            bail!("GStreamer has no capsfilter: install its core plugins");
+        }
+        let size = Object(size);
         // SAFETY: property names and value types as playbin declares them; the list ends in NULL.
         unsafe { (gobject.g_object_set)(playbin.0, c"uri".as_ptr(), uri.1, c"video-sink".as_ptr(), bin, std::ptr::null::<c_char>()) };
         drop(uri);
@@ -449,15 +452,18 @@ impl Player {
             libraries,
             playbin,
             sink,
+            size,
+            fit: Mutex::new((0, 0)),
             bus,
             stop: AtomicBool::new(false),
-            want_preroll: AtomicBool::new(false),
+            // Paused, the first frame comes as the preroll.
+            want_preroll: AtomicBool::new(start == Start::Paused),
             frame: Mutex::new(None),
-            ambient: Mutex::new(None),
-            status: Mutex::new(Status::default()),
+            status: Mutex::new(Status { playback: if start == Start::Playing { Playback::Playing } else { Playback::Paused }, ..Status::default() }),
             wake,
         });
-        if !shared.set_state(STATE_PLAYING) {
+        set_fit(&shared, room.0, room.1);
+        if !shared.set_state(if start == Start::Playing { STATE_PLAYING } else { STATE_PAUSED }) {
             shared.read_bus();
             let reason = match &shared.status().playback {
                 Playback::Failed(reason) => reason.clone(),
@@ -485,8 +491,9 @@ impl Player {
         self.shared.frame.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).take()
     }
 
-    pub(crate) fn take_ambient(&self) -> Option<image::RgbaImage> {
-        self.shared.ambient.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).take()
+    /// Frames are scaled to fit `width` x `height` device pixels, the room they are shown in.
+    pub(crate) fn fit(&self, width: u32, height: u32) {
+        set_fit(&self.shared, width, height);
     }
 
     pub(crate) fn status(&self) -> Status {
@@ -546,6 +553,28 @@ impl Player {
     }
 }
 
+fn set_fit(shared: &Shared, width: u32, height: u32) {
+    let step = |edge: u32| edge.max(1).div_ceil(FIT_STEP).saturating_mul(FIT_STEP).min(MAX_EDGE);
+    let wanted = (step(width), step(height));
+    let mut fit = shared.fit.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    if *fit == wanted {
+        return;
+    }
+    *fit = wanted;
+    let Ok(description) = CString::new(format!("video/x-raw,format=BGRA,pixel-aspect-ratio=1/1,width=[1,{}],height=[1,{}]", wanted.0, wanted.1)) else { return };
+    let gst = &shared.libraries.gst;
+    // SAFETY: a NUL-terminated caps description; the caps are a new reference,
+    // which the capsfilter copies and this releases.
+    unsafe {
+        let caps = (gst.gst_caps_from_string)(description.as_ptr());
+        if caps.is_null() {
+            return;
+        }
+        (shared.libraries.gobject.g_object_set)(shared.size.0, c"caps".as_ptr(), caps, std::ptr::null::<c_char>());
+        (gst.gst_mini_object_unref)(caps);
+    }
+}
+
 impl Drop for Player {
     fn drop(&mut self) {
         self.shared.stop.store(true, Ordering::Release);
@@ -562,8 +591,8 @@ mod tests {
     use super::*;
 
     /// One second of a 320 x 240 test pattern, as Theora in Ogg, which GStreamer's base plugins play.
-    fn sample() -> std::path::PathBuf {
-        let path = std::env::temp_dir().join(format!("boxbox-quick-look-{}.ogv", std::process::id()));
+    fn sample(name: &str) -> std::path::PathBuf {
+        let path = std::env::temp_dir().join(format!("boxbox-quick-look-{}-{name}.ogv", std::process::id()));
         let made = std::process::Command::new("ffmpeg")
             .args(["-v", "error", "-y", "-f", "lavfi", "-i", "testsrc=size=320x240:rate=10", "-t", "1", "-c:v", "libtheora"])
             .arg(&path)
@@ -583,8 +612,8 @@ mod tests {
 
     #[test]
     fn a_video_plays_its_frames_seeks_and_ends() {
-        let path = sample();
-        let player = Player::open(&path).unwrap();
+        let path = sample("plays");
+        let player = Player::open(&path, Start::Playing, (MAX_EDGE, MAX_EDGE)).unwrap();
         let frame = std::cell::RefCell::new(None);
         wait(&player, |player| {
             if let Some(next) = player.take_frame() {
@@ -614,10 +643,29 @@ mod tests {
     }
 
     #[test]
+    fn a_paused_video_shows_its_first_frame_scaled_to_fit_its_room() {
+        let path = sample("paused");
+        let player = Player::open(&path, Start::Paused, (160, 160)).unwrap();
+        let frame = std::cell::RefCell::new(None);
+        wait(&player, |player| {
+            if let Some(next) = player.take_frame() {
+                *frame.borrow_mut() = Some(next);
+            }
+            frame.borrow().is_some()
+        });
+        assert_eq!(player.status().playback, Playback::Paused);
+        let frame = frame.into_inner().unwrap();
+        assert!(frame.width <= 192 && frame.height <= 192, "{}x{}", frame.width, frame.height);
+        assert_eq!(frame.width * 3, frame.height * 4, "the shape is kept");
+        drop(player);
+        std::fs::remove_file(&path).unwrap();
+    }
+
+    #[test]
     fn a_file_that_is_not_media_fails_with_a_reason() {
         let path = std::env::temp_dir().join(format!("boxbox-quick-look-{}-broken.mp4", std::process::id()));
         std::fs::write(&path, "not a video").unwrap();
-        let failed = match Player::open(&path) {
+        let failed = match Player::open(&path, Start::Playing, (MAX_EDGE, MAX_EDGE)) {
             Err(error) => error.to_string(),
             Ok(player) => {
                 wait(&player, |player| matches!(player.status().playback, Playback::Failed(_)));

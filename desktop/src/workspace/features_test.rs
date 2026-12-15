@@ -42,9 +42,11 @@ pub(super) fn open<'a>(cx: &'a mut TestAppContext, files: &[&str]) -> (Entity<Wo
     cx.update(crate::components::text_field_bind_keys);
     // These run on the real filesystem and system services, whose threads wake the app.
     cx.executor().allow_parking();
-    let (view, cx) = cx.add_window_view(|window, cx| {
-        Workspace::new(startup::Startup::deferred(api, "home"), Fonts { sans: "sans-serif".into(), mono: "monospace".into() }, window, cx)
+    let (window_root, cx) = cx.add_window_view(|window, cx| {
+        let workspace = cx.new(|cx| Workspace::new(startup::Startup::deferred(api, "home"), Fonts { sans: "sans-serif".into(), mono: "monospace".into() }, window, cx));
+        crate::root::Root::new(workspace)
     });
+    let view = window_root.read_with(cx, |window_root, _| window_root.workspace());
     cx.update(|_, app| {
         view.update(app, |workspace, cx| {
             workspace.preferences = Preferences { default_sort: crate::sort::SortField::Name, default_sort_direction: crate::sort::SortDir::Asc, ..Preferences::default() };

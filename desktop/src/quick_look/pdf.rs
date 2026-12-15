@@ -14,11 +14,8 @@ const MAX_PIXELS: u64 = 24_000_000;
 /// Within GPU texture and cairo surface limits, for a page like a long strip.
 const MAX_EDGE: u64 = 16_384;
 
-/// One drawn page, and how many the document has.
-pub(crate) struct Page {
-    pub(crate) frame: image::Frame,
-    pub(crate) count: usize,
-}
+/// A page's width and height in points.
+pub(crate) type PageSize = (f32, f32);
 
 /// The pixel size to draw a page of `width` x `height` points at, `target` pixels wide.
 fn page_pixels(width: f64, height: f64, target: u32) -> Option<(u32, u32)> {

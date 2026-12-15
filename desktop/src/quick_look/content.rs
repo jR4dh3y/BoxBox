@@ -7,9 +7,9 @@ use std::sync::Arc;
 
 use anyhow::{bail, Result};
 
-use super::pdf::{Document, Page};
+use super::pdf::Document;
 use super::picture::{self, Picture};
-use super::player::Player;
+use super::player::{Player, Start};
 use super::text::{self, Text};
 use crate::api::{Api, FileInfo};
 use crate::format::Kind;
@@ -44,7 +44,7 @@ pub(crate) struct Shown {
 }
 
 impl Shown {
-    fn new(picture: Picture) -> Self {
+    pub(crate) fn new(picture: Picture) -> Self {
         let ambient = picture::ambient(picture.frames[0].buffer());
         Self { picture, ambient }
     }
@@ -53,7 +53,8 @@ impl Shown {
 pub(crate) enum Loaded {
     Picture(Shown),
     Text(Text),
-    Pdf(Arc<Document>, Page, image::RgbaImage),
+    /// The document and its first page.
+    Pdf(Arc<Document>, image::Frame),
     /// Audio has no frames; its poster is its cover or waveform.
     Media(Player, Option<Shown>),
     Folder,
@@ -75,8 +76,20 @@ pub(crate) struct Load {
     pub(crate) _staged: Option<Staged>,
 }
 
-/// Reads and decodes `subject`; PDF pages are drawn `page_width` pixels wide.
-pub(crate) fn load(subject: &Subject, page_width: u32) -> Load {
+/// How a preview loads: the width its first PDF page is drawn at, the
+/// largest picture it keeps, whether
+/// media plays at once, and the device pixels video frames are scaled to fit.
+#[derive(Clone, Copy)]
+pub(crate) struct Room {
+    pub(crate) page_width: u32,
+    /// Pictures are scaled down to fit this many pixels each way.
+    pub(crate) picture_edge: u32,
+    pub(crate) start: Start,
+    pub(crate) video: (u32, u32),
+}
+
+/// Reads and decodes `subject`.
+pub(crate) fn load(subject: &Subject, room: Room) -> Load {
     let _span = crate::profile::span("quick look").with(|| subject.item.path.clone());
     let item = &subject.item;
     if item.is_dir {
@@ -87,7 +100,7 @@ pub(crate) fn load(subject: &Subject, page_width: u32) -> Load {
         Err(error) => return Load { loaded: Loaded::Other { poster: poster(subject), note: Some(format!("{error:#}")) }, _staged: None },
     };
     let loaded = match Kind::of(&item.name, false) {
-        Kind::Image => match picture::decode(&path) {
+        Kind::Image => match picture::decode(&path, room.picture_edge) {
             Ok(picture) => Loaded::Picture(Shown::new(picture)),
             Err(error) => {
                 log::debug!("quick look decodes {} itself: {error:#}", path.display());
@@ -97,14 +110,11 @@ pub(crate) fn load(subject: &Subject, page_width: u32) -> Load {
                 }
             }
         },
-        Kind::Pdf => match Document::open(&path).and_then(|document| document.render(0, page_width).map(|page| (document, page))) {
-            Ok((document, page)) => {
-                let ambient = picture::ambient(page.frame.buffer());
-                Loaded::Pdf(Arc::new(document), page, ambient)
-            }
+        Kind::Pdf => match Document::open(&path).and_then(|document| document.render(0, room.page_width).map(|page| (document, page))) {
+            Ok((document, page)) => Loaded::Pdf(Arc::new(document), page),
             Err(error) => Loaded::Other { poster: poster(subject), note: Some(format!("{error:#}")) },
         },
-        kind @ (Kind::Video | Kind::Audio) => match Player::open(&path) {
+        kind @ (Kind::Video | Kind::Audio) => match Player::open(&path, room.start, room.video) {
             Ok(player) => Loaded::Media(player, (kind == Kind::Audio).then(|| poster(subject)).flatten()),
             Err(error) => Loaded::Other { poster: poster(subject), note: Some(format!("{error:#}")) },
         },
