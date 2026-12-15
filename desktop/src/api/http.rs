@@ -152,7 +152,7 @@ impl RemoteApi {
         self.mutate_empty("DELETE", &endpoint, None)
     }
 
-    pub(super) fn download(&self, item: &FileInfo, dir: &Path) -> Result<PathBuf> {
+    pub(super) fn download(&self, item: &FileInfo, dir: &Path, limit: Option<u64>) -> Result<PathBuf> {
         validate_remote_path(&item.path)?;
         validate_file_name(&item.name)?;
         #[cfg(windows)]
@@ -180,11 +180,16 @@ impl RemoteApi {
         let mut reader = response.into_reader();
         let copied = crate::progress::attempt(|| -> Result<()> {
             let mut buffer = vec![0u8; 1024 * 1024];
+            let mut written = 0u64;
             loop {
                 crate::progress::check()?;
                 let read = reader.read(&mut buffer)?;
                 if read == 0 {
                     return Ok(());
+                }
+                written += read as u64;
+                if limit.is_some_and(|limit| written > limit) {
+                    anyhow::bail!("the file is larger than {}", crate::format::file_size(limit.unwrap_or_default()));
                 }
                 std::io::Write::write_all(&mut file, &buffer[..read])?;
                 crate::progress::advance(read as u64);

@@ -1,11 +1,10 @@
-//! Poppler's GLib API, opened at run time. A document is not safe to share
-//! between threads, so each open one lives on its own thread, which reads
-//! every page's size when it opens and then draws the pages it is asked for.
+//! Poppler's GLib API, opened at run time in the PDF helper (`pdf.rs`), which
+//! reads every page's size when it opens and then draws the pages it is asked for.
 
 use std::ffi::{c_char, c_int, c_void, CStr, CString};
 use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
-use std::sync::{mpsc, OnceLock};
+use std::sync::OnceLock;
 
 use anyhow::{anyhow, bail, Context as _, Result};
 
@@ -100,64 +99,17 @@ fn take_error(glib: &GLib, error: *mut GError) -> String {
     }
 }
 
-type Request = (usize, u32, mpsc::Sender<Result<image::Frame>>);
-
-pub(crate) struct Document {
-    requests: mpsc::Sender<Request>,
-    sizes: Vec<PageSize>,
-}
-
-impl Document {
-    pub(crate) fn open(path: &Path) -> Result<Self> {
-        let libraries = libraries()?;
-        let (opened, ready) = mpsc::channel();
-        let (requests, incoming) = mpsc::channel::<Request>();
-        let path = CString::new(path.as_os_str().as_bytes()).context("the path holds a NUL byte")?;
-        std::thread::Builder::new()
-            .name("pdf-preview".into())
-            .spawn(move || {
-                let document = match OpenDocument::new(libraries, &path) {
-                    Ok(document) => {
-                        let _ = opened.send(Ok(document.sizes()));
-                        document
-                    }
-                    Err(error) => {
-                        let _ = opened.send(Err(error));
-                        return;
-                    }
-                };
-                // Ends when the last `Document` goes.
-                for (page, width, reply) in incoming {
-                    let _ = reply.send(document.render(page, width));
-                }
-            })
-            .context("cannot start the PDF renderer")?;
-        let sizes = ready.recv().context("the PDF renderer stopped")??;
-        Ok(Self { requests, sizes })
-    }
-
-    /// Every page's size, in order.
-    pub(crate) fn sizes(&self) -> &[PageSize] {
-        &self.sizes
-    }
-
-    /// Draws page `index` (from 0) on white, `width` pixels wide.
-    pub(crate) fn render(&self, index: usize, width: u32) -> Result<image::Frame> {
-        let (reply, answer) = mpsc::channel();
-        self.requests.send((index, width, reply)).map_err(|_| anyhow!("the PDF renderer stopped"))?;
-        answer.recv().map_err(|_| anyhow!("the PDF renderer stopped"))?
-    }
-}
-
 /// A PopplerDocument, used only on the thread that opened it.
-struct OpenDocument {
+pub(super) struct Renderer {
     libraries: &'static Libraries,
     document: *mut c_void,
     count: usize,
 }
 
-impl OpenDocument {
-    fn new(libraries: &'static Libraries, path: &CStr) -> Result<Self> {
+impl Renderer {
+    pub(super) fn open(path: &Path) -> Result<Self> {
+        let libraries = libraries()?;
+        let path = CString::new(path.as_os_str().as_bytes()).context("the path holds a NUL byte")?;
         let Libraries { poppler, glib, .. } = libraries;
         let mut error = std::ptr::null_mut();
         // SAFETY: `path` is NUL-terminated; GLib returns a new string or sets `error`.
@@ -204,7 +156,7 @@ impl OpenDocument {
     }
 
     /// Every page's size; one that cannot be read takes the size of the page before it.
-    fn sizes(&self) -> Vec<PageSize> {
+    pub(super) fn sizes(&self) -> Vec<PageSize> {
         let mut sizes: Vec<PageSize> = Vec::with_capacity(self.count);
         for index in 0..self.count {
             let read = self.page(index).ok().map(|page| self.size(&page)).filter(|(w, h)| w.is_finite() && h.is_finite() && *w > 0. && *h > 0.);
@@ -214,7 +166,7 @@ impl OpenDocument {
         sizes
     }
 
-    fn render(&self, index: usize, target: u32) -> Result<image::Frame> {
+    pub(super) fn render(&self, index: usize, target: u32) -> Result<image::Frame> {
         let Libraries { poppler, cairo, .. } = self.libraries;
         let held = self.page(index)?;
         let (points_wide, points_high) = self.size(&held);
@@ -248,7 +200,7 @@ impl Drop for PageRef<'_> {
     }
 }
 
-impl Drop for OpenDocument {
+impl Drop for Renderer {
     fn drop(&mut self) {
         // SAFETY: the document opened in `new`, released once.
         unsafe { (self.libraries.gobject.g_object_unref)(self.document) };
@@ -295,58 +247,5 @@ impl Drop for Surface<'_> {
     fn drop(&mut self) {
         // SAFETY: the surface made in `new`, destroyed once.
         unsafe { (self.1.cairo_surface_destroy)(self.0) };
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// A one-page PDF, 200 x 100 points, with a blue square at its bottom left.
-    fn sample() -> Vec<u8> {
-        let content = "0 0 1 rg 0 0 50 50 re f";
-        let objects = [
-            "<< /Type /Catalog /Pages 2 0 R >>".to_string(),
-            "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_string(),
-            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 100] /Contents 4 0 R >>".to_string(),
-            format!("<< /Length {} >>\nstream\n{content}\nendstream", content.len()),
-        ];
-        let mut pdf = b"%PDF-1.4\n".to_vec();
-        let mut offsets = Vec::new();
-        for (index, object) in objects.iter().enumerate() {
-            offsets.push(pdf.len());
-            pdf.extend_from_slice(format!("{} 0 obj\n{object}\nendobj\n", index + 1).as_bytes());
-        }
-        let xref = pdf.len();
-        pdf.extend_from_slice(format!("xref\n0 {}\n0000000000 65535 f \n", objects.len() + 1).as_bytes());
-        for offset in offsets {
-            pdf.extend_from_slice(format!("{offset:010} 00000 n \n").as_bytes());
-        }
-        pdf.extend_from_slice(format!("trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n", objects.len() + 1).as_bytes());
-        pdf
-    }
-
-    #[test]
-    fn poppler_draws_a_page_on_white_at_the_width_asked() {
-        let path = std::env::temp_dir().join(format!("boxbox-quick-look-{}.pdf", std::process::id()));
-        std::fs::write(&path, sample()).unwrap();
-        let document = Document::open(&path).unwrap();
-        let page = document.render(0, 400).unwrap();
-        std::fs::remove_file(&path).unwrap();
-        assert_eq!(document.sizes(), [(200., 100.)]);
-        let buffer = page.buffer();
-        assert_eq!(buffer.dimensions(), (400, 200));
-        // BGRA: white at the top right, blue at the bottom left.
-        assert_eq!(buffer.get_pixel(390, 10).0, [255, 255, 255, 255]);
-        assert_eq!(buffer.get_pixel(10, 190).0, [255, 0, 0, 255]);
-        assert!(document.render(1, 400).is_err());
-    }
-
-    #[test]
-    fn a_file_that_is_not_a_pdf_is_refused() {
-        let path = std::env::temp_dir().join(format!("boxbox-quick-look-{}-broken.pdf", std::process::id()));
-        std::fs::write(&path, "not a pdf").unwrap();
-        assert!(Document::open(&path).is_err());
-        std::fs::remove_file(&path).unwrap();
     }
 }

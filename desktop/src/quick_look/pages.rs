@@ -5,7 +5,6 @@
 
 use std::collections::HashMap;
 use std::ops::Range;
-use std::sync::Arc;
 
 use gpui::{Bounds, Context, Pixels, Point};
 
@@ -68,7 +67,7 @@ impl Layout {
 }
 
 pub(crate) struct PdfView {
-    pub(crate) document: Arc<Document>,
+    pub(crate) document: Document,
     /// 1 fits the widest page to the room.
     pub(crate) zoom: f32,
     /// How far the column is scrolled, right and down.
@@ -83,7 +82,7 @@ pub(crate) struct PdfView {
 }
 
 impl PdfView {
-    pub(crate) fn new(document: Arc<Document>, first: image::Frame, room: Bounds<Pixels>, scale_factor: f32) -> Self {
+    pub(crate) fn new(document: Document, first: image::Frame, room: Bounds<Pixels>, scale_factor: f32) -> Self {
         let width = first.buffer().width();
         let pages = HashMap::from([(0, (Drawn::new(vec![first], None), width))]);
         Self { document, zoom: 1., scroll: (0., 0.), pages, drawing: None, error: None, room, scale_factor }
@@ -196,9 +195,9 @@ impl QuickLook {
         }
         let Some((page, width)) = pdf.wanted() else { return };
         pdf.drawing = Some(page);
-        let document = pdf.document.clone();
+        let pages = pdf.document.pages();
         cx.spawn(async move |this, cx| {
-            let drawn = cx.background_executor().spawn(async move { document.render(page, width) }).await;
+            let drawn = cx.background_executor().spawn(async move { pages.render(page, width) }).await;
             this.update(cx, |this, cx| this.page_drawn(generation, page, width, drawn, cx)).ok();
         })
         .detach();

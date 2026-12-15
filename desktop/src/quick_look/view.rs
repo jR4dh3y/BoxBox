@@ -65,6 +65,11 @@ pub(super) fn natural(image: &RenderImage, scale: f32) -> (f32, f32) {
 
 impl Render for QuickLook {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // A sign-in the workspace asks for comes first: Quick Look steps aside
+        // and leaves it the keyboard, and comes back when it is answered.
+        if self.workspace.upgrade().is_some_and(|workspace| workspace.read(cx).devices.prompt.is_some()) {
+            return div().into_any_element();
+        }
         // The overlay keeps the keyboard while it is open.
         if !self.focus.contains_focused(window, cx) {
             self.focus.focus(window);

@@ -61,8 +61,13 @@ pub(crate) fn run_worker(args: &[std::ffi::OsString], limit: Duration, max: u64)
             break status;
         }
         if Instant::now() >= deadline {
-            let _ = child.kill();
-            let _ = child.wait();
+            // Windows ends a process asynchronously; one stuck in a driver is not waited for long.
+            let killed = child.kill();
+            let gone = Instant::now() + Duration::from_secs(2);
+            while Instant::now() < gone && matches!(child.try_wait(), Ok(None)) {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            killed.context("the helper timed out and could not be stopped")?;
             anyhow::bail!("the helper timed out");
         }
         std::thread::sleep(Duration::from_millis(10));

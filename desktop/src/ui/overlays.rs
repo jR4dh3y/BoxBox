@@ -75,6 +75,7 @@ impl Workspace {
             #[cfg(windows)]
             if single_file && local {
                 entries.push(self.menu_item("context-open-with", "Open With…", "app-window", |this, window, cx| this.context_open_with(window, cx), cx));
+                entries.extend(self.extract_entries(crate::workspace::operations::PaneTarget(pane.id), items, read_only, cx));
             }
             let folders = items.iter().filter(|item| item.is_dir).count();
             if folders > 0 {

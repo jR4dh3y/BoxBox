@@ -1,23 +1,35 @@
 //! Extract and Extract to…, as Nautilus does them through gnome-autoar:
-//! libarchive, the system's archive library, opened at run time, reads every
-//! format it knows (ZIP, 7z, RAR, tar and its compressions, ISO, cpio…).
-//! Entries are written into a private folder beside the result first. Then a
-//! lone top-level item takes its own name and several go into a folder named
-//! after the archive, numbered when the name is taken, so nothing is
+//! libarchive, the system's archive library, reads every format it knows
+//! (ZIP, 7z, RAR, tar and its compressions, ISO, cpio…). Linux has it as
+//! `libarchive.so.13`; Windows ships it as `archiveint.dll`, which Explorer
+//! extracts with. Both are opened at run time, in a helper process
+//! (`helper.rs`), so a crafted archive meets libarchive's parsers away from the
+//! app. Entries are written into a private folder beside the result first.
+//! Then a lone top-level item takes its own name and several go into a folder
+//! named after the archive, numbered when the name is taken, so nothing is
 //! overwritten. An entry whose path leads out of the archive stops the
-//! extraction, and what was written is removed. A lone compressed file
-//! (`notes.txt.gz`) is decompressed to the name without its suffix.
+//! extraction, and so does one that would leave the drive nearly full; what
+//! was written is removed. A lone compressed file (`notes.txt.gz`) is
+//! decompressed to the name without its suffix.
 
-use std::ffi::{c_char, c_int, c_void, CStr, CString};
+use std::ffi::{c_char, c_int, c_void, CStr, OsString};
 use std::fs;
-use std::os::unix::ffi::OsStrExt as _;
 use std::path::{Component, Path, PathBuf};
-use std::sync::OnceLock;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, OnceLock};
+use std::time::Duration;
 
-use anyhow::{anyhow, bail, Context as _, Result};
+use anyhow::{anyhow, bail, ensure, Context as _, Result};
 
 use super::copy;
+use crate::helper::{self, Fields, Helper, Input, Limits, Output};
 use crate::library::functions;
+
+/// The platform's character for paths: bytes on Linux, UTF-16 on Windows.
+#[cfg(unix)]
+type Char = c_char;
+#[cfg(windows)]
+type Char = u16;
 
 functions! {
     struct LibArchive {
@@ -25,7 +37,6 @@ functions! {
         archive_read_support_filter_all: fn(*mut c_void) -> c_int,
         archive_read_support_format_all: fn(*mut c_void) -> c_int,
         archive_read_support_format_raw: fn(*mut c_void) -> c_int,
-        archive_read_open_filename: fn(*mut c_void, *const c_char, usize) -> c_int,
         archive_read_next_header: fn(*mut c_void, *mut *mut c_void) -> c_int,
         archive_read_data_block: fn(*mut c_void, *mut *const c_void, *mut usize, *mut i64) -> c_int,
         archive_read_free: fn(*mut c_void) -> c_int,
@@ -37,13 +48,43 @@ functions! {
         archive_write_free: fn(*mut c_void) -> c_int,
         archive_error_string: fn(*mut c_void) -> *const c_char,
         archive_filter_bytes: fn(*mut c_void, c_int) -> i64,
-        archive_entry_pathname: fn(*mut c_void) -> *const c_char,
-        archive_entry_pathname_utf8: fn(*mut c_void) -> *const c_char,
-        archive_entry_set_pathname: fn(*mut c_void, *const c_char),
-        archive_entry_hardlink: fn(*mut c_void) -> *const c_char,
-        archive_entry_set_hardlink: fn(*mut c_void, *const c_char),
+        archive_entry_size: fn(*mut c_void) -> i64,
+        archive_entry_size_is_set: fn(*mut c_void) -> c_int,
     }
 }
+
+// The path functions, which take `Char`s.
+#[cfg(unix)]
+functions! {
+    struct Paths {
+        archive_read_open_filename: fn(*mut c_void, *const Char, usize) -> c_int,
+        archive_entry_pathname: fn(*mut c_void) -> *const Char,
+        archive_entry_copy_pathname: fn(*mut c_void, *const Char),
+        archive_entry_hardlink: fn(*mut c_void) -> *const Char,
+        archive_entry_copy_hardlink: fn(*mut c_void, *const Char),
+    }
+}
+
+#[cfg(windows)]
+functions! {
+    struct Paths {
+        archive_read_open_filename_w: fn(*mut c_void, *const Char, usize) -> c_int,
+        archive_entry_pathname_w: fn(*mut c_void) -> *const Char,
+        archive_entry_copy_pathname_w: fn(*mut c_void, *const Char),
+        archive_entry_hardlink_w: fn(*mut c_void) -> *const Char,
+        archive_entry_copy_hardlink_w: fn(*mut c_void, *const Char),
+    }
+}
+
+struct Libraries {
+    archive: LibArchive,
+    paths: Paths,
+}
+
+#[cfg(unix)]
+const NAMES: [&str; 2] = ["libarchive.so.13", "libarchive.so"];
+#[cfg(windows)]
+const NAMES: [&str; 1] = ["archiveint.dll"];
 
 const OK: c_int = 0;
 const EOF: c_int = 1;
@@ -52,18 +93,29 @@ const WARN: c_int = -20;
 /// link, nothing with `..`, and nothing over what is there.
 const OPTIONS: c_int = 0x0004 | 0x0100 | 0x0200 | 0x0008;
 const BLOCK: usize = 64 << 10;
+/// Free space kept on the drive: this much, or a twentieth of a smaller drive.
+const RESERVE: u64 = 1 << 30;
+/// Free space is read again after this many bytes are written.
+const CHECK_EVERY: u64 = 16 << 20;
+/// More entries than this would use up the folder's inodes before its space.
+const MAX_ENTRIES: u64 = 1_000_000;
+/// libarchive's parsers and one block in flight fit well within this.
+const ADDRESS_SPACE: u64 = 2 << 30;
 
-fn library() -> Result<&'static LibArchive> {
-    static LIBRARY: OnceLock<Result<LibArchive, String>> = OnceLock::new();
-    LIBRARY
-        .get_or_init(|| LibArchive::load(&["libarchive.so.13", "libarchive.so"]))
+const PROGRESS: u8 = 1;
+const DONE: u8 = 2;
+
+fn libraries() -> Result<&'static Libraries> {
+    static LIBRARIES: OnceLock<Result<Libraries, String>> = OnceLock::new();
+    LIBRARIES
+        .get_or_init(|| Ok(Libraries { archive: LibArchive::load(&NAMES)?, paths: Paths::load(&NAMES)? }))
         .as_ref()
-        .map_err(|error| anyhow!("Extracting needs libarchive (libarchive13): {error}"))
+        .map_err(|error| anyhow!("Extracting needs {}: {error}", if cfg!(windows) { "Windows 10 version 1809 or later" } else { "libarchive (libarchive13)" }))
 }
 
 /// Whether this system can extract archives.
 pub(crate) fn available() -> bool {
-    library().is_ok()
+    libraries().is_ok()
 }
 
 /// An archive object, freed once.
@@ -91,6 +143,45 @@ impl Drop for Handle {
         // SAFETY: made by libarchive's `_new`, freed once.
         unsafe { (self.free)(self.archive) };
     }
+}
+
+/// `path` as libarchive takes it, NUL-terminated.
+#[cfg(unix)]
+fn native(path: &Path) -> Result<Vec<Char>> {
+    use std::os::unix::ffi::OsStrExt as _;
+    let bytes = path.as_os_str().as_bytes();
+    ensure!(!bytes.contains(&0), "the path holds a NUL byte");
+    Ok(bytes.iter().map(|&byte| byte as Char).chain([0]).collect())
+}
+
+#[cfg(windows)]
+fn native(path: &Path) -> Result<Vec<Char>> {
+    use std::os::windows::ffi::OsStrExt as _;
+    let wide: Vec<u16> = path.as_os_str().encode_wide().collect();
+    ensure!(!wide.contains(&0), "the path holds a NUL character");
+    Ok(wide.into_iter().chain([0]).collect())
+}
+
+/// A NUL-terminated name libarchive returned, or `None` for null.
+///
+/// # Safety
+/// `name` is null or a NUL-terminated string valid for this call.
+unsafe fn read_name(name: *const Char) -> Option<String> {
+    if name.is_null() {
+        return None;
+    }
+    let mut length = 0;
+    // SAFETY: NUL-terminated, as the caller promises.
+    while unsafe { *name.add(length) } != 0 {
+        length += 1;
+    }
+    // SAFETY: the `length` characters before the NUL.
+    let characters = unsafe { std::slice::from_raw_parts(name, length) };
+    #[cfg(unix)]
+    let text = String::from_utf8_lossy(&characters.iter().map(|&c| c as u8).collect::<Vec<u8>>()).into_owned();
+    #[cfg(windows)]
+    let text = String::from_utf16_lossy(characters);
+    Some(text)
 }
 
 /// `name` from an archive as a path under its folder: leading slashes go, as
@@ -130,18 +221,114 @@ pub(crate) fn stem(name: &str) -> &str {
 
 /// Extracts `archive` into `folder`; returns what it made there.
 pub(super) fn extract(archive: &Path, folder: &Path) -> Result<PathBuf> {
-    let library = library()?;
+    libraries()?;
     let name = archive.file_name().context("the archive has no name")?.to_string_lossy().into_owned();
     crate::progress::add_total(fs::metadata(archive).map(|metadata| metadata.len()).unwrap_or(0));
     let staging = copy::create_temp_dir(folder, "extract")?;
-    let raw = compressed_file(&name).then(|| stem(&name));
-    let result = unpack(library, archive, &staging, raw).and_then(|()| settle(&staging, folder, stem(&name)));
+    let raw = if compressed_file(&name) { stem(&name).to_string() } else { String::new() };
+    let result = run_helper(archive, &staging, raw).and_then(|()| settle(&staging, folder, stem(&name)));
     let _ = fs::remove_dir_all(&staging);
     result.with_context(|| format!("Could not extract {name}"))
 }
 
-/// Writes the archive's entries under `into`; `raw` names the one file a lone compressed file holds.
-fn unpack(library: &'static LibArchive, archive: &Path, into: &Path, raw: Option<&str>) -> Result<()> {
+/// Unpacks in the helper, passing on its progress; Cancel stops it.
+fn run_helper(archive: &Path, staging: &Path, raw: String) -> Result<()> {
+    let args = vec![archive.as_os_str().to_owned(), staging.as_os_str().to_owned(), OsString::from(raw)];
+    let helper = Helper::spawn("extract", args, Limits { address_space: Some(ADDRESS_SPACE) })?;
+    let mut reported = 0u64;
+    loop {
+        if crate::progress::check().is_err() {
+            helper.kill();
+            crate::progress::check()?;
+        }
+        let Some(message) = helper.receive_within(Duration::from_millis(100))? else { continue };
+        match message {
+            (PROGRESS, payload) => {
+                let read = Fields(&payload).u64()?;
+                crate::progress::advance(read.saturating_sub(reported));
+                reported = reported.max(read);
+            }
+            (DONE, _) => return Ok(()),
+            (helper::ERROR, payload) => return Err(helper::failure(&payload)),
+            _ => bail!("the extract helper sent an unexpected message"),
+        }
+    }
+}
+
+/// The helper's side: `extract ARCHIVE STAGING RAW`, where `RAW` names the
+/// file a lone compressed file holds, or is empty for an archive.
+pub(crate) fn serve(args: Vec<OsString>, mut input: Input, output: &mut Output) -> Result<()> {
+    let [archive, staging, raw] = args.as_slice() else { bail!("the extract helper takes an archive, a folder and a name") };
+    let raw = raw.to_str().context("the name is not UTF-8")?;
+    let stop = Arc::new(AtomicBool::new(false));
+    // The app closes the pipe to stop it.
+    std::thread::spawn({
+        let stop = stop.clone();
+        move || {
+            let mut sink = [0u8; 64];
+            while matches!(std::io::Read::read(&mut input, &mut sink), Ok(read) if read > 0) {}
+            stop.store(true, Ordering::Release);
+        }
+    });
+    let mut progress = |read: u64| helper::send(output, PROGRESS, &read.to_le_bytes()).map_err(anyhow::Error::from);
+    unpack(libraries()?, Path::new(archive), Path::new(staging), (!raw.is_empty()).then_some(raw), &stop, &mut progress)?;
+    helper::send(output, DONE, &[])?;
+    Ok(())
+}
+
+/// Bytes free on the drive that holds `path`, and its size.
+#[cfg(unix)]
+fn space(path: &Path) -> Result<(u64, u64)> {
+    use std::os::unix::ffi::OsStrExt as _;
+    let path = std::ffi::CString::new(path.as_os_str().as_bytes())?;
+    // SAFETY: a NUL-terminated path and a statvfs to fill.
+    let mut stats: libc::statvfs = unsafe { std::mem::zeroed() };
+    ensure!(unsafe { libc::statvfs(path.as_ptr(), &mut stats) } == 0, "cannot read the free space: {}", std::io::Error::last_os_error());
+    let unit = stats.f_frsize as u64;
+    Ok((stats.f_bavail as u64 * unit, stats.f_blocks as u64 * unit))
+}
+
+#[cfg(windows)]
+fn space(path: &Path) -> Result<(u64, u64)> {
+    let path = native(path)?;
+    let (mut free, mut total) = (0u64, 0u64);
+    // SAFETY: a NUL-terminated path and two numbers to fill.
+    let done = unsafe { windows_sys::Win32::Storage::FileSystem::GetDiskFreeSpaceExW(path.as_ptr(), &mut free, &mut total, std::ptr::null_mut()) };
+    ensure!(done != 0, "cannot read the free space: {}", std::io::Error::last_os_error());
+    Ok((free, total))
+}
+
+/// Stops extraction before the drive is nearly full.
+struct Budget<'a> {
+    folder: &'a Path,
+    reserve: u64,
+    free: u64,
+    since_check: u64,
+}
+
+impl<'a> Budget<'a> {
+    fn new(folder: &'a Path) -> Result<Self> {
+        let (free, total) = space(folder)?;
+        Ok(Self { folder, reserve: RESERVE.min(total / 20), free, since_check: 0 })
+    }
+
+    /// Room for `bytes` more, keeping the reserve.
+    fn take(&mut self, bytes: u64) -> Result<()> {
+        self.since_check += bytes;
+        if self.since_check >= CHECK_EVERY {
+            self.free = space(self.folder)?.0;
+            self.since_check = 0;
+        }
+        self.free = self.free.saturating_sub(bytes);
+        ensure!(self.free > self.reserve, "it would fill the drive");
+        Ok(())
+    }
+}
+
+/// Writes the archive's entries under `into`; `raw` names the one file a lone
+/// compressed file holds. `progress` hears the archive's bytes read so far.
+fn unpack(libraries: &'static Libraries, archive: &Path, into: &Path, raw: Option<&str>, stop: &AtomicBool, progress: &mut dyn FnMut(u64) -> Result<()>) -> Result<()> {
+    let Libraries { archive: library, paths } = libraries;
     // SAFETY: plain constructors; null is checked before use.
     let (reader, writer) = unsafe { ((library.archive_read_new)(), (library.archive_write_disk_new)()) };
     if reader.is_null() || writer.is_null() {
@@ -149,7 +336,11 @@ fn unpack(library: &'static LibArchive, archive: &Path, into: &Path, raw: Option
     }
     let reader = Handle { library, archive: reader, free: library.archive_read_free };
     let writer = Handle { library, archive: writer, free: library.archive_write_free };
-    let path = CString::new(archive.as_os_str().as_bytes()).context("the path holds a NUL byte")?;
+    let path = native(archive)?;
+    #[cfg(unix)]
+    let open = paths.archive_read_open_filename;
+    #[cfg(windows)]
+    let open = paths.archive_read_open_filename_w;
     // SAFETY: live objects and a NUL-terminated path.
     unsafe {
         (library.archive_read_support_filter_all)(reader.archive);
@@ -159,50 +350,65 @@ fn unpack(library: &'static LibArchive, archive: &Path, into: &Path, raw: Option
             (library.archive_read_support_format_all)(reader.archive);
         }
         (library.archive_write_disk_set_options)(writer.archive, OPTIONS);
-        if (library.archive_read_open_filename)(reader.archive, path.as_ptr(), BLOCK) != OK {
+        if open(reader.archive, path.as_ptr(), BLOCK) != OK {
             return Err(reader.error("read it"));
         }
     }
-    let mut read = 0i64;
+    let mut budget = Budget::new(into)?;
+    let (mut read, mut entries) = (0i64, 0u64);
+    let stopped = || -> Result<()> {
+        ensure!(!stop.load(Ordering::Acquire), "stopped");
+        Ok(())
+    };
     loop {
-        crate::progress::check()?;
+        stopped()?;
         let mut entry = std::ptr::null_mut();
         // SAFETY: an open reader; the entry belongs to it until the next header.
-        match unsafe { (library.archive_read_next_header)(reader.archive, &mut entry) } {
-            EOF => return Ok(()),
-            OK | WARN => {}
-            _ => return Err(reader.error("read it")),
+        let header = unsafe { (library.archive_read_next_header)(reader.archive, &mut entry) };
+        if header == EOF {
+            return Ok(());
         }
+        if header != OK && header != WARN {
+            return Err(reader.error("read it"));
+        }
+        entries += 1;
+        ensure!(entries <= MAX_ENTRIES, "it holds more than {MAX_ENTRIES} items");
         let name = match raw {
             Some(stem) => stem.to_string(),
-            None => entry_name(library, entry).context("an item in it has no name")?,
+            None => entry_name(paths, entry).context("an item in it has no name")?,
         };
         let relative = confined(&name).with_context(|| format!("“{name}” would be written outside the folder"))?;
-        let target = CString::new(into.join(relative).as_os_str().as_bytes())?;
-        // SAFETY: a live entry and a NUL-terminated path, which libarchive copies.
-        unsafe { (library.archive_entry_set_pathname)(entry, target.as_ptr()) };
+        // SAFETY: a live entry.
+        let declared = unsafe { ((library.archive_entry_size_is_set)(entry) != 0).then(|| (library.archive_entry_size)(entry)) };
+        if let Some(size) = declared {
+            budget.take(size.max(0) as u64).with_context(|| format!("“{name}” is too large for the drive"))?;
+        }
+        set_path(paths, entry, &native(&into.join(relative))?);
         // A hard link names another item of the archive, which moves with it.
-        // SAFETY: a live entry; the string is copied before the entry changes.
-        let link = unsafe { (library.archive_entry_hardlink)(entry) };
-        if !link.is_null() {
-            // SAFETY: a NUL-terminated string the entry owns.
-            let link = unsafe { CStr::from_ptr(link) }.to_string_lossy().into_owned();
+        if let Some(link) = hardlink(paths, entry) {
             let relative = confined(&link).with_context(|| format!("“{name}” links outside the folder"))?;
-            let link = CString::new(into.join(relative).as_os_str().as_bytes())?;
-            // SAFETY: as above.
-            unsafe { (library.archive_entry_set_hardlink)(entry, link.as_ptr()) };
+            set_hardlink(paths, entry, &native(&into.join(relative))?);
         }
         // SAFETY: live objects; the entry is the reader's current one.
         if unsafe { (library.archive_write_header)(writer.archive, entry) } < WARN {
             return Err(writer.error(&format!("write “{name}”")));
         }
+        // What the header declared is already counted; more than that is counted as it comes.
+        let mut counted = declared.map_or(0, |size| size.max(0) as u64);
         loop {
             let (mut block, mut size, mut offset) = (std::ptr::null(), 0usize, 0i64);
             // SAFETY: an open reader; the block stays valid until the next read.
-            match unsafe { (library.archive_read_data_block)(reader.archive, &mut block, &mut size, &mut offset) } {
-                EOF => break,
-                OK | WARN => {}
-                _ => return Err(reader.error(&format!("read “{name}”"))),
+            let got = unsafe { (library.archive_read_data_block)(reader.archive, &mut block, &mut size, &mut offset) };
+            if got == EOF {
+                break;
+            }
+            if got != OK && got != WARN {
+                return Err(reader.error(&format!("read “{name}”")));
+            }
+            let end = u64::try_from(offset).unwrap_or(0).saturating_add(size as u64);
+            if end > counted {
+                budget.take(end - counted).with_context(|| format!("“{name}” is too large for the drive"))?;
+                counted = end;
             }
             // SAFETY: the block libarchive just handed over.
             if unsafe { (library.archive_write_data_block)(writer.archive, block, size, offset) } < WARN as isize {
@@ -210,9 +416,11 @@ fn unpack(library: &'static LibArchive, archive: &Path, into: &Path, raw: Option
             }
             // SAFETY: an open reader; -1 is the file as read from disk.
             let now = unsafe { (library.archive_filter_bytes)(reader.archive, -1) };
-            crate::progress::advance(now.saturating_sub(read).max(0) as u64);
-            read = read.max(now);
-            crate::progress::check()?;
+            if now > read {
+                read = now;
+                progress(read as u64)?;
+            }
+            stopped()?;
         }
         // SAFETY: closes the entry the header opened, which sets its date.
         if unsafe { (library.archive_write_finish_entry)(writer.archive) } < WARN {
@@ -221,14 +429,46 @@ fn unpack(library: &'static LibArchive, archive: &Path, into: &Path, raw: Option
     }
 }
 
-fn entry_name(library: &LibArchive, entry: *mut c_void) -> Option<String> {
-    // SAFETY: a live entry; each string is the entry's own, copied here.
-    unsafe {
-        [(library.archive_entry_pathname)(entry), (library.archive_entry_pathname_utf8)(entry)]
-            .into_iter()
-            .find(|name| !name.is_null())
-            .map(|name| CStr::from_ptr(name).to_string_lossy().into_owned())
-    }
+#[cfg(unix)]
+fn entry_name(paths: &Paths, entry: *mut c_void) -> Option<String> {
+    // SAFETY: a live entry; the string is the entry's own, copied here.
+    unsafe { read_name((paths.archive_entry_pathname)(entry)) }
+}
+
+#[cfg(windows)]
+fn entry_name(paths: &Paths, entry: *mut c_void) -> Option<String> {
+    // SAFETY: as above.
+    unsafe { read_name((paths.archive_entry_pathname_w)(entry)) }
+}
+
+#[cfg(unix)]
+fn hardlink(paths: &Paths, entry: *mut c_void) -> Option<String> {
+    // SAFETY: as above.
+    unsafe { read_name((paths.archive_entry_hardlink)(entry)) }
+}
+
+#[cfg(windows)]
+fn hardlink(paths: &Paths, entry: *mut c_void) -> Option<String> {
+    // SAFETY: as above.
+    unsafe { read_name((paths.archive_entry_hardlink_w)(entry)) }
+}
+
+fn set_path(paths: &Paths, entry: *mut c_void, path: &[Char]) {
+    #[cfg(unix)]
+    let copy = paths.archive_entry_copy_pathname;
+    #[cfg(windows)]
+    let copy = paths.archive_entry_copy_pathname_w;
+    // SAFETY: a live entry and a NUL-terminated path, which libarchive copies.
+    unsafe { copy(entry, path.as_ptr()) };
+}
+
+fn set_hardlink(paths: &Paths, entry: *mut c_void, path: &[Char]) {
+    #[cfg(unix)]
+    let copy = paths.archive_entry_copy_hardlink;
+    #[cfg(windows)]
+    let copy = paths.archive_entry_copy_hardlink_w;
+    // SAFETY: as above.
+    unsafe { copy(entry, path.as_ptr()) };
 }
 
 /// Moves what `staging` holds into `folder`: a lone item under its own name,
@@ -344,6 +584,14 @@ mod tests {
             }
         }
         writer.finish().unwrap();
+    }
+
+    #[test]
+    fn extraction_stops_before_the_drive_is_nearly_full() {
+        let folder = scratch("budget");
+        let mut budget = Budget { folder: &folder.0, reserve: 100, free: 1000, since_check: 0 };
+        assert!(budget.take(800).is_ok());
+        assert!(budget.take(150).is_err(), "it would leave 50 bytes, under the reserve");
     }
 
     #[test]

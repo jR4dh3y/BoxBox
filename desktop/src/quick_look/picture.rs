@@ -6,7 +6,7 @@ use std::fs::File;
 use std::io::{BufReader, Read};
 use std::path::Path;
 
-use anyhow::{bail, Context as _, Result};
+use anyhow::{bail, ensure, Context as _, Result};
 use image::codecs::{gif::GifDecoder, png::PngDecoder, webp::WebPDecoder};
 use image::{AnimationDecoder, DynamicImage, ImageDecoder, ImageFormat, ImageReader, Limits};
 
@@ -57,14 +57,28 @@ pub(crate) fn decode(path: &Path, edge: u32) -> Result<Picture> {
     let mut limits = Limits::default();
     limits.max_alloc = Some(1 << 30);
     match format {
-        ImageFormat::Gif => animated(GifDecoder::new(reader.into_inner())?, edge),
+        ImageFormat::Gif => {
+            let mut decoder = GifDecoder::new(reader.into_inner())?;
+            decoder.set_limits(limits)?;
+            canvas(decoder.dimensions())?;
+            animated(decoder, edge)
+        }
         ImageFormat::WebP => {
-            let decoder = WebPDecoder::new(reader.into_inner())?;
-            if decoder.has_animation() { animated(decoder, edge) } else { still(decoder, limits, edge) }
+            let mut decoder = WebPDecoder::new(reader.into_inner())?;
+            if !decoder.has_animation() {
+                return still(decoder, limits, edge);
+            }
+            decoder.set_limits(limits)?;
+            canvas(decoder.dimensions())?;
+            animated(decoder, edge)
         }
         ImageFormat::Png => {
             let decoder = PngDecoder::with_limits(reader.into_inner(), limits.clone())?;
-            if decoder.is_apng()? { animated(decoder.apng()?, edge) } else { still(decoder, limits, edge) }
+            if !decoder.is_apng()? {
+                return still(decoder, limits, edge);
+            }
+            canvas(decoder.dimensions())?;
+            animated(decoder.apng()?, edge)
         }
         ImageFormat::Jpeg | ImageFormat::Bmp | ImageFormat::Tiff | ImageFormat::Ico | ImageFormat::Qoi => {
             let mut reader = reader;
@@ -87,6 +101,13 @@ fn still(mut decoder: impl ImageDecoder, mut limits: Limits, edge: u32) -> Resul
         picture = picture.thumbnail(edge, edge);
     }
     Ok(Picture { frames: vec![image::Frame::new(bgra(picture.into_rgba8()))], width, height })
+}
+
+/// Every frame of an animation is decoded at its canvas size, so a canvas
+/// whose one frame would pass the animation's budget is refused before any is.
+fn canvas((width, height): (u32, u32)) -> Result<()> {
+    ensure!(u64::from(width) * u64::from(height) * 4 <= MAX_ANIMATION_BYTES, "the animation's canvas, {width} x {height}, is too large to show");
+    Ok(())
 }
 
 fn animated<'a>(decoder: impl AnimationDecoder<'a>, edge: u32) -> Result<Picture> {
@@ -123,7 +144,18 @@ fn vector(path: &Path, edge: u32) -> Result<Picture> {
     if bytes.len() as u64 > MAX_SVG_BYTES {
         bail!("the SVG is too large to draw");
     }
-    let tree = resvg::usvg::Tree::from_data(&bytes, &resvg::usvg::Options::default())?;
+    // A compressed SVG (`.svgz`) is unpacked here, so its limit holds for what it unpacks to.
+    if bytes.starts_with(&[0x1f, 0x8b]) {
+        let mut unpacked = Vec::new();
+        flate2::read::GzDecoder::new(bytes.as_slice()).take(MAX_SVG_BYTES + 1).read_to_end(&mut unpacked)?;
+        if unpacked.len() as u64 > MAX_SVG_BYTES {
+            bail!("the SVG is too large to draw");
+        }
+        bytes = unpacked;
+    }
+    let (fontdb, sans) = fonts();
+    let options = resvg::usvg::Options { fontdb, font_family: sans, ..resvg::usvg::Options::default() };
+    let tree = resvg::usvg::Tree::from_data(&bytes, &options)?;
     let natural = tree.size();
     let longest = natural.width().max(natural.height());
     if !(longest.is_finite() && longest > 0.) {
@@ -158,6 +190,25 @@ pub(crate) fn turned(image: &gpui::RenderImage) -> Option<Picture> {
         .collect::<Option<Vec<_>>>()?;
     let (width, height) = frames.first()?.buffer().dimensions();
     Some(Picture { frames, width, height })
+}
+
+/// The system's fonts, read once, for text in SVGs, with the generic
+/// families (`sans-serif`, `monospace`) as the desktop resolves them, and the
+/// family text without one takes.
+fn fonts() -> (std::sync::Arc<resvg::usvg::fontdb::Database>, String) {
+    static FONTS: std::sync::OnceLock<(std::sync::Arc<resvg::usvg::fontdb::Database>, String)> = std::sync::OnceLock::new();
+    FONTS
+        .get_or_init(|| {
+            let mut fonts = resvg::usvg::fontdb::Database::new();
+            fonts.load_system_fonts();
+            let system = crate::system_fonts::resolve();
+            let sans = system.sans.to_string();
+            fonts.set_sans_serif_family(sans.clone());
+            fonts.set_serif_family(sans.clone());
+            fonts.set_monospace_family(system.mono.to_string());
+            (std::sync::Arc::new(fonts), sans)
+        })
+        .clone()
 }
 
 /// GPUI's channel order.
@@ -232,6 +283,46 @@ mod tests {
         std::fs::remove_file(&path).unwrap();
         assert_eq!(picture.frames.len(), 3);
         assert_eq!((picture.width, picture.height), (8, 8));
+    }
+
+    #[test]
+    fn an_animation_with_a_huge_canvas_is_refused_before_it_is_decoded() {
+        // A GIF header claiming a 60000 x 60000 canvas, then one empty frame.
+        let path = scratch("huge.gif");
+        let mut gif = b"GIF89a".to_vec();
+        gif.extend_from_slice(&60_000u16.to_le_bytes());
+        gif.extend_from_slice(&60_000u16.to_le_bytes());
+        gif.extend_from_slice(&[0, 0, 0]);
+        gif.extend_from_slice(&[0x2c, 0, 0, 0, 0, 1, 0, 1, 0, 0, 2, 2, 0x44, 0x01, 0, 0x3b]);
+        std::fs::write(&path, gif).unwrap();
+        let refused = decode(&path, MAX_EDGE).err().map(|error| format!("{error:#}"));
+        std::fs::remove_file(&path).unwrap();
+        assert!(refused.is_some_and(|error| error.contains("too large") || error.contains("limit")), "a huge canvas is refused");
+    }
+
+    #[test]
+    fn svg_text_is_drawn_and_a_compressed_svg_is_bounded() {
+        use std::io::Write as _;
+        let svg = r#"<svg xmlns="http://www.w3.org/2000/svg" width="200" height="60"><rect width="200" height="60" fill="white"/><text x="10" y="45" font-size="40" font-family="sans-serif" fill="black">Label</text></svg>"#;
+        let path = scratch("label.svgz");
+        let mut encoder = flate2::write::GzEncoder::new(File::create(&path).unwrap(), flate2::Compression::default());
+        encoder.write_all(svg.as_bytes()).unwrap();
+        encoder.finish().unwrap();
+        let picture = decode(&path, MAX_EDGE).unwrap();
+        std::fs::remove_file(&path).unwrap();
+        let dark = picture.frames[0].buffer().pixels().filter(|pixel| pixel.0[0] < 100).count();
+        assert!(dark > 100, "the label is drawn ({dark} dark pixels)");
+
+        let bomb = scratch("bomb.svgz");
+        let mut encoder = flate2::write::GzEncoder::new(File::create(&bomb).unwrap(), flate2::Compression::best());
+        let spaces = vec![b' '; 1 << 20];
+        for _ in 0..(MAX_SVG_BYTES >> 20) + 2 {
+            encoder.write_all(&spaces).unwrap();
+        }
+        encoder.finish().unwrap();
+        let refused = decode(&bomb, MAX_EDGE).err().map(|error| format!("{error:#}"));
+        std::fs::remove_file(&bomb).unwrap();
+        assert!(refused.is_some_and(|error| error.contains("too large")));
     }
 
     #[test]

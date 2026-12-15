@@ -43,9 +43,9 @@ Press Space on a file to preview it over the folder, and Space or Escape to clos
 
 The Details panel (F11) shows the same preview of the selected file above its details; video and audio wait on their first frame until Play. Drag the panel's left edge to size it.
 
-On Linux, playback uses GStreamer and PDF pages use Poppler's GLib library. Both are loaded when they are needed, so BoxBox starts without them. On Debian and Ubuntu, `sudo apt install gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-libav libpoppler-glib8t64` covers common formats. Windows draws PDF pages with its built-in renderer and does not play video yet.
+PDFs, video, audio and archives are read in a helper process, the same program started again, so a broken or hostile file takes down only the helper. On Linux, playback uses GStreamer and PDF pages use Poppler's GLib library. Both are loaded when they are needed, so BoxBox starts without them. On Debian and Ubuntu, `sudo apt install gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-libav libpoppler-glib8t64` covers common formats. On Windows, playback uses Media Foundation's Media Engine and PDF pages Windows' own renderer; Windows N needs the Media Feature Pack for video.
 
-An archive's menu has Extract and Extract to… on Linux. They use libarchive (`libarchive13`), so they read ZIP, 7z, RAR, tar and its compressions, and ISO. A single item keeps its own name; several go into a folder named after the archive. Windows has no Extract rows of its own yet.
+An archive's menu has Extract and Extract to…. They use libarchive: `libarchive13` on Linux, and on Windows the copy Explorer extracts with (`archiveint.dll`, Windows 10 1809 and later). They read ZIP, 7z, RAR, tar and its compressions, and ISO. A single item keeps its own name; several go into a folder named after the archive. Extraction stops before it would leave less than 1 GB (or a twentieth of a small drive) free.
 
 ## Screenshots
 
@@ -133,6 +133,8 @@ BOXBOX_PARITY_SERVER=/absolute/path/to/server cargo test desktop_workflow
 ```
 
 The workflow uses a temporary filesystem and, in remote mode, its own loopback Go process. The GPUI test platform cannot open a native file chooser, so wallpaper installation is invoked directly and subsequent settings controls are clicked.
+
+On Linux, the preview and extraction tests use the real system libraries and make their samples with `ffmpeg`. Install them before `cargo test`; on Debian and Ubuntu, `sudo apt install ffmpeg gstreamer1.0-plugins-base libpoppler-glib8t64 libarchive13t64`. On Windows, the Media Engine tests skip on editions without Media Foundation; set `BOXBOX_TEST_VIDEO` to an H.264 MP4 to run the video test too.
 
 ## Regenerating icons
 

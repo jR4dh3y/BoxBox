@@ -806,6 +806,7 @@ dependencies = [
  "wayland-protocols 0.32.13",
  "wayland-protocols-wlr",
  "windows 0.61.3",
+ "windows-core 0.61.2",
  "windows-sys 0.61.2",
  "wl-clipboard-rs",
  "x11-clipboard",

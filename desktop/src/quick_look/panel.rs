@@ -16,7 +16,7 @@ use gpui::{
 };
 
 use super::content::{self, Load, Loaded, Room, Staged, Subject};
-use super::player::{clock, Playback, Player, Start, Status};
+use super::player::{clock, Playback, Player, Status};
 use super::Drawn;
 use crate::api::{Api, FileInfo};
 use crate::theme::*;
@@ -62,6 +62,12 @@ impl Key {
     }
 }
 
+/// The preview started or stopped drawing the file, so the panel swaps it
+/// with the thumbnail. Frames redraw the preview alone.
+pub(crate) struct LiveChanged;
+
+impl gpui::EventEmitter<LiveChanged> for PanelPreview {}
+
 pub(crate) struct PanelPreview {
     key: Option<Key>,
     live: Live,
@@ -106,14 +112,22 @@ impl PanelPreview {
         let generation = self.generation;
         let subject = Subject { pane: 0, index: 0, api: api.clone(), item: item.clone() };
         let device = (width * scale_factor) as u32;
-        let room = Room { page_width: device.clamp(256, 1600), picture_edge: PICTURE_EDGE, start: Start::Paused, video: (device, device) };
+        let room = Room { page_width: device.clamp(256, 1600), picture_edge: PICTURE_EDGE, video: (device, device) };
         cx.spawn(async move |this, cx| {
             cx.background_executor().timer(SETTLE).await;
             if this.update(cx, |this, _| this.generation != generation).unwrap_or(true) {
                 return;
             }
-            let load = cx.background_executor().spawn(async move { content::load(&subject, room) }).await;
-            this.update(cx, |this, cx| this.loaded(generation, load, cx)).ok();
+            let mut load = Some(cx.background_executor().spawn(async move { content::load(&subject, room) }).await);
+            this.update(cx, |this, cx| {
+                if let Some(load) = load.take() {
+                    this.loaded(generation, load, cx);
+                }
+            })
+            .ok();
+            if let Some(load) = load {
+                cx.background_executor().spawn(async move { drop(load) }).detach();
+            }
         })
         .detach();
     }
@@ -158,16 +172,18 @@ impl PanelPreview {
 
     fn loaded(&mut self, generation: u64, load: Load, cx: &mut Context<Self>) {
         if generation != self.generation {
-            if let Loaded::Media(player, _) = load.loaded {
-                super::stop(player, cx);
-            }
+            cx.background_executor().spawn(async move { drop(load) }).detach();
             return;
         }
         self._staged = load._staged;
         self.live = match load.loaded {
             Loaded::Picture(shown) => Live::Picture(Drawn::new(shown.picture.frames, None)),
             Loaded::Text(text) => Live::Text(Arc::new(text.lines.into_iter().take(TEXT_LINES).collect())),
-            Loaded::Pdf(_, first) => Live::Page(Drawn::new(vec![first], None)),
+            Loaded::Pdf(document, first) => {
+                // Only the first page shows here; its helper stops off the UI thread.
+                cx.background_executor().spawn(async move { drop(document) }).detach();
+                Live::Page(Drawn::new(vec![first], None))
+            }
             Loaded::Media(player, poster) => {
                 let changes = player.changes();
                 cx.spawn(async move |this, cx| {
@@ -183,6 +199,9 @@ impl PanelPreview {
             }
             Loaded::Folder | Loaded::Other { .. } => Live::None,
         };
+        if self.is_live() {
+            cx.emit(LiveChanged);
+        }
         cx.notify();
     }
 
