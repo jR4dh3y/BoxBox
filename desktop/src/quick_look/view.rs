@@ -73,8 +73,14 @@ fn natural(image: &RenderImage, scale: f32) -> (f32, f32) {
     (pixels.width.0 as f32 / scale, pixels.height.0 as f32 / scale)
 }
 
+/// What a control on the band shows: a glyph in a circle, or words in a pill.
+enum Face {
+    Glyph(&'static str),
+    Words(&'static str),
+}
+
 /// A round control on the band.
-fn glass_button(id: &'static str, glyph: &'static str, label: Option<&'static str>) -> Stateful<Div> {
+fn glass_button(id: &'static str, face: Face) -> Stateful<Div> {
     div()
         .id(id)
         .flex_none()
@@ -82,10 +88,9 @@ fn glass_button(id: &'static str, glyph: &'static str, label: Option<&'static st
         .flex()
         .items_center()
         .justify_center()
-        .gap(px(6.))
-        .map(|button| match label {
-            Some(label) => button.px(px(12.)).child(icon(glyph, 15., gpui::white().into())).child(label),
-            None => button.w(px(30.)).child(icon(glyph, 16., gpui::white().into())),
+        .map(|button| match face {
+            Face::Words(words) => button.px(px(14.)).child(words),
+            Face::Glyph(glyph) => button.w(px(30.)).child(icon(glyph, 16., gpui::white().into())),
         })
         .rounded_full()
         .bg(white(0.12))
@@ -93,6 +98,7 @@ fn glass_button(id: &'static str, glyph: &'static str, label: Option<&'static st
         .active(crate::components::pressed)
         .cursor_pointer()
         .type_xs()
+        .font_weight(FontWeight::MEDIUM)
         .text_color(white(1.))
 }
 
@@ -283,8 +289,7 @@ impl QuickLook {
             window.request_animation_frame();
         }
         let (pane, index, center) = (self.subject.pane, self.subject.index, self.strip_center());
-        let accent = self.style.accent;
-        let strip = self.workspace.update(cx, |workspace, cx| workspace.render_quick_look_strip(pane, index, center, width - PAD_X * 2., accent, cx)).ok().flatten();
+        let strip = self.workspace.update(cx, |workspace, cx| workspace.render_quick_look_strip(pane, index, center, width - PAD_X * 2., cx)).ok().flatten();
         let count = self.workspace.upgrade().and_then(|workspace| workspace.read(cx).pane_by_id(pane).map(|pane| pane.items.len())).unwrap_or(0);
         let transport = self.transport(cx);
         let band = PAD_Y * 2. + INFO_H + transport.as_ref().map_or(0., |_| GAP + TRANSPORT_H) + strip.as_ref().map_or(0., |_| GAP + STRIP_H);
@@ -377,10 +382,10 @@ impl QuickLook {
                     .child(div().type_11().text_color(white(0.6)).ellipsis().child(facts.join(" · "))),
             )
             .child(
-                glass_button("quick-look-open", "external-link", Some(if item.is_dir { "Open" } else { "Open in App" }))
+                glass_button("quick-look-open", Face::Words(if item.is_dir { "Open" } else { "Open in App" }))
                     .on_click(|_, window, cx| window.dispatch_action(OpenInApp.boxed_clone(), cx)),
             )
-            .child(glass_button("quick-look-close", "x", None).on_click(|_, window, cx| window.dispatch_action(Close.boxed_clone(), cx)))
+            .child(glass_button("quick-look-close", Face::Glyph("x")).on_click(|_, window, cx| window.dispatch_action(Close.boxed_clone(), cx)))
     }
 
     /// Page turning for a PDF, playback for video and audio.
@@ -390,13 +395,13 @@ impl QuickLook {
             Content::Pdf(pdf) => Some(
                 row.justify_center()
                     .child(
-                        glass_button("quick-look-previous-page", "chevron-left", None)
+                        glass_button("quick-look-previous-page", Face::Glyph("chevron-left"))
                             .when(pdf.page == 0, |button| button.opacity(0.35))
                             .on_click(|_, window, cx| window.dispatch_action(PreviousPage.boxed_clone(), cx)),
                     )
                     .child(div().min_w(px(110.)).text_center().child(format!("Page {} of {}", pdf.page + 1, pdf.count)))
                     .child(
-                        glass_button("quick-look-next-page", "chevron-right", None)
+                        glass_button("quick-look-next-page", Face::Glyph("chevron-right"))
                             .when(pdf.page + 1 >= pdf.count, |button| button.opacity(0.35))
                             .on_click(|_, window, cx| window.dispatch_action(NextPage.boxed_clone(), cx)),
                     ),
@@ -438,11 +443,11 @@ impl QuickLook {
                     this.seek_at(event.position.x, cx);
                 }
             }));
-        row.child(glass_button("quick-look-play", if playing { "pause" } else { "play" }, None).on_click(cx.listener(|this, _, _, cx| this.toggle_playing(cx))))
+        row.child(glass_button("quick-look-play", Face::Glyph(if playing { "pause" } else { "play" })).on_click(cx.listener(|this, _, _, cx| this.toggle_playing(cx))))
             .child(time(status.position))
             .child(seek)
             .child(time(status.duration.unwrap_or_default()))
-            .child(glass_button("quick-look-mute", if status.muted { "volume-x" } else { "volume-2" }, None).on_click(cx.listener(|this, _, _, cx| this.toggle_muted(cx))))
+            .child(glass_button("quick-look-mute", Face::Glyph(if status.muted { "volume-x" } else { "volume-2" })).on_click(cx.listener(|this, _, _, cx| this.toggle_muted(cx))))
     }
 }
 

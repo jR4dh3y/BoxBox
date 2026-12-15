@@ -15,10 +15,15 @@ use crate::ui::thin_icon;
 
 /// The icon size Quick Look shows for a type it cannot draw.
 pub(crate) const QUICK_LOOK_ICON: f32 = 128.;
-/// The strip's tiles, and the distance from one to the next.
-const TILE: f32 = 52.;
-const STEP: f32 = 60.;
-const TILE_ICON: f32 = 32.;
+/// The strip's tiles, the room between them, and the dock around them.
+const TILE: f32 = 40.;
+const GAP: f32 = 8.;
+const TILE_RADIUS: f32 = 6.;
+const STEP: f32 = TILE + GAP;
+const TILE_ICON: f32 = 24.;
+const DOCK_PAD: f32 = 6.;
+const DOCK_MAX: f32 = 760.;
+const STRIP_INNER: f32 = crate::quick_look::STRIP_H - DOCK_PAD * 2.;
 
 impl Workspace {
     pub(crate) fn toggle_quick_look(&mut self, _: &ToggleQuickLook, window: &mut Window, cx: &mut Context<Self>) {
@@ -44,6 +49,9 @@ impl Workspace {
 
     pub(crate) fn close_quick_look(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.quick_look.take().is_some() {
+            for crop in self.strip_tiles.clear() {
+                cx.drop_image(crop, None);
+            }
             self.focus_handle.focus(window);
             cx.notify();
         }
@@ -91,15 +99,19 @@ impl Workspace {
         cx.notify();
     }
 
-    /// The strip of the folder's items under Quick Look, `width` wide, centred
-    /// on `center` (between two items while it slides). None for a lone item.
-    pub(crate) fn render_quick_look_strip(&mut self, pane: usize, current: usize, center: f32, width: f32, accent: u32, cx: &mut Context<Self>) -> Option<AnyElement> {
+    /// The strip of the folder's items under Quick Look: a dock no wider than
+    /// `width`, centred on `center` (between two items while it slides). None
+    /// for a lone item.
+    pub(crate) fn render_quick_look_strip(&mut self, pane: usize, current: usize, center: f32, width: f32, cx: &mut Context<Self>) -> Option<AnyElement> {
         let target = PaneTarget(pane);
         let (count, api) = self.pane_by_id(pane).map(|pane| (pane.items.len(), pane.api.clone()))?;
         if count < 2 {
             return None;
         }
-        let reach = (width / STEP / 2.).ceil() + 1.;
+        let dock = (count as f32 * STEP - GAP + DOCK_PAD * 2.).min(width.min(DOCK_MAX));
+        let inner = dock - DOCK_PAD * 2.;
+        let half = inner / 2.;
+        let reach = (half / STEP).ceil() + 1.;
         let first = (center - reach).floor().max(0.) as usize;
         let last = ((center + reach).ceil() as usize).min(count - 1);
         let mut tiles = Vec::with_capacity(last.saturating_sub(first) + 1);
@@ -108,8 +120,16 @@ impl Workspace {
             // As grid tiles do: asking each frame keeps what is shown in the cache.
             self.request_thumbnail(target, item.clone(), cx);
             let icon = self.request_and_item_icon(target, index, TILE_ICON, cx);
-            let picture = match (self.thumbnail(&api, &item), icon) {
-                (Some(thumbnail), _) => img(thumbnail).size_full().rounded(px(6.)).object_fit(ObjectFit::Cover).into_any_element(),
+            let square = self.thumbnail(&api, &item).and_then(|thumbnail| {
+                let (square, evicted) = self.strip_tiles.square(&thumbnail);
+                if let Some(evicted) = evicted {
+                    cx.drop_image(evicted, None);
+                }
+                square
+            });
+            let picture = match (square, icon) {
+                // Edge to edge: the crop is square, so its corners round with the tile's.
+                (Some(square), _) => img(square).size_full().rounded(px(TILE_RADIUS)).object_fit(ObjectFit::Fill).into_any_element(),
                 (None, EntryIcon::Theme(image)) => img(image).size(px(TILE_ICON)).into_any_element(),
                 (None, EntryIcon::Waiting) => div().into_any_element(),
                 (None, EntryIcon::Glyph) => {
@@ -119,32 +139,61 @@ impl Workspace {
                 }
             };
             let selected = index == current;
-            let x = width / 2. + (index as f32 - center) * STEP - TILE / 2.;
+            // When the whole folder does not fit, the far tiles fade out at the dock's ends.
+            let offset = (index as f32 - center) * STEP;
+            let fits = count as f32 * STEP - GAP <= inner + 0.5;
+            let x = if fits { index as f32 * STEP } else { half + offset - TILE / 2. };
+            let edge = if fits { 0. } else { ((offset.abs() - (half - STEP * 1.5)) / STEP).clamp(0., 1.) };
+            let rest = if selected { 1. } else { 0.6 };
+            // The current item is drawn larger, in a ring; the rest sit dimmed.
+            let (edge_px, top) = if selected { (TILE + 6., (STRIP_INNER - TILE - 6.) / 2.) } else { (TILE, (STRIP_INNER - TILE) / 2.) };
+            let left = x - (edge_px - TILE) / 2.;
             tiles.push(
                 div()
                     .id(("quick-look-tile", index))
                     .debug_selector(move || format!("quick-look-tile-{index}"))
                     .absolute()
-                    .left(px(x))
-                    .top(px(if selected { 0. } else { 5. }))
-                    .size(px(TILE))
-                    .p(px(2.))
-                    .rounded(px(8.))
-                    // Cover draws past the tile; this keeps it inside.
-                    .overflow_hidden()
-                    .border_2()
-                    .border_color::<gpui::Hsla>(if selected { c(accent).into() } else { gpui::transparent_black() })
-                    .bg(crate::quick_look::glass(0.08))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .opacity(if selected { 1. } else { 0.62 })
-                    .hover(|style| style.opacity(1.))
+                    .left(px(left))
+                    .top(px(top))
+                    .size(px(edge_px))
+                    .rounded(px(TILE_RADIUS + 2.))
+                    .when(selected, |tile| tile.p(px(2.)).bg(crate::quick_look::glass(0.95)).shadow_md())
+                    .opacity(rest * (1. - edge))
+                    .when(!selected, |tile| tile.hover(|style| style.opacity(0.9)))
                     .cursor_pointer()
                     .on_click(cx.listener(move |this, _, window, cx| this.quick_look_select(pane, index, window, cx)))
-                    .child(picture),
+                    .child(
+                        div()
+                            .size_full()
+                            .rounded(px(TILE_RADIUS))
+                            .bg(gpui::rgb(0x2a2a2e))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .child(picture),
+                    ),
             );
         }
-        Some(div().flex_none().relative().w_full().h(px(crate::quick_look::STRIP_H)).overflow_hidden().children(tiles).into_any_element())
+        let tray = div().relative().size_full().overflow_hidden().children(tiles);
+        Some(
+            div()
+                .flex_none()
+                .w_full()
+                .h(px(crate::quick_look::STRIP_H))
+                .flex()
+                .justify_center()
+                .child(
+                    div()
+                        .w(px(dock))
+                        .h_full()
+                        .p(px(DOCK_PAD))
+                        .rounded(px(12.))
+                        .bg(gpui::black().opacity(0.28))
+                        .border_1()
+                        .border_color(crate::quick_look::glass(0.07))
+                        .child(tray),
+                )
+                .into_any_element(),
+        )
     }
 }

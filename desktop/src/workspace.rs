@@ -61,6 +61,7 @@ pub(crate) mod folder_views;
 pub(crate) mod drive_names;
 pub(crate) mod about;
 pub(crate) mod quick_look;
+pub(crate) mod strip_tiles;
 #[cfg(target_os = "linux")]
 pub(crate) mod menu_extras;
 #[cfg(windows)]
@@ -419,6 +420,8 @@ pub struct Workspace {
     pub(crate) shortcuts_open: bool,
     /// Quick Look over the folder, while it is open.
     pub(crate) quick_look: Option<Entity<crate::quick_look::QuickLook>>,
+    /// Square crops of the thumbnails in Quick Look's strip.
+    pub(crate) strip_tiles: strip_tiles::StripTiles,
     /// Text selected in the Details panel, which Ctrl+C copies.
     pub(crate) text_selection: Option<crate::components::TextSelection>,
     /// The folders Tab can complete in the location field.
@@ -620,6 +623,7 @@ impl Workspace {
             last_undo: None,
             shortcuts_open: false,
             quick_look: None,
+            strip_tiles: Default::default(),
             text_selection: None,
             location_completion: None,
             completion_generation: 0,
