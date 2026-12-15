@@ -138,6 +138,8 @@ struct Shared {
     frame: Mutex<Option<VideoFrame>>,
     status: Mutex<Status>,
     wake: async_channel::Sender<()>,
+    /// Set when the player is dropped, so the reader ends even if the helper lingers.
+    stop: std::sync::atomic::AtomicBool,
 }
 
 impl Shared {
@@ -171,7 +173,7 @@ impl Player {
             bail!(reason);
         }
         let (wake, changes) = async_channel::bounded(1);
-        let shared = Arc::new(Shared { frame: Mutex::new(None), status: Mutex::new(status), wake });
+        let shared = Arc::new(Shared { frame: Mutex::new(None), status: Mutex::new(status), wake, stop: false.into() });
         let reader = std::thread::Builder::new()
             .name("media-reader".into())
             .spawn({
@@ -232,6 +234,7 @@ impl Player {
 
 impl Drop for Player {
     fn drop(&mut self) {
+        self.shared.stop.store(true, std::sync::atomic::Ordering::Release);
         self.helper.kill();
         if let Some(reader) = self.reader.take() {
             let _ = reader.join();
@@ -239,20 +242,27 @@ impl Drop for Player {
     }
 }
 
-/// The helper's frames and status, until it stops.
+/// How long the reader waits for a message before it checks whether the player is gone.
+const READ_WAIT: Duration = Duration::from_millis(100);
+
+/// The helper's frames and status, until it stops or the player is dropped.
 fn read(helper: &Helper, shared: &Shared) {
     loop {
-        match helper.receive(None) {
-            Ok((FRAME, payload)) => match helper::frame(payload, MAX_EDGE) {
+        if shared.stop.load(std::sync::atomic::Ordering::Acquire) {
+            return;
+        }
+        match helper.receive_within(READ_WAIT) {
+            Ok(None) => continue,
+            Ok(Some((FRAME, payload))) => match helper::frame(payload, MAX_EDGE) {
                 Ok((width, height, bgra)) => *shared.frame.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(VideoFrame { width, height, bgra }),
                 Err(error) => log::warn!("media helper: {error:#}"),
             },
-            Ok((STATUS, payload)) => match Status::decode(&payload) {
+            Ok(Some((STATUS, payload))) => match Status::decode(&payload) {
                 Ok(status) => *shared.status() = status,
                 Err(error) => log::warn!("media helper: {error:#}"),
             },
-            Ok((helper::ERROR, payload)) => shared.status().playback = Playback::Failed(format!("{:#}", helper::failure(&payload))),
-            Ok(_) => log::warn!("media helper: an unexpected message"),
+            Ok(Some((helper::ERROR, payload))) => shared.status().playback = Playback::Failed(format!("{:#}", helper::failure(&payload))),
+            Ok(Some(_)) => log::warn!("media helper: an unexpected message"),
             Err(_) => {
                 let mut status = shared.status();
                 if !matches!(status.playback, Playback::Failed(_)) {
@@ -272,7 +282,9 @@ pub(crate) fn serve(args: Vec<OsString>, mut input: Input, output: &mut Output) 
     let [path, width, height] = args.as_slice() else { bail!("the media helper takes a path and a size") };
     let number = |arg: &OsString| arg.to_str().and_then(|arg| arg.parse::<u32>().ok()).context("not a size");
     let engine = Arc::new(engine::Engine::open(Path::new(path), (number(width)?, number(height)?))?);
-    helper::send(output, STATUS, &engine.status().encode())?;
+    // Later changes are measured against what the app was sent, not a second look.
+    let mut sent = engine.status().encode();
+    helper::send(output, STATUS, &sent)?;
     enum Event {
         Changed,
         Quit,
@@ -313,7 +325,6 @@ pub(crate) fn serve(args: Vec<OsString>, mut input: Input, output: &mut Output) 
             }
         }
     });
-    let mut sent = engine.status().encode();
     while let Ok(Event::Changed) = received.recv() {
         if let Some(frame) = engine.take_frame() {
             helper::send(output, FRAME, &helper::frame_payload(frame.width, frame.height, &frame.bgra))?;

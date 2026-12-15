@@ -2,7 +2,6 @@
 //! itself, animated GIF, WebP and APNG frame by frame, and SVG through resvg.
 //! Other types (HEIF, AVIF, camera RAW) come from the system's thumbnailer.
 
-use std::fs::File;
 use std::io::{BufReader, Read};
 use std::path::Path;
 
@@ -52,7 +51,7 @@ pub(crate) fn decode(path: &Path, edge: u32) -> Result<Picture> {
     if svg {
         return vector(path, edge);
     }
-    let reader = ImageReader::new(BufReader::new(File::open(path).with_context(|| format!("cannot open {}", path.display()))?)).with_guessed_format()?;
+    let reader = ImageReader::new(BufReader::new(super::content::open_regular(path)?)).with_guessed_format()?;
     let format = reader.format().context("not a picture this app reads")?;
     let mut limits = Limits::default();
     limits.max_alloc = Some(1 << 30);
@@ -140,7 +139,7 @@ fn animated<'a>(decoder: impl AnimationDecoder<'a>, edge: u32) -> Result<Picture
 
 fn vector(path: &Path, edge: u32) -> Result<Picture> {
     let mut bytes = Vec::new();
-    File::open(path)?.take(MAX_SVG_BYTES + 1).read_to_end(&mut bytes)?;
+    super::content::open_regular(path)?.take(MAX_SVG_BYTES + 1).read_to_end(&mut bytes)?;
     if bytes.len() as u64 > MAX_SVG_BYTES {
         bail!("the SVG is too large to draw");
     }
@@ -150,6 +149,10 @@ fn vector(path: &Path, edge: u32) -> Result<Picture> {
         flate2::read::GzDecoder::new(bytes.as_slice()).take(MAX_SVG_BYTES + 1).read_to_end(&mut unpacked)?;
         if unpacked.len() as u64 > MAX_SVG_BYTES {
             bail!("the SVG is too large to draw");
+        }
+        // usvg would unpack a second layer itself, without the limit.
+        if unpacked.starts_with(&[0x1f, 0x8b]) {
+            bail!("the SVG is compressed twice");
         }
         bytes = unpacked;
     }
@@ -193,8 +196,8 @@ pub(crate) fn turned(image: &gpui::RenderImage) -> Option<Picture> {
 }
 
 /// The system's fonts, read once, for text in SVGs, with the generic
-/// families (`sans-serif`, `monospace`) as the desktop resolves them, and the
-/// family text without one takes.
+/// families `sans-serif` and `monospace` as the desktop resolves them, and the
+/// family text without one takes. `serif` keeps fontdb's own choice.
 fn fonts() -> (std::sync::Arc<resvg::usvg::fontdb::Database>, String) {
     static FONTS: std::sync::OnceLock<(std::sync::Arc<resvg::usvg::fontdb::Database>, String)> = std::sync::OnceLock::new();
     FONTS
@@ -204,7 +207,6 @@ fn fonts() -> (std::sync::Arc<resvg::usvg::fontdb::Database>, String) {
             let system = crate::system_fonts::resolve();
             let sans = system.sans.to_string();
             fonts.set_sans_serif_family(sans.clone());
-            fonts.set_serif_family(sans.clone());
             fonts.set_monospace_family(system.mono.to_string());
             (std::sync::Arc::new(fonts), sans)
         })
@@ -233,6 +235,7 @@ pub(crate) fn from_encoded(bytes: &[u8]) -> Result<Picture> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::fs::File;
 
     fn scratch(name: &str) -> std::path::PathBuf {
         std::env::temp_dir().join(format!("boxbox-quick-look-{}-{name}", std::process::id()))
@@ -323,6 +326,17 @@ mod tests {
         let refused = decode(&bomb, MAX_EDGE).err().map(|error| format!("{error:#}"));
         std::fs::remove_file(&bomb).unwrap();
         assert!(refused.is_some_and(|error| error.contains("too large")));
+
+        // Twice compressed: the inner layer would unpack unbounded.
+        let twice = scratch("twice.svgz");
+        let mut inner = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+        inner.write_all(svg.as_bytes()).unwrap();
+        let mut outer = flate2::write::GzEncoder::new(File::create(&twice).unwrap(), flate2::Compression::default());
+        outer.write_all(&inner.finish().unwrap()).unwrap();
+        outer.finish().unwrap();
+        let refused = decode(&twice, MAX_EDGE).err().map(|error| format!("{error:#}"));
+        std::fs::remove_file(&twice).unwrap();
+        assert!(refused.is_some_and(|error| error.contains("compressed twice")));
     }
 
     #[test]

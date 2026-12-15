@@ -24,6 +24,9 @@ const MAX_EDGE: u64 = 16_384;
 const ADDRESS_SPACE: u64 = 3 << 30;
 /// How long a document may take to open.
 const OPEN_WAIT: Duration = Duration::from_secs(20);
+/// How long one page may take to draw; past it the renderer is taken to be
+/// stuck and its helper is stopped, so a closed preview leaves nothing behind.
+const PAGE_WAIT: Duration = Duration::from_secs(30);
 
 const SIZES: u8 = 1;
 const PAGE: u8 = 2;
@@ -77,7 +80,13 @@ impl Pages {
         request.extend_from_slice(&u32::try_from(index)?.to_le_bytes());
         request.extend_from_slice(&width.to_le_bytes());
         self.0.send(PAGE, &request)?;
-        let (tag, payload) = self.0.receive(None)?;
+        let (tag, payload) = match self.0.receive(Some(PAGE_WAIT)) {
+            Ok(message) => message,
+            Err(error) => {
+                self.0.kill();
+                return Err(error.context(format!("page {} did not draw", index + 1)));
+            }
+        };
         match tag {
             FRAME => {
                 let (width, height, pixels) = helper::frame(payload, MAX_EDGE as u32)?;

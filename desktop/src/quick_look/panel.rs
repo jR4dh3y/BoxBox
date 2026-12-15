@@ -11,7 +11,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use gpui::{
-    div, img, prelude::*, px, Action, AnyElement, App, Bounds, Context, Div, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ObjectFit, Pixels,
+    div, img, prelude::*, px, AnyElement, App, Bounds, Context, Div, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ObjectFit, Pixels,
     Render, RenderImage, SharedString, Window,
 };
 
@@ -85,6 +85,12 @@ impl Key {
 pub(crate) struct LiveChanged;
 
 impl gpui::EventEmitter<LiveChanged> for PanelPreview {}
+
+/// The preview was clicked: Quick Look opens on the file it shows, which
+/// is the selected one, wherever the cursor is.
+pub(crate) struct OpenInQuickLook;
+
+impl gpui::EventEmitter<OpenInQuickLook> for PanelPreview {}
 
 pub(crate) struct PanelPreview {
     key: Option<Key>,
@@ -389,16 +395,16 @@ impl PanelPreview {
     }
 }
 
-/// A click on a picture, page or text: Quick Look, larger.
-fn opens_quick_look(element: Div) -> gpui::Stateful<Div> {
-    element.id("details-preview-open").cursor_pointer().on_click(|_, window, cx| window.dispatch_action(crate::workspace::keyboard::ToggleQuickLook.boxed_clone(), cx))
+/// A click on a picture, page or text: Quick Look on that file, larger.
+fn opens_quick_look(element: Div, cx: &mut Context<PanelPreview>) -> gpui::Stateful<Div> {
+    element.id("details-preview-open").cursor_pointer().on_click(cx.listener(|_, _, _, cx| cx.emit(OpenInQuickLook)))
 }
 
 impl Render for PanelPreview {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         match &self.live {
             Live::None => div().into_any_element(),
-            Live::Picture(drawn) | Live::Page(Page { drawn, .. }) => opens_quick_look(self.framed(&drawn.image, 1.3)).into_any_element(),
+            Live::Picture(drawn) | Live::Page(Page { drawn, .. }) => opens_quick_look(self.framed(&drawn.image, 1.3), cx).into_any_element(),
             Live::Text(lines) => opens_quick_look(
                 div()
                     .w(px(self.width))
@@ -414,6 +420,7 @@ impl Render for PanelPreview {
                     .line_height(px(15.))
                     .text_color(c(TEXT_SECONDARY))
                     .children(lines.iter().map(|line| div().whitespace_nowrap().overflow_hidden().child(if line.is_empty() { SharedString::from(" ") } else { line.clone() }))),
+                cx,
             )
             .into_any_element(),
             Live::Media(media) => self.media(media, cx),

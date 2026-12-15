@@ -1,10 +1,9 @@
 //! Text files for Quick Look: the start of the file, as lines.
 
-use std::fs::File;
 use std::io::Read;
 use std::path::Path;
 
-use anyhow::{Context as _, Result};
+use anyhow::Result;
 use gpui::SharedString;
 
 /// Read from the start; a log of gigabytes shows its first part.
@@ -29,7 +28,7 @@ pub(crate) struct Text {
 /// are text by name, which may hold a stray invalid byte.
 pub(crate) fn read(path: &Path, known: bool) -> Result<Option<Text>> {
     let mut bytes = Vec::new();
-    let file = File::open(path).with_context(|| format!("cannot open {}", path.display()))?;
+    let file = super::content::open_regular(path)?;
     file.take(MAX_BYTES + 1).read_to_end(&mut bytes)?;
     let cut = bytes.len() as u64 > MAX_BYTES;
     bytes.truncate(MAX_BYTES as usize);

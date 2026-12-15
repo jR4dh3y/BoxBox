@@ -95,8 +95,12 @@ const OPTIONS: c_int = 0x0004 | 0x0100 | 0x0200 | 0x0008;
 const BLOCK: usize = 64 << 10;
 /// Free space kept on the drive: this much, or a twentieth of a smaller drive.
 const RESERVE: u64 = 1 << 30;
-/// Free space is read again after this many bytes are written.
+/// Free space is read again after this many bytes are written, or this many items.
 const CHECK_EVERY: u64 = 16 << 20;
+const CHECK_EVERY_ENTRIES: u64 = 256;
+/// What an item costs the drive past its bytes: a block and its metadata, as
+/// ext4 and NTFS allocate, so many tiny files are counted as what they take.
+const ENTRY_COST: u64 = 4096;
 /// More entries than this would use up the folder's inodes before its space.
 const MAX_ENTRIES: u64 = 1_000_000;
 /// libarchive's parsers and one block in flight fit well within this.
@@ -168,11 +172,13 @@ fn native(path: &Path) -> Result<Vec<Char>> {
     Ok(wide.into_iter().chain([0]).collect())
 }
 
-/// A NUL-terminated name libarchive returned, or `None` for null.
+/// A NUL-terminated name libarchive returned, as the system's own path, or
+/// `None` for null. Bytes that are not UTF-8 stay as they are, so two names
+/// never become one.
 ///
 /// # Safety
 /// `name` is null or a NUL-terminated string valid for this call.
-unsafe fn read_name(name: *const Char) -> Option<String> {
+unsafe fn read_name(name: *const Char) -> Option<PathBuf> {
     if name.is_null() {
         return None;
     }
@@ -184,17 +190,23 @@ unsafe fn read_name(name: *const Char) -> Option<String> {
     // SAFETY: the `length` characters before the NUL.
     let characters = unsafe { std::slice::from_raw_parts(name, length) };
     #[cfg(unix)]
-    let text = String::from_utf8_lossy(&characters.iter().map(|&c| c as u8).collect::<Vec<u8>>()).into_owned();
+    let name = {
+        use std::os::unix::ffi::OsStringExt as _;
+        OsString::from_vec(characters.iter().map(|&c| c as u8).collect())
+    };
     #[cfg(windows)]
-    let text = String::from_utf16_lossy(characters);
-    Some(text)
+    let name = {
+        use std::os::windows::ffi::OsStringExt as _;
+        OsString::from_wide(characters)
+    };
+    Some(PathBuf::from(name))
 }
 
 /// `name` from an archive as a path under its folder: leading slashes go, as
 /// tar drops them, and one that climbs out with `..` is refused.
-fn confined(name: &str) -> Option<PathBuf> {
+fn confined(name: &Path) -> Option<PathBuf> {
     let mut path = PathBuf::new();
-    for component in Path::new(name.trim_start_matches('/')).components() {
+    for component in name.components().skip_while(|component| *component == Component::RootDir) {
         match component {
             Component::Normal(part) => path.push(part),
             Component::CurDir => {}
@@ -205,8 +217,8 @@ fn confined(name: &str) -> Option<PathBuf> {
 }
 
 /// A name for the archive's root rather than an item in it: `./`, `/`, `.`.
-fn is_root(name: &str) -> bool {
-    Path::new(name.trim_start_matches('/')).components().all(|component| component == Component::CurDir)
+fn is_root(name: &Path) -> bool {
+    name.components().all(|component| matches!(component, Component::CurDir | Component::RootDir))
 }
 
 /// A single compressed file rather than an archive: `.gz` and the like, not after `.tar`.
@@ -363,23 +375,39 @@ struct Budget<'a> {
     reserve: u64,
     free: u64,
     since_check: u64,
+    entries_since_check: u64,
 }
 
 impl<'a> Budget<'a> {
     fn new(folder: &'a Path) -> Result<Self> {
         let (free, total) = space(folder)?;
-        Ok(Self { folder, reserve: RESERVE.min(total / 20), free, since_check: 0 })
+        Ok(Self { folder, reserve: RESERVE.min(total / 20), free, since_check: 0, entries_since_check: 0 })
+    }
+
+    /// Room for one more item, and the drive's own count of what is left now and then.
+    fn entry(&mut self) -> Result<()> {
+        self.entries_since_check += 1;
+        if self.entries_since_check >= CHECK_EVERY_ENTRIES {
+            self.refresh()?;
+        }
+        self.take(ENTRY_COST)
     }
 
     /// Room for `bytes` more, keeping the reserve.
     fn take(&mut self, bytes: u64) -> Result<()> {
         self.since_check += bytes;
         if self.since_check >= CHECK_EVERY {
-            self.free = space(self.folder)?.0;
-            self.since_check = 0;
+            self.refresh()?;
         }
         self.free = self.free.saturating_sub(bytes);
         ensure!(self.free > self.reserve, "it would fill the drive");
+        Ok(())
+    }
+
+    fn refresh(&mut self) -> Result<()> {
+        self.free = space(self.folder)?.0;
+        self.since_check = 0;
+        self.entries_since_check = 0;
         Ok(())
     }
 }
@@ -432,29 +460,30 @@ fn unpack(libraries: &'static Libraries, archive: &Path, into: &Path, raw: Optio
         }
         entries += 1;
         ensure!(entries <= MAX_ENTRIES, "it holds more than {MAX_ENTRIES} items");
+        budget.entry().context("its items would fill the drive")?;
         let name = match raw {
-            Some(stem) => stem.to_string(),
+            Some(stem) => PathBuf::from(stem),
             None => entry_name(paths, entry).context("an item in it has no name")?,
         };
         // The archive's own folder, as `tar -cf a.tar -C folder .` writes `./`.
         if raw.is_none() && is_root(&name) {
             continue;
         }
-        let relative = confined(&name).with_context(|| format!("“{name}” would be written outside the folder"))?;
+        let relative = confined(&name).with_context(|| format!("“{}” would be written outside the folder", name.display()))?;
         // SAFETY: a live entry.
         let declared = unsafe { ((library.archive_entry_size_is_set)(entry) != 0).then(|| (library.archive_entry_size)(entry)) };
         if let Some(size) = declared {
-            budget.take(size.max(0) as u64).with_context(|| format!("“{name}” is too large for the drive"))?;
+            budget.take(size.max(0) as u64).with_context(|| format!("“{}” is too large for the drive", name.display()))?;
         }
         set_path(paths, entry, &native(&into.join(relative))?);
         // A hard link names another item of the archive, which moves with it.
         if let Some(link) = hardlink(paths, entry) {
-            let relative = confined(&link).with_context(|| format!("“{name}” links outside the folder"))?;
+            let relative = confined(&link).with_context(|| format!("“{}” links outside the folder", name.display()))?;
             set_hardlink(paths, entry, &native(&into.join(relative))?);
         }
         // SAFETY: live objects; the entry is the reader's current one.
         if unsafe { (library.archive_write_header)(writer.archive, entry) } < WARN {
-            return Err(writer.error(&format!("write “{name}”")));
+            return Err(writer.error(&format!("write “{}”", name.display())));
         }
         // What the header declared is already counted; more than that is counted as it comes.
         let mut counted = declared.map_or(0, |size| size.max(0) as u64);
@@ -466,16 +495,16 @@ fn unpack(libraries: &'static Libraries, archive: &Path, into: &Path, raw: Optio
                 break;
             }
             if got != OK && got != WARN {
-                return Err(reader.error(&format!("read “{name}”")));
+                return Err(reader.error(&format!("read “{}”", name.display())));
             }
             let end = u64::try_from(offset).unwrap_or(0).saturating_add(size as u64);
             if end > counted {
-                budget.take(end - counted).with_context(|| format!("“{name}” is too large for the drive"))?;
+                budget.take(end - counted).with_context(|| format!("“{}” is too large for the drive", name.display()))?;
                 counted = end;
             }
             // SAFETY: the block libarchive just handed over.
             if unsafe { (library.archive_write_data_block)(writer.archive, block, size, offset) } < WARN as isize {
-                return Err(writer.error(&format!("write “{name}”")));
+                return Err(writer.error(&format!("write “{}”", name.display())));
             }
             // SAFETY: an open reader; -1 is the file as read from disk.
             let now = unsafe { (library.archive_filter_bytes)(reader.archive, -1) };
@@ -487,31 +516,31 @@ fn unpack(libraries: &'static Libraries, archive: &Path, into: &Path, raw: Optio
         }
         // SAFETY: closes the entry the header opened, which sets its date.
         if unsafe { (library.archive_write_finish_entry)(writer.archive) } < WARN {
-            return Err(writer.error(&format!("finish “{name}”")));
+            return Err(writer.error(&format!("finish “{}”", name.display())));
         }
     }
 }
 
 #[cfg(unix)]
-fn entry_name(paths: &Paths, entry: *mut c_void) -> Option<String> {
+fn entry_name(paths: &Paths, entry: *mut c_void) -> Option<PathBuf> {
     // SAFETY: a live entry; the string is the entry's own, copied here.
     unsafe { read_name((paths.archive_entry_pathname)(entry)) }
 }
 
 #[cfg(windows)]
-fn entry_name(paths: &Paths, entry: *mut c_void) -> Option<String> {
+fn entry_name(paths: &Paths, entry: *mut c_void) -> Option<PathBuf> {
     // SAFETY: as above.
     unsafe { read_name((paths.archive_entry_pathname_w)(entry)) }
 }
 
 #[cfg(unix)]
-fn hardlink(paths: &Paths, entry: *mut c_void) -> Option<String> {
+fn hardlink(paths: &Paths, entry: *mut c_void) -> Option<PathBuf> {
     // SAFETY: as above.
     unsafe { read_name((paths.archive_entry_hardlink)(entry)) }
 }
 
 #[cfg(windows)]
-fn hardlink(paths: &Paths, entry: *mut c_void) -> Option<String> {
+fn hardlink(paths: &Paths, entry: *mut c_void) -> Option<PathBuf> {
     // SAFETY: as above.
     unsafe { read_name((paths.archive_entry_hardlink_w)(entry)) }
 }
@@ -594,6 +623,8 @@ mod tests {
 
     #[test]
     fn paths_stay_in_the_folder() {
+        let confined = |name: &str| confined(Path::new(name));
+        let is_root = |name: &str| is_root(Path::new(name));
         assert_eq!(confined("a/b.txt"), Some(PathBuf::from("a/b.txt")));
         assert_eq!(confined("./a/./b"), Some(PathBuf::from("a/b")));
         assert_eq!(confined("/etc/passwd"), Some(PathBuf::from("etc/passwd")));
@@ -605,11 +636,12 @@ mod tests {
     }
 
     /// A ustar archive of `entries` (name, mode, contents; `None` is a folder).
-    fn tar(path: &Path, entries: &[(&str, u32, Option<&str>)]) {
+    fn tar<N: AsRef<[u8]>>(path: &Path, entries: &[(N, u32, Option<&str>)]) {
         let mut bytes = Vec::new();
         for (name, mode, contents) in entries {
+            let name = name.as_ref();
             let mut header = [0u8; 512];
-            header[..name.len()].copy_from_slice(name.as_bytes());
+            header[..name.len()].copy_from_slice(name);
             let size = contents.map_or(0, str::len);
             for (at, value) in [(100, format!("{mode:07o}")), (108, "0000000".into()), (116, "0000000".into()), (124, format!("{size:011o}")), (136, "00000000000".into())] {
                 header[at..at + value.len()].copy_from_slice(value.as_bytes());
@@ -652,6 +684,20 @@ mod tests {
         assert!(format!("{error:#}").contains("outside the folder"), "{error:#}");
         let left: Vec<_> = fs::read_dir(&inner).unwrap().map(|entry| entry.unwrap().file_name()).collect();
         assert_eq!(left, ["locked.tar"]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn names_that_are_not_utf8_stay_apart() {
+        use std::os::unix::ffi::OsStrExt as _;
+        let folder = scratch("bytes");
+        let archive = folder.0.join("bytes.tar");
+        let entries: [(&[u8], u32, Option<&str>); 2] = [(b"a\xff.txt", 0o644, Some("one")), (b"a\xfe.txt", 0o644, Some("two"))];
+        tar(&archive, &entries);
+        let made = extract(&archive, &folder.0).unwrap();
+        let mut names: Vec<Vec<u8>> = fs::read_dir(&made).unwrap().map(|entry| entry.unwrap().file_name().as_bytes().to_vec()).collect();
+        names.sort();
+        assert_eq!(names, [b"a\xfe.txt".to_vec(), b"a\xff.txt".to_vec()]);
     }
 
     #[test]
@@ -731,9 +777,13 @@ mod tests {
     #[test]
     fn extraction_stops_before_the_drive_is_nearly_full() {
         let folder = scratch("budget");
-        let mut budget = Budget { folder: &folder.0, reserve: 100, free: 1000, since_check: 0 };
+        let mut budget = Budget { folder: &folder.0, reserve: 100, free: 1000, since_check: 0, entries_since_check: 0 };
         assert!(budget.take(800).is_ok());
         assert!(budget.take(150).is_err(), "it would leave 50 bytes, under the reserve");
+        // Tiny files count as the blocks they take.
+        let mut budget = Budget { folder: &folder.0, reserve: 0, free: ENTRY_COST * 3, since_check: 0, entries_since_check: 0 };
+        assert!(budget.entry().is_ok() && budget.entry().is_ok());
+        assert!(budget.entry().is_err(), "the third item takes the last block");
     }
 
     #[test]

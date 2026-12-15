@@ -5,7 +5,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use anyhow::{bail, Result};
+use anyhow::{bail, Context as _, Result};
 
 use super::pdf::Document;
 use super::picture::{self, Picture};
@@ -165,6 +165,37 @@ fn file(api: &Api, item: &FileInfo) -> Result<(PathBuf, Option<Staged>)> {
     Ok((path, staged))
 }
 
+/// Opens `path` for reading only if what it opens is a regular file. The
+/// check is on the opened handle, so a file swapped for a pipe or device
+/// after an earlier look is refused rather than read; on Linux the open
+/// itself does not wait for a pipe's writer.
+pub(crate) fn open_regular(path: &Path) -> Result<std::fs::File> {
+    let mut options = std::fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt as _;
+        options.custom_flags(libc::O_NONBLOCK | libc::O_NOCTTY);
+    }
+    let file = options.open(path).with_context(|| format!("cannot open {}", path.display()))?;
+    if !file.metadata()?.is_file() {
+        bail!("This is not a regular file.");
+    }
+    #[cfg(unix)]
+    {
+        use std::os::fd::AsRawFd as _;
+        // Reads of a regular file then block as usual.
+        // SAFETY: an open descriptor this function owns; F_GETFL and F_SETFL take no pointers.
+        unsafe {
+            let flags = libc::fcntl(file.as_raw_fd(), libc::F_GETFL);
+            if flags >= 0 {
+                libc::fcntl(file.as_raw_fd(), libc::F_SETFL, flags & !libc::O_NONBLOCK);
+            }
+        }
+    }
+    Ok(file)
+}
+
 /// The thumbnail the grid would show, larger.
 fn poster(subject: &Subject) -> Option<Shown> {
     crate::media::thumbnail(&subject.api, &subject.item, POSTER_EDGE, POSTER_EDGE)
@@ -186,4 +217,28 @@ fn system_picture(path: &Path) -> Option<Picture> {
 #[cfg(not(target_os = "linux"))]
 fn system_picture(_: &Path) -> Option<Picture> {
     None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn a_pipe_is_refused_without_waiting_for_a_writer() {
+        let path = std::env::temp_dir().join(format!("boxbox-quick-look-{}-pipe.txt", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        let name = std::ffi::CString::new(path.as_os_str().as_encoded_bytes()).unwrap();
+        // SAFETY: a NUL-terminated path.
+        assert_eq!(unsafe { libc::mkfifo(name.as_ptr(), 0o600) }, 0);
+        let refused = open_regular(&path).err().map(|error| format!("{error:#}"));
+        std::fs::remove_file(&path).unwrap();
+        assert!(refused.is_some_and(|error| error.contains("not a regular file")));
+        let file = std::env::temp_dir().join(format!("boxbox-quick-look-{}-plain.txt", std::process::id()));
+        std::fs::write(&file, "plain").unwrap();
+        let mut text = String::new();
+        std::io::Read::read_to_string(&mut open_regular(&file).unwrap(), &mut text).unwrap();
+        std::fs::remove_file(&file).unwrap();
+        assert_eq!(text, "plain");
+    }
 }
