@@ -206,29 +206,39 @@ impl Player {
                 (_, false) => status.playback = Playback::Paused,
             }
         }
-        let _ = self.helper.send(PLAY, &[u8::from(playing)]);
+        if let Err(error) = self.helper.send(PLAY, &[u8::from(playing)]) {
+            log::warn!("media helper: {error:#}");
+        }
     }
 
     pub(crate) fn seek(&self, position: Duration) {
         self.shared.status().position = position;
-        let _ = self.helper.send(SEEK, &nanos(position).to_le_bytes());
+        if let Err(error) = self.helper.send_latest(SEEK, &nanos(position).to_le_bytes()) {
+            log::warn!("media helper: {error:#}");
+        }
     }
 
     pub(crate) fn set_muted(&self, muted: bool) {
         self.shared.status().muted = muted;
-        let _ = self.helper.send(MUTE, &[u8::from(muted)]);
+        if let Err(error) = self.helper.send(MUTE, &[u8::from(muted)]) {
+            log::warn!("media helper: {error:#}");
+        }
     }
 
     /// Frames are scaled to fit `width` x `height` device pixels, the room they are shown in.
     pub(crate) fn fit(&self, width: u32, height: u32) {
         // The panel asks every frame it draws; the helper hears only changes.
         let packed = u64::from(width) << 32 | u64::from(height);
-        if self.fitted.swap(packed, std::sync::atomic::Ordering::Relaxed) == packed {
+        if self.fitted.load(std::sync::atomic::Ordering::Relaxed) == packed {
             return;
         }
         let mut payload = width.to_le_bytes().to_vec();
         payload.extend_from_slice(&height.to_le_bytes());
-        let _ = self.helper.send(FIT, &payload);
+        // Remembered only once queued, so a refused size is asked again next frame.
+        match self.helper.send_latest(FIT, &payload) {
+            Ok(()) => self.fitted.store(packed, std::sync::atomic::Ordering::Relaxed),
+            Err(error) => log::debug!("media helper: {error:#}"),
+        }
     }
 }
 
