@@ -620,6 +620,16 @@ impl Engine {
         self.shared.wake();
     }
 
+    /// From 0 to 1. playbin's `volume` is linear, as PulseAudio's is.
+    pub(crate) fn set_volume(&self, volume: f32) {
+        // SAFETY: playbin's `volume` is a gdouble; the list ends in NULL.
+        unsafe {
+            (self.shared.libraries.gobject.g_object_set)(self.shared.playbin.0, c"volume".as_ptr(), f64::from(volume), std::ptr::null::<c_char>())
+        };
+        self.shared.status().volume = volume;
+        self.shared.wake();
+    }
+
     pub(crate) fn set_muted(&self, muted: bool) {
         // SAFETY: playbin's `mute` is a gboolean; the list ends in NULL.
         unsafe {

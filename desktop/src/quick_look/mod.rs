@@ -37,6 +37,7 @@ pub(crate) use view::white as glass;
 use content::{Load, Loaded, Room, Shown};
 use pages::PdfView;
 use player::{Player, Status};
+use crate::components::glass::{slider_share, SliderDrag, SliderPointer};
 use zoom::Zoom;
 
 use crate::workspace::operations::PaneTarget;
@@ -166,7 +167,8 @@ pub(crate) struct MediaView {
     frame: Option<Arc<RenderImage>>,
     poster: Option<Drawn>,
     status: Status,
-    seeking: player::SeekGesture,
+    seeking: SliderDrag,
+    turning_volume: SliderDrag,
 }
 
 pub(crate) struct QuickLook {
@@ -186,6 +188,7 @@ pub(crate) struct QuickLook {
     scale_factor: f32,
     /// The seek bar's bounds in the last frame, for clicks on it.
     seek_bar: Rc<Cell<Bounds<Pixels>>>,
+    volume_bar: Rc<Cell<Bounds<Pixels>>>,
     /// Whether the icon shown is still being made by the workspace.
     icon_waiting: Cell<bool>,
     chrome: Chrome,
@@ -240,6 +243,7 @@ impl QuickLook {
             stage: stage(window.viewport_size()),
             scale_factor: window.scale_factor(),
             seek_bar: Rc::default(),
+            volume_bar: Rc::default(),
             icon_waiting: Cell::new(false),
             chrome: Chrome { shown: true, changed: None, last_activity: Instant::now(), hovered: false, hide_armed: false },
             strip_from,
@@ -377,7 +381,7 @@ impl QuickLook {
                 // Opened paused, so a file left before it loaded never plays.
                 player.set_playing(true);
                 let status = player.status();
-                Content::Media(MediaView { player: Some(player), frame: None, poster: poster.map(Drawn::shown), status, seeking: Default::default() })
+                Content::Media(MediaView { player: Some(player), frame: None, poster: poster.map(Drawn::shown), status, seeking: SliderDrag::default(), turning_volume: SliderDrag::default() })
             }
             Loaded::Folder => Content::Folder,
             Loaded::Other { poster, note } => Content::Other { poster: poster.map(Drawn::shown), note },
@@ -677,31 +681,54 @@ impl QuickLook {
     }
 
     fn toggle_muted(&mut self, cx: &mut Context<Self>) {
-        let Content::Media(media) = &self.content else { return };
-        let muted = media.status.muted;
-        if let Some(player) = self.player() {
-            player.set_muted(!muted);
-        }
+        let Content::Media(media) = &mut self.content else { return };
+        let Some(player) = &media.player else { return };
+        player.set_muted(!player.status().muted);
+        media.status = player.status();
         cx.notify();
     }
 
     /// The pointer on the seek bar, at `x`.
-    fn seek_pointer(&mut self, x: Pixels, pointer: player::SeekPointer, cx: &mut Context<Self>) {
+    fn seek_pointer(&mut self, x: Pixels, pointer: SliderPointer, cx: &mut Context<Self>) {
         let Content::Media(media) = &mut self.content else { return };
         if media.seeking.follow(pointer) {
             self.seek_at(x, cx);
         }
     }
 
+    /// The pointer on the volume slider, at `x`.
+    fn volume_pointer(&mut self, x: Pixels, pointer: SliderPointer, cx: &mut Context<Self>) {
+        let bar = self.volume_bar.get();
+        let Content::Media(media) = &mut self.content else { return };
+        if !media.turning_volume.follow(pointer) {
+            return;
+        }
+        if let Some(volume) = slider_share(bar, x) {
+            self.set_volume(volume, cx);
+        }
+    }
+
+    /// The wheel over the volume slider.
+    fn step_volume(&mut self, step: f32, cx: &mut Context<Self>) {
+        let Content::Media(media) = &self.content else { return };
+        let from = if media.status.muted { 0. } else { media.status.volume };
+        self.set_volume(from + step, cx);
+    }
+
+    fn set_volume(&mut self, volume: f32, cx: &mut Context<Self>) {
+        self.activity(cx);
+        let Content::Media(media) = &mut self.content else { return };
+        let Some(player) = &media.player else { return };
+        player.set_volume(volume);
+        media.status = player.status();
+        cx.notify();
+    }
+
     /// A press or drag at `x` on the seek bar.
     fn seek_at(&mut self, x: Pixels, cx: &mut Context<Self>) {
         let Content::Media(media) = &mut self.content else { return };
         let Some(duration) = media.status.duration else { return };
-        let bar = self.seek_bar.get();
-        if bar.size.width <= px(0.) {
-            return;
-        }
-        let share = ((x - bar.left()) / bar.size.width).clamp(0., 1.);
+        let Some(share) = slider_share(self.seek_bar.get(), x) else { return };
         let position = duration.mul_f32(share);
         media.status.position = position;
         if let Some(player) = &media.player {

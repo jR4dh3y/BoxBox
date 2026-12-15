@@ -42,6 +42,7 @@ enum Command {
     Playing(bool),
     Seek(Duration),
     Muted(bool),
+    Volume(f32),
     Fit(u32, u32),
     Stop,
 }
@@ -138,6 +139,11 @@ impl Engine {
 
     pub(crate) fn set_muted(&self, muted: bool) {
         let _ = self.inputs.send(Input::Command(Command::Muted(muted)));
+    }
+
+    /// From 0 to 1, as the Media Engine takes it.
+    pub(crate) fn set_volume(&self, volume: f32) {
+        let _ = self.inputs.send(Input::Command(Command::Volume(volume)));
     }
 
     pub(crate) fn fit(&self, width: u32, height: u32) {
@@ -300,6 +306,7 @@ fn apply(engine: &IMFMediaEngine, command: Command, room: &mut (u32, u32)) {
             Command::Playing(false) => engine.Pause(),
             Command::Seek(position) => engine.SetCurrentTime(position.as_secs_f64()),
             Command::Muted(muted) => engine.SetMuted(muted),
+            Command::Volume(volume) => engine.SetVolume(f64::from(volume)),
             Command::Fit(width, height) => {
                 *room = (width.max(1), height.max(1));
                 Ok(())
@@ -326,7 +333,7 @@ fn read_status(engine: &IMFMediaEngine, failed: Option<String>) -> Status {
         if playback == Playback::Ended {
             position = duration.unwrap_or(position);
         }
-        Status { playback, position, duration, muted: engine.GetMuted().as_bool() }
+        Status { playback, position, duration, muted: engine.GetMuted().as_bool(), volume: engine.GetVolume() as f32 }
     }
 }
 

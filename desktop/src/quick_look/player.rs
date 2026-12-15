@@ -33,6 +33,7 @@ const PLAY: u8 = 3;
 const SEEK: u8 = 4;
 const MUTE: u8 = 5;
 const FIT: u8 = 6;
+const VOLUME: u8 = 7;
 
 /// A decoded picture, BGRA, `width * 4` bytes a row.
 pub(crate) struct VideoFrame {
@@ -56,11 +57,46 @@ pub(crate) struct Status {
     /// Unknown until the stream says, and for live streams.
     pub(crate) duration: Option<Duration>,
     pub(crate) muted: bool,
+    /// From 0 to 1, as the system mixer shows it.
+    pub(crate) volume: f32,
 }
 
 impl Default for Status {
     fn default() -> Self {
-        Self { playback: Playback::Paused, position: Duration::ZERO, duration: None, muted: false }
+        Self { playback: Playback::Paused, position: Duration::ZERO, duration: None, muted: false, volume: 1. }
+    }
+}
+
+/// The volume and mute the user set last, which the next player starts with,
+/// as Totem and mpv keep them from one file to the next.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Sound {
+    pub(crate) volume: f32,
+    pub(crate) muted: bool,
+}
+
+static SOUND: Mutex<Sound> = Mutex::new(Sound { volume: 1., muted: false });
+
+pub(crate) fn sound() -> Sound {
+    *SOUND.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+fn remember(change: impl FnOnce(&mut Sound)) {
+    change(&mut SOUND.lock().unwrap_or_else(|poisoned| poisoned.into_inner()));
+}
+
+/// Sets what the next player starts with, for a volume changed before a player is ready.
+pub(crate) fn set_sound(sound: Sound) {
+    remember(|remembered| *remembered = sound);
+}
+
+/// The speaker glyph for a volume, as GNOME and Windows draw it.
+pub(crate) fn speaker(muted: bool, volume: f32) -> &'static str {
+    match (muted, volume) {
+        (true, _) => "volume-x",
+        (false, volume) if volume <= 0. => "volume-x",
+        (false, volume) if volume < 0.5 => "volume-1",
+        _ => "volume-2",
     }
 }
 
@@ -75,6 +111,7 @@ impl Status {
         let mut payload = vec![kind, u8::from(self.muted)];
         payload.extend_from_slice(&nanos(self.position).to_le_bytes());
         payload.extend_from_slice(&self.duration.map_or(u64::MAX, nanos).to_le_bytes());
+        payload.extend_from_slice(&self.volume.to_bits().to_le_bytes());
         payload.extend_from_slice(reason.as_bytes());
         payload
     }
@@ -84,6 +121,8 @@ impl Status {
         let mut fields = Fields(rest);
         let position = Duration::from_nanos(fields.u64()?);
         let duration = fields.u64()?;
+        let volume = fields.f32()?;
+        let volume = if volume.is_finite() { volume.clamp(0., 1.) } else { 1. };
         let reason = String::from_utf8_lossy(&fields.rest()).chars().take(500).collect::<String>();
         let playback = match kind {
             0 => Playback::Playing,
@@ -91,7 +130,7 @@ impl Status {
             2 => Playback::Ended,
             _ => Playback::Failed(if reason.is_empty() { "The file could not be played.".into() } else { reason }),
         };
-        Ok(Self { playback, position, duration: (duration != u64::MAX).then(|| Duration::from_nanos(duration)), muted: *muted != 0 })
+        Ok(Self { playback, position, duration: (duration != u64::MAX).then(|| Duration::from_nanos(duration)), muted: *muted != 0, volume })
     }
 }
 
@@ -107,30 +146,6 @@ pub(crate) fn clock(time: Duration) -> String {
         format!("{hours}:{minutes:02}:{seconds:02}")
     } else {
         format!("{minutes}:{seconds:02}")
-    }
-}
-
-/// What the pointer did on a seek bar.
-pub(crate) enum SeekPointer {
-    Down,
-    Move { held: bool },
-    Up,
-}
-
-/// A drag on a seek bar, which seeks only when the press began on the bar:
-/// a press elsewhere that wanders over it does not.
-#[derive(Default)]
-pub(crate) struct SeekGesture(bool);
-
-impl SeekGesture {
-    /// Whether `pointer` seeks to where it is.
-    pub(crate) fn follow(&mut self, pointer: SeekPointer) -> bool {
-        match pointer {
-            SeekPointer::Down => self.0 = true,
-            SeekPointer::Move { held: false } | SeekPointer::Up => self.0 = false,
-            SeekPointer::Move { held: true } => {}
-        }
-        self.0
     }
 }
 
@@ -159,9 +174,17 @@ pub(crate) struct Player {
 }
 
 impl Player {
-    /// Opens the file paused on its first frame, scaled to fit `room` device pixels.
+    /// Opens the file paused on its first frame, scaled to fit `room` device
+    /// pixels, at the volume the user set last.
     pub(crate) fn open(path: &Path, room: (u32, u32)) -> Result<Self> {
-        let args = vec![path.as_os_str().to_owned(), room.0.to_string().into(), room.1.to_string().into()];
+        let Sound { volume, muted } = sound();
+        let args = vec![
+            path.as_os_str().to_owned(),
+            room.0.to_string().into(),
+            room.1.to_string().into(),
+            volume.to_string().into(),
+            u8::from(muted).to_string().into(),
+        ];
         let helper = Arc::new(Helper::spawn("media", args, Limits::default())?);
         let (tag, payload) = helper.receive(Some(OPEN_WAIT)).context("the file did not open")?;
         let status = match tag {
@@ -219,8 +242,23 @@ impl Player {
     }
 
     pub(crate) fn set_muted(&self, muted: bool) {
+        remember(|sound| sound.muted = muted);
         self.shared.status().muted = muted;
         if let Err(error) = self.helper.send(MUTE, &[u8::from(muted)]) {
+            log::warn!("media helper: {error:#}");
+        }
+    }
+
+    /// Sets the volume, from 0 to 1, and unmutes, as a mixer's slider does.
+    pub(crate) fn set_volume(&self, volume: f32) {
+        let volume = volume.clamp(0., 1.);
+        remember(|sound| *sound = Sound { volume, muted: false });
+        {
+            let mut status = self.shared.status();
+            status.volume = volume;
+            status.muted = false;
+        }
+        if let Err(error) = self.helper.send_latest(VOLUME, &volume.to_bits().to_le_bytes()) {
             log::warn!("media helper: {error:#}");
         }
     }
@@ -287,11 +325,14 @@ fn read(helper: &Helper, shared: &Shared) {
     }
 }
 
-/// The helper's side: `media PATH WIDTH HEIGHT`.
+/// The helper's side: `media PATH WIDTH HEIGHT VOLUME MUTED`.
 pub(crate) fn serve(args: Vec<OsString>, mut input: Input, output: &mut Output) -> Result<()> {
-    let [path, width, height] = args.as_slice() else { bail!("the media helper takes a path and a size") };
+    let [path, width, height, volume, muted] = args.as_slice() else { bail!("the media helper takes a path, a size and a volume") };
     let number = |arg: &OsString| arg.to_str().and_then(|arg| arg.parse::<u32>().ok()).context("not a size");
+    let volume = volume.to_str().and_then(|volume| volume.parse::<f32>().ok()).filter(|volume| volume.is_finite()).context("not a volume")?.clamp(0., 1.);
     let engine = Arc::new(engine::Engine::open(Path::new(path), (number(width)?, number(height)?))?);
+    engine.set_volume(volume);
+    engine.set_muted(muted == "1");
     // Later changes are measured against what the app was sent, not a second look.
     let mut sent = engine.status().encode();
     helper::send(output, STATUS, &sent)?;
@@ -314,6 +355,13 @@ pub(crate) fn serve(args: Vec<OsString>, mut input: Input, output: &mut Output) 
                         }
                     }
                     MUTE => engine.set_muted(payload.first().is_some_and(|muted| *muted != 0)),
+                    VOLUME => {
+                        if let Ok(volume) = fields.f32() {
+                            if volume.is_finite() {
+                                engine.set_volume(volume.clamp(0., 1.));
+                            }
+                        }
+                    }
                     FIT => {
                         if let (Ok(width), Ok(height)) = (fields.u32(), fields.u32()) {
                             engine.fit(width, height);
@@ -360,23 +408,18 @@ mod tests {
     }
 
     #[test]
-    fn only_a_press_on_the_bar_drags_it() {
-        let mut gesture = SeekGesture::default();
-        assert!(!gesture.follow(SeekPointer::Move { held: true }), "a press elsewhere wandered over the bar");
-        assert!(gesture.follow(SeekPointer::Down));
-        assert!(gesture.follow(SeekPointer::Move { held: true }));
-        assert!(!gesture.follow(SeekPointer::Up));
-        assert!(!gesture.follow(SeekPointer::Move { held: true }));
-        gesture.follow(SeekPointer::Down);
-        assert!(!gesture.follow(SeekPointer::Move { held: false }), "released outside the window");
-        assert!(!gesture.follow(SeekPointer::Move { held: true }));
+    fn the_speaker_shows_the_level() {
+        assert_eq!(speaker(true, 1.), "volume-x");
+        assert_eq!(speaker(false, 0.), "volume-x");
+        assert_eq!(speaker(false, 0.3), "volume-1");
+        assert_eq!(speaker(false, 0.8), "volume-2");
     }
 
     #[test]
     fn a_status_reads_back_as_it_was_sent() {
-        let status = Status { playback: Playback::Failed("no codec".into()), position: Duration::from_millis(1500), duration: None, muted: true };
+        let status = Status { playback: Playback::Failed("no codec".into()), position: Duration::from_millis(1500), duration: None, muted: true, volume: 0.25 };
         let read = Status::decode(&status.encode()).unwrap();
-        assert_eq!((read.playback, read.position, read.duration, read.muted), (Playback::Failed("no codec".into()), Duration::from_millis(1500), None, true));
+        assert_eq!((read.playback, read.position, read.duration, read.muted, read.volume), (Playback::Failed("no codec".into()), Duration::from_millis(1500), None, true, 0.25));
         let playing = Status { playback: Playback::Playing, duration: Some(Duration::from_secs(9)), ..Status::default() };
         assert_eq!(Status::decode(&playing.encode()).unwrap().duration, Some(Duration::from_secs(9)));
         assert!(Status::decode(&[0]).is_err());

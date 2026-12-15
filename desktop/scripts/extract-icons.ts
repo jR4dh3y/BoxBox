@@ -16,7 +16,7 @@ const ICONS = [
 	'SquareTerminal', 'Play', 'Bookmark', 'LayoutDashboard',
 	'FileTerminal', 'FileCog', 'FileMusic', 'FilePlay', 'FileType', 'FileKey', 'FileLock', 'FileBox',
 	'Presentation', 'Disc3', 'Database', 'FileDiff', 'FolderDown', 'FolderSymlink', 'Heart',
-	'Eye', 'Pause', 'Volume2', 'VolumeX', 'Minus', 'RotateCw', 'AArrowDown', 'AArrowUp',
+	'Eye', 'Pause', 'Volume1', 'Volume2', 'VolumeX', 'Minus', 'RotateCw', 'AArrowDown', 'AArrowUp',
 	'FolderOutput', 'PackageOpen'
 ];
 

@@ -94,10 +94,12 @@ impl Workspace {
         Some(Subject { pane: pane.id, index, api: pane.api.clone(), item: pane.items[index].clone() })
     }
 
-    /// The icon Quick Look shows when it cannot draw the file nor has a thumbnail of it.
+    /// The icon Quick Look shows when it cannot draw the file, and the
+    /// thumbnail that stands in while it loads.
     pub(crate) fn request_quick_look_art(&mut self, target: PaneTarget, item: &FileInfo, cx: &mut Context<Self>) {
         let Some(api) = self.pane_by_id(target.0).map(|pane| pane.api.clone()) else { return };
         self.request_item_icon(&api, item, QUICK_LOOK_ICON, cx);
+        self.request_thumbnail(target, item.clone(), cx);
     }
 
     /// Arrow keys in Quick Look: the previous or next item, selected alone, as in the folder.

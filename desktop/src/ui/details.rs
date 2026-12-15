@@ -218,9 +218,11 @@ impl Workspace {
         let preview = if item.is_dir {
             self.preview(item)
         } else {
-            let (api, accent, scale) = (self.pane().api.clone(), self.accent_hex(), window.scale_factor());
-            self.details_preview.update(cx, |preview, cx| preview.show(&api, item, width, accent, scale, cx));
-            if self.details_preview.read(cx).is_live() { div().child(self.details_preview.clone()) } else { self.preview(item) }
+            let api = self.pane().api.clone();
+            let panel = crate::quick_look::panel::Panel { width, scale_factor: window.scale_factor(), accent: self.accent_hex() };
+            let thumbnail = self.thumbnail(&api, item);
+            self.details_preview.update(cx, |preview, cx| preview.show(&api, item, thumbnail, panel, cx));
+            if self.details_preview.read(cx).claims() { div().child(self.details_preview.clone()) } else { self.preview(item) }
         };
         div().flex().flex_col().child(preview).child(div().mt(px(12.)).child(title(name, ""))).child(rows(details))
     }

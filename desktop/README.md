@@ -39,9 +39,9 @@ The sidebar lists disks from UDisks2, and phones and network shares from GVfs, b
 
 ### Quick Look
 
-Press Space on a file to preview it over the folder, and Space or Escape to close it. The arrow keys, or the strip of the folder's items along the bottom, step through the folder, and Enter opens the file in its app. The controls fade away while the pointer rests. Pictures zoom with the wheel, `+`, `-` and a double click, move when dragged, and turn with `R`. PDFs scroll through every page and zoom with Ctrl and the wheel. Text sizes up with Ctrl and the wheel or `+`. Video and audio play with seek and mute. Other types show their thumbnail.
+Press Space on a file to preview it over the folder, and Space or Escape to close it. The arrow keys, or the strip of the folder's items along the bottom, step through the folder, and Enter opens the file in its app. The controls fade away while the pointer rests. Pictures zoom with the wheel, `+`, `-` and a double click, move when dragged, and turn with `R`. PDFs scroll through every page and zoom with Ctrl and the wheel. Text sizes up with Ctrl and the wheel or `+`. Video and audio play with seek, mute and a volume slider; the volume carries to the next file. Other types show their thumbnail.
 
-The Details panel (F11) shows the same preview of the selected file above its details; video and audio wait on their first frame until Play. Drag the panel's left edge to size it.
+The Details panel (F11) shows the same preview of the selected file above its details, at its final size from the moment it is selected; a video shows its thumbnail until Play. Drag the panel's left edge to size it.
 
 PDFs, video, audio and archives are read in a helper process, the same program started again, so a broken or hostile file takes down only the helper. On Linux, playback uses GStreamer and PDF pages use Poppler's GLib library. Both are loaded when they are needed, so BoxBox starts without them. On Debian and Ubuntu, `sudo apt install gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-libav libpoppler-glib8t64` covers common formats. On Windows, playback uses Media Foundation's Media Engine and PDF pages Windows' own renderer; Windows N needs the Media Feature Pack for video.
 

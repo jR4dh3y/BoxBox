@@ -19,6 +19,7 @@ use super::{
 };
 use crate::components::motion;
 use crate::components::{emblemed, EntryIcon};
+use crate::format::Kind;
 use crate::theme::*;
 use crate::ui::thin_icon;
 use crate::workspace::quick_look::QUICK_LOOK_ICON;
@@ -148,10 +149,13 @@ impl QuickLook {
     fn body(&self, cx: &mut Context<Self>) -> (AnyElement, Option<Frosted>) {
         let stage = self.stage;
         match &self.content {
-            Content::Loading => {
-                let late = self.shown_at.elapsed() >= LOADING_DELAY;
-                (placed(stage).flex().items_center().justify_center().text_color(white(0.6)).when(late, |body| body.child("Loading…")).into_any_element(), None)
-            }
+            Content::Loading => match self.stand_in(cx) {
+                Some(stand_in) => (stand_in, None),
+                None => {
+                    let late = self.shown_at.elapsed() >= LOADING_DELAY;
+                    (placed(stage).flex().items_center().justify_center().text_color(white(0.6)).when(late, |body| body.child("Loading…")).into_any_element(), None)
+                }
+            },
             Content::Picture(picture) => self.picture(picture, cx),
             Content::Text(text) => (self.text(text, cx), None),
             Content::Pdf(pdf) => (self.pages(pdf, cx), None),
@@ -277,8 +281,38 @@ impl QuickLook {
                 let cover = placed(rect).shadow_2xl().cursor_pointer().on_mouse_down(MouseButton::Left, toggle).child(img(poster.image.clone()).size_full().object_fit(ObjectFit::Fill));
                 (cover.into_any_element(), poster.ambient.clone().map(|ambient| (ambient, rect)))
             }
-            (None, None) => (placed(stage).flex().items_center().justify_center().child(div().on_mouse_down(MouseButton::Left, toggle).child(self.icon(cx))).into_any_element(), None),
+            (None, None) => match self.stand_in(cx) {
+                Some(stand_in) => (stand_in, None),
+                None => (placed(stage).flex().items_center().justify_center().child(div().on_mouse_down(MouseButton::Left, toggle).child(self.icon(cx))).into_any_element(), None),
+            },
         }
+    }
+
+    /// The file's thumbnail where the file will be drawn, until it is: a
+    /// video's first frame and a PDF's first page take the place and shape
+    /// of their thumbnail, so the switch shows only as the picture sharpening.
+    /// Pictures are left out, since their size depends on their own pixels.
+    fn stand_in(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let (api, item) = (&self.subject.api, &self.subject.item);
+        let kind = Kind::of(&item.name, item.is_dir);
+        if !matches!(kind, Kind::Video | Kind::Pdf) {
+            return None;
+        }
+        let thumbnail = self.workspace.upgrade()?.read(cx).thumbnail(api, item)?;
+        let (width, height) = natural(&thumbnail, self.scale_factor);
+        let picture = img(thumbnail).size_full().object_fit(ObjectFit::Fill);
+        if kind == Kind::Video {
+            let rect = fit((width, height), self.stage, true);
+            return Some(placed(rect).bg(gpui::black()).shadow_2xl().child(picture).into_any_element());
+        }
+        // The first page, as `pages` lays it out at the top of the column.
+        let room = self.pdf_room();
+        let layout = super::pages::layout(&[(width, height)], f32::from(room.size.width), 1.);
+        let (page_width, page_height) = layout.sizes[0];
+        let x = (f32::from(room.size.width) - layout.column).max(0.) / 2. + (layout.column - page_width) / 2.;
+        let sheet = div().absolute().left(px(x)).top(px(layout.tops[0])).w(px(page_width)).h(px(page_height)).bg(gpui::white()).shadow_lg().child(picture);
+        let column = placed(room).overflow_hidden().child(sheet);
+        Some(motion::enter_from(("quick-look-body", self.generation as usize), column, motion::MENU, (0., 0.), cx))
     }
 
     fn no_preview(&self, poster: Option<Arc<RenderImage>>, note: Option<String>, cx: &mut Context<Self>) -> AnyElement {

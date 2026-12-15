@@ -13,14 +13,14 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use gpui::{
-    div, img, linear_color_stop, linear_gradient, prelude::*, px, Action, AnyElement, Bounds, Context, Div, Font, FontWeight, MouseButton,
-    MouseDownEvent, MouseMoveEvent, MouseUpEvent, ObjectFit, Pixels, RenderImage, Stateful, Window,
+    div, img, linear_color_stop, linear_gradient, prelude::*, px, Action, AnyElement, Bounds, Context, Div, Font, FontWeight, ObjectFit, Pixels, RenderImage,
+    ScrollWheelEvent, Stateful, Window,
 };
 
-use super::player::{clock, Playback, SeekPointer};
+use super::player::{clock, speaker, Playback};
 use super::view::{black, white};
 use super::{Close, Content, MediaView, NextPage, OpenInApp, PreviousPage, QuickLook, Rotate, ZoomActual, ZoomFit, ZoomIn, ZoomOut, CHROME_FADE, STRIP_SLIDE, TEXT_SIZE};
-use crate::components::glass::{glass_button, glass_divider, glass_reading, seek_bar, GlassFace, SeekLook, GLASS_HEIGHT, READING_WIDTH};
+use crate::components::glass::{draggable, glass_button, glass_divider, glass_reading, slider, wheel_step, GlassFace, SliderLook, GLASS_HEIGHT, READING_WIDTH};
 use crate::components::{marquee, motion, Ellipsis};
 use crate::format::{file_size, type_description};
 use crate::theme::*;
@@ -80,7 +80,7 @@ fn controls_width(content: &Content) -> f32 {
         Content::Picture(_) => span(3, 0, 1, &[PICTURE_READING]),
         Content::Pdf(_) => span(4, 2, 1, &[]),
         Content::Text(_) => span(2, 1, 0, &[]),
-        Content::Media(media) if !matches!(media.status.playback, Playback::Failed(_)) => span(2, 0, 0, &[TIME_WIDTH, SEEK_MIN, TIME_WIDTH]),
+        Content::Media(media) if !matches!(media.status.playback, Playback::Failed(_)) => span(2, 0, 0, &[TIME_WIDTH, SEEK_MIN, TIME_WIDTH, VOLUME_WIDTH]),
         _ => 0.,
     }
 }
@@ -89,6 +89,7 @@ fn controls_width(content: &Content) -> f32 {
 const PICTURE_READING: f32 = 92.;
 const TIME_WIDTH: f32 = 40.;
 const SEEK_MIN: f32 = 80.;
+const VOLUME_WIDTH: f32 = 72.;
 
 /// A glass button that sends `action`.
 fn action_button(id: &'static str, glyph: &'static str, action: Box<dyn Action>, enabled: bool) -> Stateful<Div> {
@@ -278,20 +279,22 @@ impl QuickLook {
             Some(duration) if !duration.is_zero() => (status.position.as_secs_f32() / duration.as_secs_f32()).clamp(0., 1.),
             _ => 0.,
         };
-        let seek = seek_bar("quick-look-seek", share, c(self.style.accent).into(), SeekLook::Glass, self.seek_bar.clone())
-            .min_w(px(SEEK_MIN))
-            .on_mouse_down(MouseButton::Left, cx.listener(|this, event: &MouseDownEvent, _, cx| this.seek_pointer(event.position.x, SeekPointer::Down, cx)))
-            .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, _, cx| {
-                this.seek_pointer(event.position.x, SeekPointer::Move { held: event.pressed_button == Some(MouseButton::Left) }, cx)
-            }))
-            .on_mouse_up(MouseButton::Left, cx.listener(|this, event: &MouseUpEvent, _, cx| this.seek_pointer(event.position.x, SeekPointer::Up, cx)))
-            .on_mouse_up_out(MouseButton::Left, cx.listener(|this, event: &MouseUpEvent, _, cx| this.seek_pointer(event.position.x, SeekPointer::Up, cx)));
+        let seek = draggable(slider("quick-look-seek", share, c(self.style.accent).into(), SliderLook::Glass, self.seek_bar.clone()), cx, Self::seek_pointer).flex_1().min_w(px(SEEK_MIN));
+        let level = if status.muted { 0. } else { status.volume };
+        let volume = draggable(slider("quick-look-volume", level, gpui::white(), SliderLook::Glass, self.volume_bar.clone()), cx, Self::volume_pointer)
+            .flex_none()
+            .w(px(VOLUME_WIDTH))
+            .on_scroll_wheel(cx.listener(|this, event: &ScrollWheelEvent, _, cx| {
+                cx.stop_propagation();
+                this.step_volume(wheel_step(event), cx);
+            }));
         vec![
             glass_button("quick-look-play", GlassFace::Glyph(if playing { "pause" } else { "play" }), true).on_click(cx.listener(|this, _, _, cx| this.toggle_playing(cx))).into_any_element(),
             time(status.position).into_any_element(),
             seek.into_any_element(),
             time(status.duration.unwrap_or_default()).into_any_element(),
-            glass_button("quick-look-mute", GlassFace::Glyph(if status.muted { "volume-x" } else { "volume-2" }), true).on_click(cx.listener(|this, _, _, cx| this.toggle_muted(cx))).into_any_element(),
+            glass_button("quick-look-mute", GlassFace::Glyph(speaker(status.muted, status.volume)), true).on_click(cx.listener(|this, _, _, cx| this.toggle_muted(cx))).into_any_element(),
+            volume.into_any_element(),
         ]
     }
 }
