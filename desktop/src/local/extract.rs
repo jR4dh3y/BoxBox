@@ -572,7 +572,7 @@ fn settle(staging: &Path, folder: &Path, stem: &str) -> Result<PathBuf> {
         [] => bail!("it is empty"),
         [lone] => (lone.file_name().context("an item has no name")?.to_string_lossy().into_owned(), lone.clone()),
         items => {
-            let gathered = gather_folder(staging)?;
+            let gathered = gather_folder(staging, items.len())?;
             for item in items {
                 crate::progress::check()?;
                 copy::rename_noreplace(item, &gathered.join(item.file_name().context("an item has no name")?))?;
@@ -584,9 +584,10 @@ fn settle(staging: &Path, folder: &Path, stem: &str) -> Result<PathBuf> {
     place(&name, item.is_dir(), folder, |target| copy::rename_noreplace(&item, target))
 }
 
-/// A new, empty folder inside `staging` that no archive item has taken.
-fn gather_folder(staging: &Path) -> Result<PathBuf> {
-    for number in 0..128 {
+/// A new, empty folder inside `staging` that none of its `taken` items has
+/// the name of; one of `taken + 1` names is always free.
+fn gather_folder(staging: &Path, taken: usize) -> Result<PathBuf> {
+    for number in 0..=taken {
         let path = staging.join(format!(".boxbox-gather-{number}"));
         match fs::create_dir(&path) {
             Ok(()) => return Ok(path),

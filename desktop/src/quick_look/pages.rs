@@ -119,6 +119,17 @@ impl PdfView {
         self.scroll.1 = self.scroll.1.clamp(0., (layout.height - room_height).max(0.));
     }
 
+    /// The window changed: the column is laid out for `room`, and a page
+    /// Previous or Next went to stays at the top, so it is still the one shown.
+    pub(crate) fn follow(&mut self, room: Bounds<Pixels>, scale_factor: f32) {
+        (self.room, self.scale_factor) = (room, scale_factor);
+        let layout = self.layout();
+        if let Some(page) = self.turned.filter(|&page| page < layout.tops.len()) {
+            self.scroll.1 = layout.tops[page] - PAD_TOP;
+        }
+        self.clamp(&layout);
+    }
+
     pub(crate) fn scroll_by(&mut self, delta: (f32, f32)) {
         self.scroll = (self.scroll.0 - delta.0, self.scroll.1 - delta.1);
         if delta.1 != 0. {
@@ -294,6 +305,14 @@ mod tests {
         assert_eq!(pdf.current(), 8, "the last pages cannot reach the top, yet Previous steps through them");
         pdf.turn(1);
         assert_eq!(pdf.current(), 9);
+        // A wider window keeps the page that was turned to on screen.
+        pdf.turn(-5);
+        let wide = Bounds::new(gpui::point(gpui::px(0.), gpui::px(0.)), gpui::size(gpui::px(800.), gpui::px(800.)));
+        pdf.follow(wide, 1.);
+        let layout = pdf.layout();
+        let shown = layout.visible(pdf.scroll.1, 800.);
+        assert!(shown.contains(&pdf.current()), "page {} in {shown:?}", pdf.current());
+        assert_eq!(pdf.scroll.1, layout.tops[4] - PAD_TOP);
         // A scroll goes back to the page most of the screen shows.
         pdf.scroll_by((0., 10.));
         assert_eq!(pdf.current(), pdf.layout().at(pdf.scroll.1 + 800. * 0.4));
