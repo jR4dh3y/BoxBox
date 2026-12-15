@@ -20,6 +20,9 @@ pub(crate) struct Text {
     pub(crate) lines: Vec<SharedString>,
     /// Whether the file goes on past what is shown.
     pub(crate) truncated: bool,
+    /// The line that sets the width, in a monospace font's columns: CJK and
+    /// other wide characters take two.
+    pub(crate) widest: usize,
 }
 
 /// The file as text, or `None` when it is not text. `known` is for types that
@@ -74,7 +77,8 @@ fn split(text: &str, cut: bool) -> Text {
         }
         lines.push(SharedString::from(shown));
     }
-    Text { lines, truncated }
+    let widest = lines.iter().enumerate().max_by_key(|(_, line)| unicode_width::UnicodeWidthStr::width(line.as_ref())).map_or(0, |(index, _)| index);
+    Text { lines, truncated, widest }
 }
 
 #[cfg(test)]
@@ -86,6 +90,13 @@ mod tests {
         let text = split(&decode(b"one\r\n\ttwo\n", false, false).unwrap(), false);
         assert_eq!(text.lines.iter().map(|line| line.as_ref()).collect::<Vec<&str>>(), ["one", "    two"]);
         assert!(!text.truncated);
+    }
+
+    #[test]
+    fn the_widest_line_counts_wide_characters_twice() {
+        let text = split(&format!("{}\n{}", "a".repeat(100), "漢".repeat(80)), false);
+        assert_eq!(text.widest, 1);
+        assert_eq!(split("ab\nabc\na", false).widest, 1);
     }
 
     #[test]

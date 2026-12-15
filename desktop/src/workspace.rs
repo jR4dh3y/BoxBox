@@ -497,6 +497,8 @@ impl Workspace {
         let mono = fonts.mono.clone();
         let details_preview = cx.new(|_| crate::quick_look::panel::PanelPreview::new(crate::theme::BORDER_FOCUS, mono));
         cx.subscribe(&details_preview, |_, _, _: &crate::quick_look::panel::LiveChanged, cx| cx.notify()).detach();
+        // The item menu offers Extract once this has found libarchive.
+        cx.background_executor().spawn(async { crate::local::extract::probe() }).detach();
         let mut initial_pane = Pane::with_api(
             0,
             initial_path,
@@ -734,7 +736,7 @@ impl Workspace {
     /// The width a pane's list or grid gets: its share of the window, less the Details panel beside it.
     pub(crate) fn pane_width(&self, target: PaneTarget, window: &Window) -> f32 {
         let details = if self.is_rightmost_pane(target) { self.details_share() } else { 0. };
-        self.browser_width(window) - (self.details_width(window) + 1.) * details
+        (self.browser_width(window) - (self.details_width(window) + 1.) * details).max(0.)
     }
 
     /// How much of its width the Details panel has, 0 to 1, as it opens or closes.

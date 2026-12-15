@@ -124,9 +124,15 @@ impl Render for QuickLook {
 }
 
 impl QuickLook {
-    /// A PDF follows the window's size: it scrolls in the new room and draws what it now shows.
+    /// The file follows the window's size: a PDF scrolls in the new room and
+    /// draws what it now shows, a zoomed picture stays inside it, and video
+    /// frames are scaled to it.
     fn follow_room(&mut self, cx: &mut Context<Self>) {
-        let (room, scale_factor) = (self.pdf_room(), self.scale_factor);
+        let (room, scale_factor, stage) = (self.pdf_room(), self.scale_factor, self.stage);
+        if let Content::Picture(picture) = &mut self.content {
+            let natural = picture.natural(scale_factor);
+            picture.zoom.follow(natural, stage);
+        }
         if let Content::Pdf(pdf) = &mut self.content {
             if pdf.room != room || pdf.scale_factor != scale_factor {
                 pdf.room = room;
@@ -135,7 +141,6 @@ impl QuickLook {
                 self.draw_pages(cx);
             }
         }
-        let stage = self.stage;
         if let Content::Media(MediaView { player: Some(player), .. }) = &self.content {
             player.fit((f32::from(stage.size.width) * scale_factor) as u32, (f32::from(stage.size.height) * scale_factor) as u32);
         }
@@ -245,7 +250,7 @@ impl QuickLook {
                 .children(pdf.pages.get(&page).map(|(drawn, _)| img(drawn.image.clone()).size_full().object_fit(ObjectFit::Fill)))
         });
         let column = placed(room).overflow_hidden().children(pages).children(
-            pdf.error.clone().map(|error| div().absolute().top(px(12.)).left_0().right_0().flex().justify_center().child(div().px(px(12.)).py(px(6.)).rounded(px(6.)).bg(black(0.7)).text_color(c(DANGER)).child(error))),
+            pdf.error().map(|error| div().absolute().top(px(12.)).left_0().right_0().flex().justify_center().child(div().px(px(12.)).py(px(6.)).rounded(px(6.)).bg(black(0.7)).text_color(c(DANGER)).child(error))),
         );
         motion::enter_from(("quick-look-body", self.generation as usize), column, motion::MENU, (0., 0.), cx)
     }

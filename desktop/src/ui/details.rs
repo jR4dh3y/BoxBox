@@ -19,6 +19,8 @@ pub(crate) const DETAILS_WIDTH: f32 = 260.;
 const MIN_WIDTH: f32 = 200.;
 /// At most this, and half the window.
 const MAX_WIDTH: f32 = 640.;
+/// The browser beside the panel keeps at least this.
+const BROWSER_MIN: f32 = 200.;
 const PADDING: f32 = 16.;
 /// The strip at the left edge that a drag sizes the panel by.
 const GRIP: f32 = 6.;
@@ -94,13 +96,18 @@ impl Workspace {
 
     /// The panel's width: as last dragged, within its limits and half the window.
     pub(crate) fn details_width(&self, window: &Window) -> f32 {
-        let most = MAX_WIDTH.min(f32::from(window.viewport_size().width) / 2.).max(MIN_WIDTH);
-        self.preferences.details_width.clamp(MIN_WIDTH, most)
+        self.preferences.details_width.clamp(MIN_WIDTH, self.details_most(window))
+    }
+
+    /// The widest the panel goes: its limit, half the window, and what leaves
+    /// the browser beside it room, in a split window too.
+    fn details_most(&self, window: &Window) -> f32 {
+        let beside = self.browser_width(window) - BROWSER_MIN - 1.;
+        MAX_WIDTH.min(f32::from(window.viewport_size().width) / 2.).min(beside).max(MIN_WIDTH)
     }
 
     fn resize_details(&mut self, width: f32, window: &Window, cx: &mut Context<Self>) {
-        let most = MAX_WIDTH.min(f32::from(window.viewport_size().width) / 2.).max(MIN_WIDTH);
-        let width = width.round().clamp(MIN_WIDTH, most);
+        let width = width.round().clamp(MIN_WIDTH, self.details_most(window));
         if width == self.preferences.details_width {
             return;
         }

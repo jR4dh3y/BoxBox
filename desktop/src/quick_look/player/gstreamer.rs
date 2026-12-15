@@ -124,6 +124,7 @@ const STATE_PLAYING: c_int = 4;
 const STATE_CHANGE_FAILURE: c_int = 0;
 const FORMAT_TIME: c_int = 3;
 const SEEK_FLUSH: c_int = 1;
+const SEEK_ACCURATE: c_int = 2;
 const SEEK_KEY_UNIT: c_int = 4;
 const MESSAGE_EOS: c_uint = 1;
 const MESSAGE_ERROR: c_uint = 2;
@@ -142,8 +143,6 @@ const STATUS_EVERY: Duration = Duration::from_millis(200);
 /// How long a seek waits for a state change in progress.
 const SETTLE: Duration = Duration::from_millis(500);
 const SEEK_TRIES: usize = 6;
-/// How long a seek while paused may take to bring its frame.
-const PREROLL_WAIT: Duration = Duration::from_secs(2);
 
 fn libraries() -> Result<&'static Libraries> {
     static LIBRARIES: OnceLock<Result<Libraries, String>> = OnceLock::new();
@@ -209,7 +208,7 @@ struct Shared {
     fit: Mutex<(u32, u32)>,
     bus: Object,
     stop: AtomicBool,
-    /// A seek while paused: the next frame is the preroll one.
+    /// Opened, sought or refitted while paused: the next frame is the preroll one.
     want_preroll: AtomicBool,
     frame: Mutex<Option<VideoFrame>>,
     status: Mutex<Status>,
@@ -334,21 +333,22 @@ impl Shared {
 
     fn run(&self) {
         let app = &self.libraries.app;
-        let mut preroll_until: Option<Instant> = None;
+        // A paused pipeline hands its frame over only as the preroll, which
+        // may take a while to decode; it is waited for until it comes or Play.
+        let mut prerolling = false;
         let mut status_at = Instant::now() - STATUS_EVERY;
         while !self.stop.load(Ordering::Acquire) {
-            if self.want_preroll.swap(false, Ordering::AcqRel) {
-                preroll_until = Some(Instant::now() + PREROLL_WAIT);
+            prerolling |= self.want_preroll.swap(false, Ordering::AcqRel);
+            if prerolling && matches!(self.status().playback, Playback::Playing | Playback::Failed(_)) {
+                prerolling = false;
             }
             let started = Instant::now();
             // SAFETY: a live appsink; the timeouts are in nanoseconds.
             let sample = unsafe {
-                match preroll_until {
-                    Some(until) if started < until => (app.gst_app_sink_try_pull_preroll)(self.sink.0, 100_000_000),
-                    _ => {
-                        preroll_until = None;
-                        (app.gst_app_sink_try_pull_sample)(self.sink.0, 40_000_000)
-                    }
+                if prerolling {
+                    (app.gst_app_sink_try_pull_preroll)(self.sink.0, 100_000_000)
+                } else {
+                    (app.gst_app_sink_try_pull_sample)(self.sink.0, 40_000_000)
                 }
             };
             if sample.is_null() {
@@ -357,7 +357,7 @@ impl Shared {
                     std::thread::sleep(Duration::from_millis(40));
                 }
             } else {
-                preroll_until = None;
+                prerolling = false;
                 if let Some(frame) = self.take_sample(sample) {
                     *self.frame.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(frame);
                     self.wake();
@@ -499,9 +499,15 @@ impl Engine {
         self.shared.frame.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).take()
     }
 
-    /// Frames are scaled to fit `width` x `height` device pixels, the room they are shown in.
+    /// Frames are scaled to fit `width` x `height` device pixels, the room they
+    /// are shown in. A paused video draws its frame again at the new size.
     pub(crate) fn fit(&self, width: u32, height: u32) {
-        set_fit(&self.shared, width, height);
+        if set_fit(&self.shared, width, height) && self.shared.status().playback == Playback::Paused {
+            // Paused, nothing flows to take up the new size until a seek to here.
+            let at = self.shared.query(self.shared.libraries.gst.gst_element_query_position).unwrap_or_else(|| self.shared.status().position);
+            self.seek_to(at, SEEK_FLUSH | SEEK_ACCURATE);
+            self.shared.want_preroll.store(true, Ordering::Release);
+        }
     }
 
     pub(crate) fn status(&self) -> Status {
@@ -517,7 +523,7 @@ impl Engine {
         };
         if restart {
             status.position = Duration::ZERO;
-            self.seek_to(Duration::ZERO);
+            self.seek_to(Duration::ZERO, SEEK_FLUSH | SEEK_KEY_UNIT);
         }
         status.playback = if playing { Playback::Playing } else { Playback::Paused };
         drop(status);
@@ -538,14 +544,14 @@ impl Engine {
         status.position = position;
         let paused = status.playback == Playback::Paused;
         drop(status);
-        self.seek_to(position);
+        self.seek_to(position, SEEK_FLUSH | SEEK_KEY_UNIT);
         if paused {
             self.shared.want_preroll.store(true, Ordering::Release);
         }
         self.shared.wake();
     }
 
-    fn seek_to(&self, position: Duration) {
+    fn seek_to(&self, position: Duration, flags: c_int) {
         let nanos = i64::try_from(position.as_nanos()).unwrap_or(i64::MAX);
         // A seek during a state change (Play, then Pause at once) is refused; let it
         // settle and try again. This runs on the helper's command thread.
@@ -553,7 +559,7 @@ impl Engine {
             // SAFETY: a live element; the outputs may be null.
             unsafe { (self.shared.libraries.gst.gst_element_get_state)(self.shared.playbin.0, std::ptr::null_mut(), std::ptr::null_mut(), SETTLE.as_nanos() as u64) };
             // SAFETY: a live element and a time in nanoseconds.
-            if unsafe { (self.shared.libraries.gst.gst_element_seek_simple)(self.shared.playbin.0, FORMAT_TIME, SEEK_FLUSH | SEEK_KEY_UNIT, nanos) } != 0 {
+            if unsafe { (self.shared.libraries.gst.gst_element_seek_simple)(self.shared.playbin.0, FORMAT_TIME, flags, nanos) } != 0 {
                 return;
             }
             std::thread::sleep(Duration::from_millis(50));
@@ -570,26 +576,28 @@ impl Engine {
     }
 }
 
-fn set_fit(shared: &Shared, width: u32, height: u32) {
+/// Whether the size changed.
+fn set_fit(shared: &Shared, width: u32, height: u32) -> bool {
     let step = |edge: u32| edge.max(1).div_ceil(FIT_STEP).saturating_mul(FIT_STEP).min(MAX_EDGE);
     let wanted = (step(width), step(height));
     let mut fit = shared.fit.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
     if *fit == wanted {
-        return;
+        return false;
     }
     *fit = wanted;
-    let Ok(description) = CString::new(format!("video/x-raw,format=BGRA,pixel-aspect-ratio=1/1,width=[1,{}],height=[1,{}]", wanted.0, wanted.1)) else { return };
+    let Ok(description) = CString::new(format!("video/x-raw,format=BGRA,pixel-aspect-ratio=1/1,width=[1,{}],height=[1,{}]", wanted.0, wanted.1)) else { return false };
     let gst = &shared.libraries.gst;
     // SAFETY: a NUL-terminated caps description; the caps are a new reference,
     // which the capsfilter copies and this releases.
     unsafe {
         let caps = (gst.gst_caps_from_string)(description.as_ptr());
         if caps.is_null() {
-            return;
+            return false;
         }
         (shared.libraries.gobject.g_object_set)(shared.size.0, c"caps".as_ptr(), caps, std::ptr::null::<c_char>());
         (gst.gst_mini_object_unref)(caps);
     }
+    true
 }
 
 impl Drop for Engine {
@@ -680,6 +688,16 @@ mod tests {
         let frame = frame.into_inner().unwrap();
         assert!(frame.width <= 192 && frame.height <= 192, "{}x{}", frame.width, frame.height);
         assert_eq!(frame.width * 3, frame.height * 4, "the shape is kept");
+        // A larger room while paused brings the frame again at its size.
+        player.fit(640, 640);
+        let larger = std::cell::RefCell::new(None);
+        wait(&player, |player| {
+            if let Some(next) = player.take_frame() {
+                *larger.borrow_mut() = Some(next);
+            }
+            larger.borrow().as_ref().is_some_and(|frame: &VideoFrame| frame.width == 320)
+        });
+        assert_eq!(player.status().playback, Playback::Paused, "it stays paused");
         drop(player);
         std::fs::remove_file(&path).unwrap();
     }

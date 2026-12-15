@@ -88,6 +88,11 @@ impl Zoom {
         self.zoom_to(to, anchor, natural, room);
     }
 
+    /// Keeps the picture inside a room that changed size.
+    pub(crate) fn follow(&mut self, natural: (f32, f32), room: Bounds<Pixels>) {
+        self.clamp(natural, room);
+    }
+
     fn clamp(&mut self, natural: (f32, f32), room: Bounds<Pixels>) {
         let scale = self.scale(natural, room);
         let spare = |length: f32, room: Pixels| ((length * scale - f32::from(room)) / 2.).max(0.);
@@ -140,6 +145,19 @@ mod tests {
         assert!(zoom.is_fitted());
         zoom.zoom_by(1000., room().center(), natural, room());
         assert_eq!(zoom.scale(natural, room()), MAX_SCALE);
+    }
+
+    #[test]
+    fn a_panned_picture_stays_in_a_room_that_grows() {
+        let mut zoom = Zoom::default();
+        let natural = (800., 600.);
+        zoom.zoom_to(1., room().center(), natural, room());
+        zoom.pan((200., 0.), natural, room());
+        let large = Bounds::new(point(px(0.), px(0.)), size(px(1000.), px(800.)));
+        zoom.follow(natural, large);
+        let rect = zoom.rect(natural, large);
+        assert_eq!((rect.origin.x, rect.origin.y), (px(100.), px(100.)), "centred, as it would open there");
+        assert_eq!(zoom.scale(natural, large), 1., "the zoom stays");
     }
 
     #[test]

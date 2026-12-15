@@ -12,6 +12,7 @@ mod drive_card;
 mod ellipsis;
 mod file_grid;
 mod file_list;
+pub mod glass;
 mod input;
 mod marquee;
 mod modal;
