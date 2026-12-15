@@ -135,9 +135,7 @@ impl QuickLook {
         }
         if let Content::Pdf(pdf) = &mut self.content {
             if pdf.room != room || pdf.scale_factor != scale_factor {
-                pdf.room = room;
-                pdf.scale_factor = scale_factor;
-                pdf.scroll_by((0., 0.));
+                pdf.follow(room, scale_factor);
                 self.draw_pages(cx);
             }
         }

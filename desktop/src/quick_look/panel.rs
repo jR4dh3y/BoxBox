@@ -53,8 +53,29 @@ enum Live {
 struct Page {
     document: Document,
     drawn: Drawn,
-    /// The pixel width it is drawn at, or being drawn at.
+    /// The pixel width `drawn` has.
     width: u32,
+    /// A wider drawing on its way, or the last width that failed, which is not asked again.
+    redraw: Redraw,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Redraw {
+    None,
+    Pending(u32),
+    Failed(u32),
+}
+
+impl Page {
+    /// Whether a panel that wants `width` should draw the page again.
+    fn wants(&self, width: u32) -> bool {
+        width > self.width
+            && match self.redraw {
+                Redraw::None => true,
+                Redraw::Pending(pending) => width > pending,
+                Redraw::Failed(failed) => width != failed,
+            }
+    }
 }
 
 struct Media {
@@ -131,7 +152,7 @@ impl PanelPreview {
                     player.fit(device, device);
                     None
                 }
-                Live::Page(page) if page_width(device) > page.width => Some(page_width(device)),
+                Live::Page(page) if page.wants(page_width(device)) => Some(page_width(device)),
                 _ => None,
             };
             if let Some(width) = redraw {
@@ -164,15 +185,16 @@ impl PanelPreview {
     }
 
     /// The panel grew past the width its page was drawn at: it is drawn again
-    /// once the panel settles, and the old one shows until then.
+    /// once the panel settles, and the old one shows until then. A newer,
+    /// wider request replaces this one; the document draws one page at a time.
     fn redraw_page(&mut self, width: u32, cx: &mut Context<Self>) {
         let generation = self.generation;
         let Live::Page(page) = &mut self.live else { return };
-        page.width = width;
+        page.redraw = Redraw::Pending(width);
         let pages = page.document.pages();
         cx.spawn(async move |this, cx| {
             cx.background_executor().timer(SETTLE).await;
-            let current = |this: &mut Self| this.generation == generation && matches!(&this.live, Live::Page(page) if page.width == width);
+            let current = |this: &mut Self| this.generation == generation && matches!(&this.live, Live::Page(page) if page.redraw == Redraw::Pending(width));
             if !this.update(cx, |this, _| current(this)).unwrap_or(false) {
                 return;
             }
@@ -185,13 +207,17 @@ impl PanelPreview {
                 match drawn {
                     Ok(frame) => {
                         let old = std::mem::replace(&mut page.drawn, Drawn::new(vec![frame], None));
+                        (page.width, page.redraw) = (width, Redraw::None);
                         this.retired.push(old.image);
                         while this.retired.len() > 2 {
                             cx.drop_image(this.retired.remove(0), None);
                         }
                         cx.notify();
                     }
-                    Err(error) => log::debug!("the panel could not draw the page wider: {error:#}"),
+                    Err(error) => {
+                        page.redraw = Redraw::Failed(width);
+                        log::debug!("the panel could not draw the page wider: {error:#}");
+                    }
                 }
             })
             .ok();
@@ -256,7 +282,7 @@ impl PanelPreview {
         self.live = match load.loaded {
             Loaded::Picture(shown) => Live::Picture(Drawn::new(shown.picture.frames, None)),
             Loaded::Text(text) => Live::Text(Arc::new(text.lines.into_iter().take(TEXT_LINES).collect())),
-            Loaded::Pdf(document, first) => Live::Page(Page { document, drawn: Drawn::new(vec![first], None), width: page_width }),
+            Loaded::Pdf(document, first) => Live::Page(Page { document, drawn: Drawn::new(vec![first], None), width: page_width, redraw: Redraw::None }),
             Loaded::Media(player, poster) => {
                 let changes = player.changes();
                 cx.spawn(async move |this, cx| {

@@ -9,7 +9,7 @@ mod platform;
 
 use std::ffi::OsString;
 use std::path::Path;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use anyhow::{bail, ensure, Context as _, Result};
@@ -39,19 +39,24 @@ pub(crate) type PageSize = (f32, f32);
 /// a page is being drawn, and that draw then fails.
 pub(crate) struct Document {
     helper: Arc<Helper>,
+    turn: Arc<Mutex<()>>,
     sizes: Vec<PageSize>,
 }
 
-/// Draws pages of a document; cloned into the tasks that draw them.
+/// Draws pages of a document; cloned into the tasks that draw them. One page
+/// is drawn at a time, so each request gets its own reply.
 #[derive(Clone)]
-pub(crate) struct Pages(Arc<Helper>);
+pub(crate) struct Pages {
+    helper: Arc<Helper>,
+    turn: Arc<Mutex<()>>,
+}
 
 impl Document {
     pub(crate) fn open(path: &Path) -> Result<Self> {
         let helper = Helper::spawn("pdf", vec![path.as_os_str().to_owned()], Limits { address_space: Some(ADDRESS_SPACE) })?;
         let (tag, payload) = helper.receive(Some(OPEN_WAIT)).context("the PDF did not open")?;
         match tag {
-            SIZES => Ok(Self { helper: Arc::new(helper), sizes: read_sizes(&payload)? }),
+            SIZES => Ok(Self { helper: Arc::new(helper), turn: Arc::default(), sizes: read_sizes(&payload)? }),
             helper::ERROR => Err(helper::failure(&payload)),
             _ => bail!("the PDF helper sent an unexpected message"),
         }
@@ -63,7 +68,7 @@ impl Document {
     }
 
     pub(crate) fn pages(&self) -> Pages {
-        Pages(self.helper.clone())
+        Pages { helper: self.helper.clone(), turn: self.turn.clone() }
     }
 }
 
@@ -79,11 +84,12 @@ impl Pages {
         let mut request = Vec::with_capacity(8);
         request.extend_from_slice(&u32::try_from(index)?.to_le_bytes());
         request.extend_from_slice(&width.to_le_bytes());
-        self.0.send(PAGE, &request)?;
-        let (tag, payload) = match self.0.receive(Some(PAGE_WAIT)) {
+        let _turn = self.turn.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        self.helper.send(PAGE, &request)?;
+        let (tag, payload) = match self.helper.receive(Some(PAGE_WAIT)) {
             Ok(message) => message,
             Err(error) => {
-                self.0.kill();
+                self.helper.kill();
                 return Err(error.context(format!("page {} did not draw", index + 1)));
             }
         };
