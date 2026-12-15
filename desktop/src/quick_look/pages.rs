@@ -75,7 +75,12 @@ pub(crate) struct PdfView {
     /// Drawn pages, and the pixel width each was drawn at.
     pub(crate) pages: HashMap<usize, (Drawn, u32)>,
     drawing: Option<usize>,
-    pub(crate) error: Option<String>,
+    /// Pages that failed to draw, and why; asked for again once they leave the screen.
+    failed: HashMap<usize, String>,
+    /// The page Previous or Next went to, or the first as it opens, which
+    /// counts as current until the view moves another way. Several short
+    /// pages fit on screen, and the last ones cannot scroll to the top.
+    turned: Option<usize>,
     /// The room and scale of the last frame, which scrolling and drawing go by.
     pub(crate) room: Bounds<Pixels>,
     pub(crate) scale_factor: f32,
@@ -85,7 +90,7 @@ impl PdfView {
     pub(crate) fn new(document: Document, first: image::Frame, room: Bounds<Pixels>, scale_factor: f32) -> Self {
         let width = first.buffer().width();
         let pages = HashMap::from([(0, (Drawn::new(vec![first], None), width))]);
-        Self { document, zoom: 1., scroll: (0., 0.), pages, drawing: None, error: None, room, scale_factor }
+        Self { document, zoom: 1., scroll: (0., 0.), pages, drawing: None, failed: HashMap::new(), turned: Some(0), room, scale_factor }
     }
 
     pub(crate) fn count(&self) -> usize {
@@ -98,7 +103,14 @@ impl PdfView {
 
     /// The page most of the screen shows, for "Page 3 of 12".
     pub(crate) fn current(&self) -> usize {
-        self.layout().at(self.scroll.1 + f32::from(self.room.size.height) * 0.4)
+        self.turned.unwrap_or_else(|| self.layout().at(self.scroll.1 + f32::from(self.room.size.height) * 0.4))
+    }
+
+    /// Why a page on screen could not be drawn, the nearest first.
+    pub(crate) fn error(&self) -> Option<String> {
+        let layout = self.layout();
+        let visible = layout.visible(self.scroll.1, f32::from(self.room.size.height));
+        visible.filter_map(|page| self.failed.get(&page)).next().cloned()
     }
 
     fn clamp(&mut self, layout: &Layout) {
@@ -109,6 +121,9 @@ impl PdfView {
 
     pub(crate) fn scroll_by(&mut self, delta: (f32, f32)) {
         self.scroll = (self.scroll.0 - delta.0, self.scroll.1 - delta.1);
+        if delta.1 != 0. {
+            self.turned = None;
+        }
         let layout = self.layout();
         self.clamp(&layout);
     }
@@ -129,6 +144,7 @@ impl PdfView {
         let share = before.sizes.get(page).map_or(0., |size| ((y - before.tops[page]) / size.1.max(1.)).clamp(0., 1.));
         let x = (self.scroll.0 + anchor.0 - (room_width - before.column).max(0.) / 2.) / before.column.max(1.);
         self.zoom = to;
+        self.turned = None;
         let after = self.layout();
         if let Some(size) = after.sizes.get(page) {
             self.scroll.1 = after.tops[page] + share * size.1 - anchor.1;
@@ -142,33 +158,34 @@ impl PdfView {
         let layout = self.layout();
         let page = (self.current() as isize + delta).clamp(0, layout.tops.len() as isize - 1) as usize;
         self.scroll.1 = layout.tops[page] - PAD_TOP;
+        self.turned = Some(page);
         self.clamp(&layout);
     }
 
     pub(crate) fn scroll_to_end(&mut self, end: bool) {
         self.scroll.1 = if end { f32::MAX } else { 0. };
         let layout = self.layout();
+        self.turned = Some(if end { layout.tops.len().saturating_sub(1) } else { 0 });
         self.clamp(&layout);
     }
 
     /// The next page to draw and the pixel width to draw it at: on screen,
-    /// nearest the middle, and not drawn sharp enough yet.
+    /// nearest the middle, not failed, and not drawn sharp enough yet.
     fn wanted(&self) -> Option<(usize, u32)> {
         let layout = self.layout();
         let room_height = f32::from(self.room.size.height);
-        let visible = layout.visible(self.scroll.1, room_height);
         let middle = self.scroll.1 + room_height / 2.;
-        let mut order: Vec<usize> = visible.collect();
-        order.sort_by(|a, b| {
-            let distance = |page: &usize| (layout.tops[*page] + layout.sizes[*page].1 / 2. - middle).abs();
-            distance(a).total_cmp(&distance(b))
-        });
-        order.into_iter().find_map(|page| {
-            let pixels = (layout.sizes[page].0 * self.scale_factor).ceil() as u32;
-            let width = pixels.div_ceil(DRAW_STEP).saturating_mul(DRAW_STEP).clamp(DRAW_STEP, MAX_DRAW);
-            let sharp = self.pages.get(&page).is_some_and(|(_, drawn)| *drawn >= pixels.min(MAX_DRAW));
-            (!sharp).then_some((page, width))
-        })
+        let distance = |page: usize| (layout.tops[page] + layout.sizes[page].1 / 2. - middle).abs();
+        layout
+            .visible(self.scroll.1, room_height)
+            .filter(|page| !self.failed.contains_key(page))
+            .filter_map(|page| {
+                let pixels = (layout.sizes[page].0 * self.scale_factor).ceil() as u32;
+                let width = pixels.div_ceil(DRAW_STEP).saturating_mul(DRAW_STEP).clamp(DRAW_STEP, MAX_DRAW);
+                let sharp = self.pages.get(&page).is_some_and(|(_, drawn)| *drawn >= pixels.min(MAX_DRAW));
+                (!sharp).then_some((page, width))
+            })
+            .min_by(|a, b| distance(a.0).total_cmp(&distance(b.0)))
     }
 
     /// Pages far from the screen, which are let go.
@@ -190,6 +207,9 @@ impl QuickLook {
                 drawn.release(cx);
             }
         }
+        // A failed page is tried again when it comes back on screen.
+        let visible = pdf.layout().visible(pdf.scroll.1, f32::from(pdf.room.size.height));
+        pdf.failed.retain(|page, _| visible.contains(page));
         if pdf.drawing.is_some() {
             return;
         }
@@ -215,14 +235,13 @@ impl QuickLook {
                     // Drawn this frame still; freed with the next retired images.
                     self.retired.push(old.image);
                 }
-                pdf.error = None;
+                pdf.failed.remove(&page);
             }
-            Err(error) => pdf.error = Some(format!("Page {}: {error:#}", page + 1)),
+            Err(error) => {
+                pdf.failed.insert(page, format!("Page {}: {error:#}", page + 1));
+            }
         }
-        // A page that failed is not asked for again until the view moves.
-        if pdf.error.is_none() {
-            self.draw_pages(cx);
-        }
+        self.draw_pages(cx);
         cx.notify();
     }
 }
@@ -250,5 +269,33 @@ mod tests {
         assert_eq!(layout.visible(PAD_TOP + 105., 5.), 0..1, "in the gap after the first page");
         assert_eq!(layout.at(PAD_TOP + 116. * 3. + 10.), 3);
         assert_eq!(layout.visible(10_000., 50.), 9..10);
+    }
+
+    #[test]
+    fn previous_and_next_step_one_page_when_several_fit() {
+        let path = std::env::temp_dir().join(format!("boxbox-quick-look-{}-short-pages.pdf", std::process::id()));
+        std::fs::write(&path, super::super::pdf::tests::sample(10)).unwrap();
+        let document = Document::open(&path).unwrap();
+        let first = document.pages().render(0, 256).unwrap();
+        std::fs::remove_file(&path).unwrap();
+        // Pages 400 x 200 in a room 800 high: four show at once.
+        let room = Bounds::new(gpui::point(gpui::px(0.), gpui::px(0.)), gpui::size(gpui::px(400.), gpui::px(800.)));
+        let mut pdf = PdfView::new(document, first, room, 1.);
+        assert_eq!(pdf.current(), 0, "it opens on the first page");
+        let mut seen = Vec::new();
+        for delta in [1, 1, 1, -1, -1, -1, -1] {
+            pdf.turn(delta);
+            seen.push(pdf.current());
+        }
+        assert_eq!(seen, [1, 2, 3, 2, 1, 0, 0]);
+        pdf.scroll_to_end(true);
+        assert_eq!(pdf.current(), 9);
+        pdf.turn(-1);
+        assert_eq!(pdf.current(), 8, "the last pages cannot reach the top, yet Previous steps through them");
+        pdf.turn(1);
+        assert_eq!(pdf.current(), 9);
+        // A scroll goes back to the page most of the screen shows.
+        pdf.scroll_by((0., 10.));
+        assert_eq!(pdf.current(), pdf.layout().at(pdf.scroll.1 + 800. * 0.4));
     }
 }

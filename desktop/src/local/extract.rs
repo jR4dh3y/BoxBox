@@ -105,17 +105,23 @@ const ADDRESS_SPACE: u64 = 2 << 30;
 const PROGRESS: u8 = 1;
 const DONE: u8 = 2;
 
+static LIBRARIES: OnceLock<Result<Libraries, String>> = OnceLock::new();
+
 fn libraries() -> Result<&'static Libraries> {
-    static LIBRARIES: OnceLock<Result<Libraries, String>> = OnceLock::new();
     LIBRARIES
         .get_or_init(|| Ok(Libraries { archive: LibArchive::load(&NAMES)?, paths: Paths::load(&NAMES)? }))
         .as_ref()
         .map_err(|error| anyhow!("Extracting needs {}: {error}", if cfg!(windows) { "Windows 10 version 1809 or later" } else { "libarchive (libarchive13)" }))
 }
 
-/// Whether this system can extract archives.
+/// Loads the library, off the UI thread, so `available` can answer.
+pub(crate) fn probe() {
+    let _ = libraries();
+}
+
+/// Whether this system can extract archives, as `probe` found; false until it has looked.
 pub(crate) fn available() -> bool {
-    libraries().is_ok()
+    LIBRARIES.get().is_some_and(Result::is_ok)
 }
 
 /// An archive object, freed once.
@@ -198,6 +204,11 @@ fn confined(name: &str) -> Option<PathBuf> {
     (!path.as_os_str().is_empty()).then_some(path)
 }
 
+/// A name for the archive's root rather than an item in it: `./`, `/`, `.`.
+fn is_root(name: &str) -> bool {
+    Path::new(name.trim_start_matches('/')).components().all(|component| component == Component::CurDir)
+}
+
 /// A single compressed file rather than an archive: `.gz` and the like, not after `.tar`.
 fn compressed_file(name: &str) -> bool {
     let lower = name.to_ascii_lowercase();
@@ -227,8 +238,56 @@ pub(super) fn extract(archive: &Path, folder: &Path) -> Result<PathBuf> {
     let staging = copy::create_temp_dir(folder, "extract")?;
     let raw = if compressed_file(&name) { stem(&name).to_string() } else { String::new() };
     let result = run_helper(archive, &staging, raw).and_then(|()| settle(&staging, folder, stem(&name)));
-    let _ = fs::remove_dir_all(&staging);
+    let cleaned = discard(&staging);
+    let result = match (result, cleaned) {
+        (result, Ok(())) => result,
+        (Ok(made), Err(error)) => {
+            log::warn!("Could not remove {}: {error:#}", staging.display());
+            Ok(made)
+        }
+        (Err(error), Err(cleanup)) => Err(anyhow!("{error:#}, and “{}” could not be removed: {cleanup:#}", staging.display())),
+    };
     result.with_context(|| format!("Could not extract {name}"))
+}
+
+/// Removes the staging folder. An archive can hold folders without write
+/// permission, which libarchive applies last; they are opened up first.
+/// Links are never followed.
+fn discard(staging: &Path) -> Result<()> {
+    fn open_up(path: &Path) -> std::io::Result<()> {
+        let metadata = fs::symlink_metadata(path)?;
+        if metadata.file_type().is_symlink() {
+            return Ok(());
+        }
+        let mut permissions = metadata.permissions();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            if metadata.is_dir() && permissions.mode() & 0o700 != 0o700 {
+                permissions.set_mode(permissions.mode() | 0o700);
+                fs::set_permissions(path, permissions)?;
+            }
+        }
+        #[cfg(windows)]
+        if permissions.readonly() {
+            #[allow(clippy::permissions_set_readonly_false)]
+            permissions.set_readonly(false);
+            fs::set_permissions(path, permissions)?;
+        }
+        if metadata.is_dir() {
+            for entry in fs::read_dir(path)? {
+                open_up(&entry?.path())?;
+            }
+        }
+        Ok(())
+    }
+    if fs::symlink_metadata(staging).is_err() {
+        return Ok(());
+    }
+    // Opening up can stop part way; the removal then names what is left.
+    let _ = open_up(staging);
+    fs::remove_dir_all(staging)?;
+    Ok(())
 }
 
 /// Unpacks in the helper, passing on its progress; Cancel stops it.
@@ -377,6 +436,10 @@ fn unpack(libraries: &'static Libraries, archive: &Path, into: &Path, raw: Optio
             Some(stem) => stem.to_string(),
             None => entry_name(paths, entry).context("an item in it has no name")?,
         };
+        // The archive's own folder, as `tar -cf a.tar -C folder .` writes `./`.
+        if raw.is_none() && is_root(&name) {
+            continue;
+        }
         let relative = confined(&name).with_context(|| format!("“{name}” would be written outside the folder"))?;
         // SAFETY: a live entry.
         let declared = unsafe { ((library.archive_entry_size_is_set)(entry) != 0).then(|| (library.archive_entry_size)(entry)) };
@@ -472,23 +535,37 @@ fn set_hardlink(paths: &Paths, entry: *mut c_void, path: &[Char]) {
 }
 
 /// Moves what `staging` holds into `folder`: a lone item under its own name,
-/// else everything into a new folder named `stem`.
+/// else everything into a new folder named `stem`. The result appears with
+/// one rename, so Cancel up to then leaves nothing behind.
 fn settle(staging: &Path, folder: &Path, stem: &str) -> Result<PathBuf> {
-    let mut items = fs::read_dir(staging)?.map(|entry| entry.map(|entry| entry.path())).collect::<std::io::Result<Vec<_>>>()?;
-    match items.as_mut_slice() {
+    let items = fs::read_dir(staging)?.map(|entry| entry.map(|entry| entry.path())).collect::<std::io::Result<Vec<_>>>()?;
+    let (name, item) = match items.as_slice() {
         [] => bail!("it is empty"),
-        [lone] => {
-            let name = lone.file_name().context("an item has no name")?.to_string_lossy().into_owned();
-            place(&name, lone.is_dir(), folder, |target| copy::rename_noreplace(lone, target))
-        }
+        [lone] => (lone.file_name().context("an item has no name")?.to_string_lossy().into_owned(), lone.clone()),
         items => {
-            let made = place(stem, true, folder, |target| fs::create_dir(target).map_err(Into::into))?;
-            for item in items.iter() {
-                copy::rename_noreplace(item, &made.join(item.file_name().context("an item has no name")?))?;
+            let gathered = gather_folder(staging)?;
+            for item in items {
+                crate::progress::check()?;
+                copy::rename_noreplace(item, &gathered.join(item.file_name().context("an item has no name")?))?;
             }
-            Ok(made)
+            (stem.to_string(), gathered)
+        }
+    };
+    crate::progress::check()?;
+    place(&name, item.is_dir(), folder, |target| copy::rename_noreplace(&item, target))
+}
+
+/// A new, empty folder inside `staging` that no archive item has taken.
+fn gather_folder(staging: &Path) -> Result<PathBuf> {
+    for number in 0..128 {
+        let path = staging.join(format!(".boxbox-gather-{number}"));
+        match fs::create_dir(&path) {
+            Ok(()) => return Ok(path),
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(error) => return Err(error).with_context(|| format!("cannot create {}", path.display())),
         }
     }
+    bail!("could not make a folder in {}", staging.display())
 }
 
 /// `make` at `name` in `folder`, or at `name 2`, `name 3`… while those are taken.
@@ -523,6 +600,71 @@ mod tests {
         assert_eq!(confined("../escape"), None);
         assert_eq!(confined("a/../../b"), None);
         assert_eq!(confined("./"), None);
+        assert!(is_root("./") && is_root(".") && is_root("/") && is_root("././"));
+        assert!(!is_root("./a") && !is_root("../"));
+    }
+
+    /// A ustar archive of `entries` (name, mode, contents; `None` is a folder).
+    fn tar(path: &Path, entries: &[(&str, u32, Option<&str>)]) {
+        let mut bytes = Vec::new();
+        for (name, mode, contents) in entries {
+            let mut header = [0u8; 512];
+            header[..name.len()].copy_from_slice(name.as_bytes());
+            let size = contents.map_or(0, str::len);
+            for (at, value) in [(100, format!("{mode:07o}")), (108, "0000000".into()), (116, "0000000".into()), (124, format!("{size:011o}")), (136, "00000000000".into())] {
+                header[at..at + value.len()].copy_from_slice(value.as_bytes());
+            }
+            header[156] = if contents.is_some() { b'0' } else { b'5' };
+            header[257..263].copy_from_slice(b"ustar\0");
+            header[263..265].copy_from_slice(b"00");
+            header[148..156].fill(b' ');
+            let sum: u32 = header.iter().map(|&byte| u32::from(byte)).sum();
+            header[148..155].copy_from_slice(format!("{sum:06o}\0").as_bytes());
+            bytes.extend_from_slice(&header);
+            if let Some(contents) = contents {
+                bytes.extend_from_slice(contents.as_bytes());
+                bytes.resize(bytes.len().next_multiple_of(512), 0);
+            }
+        }
+        bytes.resize(bytes.len() + 1024, 0);
+        fs::write(path, bytes).unwrap();
+    }
+
+    #[test]
+    fn a_tar_of_a_folder_with_its_root_header_extracts() {
+        let folder = scratch("root");
+        let archive = folder.0.join("bundle.tar");
+        tar(&archive, &[("./", 0o755, None), ("./a.txt", 0o644, Some("one")), ("./b.txt", 0o644, Some("two"))]);
+        let made = extract(&archive, &folder.0).unwrap();
+        assert_eq!(made, folder.0.join("bundle"));
+        assert_eq!(fs::read_to_string(made.join("b.txt")).unwrap(), "two");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_refused_archive_with_a_locked_folder_leaves_nothing() {
+        let folder = scratch("locked");
+        let inner = folder.0.join("inner");
+        fs::create_dir(&inner).unwrap();
+        let archive = inner.join("locked.tar");
+        tar(&archive, &[("locked/", 0o555, None), ("locked/a.txt", 0o644, Some("a")), ("../escape", 0o644, Some("bad"))]);
+        let error = extract(&archive, &inner).unwrap_err();
+        assert!(format!("{error:#}").contains("outside the folder"), "{error:#}");
+        let left: Vec<_> = fs::read_dir(&inner).unwrap().map(|entry| entry.unwrap().file_name()).collect();
+        assert_eq!(left, ["locked.tar"]);
+    }
+
+    #[test]
+    fn cancel_before_the_result_appears_leaves_nothing() {
+        let folder = scratch("cancel");
+        let staging = copy::create_temp_dir(&folder.0, "extract").unwrap();
+        fs::write(staging.join("x.txt"), "x").unwrap();
+        fs::write(staging.join("y.txt"), "y").unwrap();
+        let progress = crate::progress::Progress::default();
+        progress.cancel();
+        assert!(progress.scope(|| settle(&staging, &folder.0, "loose")).is_err());
+        discard(&staging).unwrap();
+        assert_eq!(fs::read_dir(&folder.0).unwrap().count(), 0);
     }
 
     #[test]

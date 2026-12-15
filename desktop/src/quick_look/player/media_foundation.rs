@@ -241,12 +241,17 @@ fn run(path: &Path, mut room: (u32, u32), sender: mpsc::Sender<Input>, inputs: m
     let mut bitmap: Option<(IWICBitmap, u32, u32)> = None;
     let mut failed: Option<String> = None;
     let mut status_at = Instant::now();
+    // A new room while paused: the shown frame is drawn again at its size,
+    // since a paused engine has no new frame to tick.
+    let mut redraw = false;
     loop {
         let mut changed = false;
         match inputs.recv_timeout(TICK) {
             Ok(Input::Command(Command::Stop)) | Err(mpsc::RecvTimeoutError::Disconnected) => break,
             Ok(Input::Command(command)) => {
+                let before = room;
                 apply(&engine, command, &mut room);
+                redraw |= room != before;
                 changed = true;
             }
             Ok(Input::Event(event)) => {
@@ -261,7 +266,8 @@ fn run(path: &Path, mut room: (u32, u32), sender: mpsc::Sender<Input>, inputs: m
             let mut pts = 0i64;
             // S_FALSE means no new frame, which the wrapper would report as success too.
             let tick = unsafe { (Interface::vtable(&engine).OnVideoStreamTick)(Interface::as_raw(&engine), &mut pts) };
-            if tick == S_OK {
+            if tick == S_OK || (redraw && bitmap.is_some()) {
+                redraw = false;
                 match transfer(&engine, wic, &mut bitmap, room) {
                     Ok(frame) => {
                         *shared.frame.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(frame);

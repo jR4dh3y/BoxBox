@@ -166,6 +166,7 @@ pub(crate) struct MediaView {
     frame: Option<Arc<RenderImage>>,
     poster: Option<Drawn>,
     status: Status,
+    seeking: player::SeekGesture,
 }
 
 pub(crate) struct QuickLook {
@@ -315,7 +316,6 @@ impl QuickLook {
         let generation = self.generation;
         self.subject = subject.clone();
         self.content = Content::Loading;
-        self._staged = None;
         self.shown_at = Instant::now();
         self.name_hovered = None;
         let pdf = pages::layout(&[(1., 1.)], f32::from(self.stage.size.width), 1.);
@@ -361,8 +361,7 @@ impl QuickLook {
                 Content::Picture(PictureView { drawn: Drawn::shown(shown), width, height, zoom: Zoom::default(), rotating: false, dragging: None })
             }
             Loaded::Text(text) => {
-                let widest = text.lines.iter().enumerate().max_by_key(|(_, line)| line.chars().count()).map_or(0, |(index, _)| index);
-                Content::Text(TextView { lines: Arc::new(text.lines), truncated: text.truncated, scroll: UniformListScrollHandle::new(), size: TEXT_SIZE, widest })
+                Content::Text(TextView { lines: Arc::new(text.lines), truncated: text.truncated, scroll: UniformListScrollHandle::new(), size: TEXT_SIZE, widest: text.widest })
             }
             Loaded::Pdf(document, first) => Content::Pdf(PdfView::new(document, first, self.pdf_room(), self.scale_factor)),
             Loaded::Media(player, poster) => {
@@ -378,7 +377,7 @@ impl QuickLook {
                 // Opened paused, so a file left before it loaded never plays.
                 player.set_playing(true);
                 let status = player.status();
-                Content::Media(MediaView { player: Some(player), frame: None, poster: poster.map(Drawn::shown), status })
+                Content::Media(MediaView { player: Some(player), frame: None, poster: poster.map(Drawn::shown), status, seeking: Default::default() })
             }
             Loaded::Folder => Content::Folder,
             Loaded::Other { poster, note } => Content::Other { poster: poster.map(Drawn::shown), note },
@@ -402,20 +401,21 @@ impl QuickLook {
         cx.notify();
     }
 
-    /// Frees what the preview drew and stops its player.
+    /// Frees what the preview drew and stops its player or helper, then removes
+    /// a server file's copy, which Windows cannot delete while it is open.
     fn release(&mut self, cx: &mut App) {
+        let mut staged = self._staged.take();
         match std::mem::replace(&mut self.content, Content::Loading) {
             Content::Picture(picture) => picture.drawn.release(cx),
             Content::Pdf(pdf) => {
                 for (drawn, _) in pdf.pages.into_values() {
                     drawn.release(cx);
                 }
-                let document = pdf.document;
-                cx.background_executor().spawn(async move { drop(document) }).detach();
+                let_go((pdf.document, staged.take()), cx);
             }
             Content::Media(mut media) => {
                 if let Some(player) = media.player.take() {
-                    stop(player, cx);
+                    let_go((player, staged.take()), cx);
                 }
                 if let Some(frame) = media.frame {
                     cx.drop_image(frame, None);
@@ -426,6 +426,9 @@ impl QuickLook {
             }
             Content::Other { poster: Some(poster), .. } => poster.release(cx),
             Content::Loading | Content::Text(_) | Content::Folder | Content::Other { poster: None, .. } => {}
+        }
+        if staged.is_some() {
+            let_go(staged, cx);
         }
         for image in self.retired.drain(..) {
             cx.drop_image(image, None);
@@ -682,6 +685,14 @@ impl QuickLook {
         cx.notify();
     }
 
+    /// The pointer on the seek bar, at `x`.
+    fn seek_pointer(&mut self, x: Pixels, pointer: player::SeekPointer, cx: &mut Context<Self>) {
+        let Content::Media(media) = &mut self.content else { return };
+        if media.seeking.follow(pointer) {
+            self.seek_at(x, cx);
+        }
+    }
+
     /// A press or drag at `x` on the seek bar.
     fn seek_at(&mut self, x: Pixels, cx: &mut Context<Self>) {
         let Content::Media(media) = &mut self.content else { return };
@@ -713,7 +724,8 @@ fn render(frames: Vec<image::Frame>) -> Arc<RenderImage> {
     Arc::new(RenderImage::new(frames))
 }
 
-/// Stopping a pipeline can wait on its threads, so it happens off the UI thread.
-fn stop(player: Player, cx: &App) {
-    cx.background_executor().spawn(async move { drop(player) }).detach();
+/// Stopping a helper waits for it, and removing a file's copy touches the
+/// disk, so both happen off the UI thread, in the order given.
+pub(super) fn let_go(parts: impl Send + 'static, cx: &App) {
+    cx.background_executor().spawn(async move { drop(parts) }).detach();
 }

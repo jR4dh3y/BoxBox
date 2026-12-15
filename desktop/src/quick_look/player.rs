@@ -110,6 +110,30 @@ pub(crate) fn clock(time: Duration) -> String {
     }
 }
 
+/// What the pointer did on a seek bar.
+pub(crate) enum SeekPointer {
+    Down,
+    Move { held: bool },
+    Up,
+}
+
+/// A drag on a seek bar, which seeks only when the press began on the bar:
+/// a press elsewhere that wanders over it does not.
+#[derive(Default)]
+pub(crate) struct SeekGesture(bool);
+
+impl SeekGesture {
+    /// Whether `pointer` seeks to where it is.
+    pub(crate) fn follow(&mut self, pointer: SeekPointer) -> bool {
+        match pointer {
+            SeekPointer::Down => self.0 = true,
+            SeekPointer::Move { held: false } | SeekPointer::Up => self.0 = false,
+            SeekPointer::Move { held: true } => {}
+        }
+        self.0
+    }
+}
+
 struct Shared {
     frame: Mutex<Option<VideoFrame>>,
     status: Mutex<Status>,
@@ -128,6 +152,8 @@ pub(crate) struct Player {
     shared: Arc<Shared>,
     changes: async_channel::Receiver<()>,
     reader: Option<std::thread::JoinHandle<()>>,
+    /// The room last sent, width and height packed.
+    fitted: std::sync::atomic::AtomicU64,
 }
 
 impl Player {
@@ -153,7 +179,7 @@ impl Player {
                 move || read(&helper, &shared)
             })
             .context("cannot start the media reader")?;
-        Ok(Self { helper, shared, changes, reader: Some(reader) })
+        Ok(Self { helper, shared, changes, reader: Some(reader), fitted: (u64::from(room.0) << 32 | u64::from(room.1)).into() })
     }
 
     /// Ready whenever a frame or the status changed.
@@ -193,6 +219,11 @@ impl Player {
 
     /// Frames are scaled to fit `width` x `height` device pixels, the room they are shown in.
     pub(crate) fn fit(&self, width: u32, height: u32) {
+        // The panel asks every frame it draws; the helper hears only changes.
+        let packed = u64::from(width) << 32 | u64::from(height);
+        if self.fitted.swap(packed, std::sync::atomic::Ordering::Relaxed) == packed {
+            return;
+        }
         let mut payload = width.to_le_bytes().to_vec();
         payload.extend_from_slice(&height.to_le_bytes());
         let _ = self.helper.send(FIT, &payload);
@@ -305,6 +336,19 @@ mod tests {
         assert_eq!(clock(Duration::from_millis(65_900)), "1:05");
         assert_eq!(clock(Duration::from_secs(3725)), "1:02:05");
         assert_eq!(clock(Duration::ZERO), "0:00");
+    }
+
+    #[test]
+    fn only_a_press_on_the_bar_drags_it() {
+        let mut gesture = SeekGesture::default();
+        assert!(!gesture.follow(SeekPointer::Move { held: true }), "a press elsewhere wandered over the bar");
+        assert!(gesture.follow(SeekPointer::Down));
+        assert!(gesture.follow(SeekPointer::Move { held: true }));
+        assert!(!gesture.follow(SeekPointer::Up));
+        assert!(!gesture.follow(SeekPointer::Move { held: true }));
+        gesture.follow(SeekPointer::Down);
+        assert!(!gesture.follow(SeekPointer::Move { held: false }), "released outside the window");
+        assert!(!gesture.follow(SeekPointer::Move { held: true }));
     }
 
     #[test]

@@ -11,14 +11,16 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use gpui::{
-    div, img, prelude::*, px, relative, Action, AnyElement, App, Bounds, Context, Div, MouseButton, MouseDownEvent, MouseMoveEvent, ObjectFit, Pixels,
+    div, img, prelude::*, px, Action, AnyElement, App, Bounds, Context, Div, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ObjectFit, Pixels,
     Render, RenderImage, SharedString, Window,
 };
 
 use super::content::{self, Load, Loaded, Room, Staged, Subject};
-use super::player::{clock, Playback, Player, Status};
+use super::pdf::Document;
+use super::player::{clock, Playback, Player, SeekGesture, SeekPointer, Status};
 use super::Drawn;
 use crate::api::{Api, FileInfo};
+use crate::components::glass::{seek_bar, SeekLook};
 use crate::theme::*;
 use crate::ui::icon;
 
@@ -29,6 +31,13 @@ const SETTLE: Duration = Duration::from_millis(180);
 const PICTURE_EDGE: u32 = 1600;
 /// Lines of a text file the panel shows.
 const TEXT_LINES: usize = 40;
+/// A page is drawn in widths of this step, so widening the panel redraws it now and then.
+const PAGE_STEP: u32 = 256;
+
+/// The pixel width a page is drawn at for a panel `device` pixels wide.
+fn page_width(device: u32) -> u32 {
+    device.div_ceil(PAGE_STEP).saturating_mul(PAGE_STEP).clamp(PAGE_STEP, PICTURE_EDGE)
+}
 
 /// What the panel shows of the file, once it is loaded.
 enum Live {
@@ -36,8 +45,16 @@ enum Live {
     None,
     Picture(Drawn),
     Text(Arc<Vec<SharedString>>),
-    Page(Drawn),
+    Page(Page),
     Media(Media),
+}
+
+/// A PDF's first page. The document stays open, so a wider panel draws it again.
+struct Page {
+    document: Document,
+    drawn: Drawn,
+    /// The pixel width it is drawn at, or being drawn at.
+    width: u32,
 }
 
 struct Media {
@@ -45,6 +62,7 @@ struct Media {
     frame: Option<Arc<RenderImage>>,
     poster: Option<Drawn>,
     status: Status,
+    seeking: SeekGesture,
 }
 
 /// A file, as one listing reported it; a new listing of it keeps its preview.
@@ -99,20 +117,27 @@ impl PanelPreview {
         self.width = width;
         self.accent = accent;
         self.scale_factor = scale_factor;
-        if let Live::Media(Media { player: Some(player), .. }) = &self.live {
-            let device = (width * scale_factor) as u32;
-            player.fit(device, device);
-        }
+        let device = (width * scale_factor) as u32;
         let key = Key::new(api, item);
         if self.key.as_ref() == Some(&key) {
+            let redraw = match &self.live {
+                Live::Media(Media { player: Some(player), .. }) => {
+                    player.fit(device, device);
+                    None
+                }
+                Live::Page(page) if page_width(device) > page.width => Some(page_width(device)),
+                _ => None,
+            };
+            if let Some(width) = redraw {
+                self.redraw_page(width, cx);
+            }
             return;
         }
         self.clear(cx);
         self.key = Some(key);
         let generation = self.generation;
         let subject = Subject { pane: 0, index: 0, api: api.clone(), item: item.clone() };
-        let device = (width * scale_factor) as u32;
-        let room = Room { page_width: device.clamp(256, 1600), picture_edge: PICTURE_EDGE, video: (device, device) };
+        let room = Room { page_width: page_width(device), picture_edge: PICTURE_EDGE, video: (device, device) };
         cx.spawn(async move |this, cx| {
             cx.background_executor().timer(SETTLE).await;
             if this.update(cx, |this, _| this.generation != generation).unwrap_or(true) {
@@ -121,13 +146,49 @@ impl PanelPreview {
             let mut load = Some(cx.background_executor().spawn(async move { content::load(&subject, room) }).await);
             this.update(cx, |this, cx| {
                 if let Some(load) = load.take() {
-                    this.loaded(generation, load, cx);
+                    this.loaded(generation, room.page_width, load, cx);
                 }
             })
             .ok();
             if let Some(load) = load {
                 cx.background_executor().spawn(async move { drop(load) }).detach();
             }
+        })
+        .detach();
+    }
+
+    /// The panel grew past the width its page was drawn at: it is drawn again
+    /// once the panel settles, and the old one shows until then.
+    fn redraw_page(&mut self, width: u32, cx: &mut Context<Self>) {
+        let generation = self.generation;
+        let Live::Page(page) = &mut self.live else { return };
+        page.width = width;
+        let pages = page.document.pages();
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(SETTLE).await;
+            let current = |this: &mut Self| this.generation == generation && matches!(&this.live, Live::Page(page) if page.width == width);
+            if !this.update(cx, |this, _| current(this)).unwrap_or(false) {
+                return;
+            }
+            let drawn = cx.background_executor().spawn(async move { pages.render(0, width) }).await;
+            this.update(cx, |this, cx| {
+                if !current(this) {
+                    return;
+                }
+                let Live::Page(page) = &mut this.live else { return };
+                match drawn {
+                    Ok(frame) => {
+                        let old = std::mem::replace(&mut page.drawn, Drawn::new(vec![frame], None));
+                        this.retired.push(old.image);
+                        while this.retired.len() > 2 {
+                            cx.drop_image(this.retired.remove(0), None);
+                        }
+                        cx.notify();
+                    }
+                    Err(error) => log::debug!("the panel could not draw the page wider: {error:#}"),
+                }
+            })
+            .ok();
         })
         .detach();
     }
@@ -139,12 +200,18 @@ impl PanelPreview {
         }
         self.generation += 1;
         self.key = None;
-        self._staged = None;
+        // The player or document goes first, then the server file's copy it
+        // read, which Windows cannot delete while it is open.
+        let mut staged = self._staged.take();
         match std::mem::replace(&mut self.live, Live::None) {
-            Live::Picture(drawn) | Live::Page(drawn) => drawn.release(cx),
+            Live::Picture(drawn) => drawn.release(cx),
+            Live::Page(page) => {
+                page.drawn.release(cx);
+                super::let_go((page.document, staged.take()), cx);
+            }
             Live::Media(mut media) => {
                 if let Some(player) = media.player.take() {
-                    super::stop(player, cx);
+                    super::let_go((player, staged.take()), cx);
                 }
                 if let Some(frame) = media.frame {
                     cx.drop_image(frame, None);
@@ -155,6 +222,9 @@ impl PanelPreview {
             }
             Live::None | Live::Text(_) => {}
         }
+        if staged.is_some() {
+            super::let_go(staged, cx);
+        }
         for image in self.retired.drain(..) {
             cx.drop_image(image, None);
         }
@@ -162,15 +232,16 @@ impl PanelPreview {
 
     /// Quick Look opened over it: the panel's player stops talking over it.
     pub(crate) fn pause(&mut self, cx: &mut Context<Self>) {
-        if let Live::Media(Media { player: Some(player), status, .. }) = &self.live {
-            if status.playback == Playback::Playing {
+        // The player's own status: Play may have been pressed since the last refresh.
+        if let Live::Media(Media { player: Some(player), .. }) = &self.live {
+            if player.status().playback == Playback::Playing {
                 player.set_playing(false);
                 cx.notify();
             }
         }
     }
 
-    fn loaded(&mut self, generation: u64, load: Load, cx: &mut Context<Self>) {
+    fn loaded(&mut self, generation: u64, page_width: u32, load: Load, cx: &mut Context<Self>) {
         if generation != self.generation {
             cx.background_executor().spawn(async move { drop(load) }).detach();
             return;
@@ -179,11 +250,7 @@ impl PanelPreview {
         self.live = match load.loaded {
             Loaded::Picture(shown) => Live::Picture(Drawn::new(shown.picture.frames, None)),
             Loaded::Text(text) => Live::Text(Arc::new(text.lines.into_iter().take(TEXT_LINES).collect())),
-            Loaded::Pdf(document, first) => {
-                // Only the first page shows here; its helper stops off the UI thread.
-                cx.background_executor().spawn(async move { drop(document) }).detach();
-                Live::Page(Drawn::new(vec![first], None))
-            }
+            Loaded::Pdf(document, first) => Live::Page(Page { document, drawn: Drawn::new(vec![first], None), width: page_width }),
             Loaded::Media(player, poster) => {
                 let changes = player.changes();
                 cx.spawn(async move |this, cx| {
@@ -195,7 +262,7 @@ impl PanelPreview {
                 })
                 .detach();
                 let status = player.status();
-                Live::Media(Media { player: Some(player), frame: None, poster: poster.map(|poster| Drawn::new(poster.picture.frames, None)), status })
+                Live::Media(Media { player: Some(player), frame: None, poster: poster.map(|poster| Drawn::new(poster.picture.frames, None)), status, seeking: SeekGesture::default() })
             }
             Loaded::Folder | Loaded::Other { .. } => Live::None,
         };
@@ -224,15 +291,23 @@ impl PanelPreview {
     }
 
     fn toggle_playing(&mut self, cx: &mut Context<Self>) {
-        let Live::Media(Media { player: Some(player), status, .. }) = &self.live else { return };
-        player.set_playing(status.playback != Playback::Playing);
+        let Live::Media(Media { player: Some(player), .. }) = &self.live else { return };
+        player.set_playing(player.status().playback != Playback::Playing);
         cx.notify();
     }
 
     fn toggle_muted(&mut self, cx: &mut Context<Self>) {
-        let Live::Media(Media { player: Some(player), status, .. }) = &self.live else { return };
-        player.set_muted(!status.muted);
+        let Live::Media(Media { player: Some(player), .. }) = &self.live else { return };
+        player.set_muted(!player.status().muted);
         cx.notify();
+    }
+
+    /// The pointer on the seek bar, at `x`.
+    fn seek_pointer(&mut self, x: Pixels, pointer: SeekPointer, cx: &mut Context<Self>) {
+        let Live::Media(media) = &mut self.live else { return };
+        if media.seeking.follow(pointer) {
+            self.seek_at(x, cx);
+        }
     }
 
     fn seek_at(&mut self, x: Pixels, cx: &mut Context<Self>) {
@@ -290,23 +365,13 @@ impl PanelPreview {
             Some(duration) if !duration.is_zero() => (status.position.as_secs_f32() / duration.as_secs_f32()).clamp(0., 1.),
             _ => 0.,
         };
-        let bounds = self.seek_bar.clone();
-        let seek = div()
-            .id("details-seek")
-            .relative()
-            .flex_1()
-            .h(px(16.))
-            .flex()
-            .items_center()
-            .cursor_pointer()
-            .child(gpui::canvas(move |area, _, _| bounds.set(area), |_, _, _, _| {}).absolute().inset_0())
-            .child(div().relative().w_full().h(px(3.)).rounded_full().bg(c(BORDER_PRIMARY)).child(div().h_full().w(relative(share)).rounded_full().bg(c(self.accent))))
-            .on_mouse_down(MouseButton::Left, cx.listener(|this, event: &MouseDownEvent, _, cx| this.seek_at(event.position.x, cx)))
+        let seek = seek_bar("details-seek", share, c(self.accent).into(), SeekLook::Surface { track: c(BORDER_PRIMARY).into() }, self.seek_bar.clone())
+            .on_mouse_down(MouseButton::Left, cx.listener(|this, event: &MouseDownEvent, _, cx| this.seek_pointer(event.position.x, SeekPointer::Down, cx)))
             .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, _, cx| {
-                if event.pressed_button == Some(MouseButton::Left) {
-                    this.seek_at(event.position.x, cx);
-                }
-            }));
+                this.seek_pointer(event.position.x, SeekPointer::Move { held: event.pressed_button == Some(MouseButton::Left) }, cx)
+            }))
+            .on_mouse_up(MouseButton::Left, cx.listener(|this, event: &MouseUpEvent, _, cx| this.seek_pointer(event.position.x, SeekPointer::Up, cx)))
+            .on_mouse_up_out(MouseButton::Left, cx.listener(|this, event: &MouseUpEvent, _, cx| this.seek_pointer(event.position.x, SeekPointer::Up, cx)));
         let button = |id: &'static str, glyph: &'static str| {
             div().id(id).flex_none().size(px(24.)).flex().items_center().justify_center().rounded(px(4.)).cursor_pointer().hover(|style| style.bg(c(SURFACE_TERTIARY))).child(icon(glyph, 14., c(TEXT_PRIMARY)))
         };
@@ -333,7 +398,7 @@ impl Render for PanelPreview {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         match &self.live {
             Live::None => div().into_any_element(),
-            Live::Picture(drawn) | Live::Page(drawn) => opens_quick_look(self.framed(&drawn.image, 1.3)).into_any_element(),
+            Live::Picture(drawn) | Live::Page(Page { drawn, .. }) => opens_quick_look(self.framed(&drawn.image, 1.3)).into_any_element(),
             Live::Text(lines) => opens_quick_look(
                 div()
                     .w(px(self.width))

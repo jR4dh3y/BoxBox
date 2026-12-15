@@ -13,17 +13,17 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use gpui::{
-    div, img, linear_color_stop, linear_gradient, prelude::*, px, relative, Action, AnyElement, Bounds, Context, Div, Font, FontWeight, MouseButton,
-    MouseDownEvent, MouseMoveEvent, ObjectFit, Pixels, RenderImage, Stateful, Window,
+    div, img, linear_color_stop, linear_gradient, prelude::*, px, Action, AnyElement, Bounds, Context, Div, Font, FontWeight, MouseButton,
+    MouseDownEvent, MouseMoveEvent, MouseUpEvent, ObjectFit, Pixels, RenderImage, Stateful, Window,
 };
 
-use super::player::{clock, Playback};
+use super::player::{clock, Playback, SeekPointer};
 use super::view::{black, white};
 use super::{Close, Content, MediaView, NextPage, OpenInApp, PreviousPage, QuickLook, Rotate, ZoomActual, ZoomFit, ZoomIn, ZoomOut, CHROME_FADE, STRIP_SLIDE, TEXT_SIZE};
+use crate::components::glass::{glass_button, glass_divider, glass_reading, seek_bar, GlassFace, SeekLook, GLASS_HEIGHT, READING_WIDTH};
 use crate::components::{marquee, motion, Ellipsis};
 use crate::format::{file_size, type_description};
 use crate::theme::*;
-use crate::ui::icon;
 
 /// The frosted copy of what is shown, and where the original is drawn.
 pub(super) type Frosted = (Arc<RenderImage>, Bounds<Pixels>);
@@ -43,62 +43,61 @@ pub(super) fn height(strip: bool) -> f32 {
     PAD_Y * 2. + ROW_H + if strip { GAP + STRIP_H } else { 0. }
 }
 
-/// What a control shows: a glyph in a circle, or words in a pill.
-enum Face {
-    Glyph(&'static str),
-    Words(&'static str),
+/// Between the row's three parts, and between controls.
+const ROW_GAP: f32 = 16.;
+const CONTROL_GAP: f32 = 6.;
+/// The right side's least: Open in App and Close.
+const ACTIONS_MIN: f32 = 140.;
+/// The name's least, in a window too narrow for anything more.
+const TITLE_MIN: f32 = 80.;
+
+/// The widths of the name's and the actions' sides for a row `width` wide
+/// whose controls need `controls`. The sides match, so the controls sit in
+/// the middle of the window, until the window is too narrow; then the
+/// actions keep their room, the name shrinks, and the controls keep theirs.
+fn sides(width: f32, controls: f32) -> (f32, f32) {
+    let row = width - PAD_X * 2.;
+    let side = (row * 0.27).clamp(170., 340.);
+    let spare = row - ROW_GAP * 2. - controls;
+    if side * 2. <= spare {
+        return (side, side);
+    }
+    let actions = (spare / 2.).clamp(ACTIONS_MIN, side);
+    ((spare - actions).clamp(TITLE_MIN, side), actions)
 }
 
-/// A round control on the band.
-fn glass_button(id: &'static str, face: Face) -> Stateful<Div> {
-    div()
-        .id(id)
-        .flex_none()
-        .h(px(30.))
-        .flex()
-        .items_center()
-        .justify_center()
-        .map(|button| match face {
-            Face::Words(words) => button.px(px(14.)).child(words),
-            Face::Glyph(glyph) => button.w(px(30.)).child(icon(glyph, 16., gpui::white().into())),
-        })
-        .rounded_full()
-        .bg(white(0.12))
-        .hover(|style| style.bg(white(0.22)))
-        .active(crate::components::pressed)
-        .cursor_pointer()
-        .text_xs()
-        .font_weight(FontWeight::MEDIUM)
-        .text_color(white(1.))
+/// The least width of a row of controls: `buttons` glass buttons, `readings`
+/// readings, `dividers` dividers and `others` more, with the gaps between.
+fn span(buttons: usize, readings: usize, dividers: usize, others: &[f32]) -> f32 {
+    // A reading is a little wider than its least with "100 / 100" in it.
+    let parts = buttons + readings + dividers + others.len();
+    buttons as f32 * GLASS_HEIGHT + readings as f32 * (READING_WIDTH + 8.) + dividers as f32 * 9. + others.iter().sum::<f32>() + parts.saturating_sub(1) as f32 * CONTROL_GAP
 }
 
-/// A control that sends `action`, dimmed when it would do nothing.
+/// The least width of the controls `content` shows, as `QuickLook::controls` lays them out.
+fn controls_width(content: &Content) -> f32 {
+    match content {
+        Content::Picture(_) => span(3, 0, 1, &[PICTURE_READING]),
+        Content::Pdf(_) => span(4, 2, 1, &[]),
+        Content::Text(_) => span(2, 1, 0, &[]),
+        Content::Media(media) if !matches!(media.status.playback, Playback::Failed(_)) => span(2, 0, 0, &[TIME_WIDTH, SEEK_MIN, TIME_WIDTH]),
+        _ => 0.,
+    }
+}
+
+/// "Fit · 100%" needs more than other readings.
+const PICTURE_READING: f32 = 92.;
+const TIME_WIDTH: f32 = 40.;
+const SEEK_MIN: f32 = 80.;
+
+/// A glass button that sends `action`.
 fn action_button(id: &'static str, glyph: &'static str, action: Box<dyn Action>, enabled: bool) -> Stateful<Div> {
-    glass_button(id, Face::Glyph(glyph)).when(!enabled, |button| button.opacity(0.35)).on_click(move |_, window, cx| window.dispatch_action(action.boxed_clone(), cx))
+    glass_button(id, GlassFace::Glyph(glyph), enabled).on_click(move |_, window, cx| window.dispatch_action(action.boxed_clone(), cx))
 }
 
-/// A zoom or page reading between two controls, wide enough not to jump as it changes.
+/// A reading that sends `action` when clicked, if it has one.
 fn reading(id: &'static str, words: String, action: Option<Box<dyn Action>>) -> Stateful<Div> {
-    div()
-        .id(id)
-        .flex_none()
-        .min_w(px(64.))
-        .h(px(30.))
-        .px(px(6.))
-        .flex()
-        .items_center()
-        .justify_center()
-        .rounded(px(6.))
-        .text_xs()
-        .text_color(white(0.85))
-        .child(words)
-        .when_some(action, |reading, action| {
-            reading.cursor_pointer().hover(|style| style.bg(white(0.1))).on_click(move |_, window, cx| window.dispatch_action(action.boxed_clone(), cx))
-        })
-}
-
-fn divider() -> Div {
-    div().flex_none().w(px(1.)).h(px(18.)).mx(px(4.)).bg(white(0.18))
+    glass_reading(id, words, action.is_some()).when_some(action, |reading, action| reading.on_click(move |_, window, cx| window.dispatch_action(action.boxed_clone(), cx)))
 }
 
 fn percent(scale: f32) -> String {
@@ -145,8 +144,7 @@ impl QuickLook {
                 .bg(linear_gradient(180., linear_color_stop(black(0.), 0.), linear_color_stop(black(shade), FADE / region)))
                 .into_any_element(),
         );
-        // The sides match, so the controls sit in the middle of the window.
-        let side = ((width - PAD_X * 2.) * 0.27).clamp(170., 340.);
+        let (title, actions) = sides(width, controls_width(&self.content));
         let contents = div()
             .absolute()
             .left_0()
@@ -158,7 +156,7 @@ impl QuickLook {
             .flex()
             .flex_col()
             .gap(px(GAP))
-            .child(self.row(count, side, window, cx))
+            .child(self.row(count, title, actions, window, cx))
             .children(strip);
         Some(
             div()
@@ -177,25 +175,25 @@ impl QuickLook {
         )
     }
 
-    fn row(&self, count: usize, side: f32, window: &mut Window, cx: &mut Context<Self>) -> Div {
+    fn row(&self, count: usize, title: f32, actions: f32, window: &mut Window, cx: &mut Context<Self>) -> Div {
         let item = &self.subject.item;
         let actions = div()
-            .w(px(side))
+            .w(px(actions))
             .flex_none()
             .flex()
             .items_center()
             .justify_end()
             .gap(px(10.))
-            .child(glass_button("quick-look-open", Face::Words(if item.is_dir { "Open" } else { "Open in App" })).on_click(|_, window, cx| window.dispatch_action(OpenInApp.boxed_clone(), cx)))
-            .child(glass_button("quick-look-close", Face::Glyph("x")).on_click(|_, window, cx| window.dispatch_action(Close.boxed_clone(), cx)));
+            .child(glass_button("quick-look-open", GlassFace::Words(if item.is_dir { "Open" } else { "Open in App" }), true).on_click(|_, window, cx| window.dispatch_action(OpenInApp.boxed_clone(), cx)))
+            .child(glass_button("quick-look-close", GlassFace::Glyph("x"), true).on_click(|_, window, cx| window.dispatch_action(Close.boxed_clone(), cx)));
         div()
             .flex_none()
             .h(px(ROW_H))
             .flex()
             .items_center()
-            .gap(px(16.))
-            .child(self.title(count, side, window, cx))
-            .child(div().flex_1().min_w_0().h_full().flex().items_center().justify_center().gap(px(6.)).text_xs().text_color(white(0.8)).children(self.controls(cx)))
+            .gap(px(ROW_GAP))
+            .child(self.title(count, title, window, cx))
+            .child(div().flex_1().min_w_0().h_full().flex().items_center().justify_center().gap(px(CONTROL_GAP)).text_xs().text_color(white(0.8)).children(self.controls(cx)))
             .child(actions)
     }
 
@@ -247,7 +245,7 @@ impl QuickLook {
                     action_button("quick-look-zoom-out", "minus", ZoomOut.boxed_clone(), !picture.zoom.is_fitted()).into_any_element(),
                     reading("quick-look-zoom", words, Some(toggle)).min_w(px(84.)).into_any_element(),
                     action_button("quick-look-zoom-in", "plus", ZoomIn.boxed_clone(), scale < super::zoom::MAX_SCALE).into_any_element(),
-                    divider().into_any_element(),
+                    glass_divider().into_any_element(),
                     action_button("quick-look-rotate", "rotate-cw", Rotate.boxed_clone(), !picture.rotating).into_any_element(),
                 ]
             }
@@ -257,7 +255,7 @@ impl QuickLook {
                     action_button("quick-look-previous-page", "chevron-left", PreviousPage.boxed_clone(), page > 0).into_any_element(),
                     reading("quick-look-page", format!("{} / {}", page + 1, pdf.count()), None).into_any_element(),
                     action_button("quick-look-next-page", "chevron-right", NextPage.boxed_clone(), page + 1 < pdf.count()).into_any_element(),
-                    divider().into_any_element(),
+                    glass_divider().into_any_element(),
                     action_button("quick-look-zoom-out", "minus", ZoomOut.boxed_clone(), pdf.zoom > super::pages::MIN_ZOOM).into_any_element(),
                     reading("quick-look-zoom", percent(pdf.zoom), Some(ZoomFit.boxed_clone())).into_any_element(),
                     action_button("quick-look-zoom-in", "plus", ZoomIn.boxed_clone(), pdf.zoom < super::pages::MAX_ZOOM).into_any_element(),
@@ -280,44 +278,26 @@ impl QuickLook {
             Some(duration) if !duration.is_zero() => (status.position.as_secs_f32() / duration.as_secs_f32()).clamp(0., 1.),
             _ => 0.,
         };
-        let bounds = self.seek_bar.clone();
-        let track = div()
-            .relative()
-            .w_full()
-            .h(px(4.))
-            .rounded_full()
-            .bg(white(0.25))
-            .child(div().h_full().w(relative(share)).rounded_full().bg(c(self.style.accent)))
-            .child(div().absolute().top(px(-4.)).left(relative(share)).ml(px(-6.)).size(px(12.)).rounded_full().bg(white(1.)).shadow_md());
-        let seek = div()
-            .id("quick-look-seek")
-            .relative()
-            .flex_1()
-            .min_w(px(80.))
-            .h(px(20.))
-            .flex()
-            .items_center()
-            .cursor_pointer()
-            .child(gpui::canvas(move |area, _, _| bounds.set(area), |_, _, _, _| {}).absolute().inset_0())
-            .child(track)
-            .on_mouse_down(MouseButton::Left, cx.listener(|this, event: &MouseDownEvent, _, cx| this.seek_at(event.position.x, cx)))
+        let seek = seek_bar("quick-look-seek", share, c(self.style.accent).into(), SeekLook::Glass, self.seek_bar.clone())
+            .min_w(px(SEEK_MIN))
+            .on_mouse_down(MouseButton::Left, cx.listener(|this, event: &MouseDownEvent, _, cx| this.seek_pointer(event.position.x, SeekPointer::Down, cx)))
             .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, _, cx| {
-                if event.pressed_button == Some(MouseButton::Left) {
-                    this.seek_at(event.position.x, cx);
-                }
-            }));
+                this.seek_pointer(event.position.x, SeekPointer::Move { held: event.pressed_button == Some(MouseButton::Left) }, cx)
+            }))
+            .on_mouse_up(MouseButton::Left, cx.listener(|this, event: &MouseUpEvent, _, cx| this.seek_pointer(event.position.x, SeekPointer::Up, cx)))
+            .on_mouse_up_out(MouseButton::Left, cx.listener(|this, event: &MouseUpEvent, _, cx| this.seek_pointer(event.position.x, SeekPointer::Up, cx)));
         vec![
-            glass_button("quick-look-play", Face::Glyph(if playing { "pause" } else { "play" })).on_click(cx.listener(|this, _, _, cx| this.toggle_playing(cx))).into_any_element(),
+            glass_button("quick-look-play", GlassFace::Glyph(if playing { "pause" } else { "play" }), true).on_click(cx.listener(|this, _, _, cx| this.toggle_playing(cx))).into_any_element(),
             time(status.position).into_any_element(),
             seek.into_any_element(),
             time(status.duration.unwrap_or_default()).into_any_element(),
-            glass_button("quick-look-mute", Face::Glyph(if status.muted { "volume-x" } else { "volume-2" })).on_click(cx.listener(|this, _, _, cx| this.toggle_muted(cx))).into_any_element(),
+            glass_button("quick-look-mute", GlassFace::Glyph(if status.muted { "volume-x" } else { "volume-2" }), true).on_click(cx.listener(|this, _, _, cx| this.toggle_muted(cx))).into_any_element(),
         ]
     }
 }
 
 fn time(at: Duration) -> Div {
-    div().flex_none().min_w(px(40.)).text_center().child(clock(at))
+    div().flex_none().min_w(px(TIME_WIDTH)).text_center().child(clock(at))
 }
 
 pub(super) fn counted(count: usize, noun: &str) -> String {
@@ -325,5 +305,21 @@ pub(super) fn counted(count: usize, noun: &str) -> String {
         format!("1 {noun}")
     } else {
         format!("{count} {noun}s")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_sides_match_until_the_controls_need_their_room() {
+        assert_eq!(sides(1400., 309.), (340., 340.));
+        // 640 px, a PDF's controls: the actions keep theirs, the name gives way.
+        let (title, actions) = sides(640., 309.);
+        assert_eq!(actions, ACTIONS_MIN);
+        assert!(title + actions + 309. + ROW_GAP * 2. <= 640. - PAD_X * 2. + 0.01, "{title} {actions}");
+        assert!(title >= TITLE_MIN);
+        assert_eq!(span(4, 2, 1, &[]), 309.);
     }
 }

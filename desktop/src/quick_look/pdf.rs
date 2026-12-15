@@ -149,7 +149,7 @@ fn page_pixels(width: f64, height: f64, target: u32) -> Option<(u32, u32)> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     #[test]
@@ -162,15 +162,16 @@ mod tests {
         assert_eq!(page_pixels(f64::NAN, 792., 1200), None);
     }
 
-    /// A one-page PDF, 200 x 100 points, with a blue square at its bottom left.
-    fn sample() -> Vec<u8> {
+    /// A PDF of `pages` pages, 200 x 100 points, each with a blue square at its bottom left.
+    pub(crate) fn sample(pages: usize) -> Vec<u8> {
         let content = "0 0 1 rg 0 0 50 50 re f";
-        let objects = [
+        let kids: Vec<String> = (0..pages).map(|page| format!("{} 0 R", 4 + page)).collect();
+        let mut objects = vec![
             "<< /Type /Catalog /Pages 2 0 R >>".to_string(),
-            "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_string(),
-            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 100] /Contents 4 0 R >>".to_string(),
+            format!("<< /Type /Pages /Kids [{}] /Count {pages} >>", kids.join(" ")),
             format!("<< /Length {} >>\nstream\n{content}\nendstream", content.len()),
         ];
+        objects.extend((0..pages).map(|_| "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 100] /Contents 3 0 R >>".to_string()));
         let mut pdf = b"%PDF-1.4\n".to_vec();
         let mut offsets = Vec::new();
         for (index, object) in objects.iter().enumerate() {
@@ -189,7 +190,7 @@ mod tests {
     #[test]
     fn the_system_draws_a_page_on_white_at_the_width_asked() {
         let path = std::env::temp_dir().join(format!("boxbox-quick-look-{}.pdf", std::process::id()));
-        std::fs::write(&path, sample()).unwrap();
+        std::fs::write(&path, sample(1)).unwrap();
         let document = Document::open(&path).unwrap();
         let page = document.pages().render(0, 400).unwrap();
         std::fs::remove_file(&path).unwrap();
