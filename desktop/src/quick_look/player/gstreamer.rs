@@ -1,7 +1,7 @@
-//! GStreamer, opened at run time. `playbin` picks the demuxers and decoders
-//! the system has, plays the sound, and hands each video frame to an
-//! `appsink` as BGRA scaled to at most `MAX_EDGE`, which a thread copies out
-//! for the window to draw.
+//! GStreamer, opened at run time in the media helper (`player.rs`). `playbin`
+//! picks the demuxers and decoders the system has, plays the sound, and hands
+//! each video frame to an `appsink` as BGRA scaled to the room it is shown in,
+//! which a thread copies out for the helper to send.
 
 use std::ffi::{c_char, c_int, c_uint, c_void, CStr, CString};
 use std::os::unix::ffi::OsStrExt;
@@ -12,7 +12,7 @@ use std::time::{Duration, Instant};
 
 use anyhow::{anyhow, bail, Context as _, Result};
 
-use super::{Playback, Start, Status, VideoFrame};
+use super::{Playback, Status, VideoFrame, MAX_EDGE};
 use crate::library::{functions, Library};
 
 // Mirrors a C layout; some fields are only there for their size.
@@ -73,6 +73,7 @@ functions! {
         gst_object_unref: fn(*mut c_void),
         gst_mini_object_unref: fn(*mut c_void),
         gst_element_set_state: fn(*mut c_void, c_int) -> c_int,
+        gst_element_get_state: fn(*mut c_void, *mut c_int, *mut c_int, u64) -> c_int,
         gst_element_get_bus: fn(*mut c_void) -> *mut c_void,
         gst_bus_timed_pop_filtered: fn(*mut c_void, u64, c_uint) -> *mut Message,
         gst_message_parse_error: fn(*mut Message, *mut *mut GError, *mut *mut c_char),
@@ -128,10 +129,8 @@ const MESSAGE_EOS: c_uint = 1;
 const MESSAGE_ERROR: c_uint = 2;
 const MAP_READ: c_int = 1;
 
-/// Frames are scaled down to fit this, and to the room they are shown in.
-const MAX_EDGE: u32 = 1920;
 /// `videoconvertscale` (GStreamer 1.22) converts and scales in one pass. The
-/// capsfilter's size follows `Player::fit`.
+/// capsfilter's size follows `Engine::fit`.
 const SINKS: [&str; 2] = [
     "videoconvertscale ! capsfilter name=size ! appsink name=sink max-buffers=2 drop=true enable-last-sample=false",
     "videoscale ! videoconvert ! capsfilter name=size ! appsink name=sink max-buffers=2 drop=true enable-last-sample=false",
@@ -140,6 +139,9 @@ const SINKS: [&str; 2] = [
 const FIT_STEP: u32 = 64;
 /// How often position and duration are read.
 const STATUS_EVERY: Duration = Duration::from_millis(200);
+/// How long a seek waits for a state change in progress.
+const SETTLE: Duration = Duration::from_millis(500);
+const SEEK_TRIES: usize = 6;
 /// How long a seek while paused may take to bring its frame.
 const PREROLL_WAIT: Duration = Duration::from_secs(2);
 
@@ -380,15 +382,15 @@ impl Shared {
     }
 }
 
-pub(crate) struct Player {
+pub(crate) struct Engine {
     shared: Arc<Shared>,
     changes: async_channel::Receiver<()>,
     thread: Option<std::thread::JoinHandle<()>>,
 }
 
-impl Player {
-    /// Opens the file, playing it at once or paused on its first frame.
-    pub(crate) fn open(path: &Path, start: Start, room: (u32, u32)) -> Result<Self> {
+impl Engine {
+    /// Opens the file paused on its first frame.
+    pub(crate) fn open(path: &Path, room: (u32, u32)) -> Result<Self> {
         let libraries = libraries()?;
         let Libraries { gst, glib, gobject, .. } = libraries;
         let path = CString::new(path.as_os_str().as_bytes()).context("the path holds a NUL byte")?;
@@ -457,13 +459,13 @@ impl Player {
             bus,
             stop: AtomicBool::new(false),
             // Paused, the first frame comes as the preroll.
-            want_preroll: AtomicBool::new(start == Start::Paused),
+            want_preroll: AtomicBool::new(true),
             frame: Mutex::new(None),
-            status: Mutex::new(Status { playback: if start == Start::Playing { Playback::Playing } else { Playback::Paused }, ..Status::default() }),
+            status: Mutex::new(Status::default()),
             wake,
         });
         set_fit(&shared, room.0, room.1);
-        if !shared.set_state(if start == Start::Playing { STATE_PLAYING } else { STATE_PAUSED }) {
+        if !shared.set_state(STATE_PAUSED) {
             shared.read_bus();
             let reason = match &shared.status().playback {
                 Playback::Failed(reason) => reason.clone(),
@@ -477,8 +479,14 @@ impl Player {
             .spawn({
                 let shared = shared.clone();
                 move || shared.run()
-            })
-            .context("cannot start the media thread")?;
+            });
+        let thread = match thread {
+            Ok(thread) => thread,
+            Err(error) => {
+                shared.set_state(STATE_NULL);
+                return Err(error).context("cannot start the media thread");
+            }
+        };
         Ok(Self { shared, changes, thread: Some(thread) })
     }
 
@@ -539,8 +547,17 @@ impl Player {
 
     fn seek_to(&self, position: Duration) {
         let nanos = i64::try_from(position.as_nanos()).unwrap_or(i64::MAX);
-        // SAFETY: a live element and a time in nanoseconds.
-        unsafe { (self.shared.libraries.gst.gst_element_seek_simple)(self.shared.playbin.0, FORMAT_TIME, SEEK_FLUSH | SEEK_KEY_UNIT, nanos) };
+        // A seek during a state change (Play, then Pause at once) is refused; let it
+        // settle and try again. This runs on the helper's command thread.
+        for _ in 0..SEEK_TRIES {
+            // SAFETY: a live element; the outputs may be null.
+            unsafe { (self.shared.libraries.gst.gst_element_get_state)(self.shared.playbin.0, std::ptr::null_mut(), std::ptr::null_mut(), SETTLE.as_nanos() as u64) };
+            // SAFETY: a live element and a time in nanoseconds.
+            if unsafe { (self.shared.libraries.gst.gst_element_seek_simple)(self.shared.playbin.0, FORMAT_TIME, SEEK_FLUSH | SEEK_KEY_UNIT, nanos) } != 0 {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
     }
 
     pub(crate) fn set_muted(&self, muted: bool) {
@@ -575,7 +592,7 @@ fn set_fit(shared: &Shared, width: u32, height: u32) {
     }
 }
 
-impl Drop for Player {
+impl Drop for Engine {
     fn drop(&mut self) {
         self.shared.stop.store(true, Ordering::Release);
         // Stopping the pipeline also wakes an appsink that is waiting for a frame.
@@ -583,6 +600,9 @@ impl Drop for Player {
         if let Some(thread) = self.thread.take() {
             let _ = thread.join();
         }
+        // The thread may have paused the pipeline at its end in the meantime;
+        // GStreamer needs it stopped before it is released.
+        self.shared.set_state(STATE_NULL);
     }
 }
 
@@ -602,7 +622,7 @@ mod tests {
         path
     }
 
-    fn wait(player: &Player, done: impl Fn(&Player) -> bool) {
+    fn wait(player: &Engine, done: impl Fn(&Engine) -> bool) {
         let deadline = Instant::now() + Duration::from_secs(20);
         while !done(player) {
             assert!(Instant::now() < deadline, "timed out: {:?}", player.status());
@@ -613,7 +633,9 @@ mod tests {
     #[test]
     fn a_video_plays_its_frames_seeks_and_ends() {
         let path = sample("plays");
-        let player = Player::open(&path, Start::Playing, (MAX_EDGE, MAX_EDGE)).unwrap();
+        let player = Engine::open(&path, (MAX_EDGE, MAX_EDGE)).unwrap();
+        assert_eq!(player.status().playback, Playback::Paused, "it opens paused");
+        player.set_playing(true);
         let frame = std::cell::RefCell::new(None);
         wait(&player, |player| {
             if let Some(next) = player.take_frame() {
@@ -628,6 +650,7 @@ mod tests {
         wait(&player, |player| player.status().duration.is_some_and(|duration| duration > Duration::from_millis(800)));
 
         // A seek while paused brings that frame.
+        wait(&player, |player| player.status().position >= Duration::from_millis(200));
         player.set_playing(false);
         assert_eq!(player.status().playback, Playback::Paused);
         while player.take_frame().is_some() {}
@@ -645,7 +668,7 @@ mod tests {
     #[test]
     fn a_paused_video_shows_its_first_frame_scaled_to_fit_its_room() {
         let path = sample("paused");
-        let player = Player::open(&path, Start::Paused, (160, 160)).unwrap();
+        let player = Engine::open(&path, (160, 160)).unwrap();
         let frame = std::cell::RefCell::new(None);
         wait(&player, |player| {
             if let Some(next) = player.take_frame() {
@@ -662,10 +685,33 @@ mod tests {
     }
 
     #[test]
+    fn a_video_plays_through_the_helper() {
+        let path = sample("helper");
+        let player = crate::quick_look::player::Player::open(&path, (160, 160)).unwrap();
+        assert_eq!(player.status().playback, Playback::Paused);
+        let deadline = Instant::now() + Duration::from_secs(20);
+        let first = loop {
+            if let Some(frame) = player.take_frame() {
+                break frame;
+            }
+            assert!(Instant::now() < deadline, "no first frame: {:?}", player.status());
+            std::thread::sleep(Duration::from_millis(20));
+        };
+        assert!(first.width <= 192 && first.height <= 192);
+        player.set_playing(true);
+        while player.status().playback != Playback::Ended {
+            assert!(Instant::now() < deadline, "did not end: {:?}", player.status());
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        drop(player);
+        std::fs::remove_file(&path).unwrap();
+    }
+
+    #[test]
     fn a_file_that_is_not_media_fails_with_a_reason() {
         let path = std::env::temp_dir().join(format!("boxbox-quick-look-{}-broken.mp4", std::process::id()));
         std::fs::write(&path, "not a video").unwrap();
-        let failed = match Player::open(&path, Start::Playing, (MAX_EDGE, MAX_EDGE)) {
+        let failed = match Engine::open(&path, (MAX_EDGE, MAX_EDGE)) {
             Err(error) => error.to_string(),
             Ok(player) => {
                 wait(&player, |player| matches!(player.status().playback, Playback::Failed(_)));

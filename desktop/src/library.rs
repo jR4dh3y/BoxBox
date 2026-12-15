@@ -4,13 +4,18 @@
 pub(crate) struct Library(libloading::Library);
 
 impl Library {
-    /// The first of `names` the dynamic loader finds.
+    /// The first of `names` the dynamic loader finds; on Windows, only in System32.
     pub(crate) fn open(names: &[&str]) -> Result<Self, String> {
         let mut last = String::new();
         for name in names {
             // SAFETY: these are system C libraries whose initialisers have no
             // preconditions; none is loaded with symbols of our own.
-            match unsafe { libloading::Library::new(name) } {
+            #[cfg(unix)]
+            let library = unsafe { libloading::Library::new(name) };
+            // SAFETY: as above; a DLL beside the app cannot stand in for the system's.
+            #[cfg(windows)]
+            let library = unsafe { libloading::os::windows::Library::load_with_flags(name, libloading::os::windows::LOAD_LIBRARY_SEARCH_SYSTEM32) }.map(Into::into);
+            match library {
                 Ok(library) => return Ok(Self(library)),
                 Err(error) => last = error.to_string(),
             }

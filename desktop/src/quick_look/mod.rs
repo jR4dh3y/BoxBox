@@ -36,7 +36,7 @@ pub(crate) use content::Subject;
 pub(crate) use view::white as glass;
 use content::{Load, Loaded, Room, Shown};
 use pages::PdfView;
-use player::{Player, Start, Status};
+use player::{Player, Status};
 use zoom::Zoom;
 
 use crate::workspace::operations::PaneTarget;
@@ -192,6 +192,8 @@ pub(crate) struct QuickLook {
     strip_from: (f32, Option<Instant>),
     /// Since when the pointer rests on the name, which then scrolls if it is cut.
     name_hovered: Option<Instant>,
+    /// From Space to the first preview drawn, when profiling.
+    journey: Option<crate::profile::Journey>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -219,7 +221,7 @@ fn wheel_zoom(delta: ScrollDelta) -> f32 {
 }
 
 impl QuickLook {
-    pub(crate) fn new(subject: Subject, workspace: Entity<Workspace>, style: Style, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub(crate) fn new(subject: Subject, workspace: Entity<Workspace>, style: Style, journey: Option<crate::profile::Journey>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let focus = cx.focus_handle();
         window.focus(&focus);
         let subscriptions = vec![cx.observe(&workspace, |this, workspace, cx| this.follow(workspace, cx)), cx.on_release(|this, cx| this.release(cx))];
@@ -241,6 +243,7 @@ impl QuickLook {
             chrome: Chrome { shown: true, changed: None, last_activity: Instant::now(), hovered: false, hide_armed: false },
             strip_from,
             name_hovered: None,
+            journey,
             _subscriptions: subscriptions,
         };
         quick_look.load(subject, cx);
@@ -320,13 +323,21 @@ impl QuickLook {
         let room = Room {
             page_width: ((pdf.column * self.scale_factor) as u32).clamp(600, 2400),
             picture_edge: picture::MAX_EDGE,
-            start: Start::Playing,
             video: (device(self.stage.size.width), device(self.stage.size.height)),
         };
         let loading = cx.background_executor().spawn(async move { content::load(&subject, room) });
         cx.spawn(async move |this, cx| {
-            let load = loading.await;
-            this.update(cx, |this, cx| this.loaded(generation, load, cx)).ok();
+            let mut load = Some(loading.await);
+            this.update(cx, |this, cx| {
+                if let Some(load) = load.take() {
+                    this.loaded(generation, load, cx);
+                }
+            })
+            .ok();
+            // Quick Look closed meanwhile: its player or helper stops off the UI thread.
+            if let Some(load) = load {
+                cx.background_executor().spawn(async move { drop(load) }).detach();
+            }
         })
         .detach();
         cx.spawn(async move |this, cx| {
@@ -339,11 +350,10 @@ impl QuickLook {
 
     fn loaded(&mut self, generation: u64, load: Load, cx: &mut Context<Self>) {
         if generation != self.generation {
-            if let Loaded::Media(player, _) = load.loaded {
-                stop(player, cx);
-            }
+            cx.background_executor().spawn(async move { drop(load) }).detach();
             return;
         }
+        crate::profile::ready(self.journey.take());
         self._staged = load._staged;
         self.content = match load.loaded {
             Loaded::Picture(shown) => {
@@ -365,6 +375,8 @@ impl QuickLook {
                     }
                 })
                 .detach();
+                // Opened paused, so a file left before it loaded never plays.
+                player.set_playing(true);
                 let status = player.status();
                 Content::Media(MediaView { player: Some(player), frame: None, poster: poster.map(Drawn::shown), status })
             }
@@ -398,6 +410,8 @@ impl QuickLook {
                 for (drawn, _) in pdf.pages.into_values() {
                     drawn.release(cx);
                 }
+                let document = pdf.document;
+                cx.background_executor().spawn(async move { drop(document) }).detach();
             }
             Content::Media(mut media) => {
                 if let Some(player) = media.player.take() {

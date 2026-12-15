@@ -2,7 +2,6 @@
 
 mod archive;
 mod copy;
-#[cfg(target_os = "linux")]
 pub(crate) mod extract;
 #[cfg(target_os = "linux")]
 mod network;
@@ -480,7 +479,6 @@ impl LocalFiles {
 
     /// Extracts the archive at `path` into the folder at `folder`; returns the
     /// virtual path of what it made there (`extract.rs`).
-    #[cfg(target_os = "linux")]
     pub fn extract(&self, path: &str, folder: &str) -> Result<String> {
         let (_, archive) = self.resolve_entry(path)?;
         let (_, directory) = self.resolve_directory(folder)?;

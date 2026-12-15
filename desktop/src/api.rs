@@ -332,7 +332,6 @@ impl Api {
     }
 
     /// Extracts the archive at `path` into `folder`; returns what it made there.
-    #[cfg(target_os = "linux")]
     pub fn extract(&self, path: &str, folder: &str) -> Result<String> {
         let _span = crate::profile::span("api.extract").with(|| path.to_string());
         match &self.provider {
@@ -447,10 +446,15 @@ impl Api {
     }
 
     pub fn download(&self, item: &FileInfo, dir: &Path) -> Result<PathBuf> {
+        self.download_at_most(item, dir, None)
+    }
+
+    /// As `download`, stopping a server's file at `limit` bytes.
+    pub fn download_at_most(&self, item: &FileInfo, dir: &Path, limit: Option<u64>) -> Result<PathBuf> {
         let _span = crate::profile::span("api.download").with(|| item.path.to_string());
         match &self.provider {
             Provider::Local(local) => local.download(item, dir),
-            Provider::Remote(remote) => remote.download(item, dir),
+            Provider::Remote(remote) => remote.download(item, dir, limit),
         }
     }
 

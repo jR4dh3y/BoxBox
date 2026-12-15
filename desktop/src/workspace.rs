@@ -62,7 +62,6 @@ pub(crate) mod drive_names;
 pub(crate) mod about;
 pub(crate) mod quick_look;
 pub(crate) mod strip_tiles;
-#[cfg(target_os = "linux")]
 pub(crate) mod extract;
 #[cfg(target_os = "linux")]
 pub(crate) mod menu_extras;
@@ -497,6 +496,7 @@ impl Workspace {
         let last_location = Some(initial_path.clone());
         let mono = fonts.mono.clone();
         let details_preview = cx.new(|_| crate::quick_look::panel::PanelPreview::new(crate::theme::BORDER_FOCUS, mono));
+        cx.subscribe(&details_preview, |_, _, _: &crate::quick_look::panel::LiveChanged, cx| cx.notify()).detach();
         let mut initial_pane = Pane::with_api(
             0,
             initial_path,

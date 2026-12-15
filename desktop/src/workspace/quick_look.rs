@@ -40,11 +40,12 @@ impl Workspace {
             return;
         }
         let Some(subject) = self.quick_look_subject(self.active_pane.0) else { return };
+        let journey = crate::profile::journey("quick look", || subject.item.path.clone());
         self.request_quick_look_art(PaneTarget(subject.pane), &subject.item, cx);
         let style = Style { sans: self.fonts.sans.clone(), mono: self.fonts.mono.clone(), accent: self.accent_hex() };
         self.details_preview.update(cx, |preview, cx| preview.pause(cx));
         let workspace = cx.entity();
-        self.quick_look = Some(cx.new(|cx| QuickLook::new(subject, workspace, style, window, cx)));
+        self.quick_look = Some(cx.new(|cx| QuickLook::new(subject, workspace, style, journey, window, cx)));
         cx.notify();
     }
 
@@ -71,10 +72,11 @@ impl Workspace {
         self.show_quick_look(window, cx);
     }
 
-    /// What Quick Look shows for a pane: the item under its cursor, else the first selected.
+    /// What Quick Look shows for a pane: the item under its cursor, selected or
+    /// not (Ctrl+arrows move it alone), else the first selected.
     pub(crate) fn quick_look_subject(&self, pane: usize) -> Option<Subject> {
         let pane = self.pane_by_id(pane)?;
-        let at_cursor = pane.active.filter(|&index| pane.items.get(index).is_some_and(|item| pane.is_selected(&item.path)));
+        let at_cursor = pane.active.filter(|&index| index < pane.items.len());
         let index = at_cursor.or_else(|| pane.items.iter().position(|item| pane.is_selected(&item.path)))?;
         Some(Subject { pane: pane.id, index, api: pane.api.clone(), item: pane.items[index].clone() })
     }
@@ -112,9 +114,10 @@ impl Workspace {
         let dock = (count as f32 * STEP - GAP + DOCK_PAD * 2.).min(width.min(DOCK_MAX));
         let inner = dock - DOCK_PAD * 2.;
         let half = inner / 2.;
+        // When the whole folder fits it is laid out from the left, every tile in place.
+        let fits = count as f32 * STEP - GAP <= inner + 0.5;
         let reach = (half / STEP).ceil() + 1.;
-        let first = (center - reach).floor().max(0.) as usize;
-        let last = ((center + reach).ceil() as usize).min(count - 1);
+        let (first, last) = if fits { (0, count - 1) } else { ((center - reach).floor().max(0.) as usize, ((center + reach).ceil() as usize).min(count - 1)) };
         let mut tiles = Vec::with_capacity(last.saturating_sub(first) + 1);
         for index in first..=last {
             let Some(item) = self.pane_by_id(pane).and_then(|pane| pane.items.get(index)).cloned() else { break };
@@ -142,7 +145,6 @@ impl Workspace {
             let selected = index == current;
             // When the whole folder does not fit, the far tiles fade out at the dock's ends.
             let offset = (index as f32 - center) * STEP;
-            let fits = count as f32 * STEP - GAP <= inner + 0.5;
             let x = if fits { index as f32 * STEP } else { half + offset - TILE / 2. };
             let edge = if fits { 0. } else { ((offset.abs() - (half - STEP * 1.5)) / STEP).clamp(0., 1.) };
             let rest = if selected { 1. } else { 0.6 };

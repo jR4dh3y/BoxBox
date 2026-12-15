@@ -29,10 +29,10 @@ pub(crate) mod recycle_bin;
 use crate::api::{DriveStats, RootKind};
 use crate::local::{add_mount, canonical_directory, LocalFiles, Mount};
 
-pub(super) struct SystemLibrary(windows_sys::Win32::Foundation::HMODULE);
+pub(crate) struct SystemLibrary(windows_sys::Win32::Foundation::HMODULE);
 
 impl SystemLibrary {
-    pub(super) fn open(name: windows_sys::core::PCWSTR) -> Result<Self> {
+    pub(crate) fn open(name: windows_sys::core::PCWSTR) -> Result<Self> {
         use windows_sys::Win32::System::LibraryLoader::{
             LoadLibraryExW, LOAD_LIBRARY_SEARCH_SYSTEM32,
         };
@@ -44,7 +44,7 @@ impl SystemLibrary {
         Ok(Self(module))
     }
 
-    pub(super) fn symbol(
+    pub(crate) fn symbol(
         &self,
         name: &std::ffi::CStr,
     ) -> Result<unsafe extern "system" fn() -> isize> {

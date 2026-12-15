@@ -16,6 +16,8 @@ use anyhow::{anyhow, Context as _};
 const MAX_RUNNING: usize = 3;
 const TIME_LIMIT: Duration = Duration::from_secs(10);
 const CPU_SECONDS: libc::rlim_t = 10;
+/// A 1024 px PNG is a few MB; a thumbnailer that writes far more is not read.
+const MAX_OUTPUT: u64 = 64 << 20;
 
 pub enum Failure {
     /// The thumbnailer could not make one; the file is marked so it is not retried.
@@ -230,7 +232,14 @@ impl Thumbnailer {
         if !status.success() {
             return Err(anyhow!("{} exited with {status}", args[0]).into());
         }
-        let bytes = std::fs::read(&output).with_context(|| format!("{} wrote no thumbnail", args[0]))?;
+        // A thumbnailer may ignore the size asked of it; past this, its picture is not read.
+        let mut bytes = Vec::new();
+        std::fs::File::open(&output)
+            .and_then(|file| std::io::Read::read_to_end(&mut std::io::Read::take(file, MAX_OUTPUT + 1), &mut bytes))
+            .with_context(|| format!("{} wrote no thumbnail", args[0]))?;
+        if bytes.len() as u64 > MAX_OUTPUT {
+            return Err(anyhow!("{} wrote a thumbnail over {} MB", args[0], MAX_OUTPUT >> 20).into());
+        }
         if bytes.is_empty() {
             return Err(anyhow!("{} wrote an empty thumbnail", args[0]).into());
         }

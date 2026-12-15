@@ -60,6 +60,8 @@ fn utf16(units: &[u8], read: fn([u8; 2]) -> u16) -> String {
 fn split(text: &str, cut: bool) -> Text {
     let mut lines = Vec::new();
     let mut truncated = cut;
+    // A final newline ends the last line; it does not start another.
+    let text = if cut { text } else { text.strip_suffix('\n').unwrap_or(text) };
     for line in text.split('\n') {
         if lines.len() == MAX_LINES {
             truncated = true;
@@ -71,10 +73,6 @@ fn split(text: &str, cut: bool) -> Text {
             shown.push('…');
         }
         lines.push(SharedString::from(shown));
-    }
-    // A final newline ends the last line; it does not start another.
-    if !cut && lines.len() > 1 && lines.last().is_some_and(|line| line.is_empty()) {
-        lines.pop();
     }
     Text { lines, truncated }
 }
@@ -112,5 +110,10 @@ mod tests {
         let long = split(&"y".repeat(MAX_LINE_CHARS + 1), false);
         assert_eq!(long.lines[0].chars().count(), MAX_LINE_CHARS + 1);
         assert!(long.lines[0].ends_with('…'));
+        // Exactly the limit, ending in a newline: nothing is left out, and a blank last line stays.
+        let full = split(&"x\n".repeat(MAX_LINES), false);
+        assert_eq!((full.lines.len(), full.truncated), (MAX_LINES, false));
+        let blank_end = split("a\n\n", false);
+        assert_eq!(blank_end.lines.iter().map(|line| line.as_ref()).collect::<Vec<&str>>(), ["a", ""]);
     }
 }
