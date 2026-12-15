@@ -13,7 +13,7 @@ use std::io::{self, Read, Write};
 use std::sync::{mpsc, Mutex};
 use std::time::{Duration, Instant};
 
-use anyhow::{anyhow, bail, Context as _, Result};
+use anyhow::{anyhow, bail, ensure, Context as _, Result};
 
 const FLAG: &str = "--helper";
 /// Environment variables a helper must not inherit.
@@ -41,8 +41,17 @@ pub(crate) type Input = Box<dyn Read + Send>;
 pub(crate) type Output = Box<dyn Write + Send>;
 
 /// Commands waiting for a helper that is slow to read them; past this, a
-/// command fails rather than wait.
+/// command fails rather than wait. `send_latest` keeps a burst of one kind
+/// (a seek bar dragged) to one command, so only a stuck helper gets here.
 const PENDING_COMMANDS: usize = 64;
+
+/// Commands on their way to a helper's stdin.
+#[derive(Default)]
+struct Queue {
+    commands: std::collections::VecDeque<Message>,
+    /// Set when the helper is stopped: the writer sends what is left, then closes stdin.
+    closed: bool,
+}
 
 /// A running helper. Dropping it closes its stdin and kills it.
 ///
@@ -52,7 +61,7 @@ const PENDING_COMMANDS: usize = 64;
 /// cannot queue more than one message of memory in the app.
 pub(crate) struct Helper {
     process: Mutex<Option<Process>>,
-    commands: Mutex<Option<mpsc::SyncSender<Message>>>,
+    queue: std::sync::Arc<(Mutex<Queue>, std::sync::Condvar)>,
     messages: Mutex<mpsc::Receiver<Message>>,
 }
 
@@ -69,8 +78,8 @@ impl Helper {
     pub(crate) fn spawn(kind: &str, args: Vec<OsString>, limits: Limits) -> Result<Self> {
         let (process, input, output) = start(kind, args, limits)?;
         let (sender, messages) = mpsc::sync_channel(0);
-        let (commands, pending) = mpsc::sync_channel::<Message>(PENDING_COMMANDS);
-        let helper = Self { process: Mutex::new(Some(process)), commands: Mutex::new(Some(commands)), messages: Mutex::new(messages) };
+        let queue = std::sync::Arc::new((Mutex::new(Queue::default()), std::sync::Condvar::new()));
+        let helper = Self { process: Mutex::new(Some(process)), queue: queue.clone(), messages: Mutex::new(messages) };
         std::thread::Builder::new()
             .name(format!("{kind}-helper-reader"))
             .spawn(move || {
@@ -88,8 +97,17 @@ impl Helper {
             .name(format!("{kind}-helper-writer"))
             .spawn(move || {
                 let mut input = input;
+                let (lock, ready) = &*queue;
                 // Ends when the helper is stopped, which closes its stdin, or stops reading and is killed.
-                while let Ok((tag, payload)) = pending.recv() {
+                loop {
+                    let next = {
+                        let mut pending = lock.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+                        while pending.commands.is_empty() && !pending.closed {
+                            pending = ready.wait(pending).unwrap_or_else(|poisoned| poisoned.into_inner());
+                        }
+                        pending.commands.pop_front()
+                    };
+                    let Some((tag, payload)) = next else { break };
                     if send(&mut input, tag, &payload).is_err() {
                         break;
                     }
@@ -101,12 +119,28 @@ impl Helper {
 
     /// Queues a command for the helper without waiting for it to be read.
     pub(crate) fn send(&self, tag: u8, payload: &[u8]) -> Result<()> {
-        let commands = self.commands.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-        let commands = commands.as_ref().context("the helper has stopped")?;
-        commands.try_send((tag, payload.to_vec())).map_err(|error| match error {
-            mpsc::TrySendError::Full(_) => anyhow!("the helper is not answering"),
-            mpsc::TrySendError::Disconnected(_) => anyhow!("the helper has stopped"),
-        })
+        self.queue_command(tag, payload, false)
+    }
+
+    /// Queues a command that sets a value, such as a position: one of the
+    /// same kind still waiting at the back of the queue is replaced by it.
+    pub(crate) fn send_latest(&self, tag: u8, payload: &[u8]) -> Result<()> {
+        self.queue_command(tag, payload, true)
+    }
+
+    fn queue_command(&self, tag: u8, payload: &[u8], replace: bool) -> Result<()> {
+        let (lock, ready) = &*self.queue;
+        let mut pending = lock.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        ensure!(!pending.closed, "the helper has stopped");
+        match pending.commands.back_mut() {
+            Some(last) if replace && last.0 == tag => last.1 = payload.to_vec(),
+            _ => {
+                ensure!(pending.commands.len() < PENDING_COMMANDS, "the helper is not answering");
+                pending.commands.push_back((tag, payload.to_vec()));
+            }
+        }
+        ready.notify_one();
+        Ok(())
     }
 
     /// The next message, waiting at most `timeout`.
@@ -134,7 +168,9 @@ impl Helper {
     /// Stops the helper now; a read waiting on it ends.
     pub(crate) fn kill(&self) {
         // The writer sends what is queued, then closes the helper's stdin.
-        drop(self.commands.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).take());
+        let (lock, ready) = &*self.queue;
+        lock.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).closed = true;
+        ready.notify_one();
         if let Some(process) = self.process.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).take() {
             stop(process);
         }
@@ -347,6 +383,24 @@ fn exit_now(code: i32) -> ! {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_burst_of_one_kind_is_one_command_and_order_holds() {
+        let helper = Helper {
+            process: Mutex::new(None),
+            queue: std::sync::Arc::default(),
+            messages: Mutex::new(mpsc::sync_channel(0).1),
+        };
+        for position in [1u8, 2, 3] {
+            helper.send_latest(4, &[position]).unwrap();
+        }
+        helper.send(3, &[0]).unwrap();
+        helper.send_latest(4, &[9]).unwrap();
+        let queued: Vec<Message> = helper.queue.0.lock().unwrap().commands.iter().cloned().collect();
+        assert_eq!(queued, [(4, vec![3]), (3, vec![0]), (4, vec![9])]);
+        helper.kill();
+        assert!(helper.send(3, &[1]).is_err(), "a stopped helper takes no more");
+    }
 
     #[test]
     fn messages_read_back_and_bad_ones_are_refused() {

@@ -215,7 +215,9 @@ struct Shared {
     stop: AtomicBool,
     /// Opened, sought or refitted while paused: the next frame is the preroll one.
     want_preroll: AtomicBool,
-    /// The last paused seek, made again if its frame does not come.
+    /// The last paused seek, made again if its frame does not come. Every
+    /// seek and state change holds this lock and clears or replaces it, so a
+    /// retry is never older than the user's last command.
     paused_seek: Mutex<Option<(Duration, c_int)>>,
     frame: Mutex<Option<VideoFrame>>,
     status: Mutex<Status>,
@@ -299,10 +301,32 @@ impl Shared {
     }
 
     /// A seek while paused, whose frame comes as the preroll.
+    fn pending_seek(&self) -> MutexGuard<'_, Option<(Duration, c_int)>> {
+        self.paused_seek.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
     fn paused_seek(&self, position: Duration, flags: c_int) {
-        *self.paused_seek.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = Some((position, flags));
+        let mut pending = self.pending_seek();
+        *pending = Some((position, flags));
         self.seek_to(position, flags);
         self.want_preroll.store(true, Ordering::Release);
+    }
+
+    /// A seek while playing, which nothing makes again.
+    fn playing_seek(&self, position: Duration, flags: c_int) {
+        let mut pending = self.pending_seek();
+        *pending = None;
+        self.seek_to(position, flags);
+    }
+
+    /// Makes the last paused seek again, if it is still the latest command
+    /// and the video is still paused.
+    fn retry_paused_seek(&self) {
+        let pending = self.pending_seek();
+        let Some((position, flags)) = *pending else { return };
+        if self.status().playback == Playback::Paused {
+            self.seek_to(position, flags);
+        }
     }
 
     /// Copies a sample's picture out, then releases the sample.
@@ -380,10 +404,7 @@ impl Shared {
                 reseek = None;
             }
             if let Some((_, made)) = reseek.filter(|(at, made)| Instant::now() >= *at && *made < RESEEKS) {
-                let last = *self.paused_seek.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-                if let Some((position, flags)) = last {
-                    self.seek_to(position, flags);
-                }
+                self.retry_paused_seek();
                 reseek = Some((Instant::now() + RESEEK_AFTER * 2u32.pow(made + 1), made + 1));
             }
             let started = Instant::now();
@@ -559,12 +580,15 @@ impl Engine {
     }
 
     pub(crate) fn set_playing(&self, playing: bool) {
+        // Held before the status, as a retry takes them; no older seek runs after this.
+        let mut pending = self.shared.pending_seek();
         let mut status = self.shared.status();
         let restart = match (&status.playback, playing) {
             (Playback::Failed(_), _) | (Playback::Playing, true) | (Playback::Paused | Playback::Ended, false) => return,
             (Playback::Ended, true) => true,
             _ => false,
         };
+        *pending = None;
         if restart {
             status.position = Duration::ZERO;
             self.shared.seek_to(Duration::ZERO, SEEK_FLUSH | SEEK_KEY_UNIT);
@@ -591,7 +615,7 @@ impl Engine {
         if paused {
             self.shared.paused_seek(position, SEEK_FLUSH | SEEK_KEY_UNIT);
         } else {
-            self.shared.seek_to(position, SEEK_FLUSH | SEEK_KEY_UNIT);
+            self.shared.playing_seek(position, SEEK_FLUSH | SEEK_KEY_UNIT);
         }
         self.shared.wake();
     }
