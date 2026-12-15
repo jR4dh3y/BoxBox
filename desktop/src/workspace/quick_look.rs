@@ -72,6 +72,19 @@ impl Workspace {
         self.show_quick_look(window, cx);
     }
 
+    /// The Details preview clicked: Quick Look on the file it shows, the one
+    /// selected item, even when the cursor has moved off it.
+    pub(crate) fn details_quick_look(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let target = self.active_pane;
+        let Some(pane) = self.pane_mut_by_id(target.0) else { return };
+        let selected = pane.selected_items();
+        let [item] = selected.as_slice() else { return };
+        if let Some(index) = pane.items.iter().position(|entry| entry.path == item.path) {
+            pane.move_cursor(index, Move::Focus);
+        }
+        self.show_quick_look(window, cx);
+    }
+
     /// What Quick Look shows for a pane: the item under its cursor, selected or
     /// not (Ctrl+arrows move it alone), else the first selected.
     pub(crate) fn quick_look_subject(&self, pane: usize) -> Option<Subject> {

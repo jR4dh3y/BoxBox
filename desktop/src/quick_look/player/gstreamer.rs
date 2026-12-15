@@ -143,6 +143,11 @@ const STATUS_EVERY: Duration = Duration::from_millis(200);
 /// How long a seek waits for a state change in progress.
 const SETTLE: Duration = Duration::from_millis(500);
 const SEEK_TRIES: usize = 6;
+/// A paused seek whose frame has not come in this long is made again, at
+/// most `RESEEKS` times, each wait twice the last. Under load GStreamer
+/// sometimes drops the preroll of a seek made just after another preroll.
+const RESEEK_AFTER: Duration = Duration::from_secs(1);
+const RESEEKS: u32 = 3;
 
 fn libraries() -> Result<&'static Libraries> {
     static LIBRARIES: OnceLock<Result<Libraries, String>> = OnceLock::new();
@@ -210,6 +215,8 @@ struct Shared {
     stop: AtomicBool,
     /// Opened, sought or refitted while paused: the next frame is the preroll one.
     want_preroll: AtomicBool,
+    /// The last paused seek, made again if its frame does not come.
+    paused_seek: Mutex<Option<(Duration, c_int)>>,
     frame: Mutex<Option<VideoFrame>>,
     status: Mutex<Status>,
     wake: async_channel::Sender<()>,
@@ -276,6 +283,28 @@ impl Shared {
         }
     }
 
+    fn seek_to(&self, position: Duration, flags: c_int) {
+        let nanos = i64::try_from(position.as_nanos()).unwrap_or(i64::MAX);
+        // A seek during a state change (Play, then Pause at once) is refused; let it
+        // settle and try again. This runs on the helper's command thread, or the media thread seeking again.
+        for _ in 0..SEEK_TRIES {
+            // SAFETY: a live element; the outputs may be null.
+            unsafe { (self.libraries.gst.gst_element_get_state)(self.playbin.0, std::ptr::null_mut(), std::ptr::null_mut(), SETTLE.as_nanos() as u64) };
+            // SAFETY: a live element and a time in nanoseconds.
+            if unsafe { (self.libraries.gst.gst_element_seek_simple)(self.playbin.0, FORMAT_TIME, flags, nanos) } != 0 {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
+
+    /// A seek while paused, whose frame comes as the preroll.
+    fn paused_seek(&self, position: Duration, flags: c_int) {
+        *self.paused_seek.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = Some((position, flags));
+        self.seek_to(position, flags);
+        self.want_preroll.store(true, Ordering::Release);
+    }
+
     /// Copies a sample's picture out, then releases the sample.
     fn take_sample(&self, sample: *mut c_void) -> Option<VideoFrame> {
         let gst = &self.libraries.gst;
@@ -336,11 +365,26 @@ impl Shared {
         // A paused pipeline hands its frame over only as the preroll, which
         // may take a while to decode; it is waited for until it comes or Play.
         let mut prerolling = false;
+        // When to make the last paused seek again, and how many times it was.
+        let mut reseek: Option<(Instant, u32)> = None;
         let mut status_at = Instant::now() - STATUS_EVERY;
         while !self.stop.load(Ordering::Acquire) {
-            prerolling |= self.want_preroll.swap(false, Ordering::AcqRel);
+            if self.want_preroll.swap(false, Ordering::AcqRel) {
+                prerolling = true;
+                reseek = Some((Instant::now() + RESEEK_AFTER, 0));
+            }
             if prerolling && matches!(self.status().playback, Playback::Playing | Playback::Failed(_)) {
                 prerolling = false;
+            }
+            if !prerolling {
+                reseek = None;
+            }
+            if let Some((_, made)) = reseek.filter(|(at, made)| Instant::now() >= *at && *made < RESEEKS) {
+                let last = *self.paused_seek.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+                if let Some((position, flags)) = last {
+                    self.seek_to(position, flags);
+                }
+                reseek = Some((Instant::now() + RESEEK_AFTER * 2u32.pow(made + 1), made + 1));
             }
             let started = Instant::now();
             // SAFETY: a live appsink; the timeouts are in nanoseconds.
@@ -460,6 +504,7 @@ impl Engine {
             stop: AtomicBool::new(false),
             // Paused, the first frame comes as the preroll.
             want_preroll: AtomicBool::new(true),
+            paused_seek: Mutex::new(None),
             frame: Mutex::new(None),
             status: Mutex::new(Status::default()),
             wake,
@@ -505,8 +550,7 @@ impl Engine {
         if set_fit(&self.shared, width, height) && self.shared.status().playback == Playback::Paused {
             // Paused, nothing flows to take up the new size until a seek to here.
             let at = self.shared.query(self.shared.libraries.gst.gst_element_query_position).unwrap_or_else(|| self.shared.status().position);
-            self.seek_to(at, SEEK_FLUSH | SEEK_ACCURATE);
-            self.shared.want_preroll.store(true, Ordering::Release);
+            self.shared.paused_seek(at, SEEK_FLUSH | SEEK_ACCURATE);
         }
     }
 
@@ -523,7 +567,7 @@ impl Engine {
         };
         if restart {
             status.position = Duration::ZERO;
-            self.seek_to(Duration::ZERO, SEEK_FLUSH | SEEK_KEY_UNIT);
+            self.shared.seek_to(Duration::ZERO, SEEK_FLUSH | SEEK_KEY_UNIT);
         }
         status.playback = if playing { Playback::Playing } else { Playback::Paused };
         drop(status);
@@ -544,26 +588,12 @@ impl Engine {
         status.position = position;
         let paused = status.playback == Playback::Paused;
         drop(status);
-        self.seek_to(position, SEEK_FLUSH | SEEK_KEY_UNIT);
         if paused {
-            self.shared.want_preroll.store(true, Ordering::Release);
+            self.shared.paused_seek(position, SEEK_FLUSH | SEEK_KEY_UNIT);
+        } else {
+            self.shared.seek_to(position, SEEK_FLUSH | SEEK_KEY_UNIT);
         }
         self.shared.wake();
-    }
-
-    fn seek_to(&self, position: Duration, flags: c_int) {
-        let nanos = i64::try_from(position.as_nanos()).unwrap_or(i64::MAX);
-        // A seek during a state change (Play, then Pause at once) is refused; let it
-        // settle and try again. This runs on the helper's command thread.
-        for _ in 0..SEEK_TRIES {
-            // SAFETY: a live element; the outputs may be null.
-            unsafe { (self.shared.libraries.gst.gst_element_get_state)(self.shared.playbin.0, std::ptr::null_mut(), std::ptr::null_mut(), SETTLE.as_nanos() as u64) };
-            // SAFETY: a live element and a time in nanoseconds.
-            if unsafe { (self.shared.libraries.gst.gst_element_seek_simple)(self.shared.playbin.0, FORMAT_TIME, flags, nanos) } != 0 {
-                return;
-            }
-            std::thread::sleep(Duration::from_millis(50));
-        }
     }
 
     pub(crate) fn set_muted(&self, muted: bool) {
@@ -630,6 +660,7 @@ mod tests {
         path
     }
 
+    #[track_caller]
     fn wait(player: &Engine, done: impl Fn(&Engine) -> bool) {
         let deadline = Instant::now() + Duration::from_secs(20);
         while !done(player) {
@@ -690,13 +721,15 @@ mod tests {
         assert_eq!(frame.width * 3, frame.height * 4, "the shape is kept");
         // A larger room while paused brings the frame again at its size.
         player.fit(640, 640);
-        let larger = std::cell::RefCell::new(None);
-        wait(&player, |player| {
+        let sizes = std::cell::RefCell::new(Vec::new());
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while !sizes.borrow().contains(&320) {
             if let Some(next) = player.take_frame() {
-                *larger.borrow_mut() = Some(next);
+                sizes.borrow_mut().push(next.width);
             }
-            larger.borrow().as_ref().is_some_and(|frame: &VideoFrame| frame.width == 320)
-        });
+            assert!(Instant::now() < deadline, "no frame at the new size: {:?} {:?}", sizes.borrow(), player.status());
+            std::thread::sleep(Duration::from_millis(20));
+        }
         assert_eq!(player.status().playback, Playback::Paused, "it stays paused");
         drop(player);
         std::fs::remove_file(&path).unwrap();

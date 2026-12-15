@@ -16,6 +16,9 @@ use std::time::{Duration, Instant};
 use anyhow::{anyhow, bail, Context as _, Result};
 
 const FLAG: &str = "--helper";
+/// Environment variables a helper must not inherit.
+#[cfg_attr(test, allow(dead_code))]
+const SECRETS: [&str; 1] = ["BOXBOX_TOKEN"];
 /// The largest message read from a helper: one frame or page.
 const MAX_MESSAGE: usize = 128 << 20;
 
@@ -37,10 +40,19 @@ type Started = (Process, Box<dyn Write + Send>, Box<dyn Read + Send>);
 pub(crate) type Input = Box<dyn Read + Send>;
 pub(crate) type Output = Box<dyn Write + Send>;
 
+/// Commands waiting for a helper that is slow to read them; past this, a
+/// command fails rather than wait.
+const PENDING_COMMANDS: usize = 64;
+
 /// A running helper. Dropping it closes its stdin and kills it.
+///
+/// Commands go through a writer thread, so a helper that stops reading never
+/// blocks the caller, which may be the UI thread. Messages are handed over
+/// one at a time: the reader waits until the last is taken, so a helper
+/// cannot queue more than one message of memory in the app.
 pub(crate) struct Helper {
     process: Mutex<Option<Process>>,
-    input: Mutex<Option<Box<dyn Write + Send>>>,
+    commands: Mutex<Option<mpsc::SyncSender<Message>>>,
     messages: Mutex<mpsc::Receiver<Message>>,
 }
 
@@ -56,12 +68,15 @@ impl Helper {
     /// Starts the `kind` helper on `args` (`serve`).
     pub(crate) fn spawn(kind: &str, args: Vec<OsString>, limits: Limits) -> Result<Self> {
         let (process, input, output) = start(kind, args, limits)?;
-        let (sender, messages) = mpsc::channel();
+        let (sender, messages) = mpsc::sync_channel(0);
+        let (commands, pending) = mpsc::sync_channel::<Message>(PENDING_COMMANDS);
+        let helper = Self { process: Mutex::new(Some(process)), commands: Mutex::new(Some(commands)), messages: Mutex::new(messages) };
         std::thread::Builder::new()
             .name(format!("{kind}-helper-reader"))
             .spawn(move || {
                 let mut output = output;
-                // Ends at end of file, which a helper that exits or is killed gives.
+                // Ends at end of file, which a helper that exits or is killed
+                // gives, or when the helper is dropped and no one takes messages.
                 while let Ok(message) = receive(&mut output) {
                     if sender.send(message).is_err() {
                         break;
@@ -69,13 +84,29 @@ impl Helper {
                 }
             })
             .context("cannot read the helper")?;
-        Ok(Self { process: Mutex::new(Some(process)), input: Mutex::new(Some(input)), messages: Mutex::new(messages) })
+        std::thread::Builder::new()
+            .name(format!("{kind}-helper-writer"))
+            .spawn(move || {
+                let mut input = input;
+                // Ends when the helper is stopped, which closes its stdin, or stops reading and is killed.
+                while let Ok((tag, payload)) = pending.recv() {
+                    if send(&mut input, tag, &payload).is_err() {
+                        break;
+                    }
+                }
+            })
+            .context("cannot write to the helper")?;
+        Ok(helper)
     }
 
+    /// Queues a command for the helper without waiting for it to be read.
     pub(crate) fn send(&self, tag: u8, payload: &[u8]) -> Result<()> {
-        let mut input = self.input.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-        let input = input.as_mut().context("the helper has stopped")?;
-        send(input, tag, payload).context("the helper has stopped")
+        let commands = self.commands.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let commands = commands.as_ref().context("the helper has stopped")?;
+        commands.try_send((tag, payload.to_vec())).map_err(|error| match error {
+            mpsc::TrySendError::Full(_) => anyhow!("the helper is not answering"),
+            mpsc::TrySendError::Disconnected(_) => anyhow!("the helper has stopped"),
+        })
     }
 
     /// The next message, waiting at most `timeout`.
@@ -102,7 +133,8 @@ impl Helper {
 
     /// Stops the helper now; a read waiting on it ends.
     pub(crate) fn kill(&self) {
-        drop(self.input.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).take());
+        // The writer sends what is queued, then closes the helper's stdin.
+        drop(self.commands.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).take());
         if let Some(process) = self.process.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).take() {
             stop(process);
         }
@@ -120,6 +152,10 @@ fn start(kind: &str, args: Vec<OsString>, limits: Limits) -> Result<Started> {
     use std::process::{Command, Stdio};
     let mut command = Command::new(std::env::current_exe().context("cannot find the BoxBox program")?);
     command.arg(FLAG).arg(kind).args(args).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::inherit());
+    // A helper reads untrusted files; it gets none of the app's secrets.
+    for secret in SECRETS {
+        command.env_remove(secret);
+    }
     #[cfg(target_os = "linux")]
     {
         use std::os::unix::process::CommandExt as _;

@@ -497,6 +497,7 @@ impl Workspace {
         let mono = fonts.mono.clone();
         let details_preview = cx.new(|_| crate::quick_look::panel::PanelPreview::new(crate::theme::BORDER_FOCUS, mono));
         cx.subscribe(&details_preview, |_, _, _: &crate::quick_look::panel::LiveChanged, cx| cx.notify()).detach();
+        cx.subscribe_in(&details_preview, window, |this, _, _: &crate::quick_look::panel::OpenInQuickLook, window, cx| this.details_quick_look(window, cx)).detach();
         // The item menu offers Extract once this has found libarchive.
         cx.background_executor().spawn(async { crate::local::extract::probe() }).detach();
         let mut initial_pane = Pane::with_api(
