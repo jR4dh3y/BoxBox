@@ -7,24 +7,18 @@ let coarse = $state(query?.matches ?? false);
 query?.addEventListener('change', (event) => (coarse = event.matches));
 let lastPointer = $state<string | null>(null);
 if (typeof window !== 'undefined')
-	window.addEventListener('pointerdown', (event) => (lastPointer = event.pointerType), {
-		capture: true,
-		passive: true
-	});
+	window.addEventListener('pointerdown', (event) => (lastPointer = event.pointerType), true);
 
 /** The main pointer is a finger. A mouse plugged into a tablet does not change it. */
 export const touchScreen = {
 	get current() {
 		return coarse;
-	}
-};
-
-/**
- * A finger drives clicks, double-clicks and drags: the main pointer is one, and no mouse was
- * the last to press. The layout follows `touchScreen`; a mouse on a tablet still clicks as one.
- */
-export const fingerInput = {
-	get current() {
+	},
+	/**
+	 * A finger drives clicks, double-clicks and drags: the main pointer is one, and no mouse was
+	 * the last to press. Layout follows `current`; a mouse on a tablet still clicks as one.
+	 */
+	get finger() {
 		return coarse && lastPointer !== 'mouse';
 	}
 };

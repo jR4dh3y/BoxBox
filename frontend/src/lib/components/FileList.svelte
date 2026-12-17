@@ -34,7 +34,7 @@
 	import { ColumnTable } from '#lib/browse/columnTable.svelte.js';
 	import type { Column } from '#lib/browse/columns.js';
 	import ColumnHeader from './ColumnHeader.svelte';
-	import { fingerInput, holdItems, touchScreen } from '#lib/browse/touch.svelte.js';
+	import { holdItems, touchScreen } from '#lib/browse/touch.svelte.js';
 
 	const PLAIN_FOLDER: FolderAppearance = { color: null, emblem: null, emblemColor: null };
 
@@ -205,8 +205,6 @@
 		selectable?: boolean;
 	} | null>(null);
 	const touch = $derived(touchScreen.current);
-	// Clicks and drags follow the pointer used: a mouse on a tablet still clicks as a mouse.
-	const finger = $derived(fingerInput.current);
 	/** Touch selection: rows show round checks, and a tap picks instead of opening. */
 	const selecting = $derived(touch && cursor.selecting);
 	// Fingers select by long press, so the setting's checkboxes are for a mouse.
@@ -228,7 +226,7 @@
 
 	function handleRowClick(item: FileInfo, event: MouseEvent) {
 		focusTable();
-		if (finger) {
+		if (touchScreen.finger) {
 			if (cursor.tap(item) === 'open') onItemClick?.(item);
 			return;
 		}
@@ -245,7 +243,7 @@
 
 	function handleDoubleClick(item: FileInfo) {
 		// A tap already opened it.
-		if (finger || (previewOnSingleClick && !item.isDir)) return;
+		if (touchScreen.finger || (previewOnSingleClick && !item.isDir)) return;
 		onItemClick?.(item);
 	}
 
@@ -551,7 +549,7 @@
 						ondblclick={() => handleDoubleClick(item)}
 						class:ring-1={dropTarget?.overPath === item.path}
 						class:ring-accent={dropTarget?.overPath === item.path}
-						draggable={!!dropTarget && !finger}
+						draggable={!!dropTarget && !touchScreen.finger}
 						ondragstart={(event) => {
 							if (!event.dataTransfer) return;
 							const selected = selectedPaths.has(item.path)
