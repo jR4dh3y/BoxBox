@@ -14,8 +14,8 @@ use super::band::Frosted;
 use super::pages::PdfView;
 use super::player::Playback;
 use super::{
-    stage, Close, Content, CopyText, FindNext, FindPrevious, FirstPage, LastPage, MediaView, Next, NextPage, OpenFind, PictureView, Previous, PreviousPage,
-    QuickLook, Rotate, RotateBack, SelectAllText, ToggleWrap, TogglePlaying, ZoomActual, ZoomChange, ZoomFit, ZoomIn, ZoomOut, LOADING_DELAY,
+    stage, Close, Content, FirstPage, LastPage, MediaView, Next, NextPage, OpenFind, PictureView, Previous, PreviousPage, QuickLook, Rotate, RotateBack,
+    ToggleWrap, TogglePlaying, ZoomActual, ZoomChange, ZoomFit, ZoomIn, ZoomOut, LOADING_DELAY,
 };
 use crate::components::motion;
 use crate::components::{emblemed, EntryIcon};
@@ -72,7 +72,7 @@ impl Render for QuickLook {
             return div().into_any_element();
         }
         // The overlay keeps the keyboard while it is open.
-        if !self.focus.contains_focused(window, cx) && !self.typing(window, cx) {
+        if !self.focus.contains_focused(window, cx) {
             self.focus.focus(window, cx);
         }
         let viewport = window.viewport_size();
@@ -81,7 +81,7 @@ impl Render for QuickLook {
         self.stage = stage(viewport);
         self.icon_waiting.set(false);
         self.follow_room(window, cx);
-        let (body, frosted) = self.body(window, cx);
+        let (body, frosted) = self.body(cx);
         let chrome = self.chrome(width, height, frosted, window, cx);
         let root = div()
             .id("quick-look")
@@ -104,11 +104,7 @@ impl Render for QuickLook {
             .on_action(cx.listener(|this, _: &Rotate, _, cx| this.rotate(true, cx)))
             .on_action(cx.listener(|this, _: &RotateBack, _, cx| this.rotate(false, cx)))
             .on_action(cx.listener(|this, _: &OpenFind, window, cx| this.open_find(window, cx)))
-            .on_action(cx.listener(|this, _: &FindNext, _, cx| this.find_step(true, cx)))
-            .on_action(cx.listener(|this, _: &FindPrevious, _, cx| this.find_step(false, cx)))
-            .on_action(cx.listener(|this, _: &ToggleWrap, _, cx| this.toggle_wrap(cx)))
-            .on_action(cx.listener(|this, _: &CopyText, _, cx| this.copy_text(cx)))
-            .on_action(cx.listener(|this, _: &SelectAllText, _, cx| this.select_all_text(cx)))
+            .on_action(cx.listener(|this, _: &ToggleWrap, window, cx| this.toggle_wrap(window, cx)))
             .absolute()
             .inset_0()
             .occlude()
@@ -120,7 +116,6 @@ impl Render for QuickLook {
             .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, _, cx| {
                 this.activity(cx);
                 this.drag(event, cx);
-                this.drag_text(event, cx);
             }))
             .on_mouse_up(MouseButton::Left, cx.listener(|this, _: &MouseUpEvent, _, cx| this.release_drag(cx)))
             .on_scroll(cx.listener(|this, event: &ScrollEvent, _, cx| this.wheel(event, cx)))
@@ -140,7 +135,7 @@ impl QuickLook {
     fn follow_room(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let (room, scale_factor, stage) = (self.pdf_room(), self.scale_factor, self.stage);
         if let Content::Text(text) = &mut self.content {
-            text.follow(stage, &gpui::font(self.style.mono.clone()), window);
+            text.follow(window, cx);
         }
         if let Content::Picture(picture) = &mut self.content {
             let natural = picture.natural(scale_factor);
@@ -158,7 +153,7 @@ impl QuickLook {
     }
 
     /// The file, and the frosted copy with where it is drawn, for the band.
-    fn body(&self, window: &Window, cx: &mut Context<Self>) -> (AnyElement, Option<Frosted>) {
+    fn body(&self, cx: &mut Context<Self>) -> (AnyElement, Option<Frosted>) {
         let stage = self.stage;
         match &self.content {
             Content::Loading => match self.stand_in(false, cx) {
@@ -169,7 +164,7 @@ impl QuickLook {
                 }
             },
             Content::Picture(picture) => self.picture(picture, cx),
-            Content::Text(text) => (self.text(text, window, cx), None),
+            Content::Text(text) => (self.text(text, cx), None),
             Content::Pdf(pdf) => (self.pages(pdf, cx), None),
             Content::Media(media) => self.media(media, cx),
             Content::Folder => (self.no_preview(None, None, cx), None),

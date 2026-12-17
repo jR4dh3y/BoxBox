@@ -210,7 +210,7 @@ impl QuickLook {
         }
         match &self.content {
             Content::Picture(picture) => facts.push(format!("{} × {}", picture.width, picture.height)),
-            Content::Text(text) => facts.push(format!("{}{}", counted(text.lines.len(), "line"), if text.truncated { ", the start" } else { "" })),
+            Content::Text(text) => facts.push(format!("{}{}", counted(text.line_count, "line"), if text.truncated { ", the start" } else { "" })),
             Content::Pdf(pdf) => facts.push(counted(pdf.count(), "page")),
             Content::Media(media) => facts.extend(media.status.duration.map(clock)),
             Content::Loading | Content::Folder | Content::Other { .. } => {}
@@ -269,7 +269,7 @@ impl QuickLook {
                 ]
             }
             Content::Text(text) => vec![
-                action_button("quick-look-find", "search", OpenFind.boxed_clone(), true).when(text.find.is_some(), |button| button.bg(white(0.16))).into_any_element(),
+                action_button("quick-look-find", "search", OpenFind.boxed_clone(), true).into_any_element(),
                 action_button("quick-look-wrap", "wrap-text", ToggleWrap.boxed_clone(), true).when(text.wrap, |button| button.bg(white(0.16))).into_any_element(),
                 glass_divider().into_any_element(),
                 action_button("quick-look-zoom-out", "a-arrow-down", ZoomOut.boxed_clone(), text.size > super::TEXT_SIZES.0).into_any_element(),

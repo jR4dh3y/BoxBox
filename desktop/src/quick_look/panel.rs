@@ -22,7 +22,7 @@ use gpui::{
 use super::content::{self, Load, Loaded, Room, Staged, Subject};
 use super::pdf::Document;
 use super::player::{self, clock, speaker, Playback, Player, Sound, Status};
-use super::syntax::{self, Span};
+use super::colours::Span;
 use super::Drawn;
 use crate::api::{Api, FileInfo};
 use crate::components::glass::{draggable, slider, slider_share, wheel_step, SliderDrag, SliderLook, SliderPointer};
@@ -39,7 +39,6 @@ const VOLUME_WIDTH: f32 = 56.;
 /// Pictures past this edge are scaled down; the panel is never this wide.
 const PICTURE_EDGE: u32 = 1600;
 /// Lines of a text file the panel shows.
-const TEXT_LINES: usize = 40;
 /// A page is drawn in widths of this step, so widening the panel redraws it now and then.
 const PAGE_STEP: u32 = 256;
 
@@ -388,7 +387,7 @@ impl PanelPreview {
             }
             Loaded::Text(text) => {
                 self.shape = Some(Shape::Text);
-                Live::Text(Arc::new(text.lines.into_iter().zip(text.spans).take(TEXT_LINES).collect()))
+                Live::Text(Arc::new(text.lines.into_iter().zip(text.spans).take(super::text::PREVIEW_LINES).collect()))
             }
             Loaded::Pdf(document, first) => {
                 self.shape = Some(Shape::Page);
@@ -666,8 +665,7 @@ impl Render for PanelPreview {
                         .text_color(c(TEXT_SECONDARY))
                         .children(lines.iter().flat_map(|lines| lines.iter()).map(|(line, spans)| {
                             let words = if line.is_empty() { SharedString::from(" ") } else { line.clone() };
-                            let colours = spans.iter().map(|(range, token)| (range.clone(), syntax::style(*token)));
-                            div().whitespace_nowrap().overflow_hidden().child(gpui::StyledText::new(words).with_highlights(colours.collect::<Vec<_>>()))
+                            div().whitespace_nowrap().overflow_hidden().child(gpui::StyledText::new(words).with_highlights(spans.clone()))
                         })),
                     cx,
                 )

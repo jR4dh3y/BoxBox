@@ -1,5 +1,5 @@
-//! Text files for Quick Look: the start of the file, as lines, coloured for
-//! the language its name says.
+//! Text files for Quick Look: the start of the file, as lines, with the
+//! Details panel's first lines coloured for their language.
 
 use std::io::Read;
 use std::path::Path;
@@ -7,7 +7,7 @@ use std::path::Path;
 use anyhow::Result;
 use gpui::SharedString;
 
-use super::syntax::{Language, Span};
+use super::colours::{self, Span};
 
 /// Read from the start; a log of gigabytes shows its first part.
 const MAX_BYTES: u64 = 1 << 20;
@@ -17,10 +17,12 @@ const MAX_LINE_CHARS: usize = 4_000;
 /// A NUL in the first bytes marks a binary file, as `grep` and Git decide.
 const SNIFF_BYTES: usize = 8 << 10;
 const TAB: &str = "    ";
+/// The lines the Details panel shows.
+pub(crate) const PREVIEW_LINES: usize = 40;
 
 pub(crate) struct Text {
     pub(crate) lines: Vec<SharedString>,
-    /// Each line's colours.
+    /// The first `PREVIEW_LINES` lines' colours.
     pub(crate) spans: Vec<Vec<Span>>,
     /// Whether the file goes on past what is shown.
     pub(crate) truncated: bool,
@@ -31,7 +33,7 @@ pub(crate) struct Text {
 
 /// The file as text, or `None` when it is not text. `known` is for types that
 /// are text by name, which may hold a stray invalid byte.
-pub(crate) fn read(path: &Path, known: bool, language: Language) -> Result<Option<Text>> {
+pub(crate) fn read(path: &Path, known: bool, language: &str) -> Result<Option<Text>> {
     let mut bytes = Vec::new();
     let file = super::content::open_regular(path)?;
     file.take(MAX_BYTES + 1).read_to_end(&mut bytes)?;
@@ -39,7 +41,7 @@ pub(crate) fn read(path: &Path, known: bool, language: Language) -> Result<Optio
     bytes.truncate(MAX_BYTES as usize);
     Ok(decode(&bytes, known, cut).map(|text| {
         let mut text = split(&text, cut);
-        text.spans = super::syntax::highlight(language, &text.lines);
+        text.spans = colours::of(language, &text.lines, PREVIEW_LINES);
         text
     }))
 }

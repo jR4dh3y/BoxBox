@@ -490,6 +490,7 @@ pub struct Workspace {
 
 impl Workspace {
     pub fn new(start: startup::Startup, fonts: Fonts, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        crate::quick_look::use_fonts(fonts.sans.clone(), fonts.mono.clone(), cx);
         let focus_handle = cx.focus_handle();
         window.focus(&focus_handle, cx);
         let startup::Startup { api, preferences, folder_views, drive_names, path: initial_path, fallback, prefetch } = start;

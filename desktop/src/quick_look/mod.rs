@@ -17,8 +17,8 @@ pub(crate) mod panel;
 pub(crate) mod pdf;
 pub(crate) mod picture;
 pub(crate) mod player;
+mod colours;
 mod reader;
-pub(crate) mod syntax;
 mod text;
 mod view;
 mod zoom;
@@ -39,7 +39,8 @@ pub(crate) use view::white as glass;
 use content::{Load, Loaded, Room, Shown};
 use pages::PdfView;
 use player::{Player, Status};
-use reader::{TextScroll, TextView};
+pub(crate) use reader::use_fonts;
+use reader::TextView;
 use crate::components::glass::{slider_share, SliderDrag, SliderPointer};
 use zoom::Zoom;
 
@@ -50,7 +51,7 @@ actions!(
     quick_look,
     [
         Close, Dismiss, OpenInApp, Previous, Next, PreviousPage, NextPage, FirstPage, LastPage, TogglePlaying, ZoomIn, ZoomOut, ZoomFit, ZoomActual, Rotate, RotateBack,
-        OpenFind, FindNext, FindPrevious, ToggleWrap, CopyText, SelectAllText
+        OpenFind, ToggleWrap
     ]
 );
 
@@ -71,25 +72,19 @@ pub(crate) const MARGIN_Y: f32 = 36.;
 const TEXT_SIZE: f32 = 13.;
 const TEXT_SIZES: (f32, f32) = (9., 32.);
 
+/// GPUI Kit's bindings first, so Escape in the text reaches Quick Look.
 pub fn bind_keys(cx: &mut App) {
-    // Typed into Find, these are letters, not commands.
-    let context = Some("QuickLook && !TextField");
-    let find = Some("QuickLook");
+    reader::install(cx);
+    // In the text, the editor keeps its keys: letters search, arrows move the cursor.
+    let context = Some("QuickLook && !Input");
     cx.bind_keys([
-        KeyBinding::new("ctrl-f", OpenFind, find),
+        KeyBinding::new("ctrl-f", OpenFind, context),
         KeyBinding::new("/", OpenFind, context),
-        KeyBinding::new("f3", FindNext, find),
-        KeyBinding::new("ctrl-g", FindNext, find),
-        KeyBinding::new("shift-f3", FindPrevious, find),
-        KeyBinding::new("ctrl-shift-g", FindPrevious, find),
-        KeyBinding::new("shift-enter", FindPrevious, Some("QuickLookFind")),
-        KeyBinding::new("alt-z", ToggleWrap, context),
+        KeyBinding::new("alt-z", ToggleWrap, Some("QuickLook && !SearchPanel")),
         KeyBinding::new("w", ToggleWrap, context),
-        KeyBinding::new("ctrl-c", CopyText, context),
-        KeyBinding::new("ctrl-a", SelectAllText, context),
         KeyBinding::new("shift-r", RotateBack, context),
         KeyBinding::new("space", Close, context),
-        KeyBinding::new("escape", Dismiss, context),
+        KeyBinding::new("escape", Dismiss, Some("QuickLook && !SearchPanel")),
         KeyBinding::new("enter", OpenInApp, context),
         KeyBinding::new("left", Previous, context),
         KeyBinding::new("up", Previous, context),
@@ -391,7 +386,7 @@ impl QuickLook {
                 let (width, height) = (shown.picture.width, shown.picture.height);
                 Content::Picture(PictureView { drawn: Drawn::shown(shown), width, height, zoom: Zoom::default(), rotating: false, queued_turns: 0, dragging: None })
             }
-            Loaded::Text(text) => Content::Text(TextView::new(text)),
+            Loaded::Text(text) => Content::Text(TextView::new(text, &self.subject.item.name)),
             Loaded::Pdf(document, first) => Content::Pdf(PdfView::new(document, first, self.pdf_room(), self.scale_factor)),
             Loaded::Media(player, poster) => {
                 let changes = player.changes();
@@ -463,9 +458,9 @@ impl QuickLook {
         }
     }
 
-    /// Escape: hides Find first, then closes.
+    /// Escape: takes the keyboard back from the text first, then closes.
     fn dismiss(&mut self, _: &Dismiss, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.close_find(window, cx) {
+        if !self.leave_text(window, cx) {
             self.close(&Close, window, cx);
         }
     }
@@ -715,7 +710,6 @@ impl QuickLook {
     }
 
     fn release_drag(&mut self, cx: &mut Context<Self>) {
-        self.release_text();
         if let Content::Picture(picture) = &mut self.content {
             if picture.dragging.take().is_some() {
                 cx.notify();
@@ -724,9 +718,6 @@ impl QuickLook {
     }
 
     fn turn_page(&mut self, delta: isize, cx: &mut Context<Self>) {
-        if self.scroll_text(TextScroll::Pages(delta as f32), cx) {
-            return;
-        }
         self.activity(cx);
         let Content::Pdf(pdf) = &mut self.content else { return };
         pdf.turn(delta);
@@ -735,9 +726,6 @@ impl QuickLook {
     }
 
     fn page_end(&mut self, end: bool, cx: &mut Context<Self>) {
-        if self.scroll_text(if end { TextScroll::End } else { TextScroll::Start }, cx) {
-            return;
-        }
         self.activity(cx);
         let Content::Pdf(pdf) = &mut self.content else { return };
         pdf.scroll_to_end(end);
