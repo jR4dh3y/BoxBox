@@ -124,7 +124,7 @@ pub(crate) fn load(subject: &Subject, room: Room) -> Load {
             Ok(player) => Loaded::Media(player, (kind == Kind::Audio).then(|| poster(subject)).flatten()),
             Err(error) => Loaded::Other { poster: poster(subject), note: Some(format!("{error:#}")) },
         },
-        kind => match textual(kind, &path).map(|known| text::read(&path, known, &super::colours::language(&item.name))) {
+        kind => match textual(kind, &path).map(|known| text::read(&path, known)) {
             Some(Ok(Some(text))) => Loaded::Text(text),
             Some(Err(error)) => Loaded::Other { poster: None, note: Some(format!("{error:#}")) },
             Some(Ok(None)) | None => Loaded::Other { poster: poster(subject), note: None },

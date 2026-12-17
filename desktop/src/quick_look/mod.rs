@@ -17,7 +17,6 @@ pub(crate) mod panel;
 pub(crate) mod pdf;
 pub(crate) mod picture;
 pub(crate) mod player;
-mod colours;
 mod reader;
 mod text;
 mod view;
@@ -385,7 +384,7 @@ impl QuickLook {
                 let (width, height) = (shown.picture.width, shown.picture.height);
                 Content::Picture(PictureView { drawn: Drawn::shown(shown), width, height, zoom: Zoom::default(), rotating: false, queued_turns: 0, dragging: None })
             }
-            Loaded::Text(text) => Content::Text(TextView::new(text, &self.subject.item.name)),
+            Loaded::Text(text) => Content::Text(TextView::new(text)),
             Loaded::Pdf(document, first) => Content::Pdf(PdfView::new(document, first, self.pdf_room(), self.scale_factor)),
             Loaded::Media(player, poster) => {
                 let changes = player.changes();

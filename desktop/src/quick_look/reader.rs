@@ -1,6 +1,6 @@
-//! Text in Quick Look: GPUI Kit's code editor, read-only. It colours the
-//! file with tree-sitter, numbers its lines, finds (Ctrl+F), selects and
-//! copies, and wraps on demand. Quick Look keeps the keyboard until the text
+//! Text in Quick Look: GPUI Kit's code editor, read-only, as plain text. It
+//! numbers the lines, finds (Ctrl+F), selects and copies, and wraps on
+//! demand. Colours are left to the file's own editor, a key away. Quick Look keeps the keyboard until the text
 //! is clicked or searched, so the arrow keys still step through the folder;
 //! Escape hands the keyboard back.
 
@@ -19,7 +19,6 @@ pub(crate) struct TextView {
     /// The file's text until the editor holds it; the editor needs a window.
     pending: Option<String>,
     editor: Option<Entity<EditorState>>,
-    language: SharedString,
     pub(super) line_count: usize,
     /// Whether the file goes on past what is shown.
     pub(super) truncated: bool,
@@ -31,11 +30,10 @@ pub(crate) struct TextView {
 }
 
 impl TextView {
-    pub(super) fn new(text: Text, name: &str) -> Self {
+    pub(super) fn new(text: Text) -> Self {
         Self {
             pending: Some(text.lines.iter().map(|line| line.as_ref()).collect::<Vec<&str>>().join("\n")),
             editor: None,
-            language: super::colours::language(name),
             line_count: text.lines.len(),
             truncated: text.truncated,
             size: TEXT_SIZE,
@@ -48,8 +46,7 @@ impl TextView {
     /// Makes the editor once there is a window to make it in.
     pub(super) fn follow(&mut self, window: &mut Window, cx: &mut App) {
         let Some(text) = self.pending.take() else { return };
-        let language = self.language.clone();
-        self.editor = Some(cx.new(|cx| EditorState::new(window, cx).language(language).soft_wrap(false).default_value(text)));
+        self.editor = Some(cx.new(|cx| EditorState::new(window, cx).soft_wrap(false).default_value(text)));
     }
 
 }

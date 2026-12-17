@@ -1,5 +1,4 @@
-//! Text files for Quick Look: the start of the file, as lines, with the
-//! Details panel's first lines coloured for their language.
+//! Text files for Quick Look: the start of the file, as lines.
 
 use std::io::Read;
 use std::path::Path;
@@ -7,7 +6,6 @@ use std::path::Path;
 use anyhow::Result;
 use gpui::SharedString;
 
-use super::colours::{self, Span};
 
 /// Read from the start; a log of gigabytes shows its first part.
 const MAX_BYTES: u64 = 1 << 20;
@@ -22,25 +20,19 @@ pub(crate) const PREVIEW_LINES: usize = 40;
 
 pub(crate) struct Text {
     pub(crate) lines: Vec<SharedString>,
-    /// The first `PREVIEW_LINES` lines' colours.
-    pub(crate) spans: Vec<Vec<Span>>,
     /// Whether the file goes on past what is shown.
     pub(crate) truncated: bool,
 }
 
 /// The file as text, or `None` when it is not text. `known` is for types that
 /// are text by name, which may hold a stray invalid byte.
-pub(crate) fn read(path: &Path, known: bool, language: &str) -> Result<Option<Text>> {
+pub(crate) fn read(path: &Path, known: bool) -> Result<Option<Text>> {
     let mut bytes = Vec::new();
     let file = super::content::open_regular(path)?;
     file.take(MAX_BYTES + 1).read_to_end(&mut bytes)?;
     let cut = bytes.len() as u64 > MAX_BYTES;
     bytes.truncate(MAX_BYTES as usize);
-    Ok(decode(&bytes, known, cut).map(|text| {
-        let mut text = split(&text, cut);
-        text.spans = colours::of(language, &text.lines, PREVIEW_LINES);
-        text
-    }))
+    Ok(decode(&bytes, known, cut).map(|text| split(&text, cut)))
 }
 
 fn decode(bytes: &[u8], known: bool, cut: bool) -> Option<String> {
@@ -84,7 +76,7 @@ fn split(text: &str, cut: bool) -> Text {
         }
         lines.push(SharedString::from(shown));
     }
-    Text { lines, spans: Vec::new(), truncated }
+    Text { lines, truncated }
 }
 
 #[cfg(test)]

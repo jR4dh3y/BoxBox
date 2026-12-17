@@ -22,7 +22,6 @@ use gpui::{
 use super::content::{self, Load, Loaded, Room, Staged, Subject};
 use super::pdf::Document;
 use super::player::{self, clock, speaker, Playback, Player, Sound, Status};
-use super::colours::Span;
 use super::Drawn;
 use crate::api::{Api, FileInfo};
 use crate::components::glass::{draggable, slider, slider_share, wheel_step, SliderDrag, SliderLook, SliderPointer};
@@ -95,8 +94,8 @@ enum Live {
     /// Not loaded yet, or a type the panel draws as its thumbnail.
     None,
     Picture(Drawn),
-    /// The first lines, and their colours.
-    Text(Arc<Vec<(SharedString, Vec<Span>)>>),
+    /// The first lines.
+    Text(Arc<Vec<SharedString>>),
     Page(Page),
     Media(Media),
 }
@@ -387,7 +386,7 @@ impl PanelPreview {
             }
             Loaded::Text(text) => {
                 self.shape = Some(Shape::Text);
-                Live::Text(Arc::new(text.lines.into_iter().zip(text.spans).take(super::text::PREVIEW_LINES).collect()))
+                Live::Text(Arc::new(text.lines.into_iter().take(super::text::PREVIEW_LINES).collect()))
             }
             Loaded::Pdf(document, first) => {
                 self.shape = Some(Shape::Page);
@@ -663,10 +662,7 @@ impl Render for PanelPreview {
                         .text_size(px(10.))
                         .line_height(px(15.))
                         .text_color(c(TEXT_SECONDARY))
-                        .children(lines.iter().flat_map(|lines| lines.iter()).map(|(line, spans)| {
-                            let words = if line.is_empty() { SharedString::from(" ") } else { line.clone() };
-                            div().whitespace_nowrap().overflow_hidden().child(gpui::StyledText::new(words).with_highlights(spans.clone()))
-                        })),
+                        .children(lines.iter().flat_map(|lines| lines.iter()).map(|line| div().whitespace_nowrap().overflow_hidden().child(if line.is_empty() { SharedString::from(" ") } else { line.clone() }))),
                     cx,
                 )
                 .into_any_element()
