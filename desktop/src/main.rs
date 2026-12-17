@@ -189,7 +189,7 @@ fn main() {
         .with_assets(assets::Assets)
         .run(move |cx: &mut App| {
             drop(platform_init);
-            let _span = profile::span("open window");
+            let span = profile::span("open window");
             let fonts = fonts.join().expect("font lookup panicked");
             workspace::bind_keys(cx);
             cx.set_global(components::UiFont(fonts.sans.clone()));
@@ -224,14 +224,18 @@ fn main() {
                     })
                 },
             );
-            show(opening, "BoxBox", cx);
+            show(opening, "BoxBox", Some(span), cx);
         });
 }
 
 /// Brings the window GPUI opens forward, or ends the app when it cannot open one.
-fn show<V: 'static>(opening: gpui::Task<anyhow::Result<gpui::WindowHandle<V>>>, name: &'static str, cx: &mut App) {
+/// `span` ends once the window is open, since GPUI opens it later.
+fn show<V: 'static>(opening: gpui::Task<anyhow::Result<gpui::WindowHandle<V>>>, name: &'static str, span: Option<profile::Span>, cx: &mut App) {
     cx.spawn(async move |cx| match opening.await {
-        Ok(_) => cx.update(|cx| cx.activate(true)),
+        Ok(_) => {
+            drop(span);
+            cx.update(|cx| cx.activate(true));
+        }
         Err(error) => {
             eprintln!("boxbox: could not open the {name} window: {error:#}");
             std::process::exit(1);
@@ -254,6 +258,6 @@ fn run_gallery(font: SharedString) {
             },
             |_, cx| cx.new(|_| gallery::Gallery::new(font)),
         );
-        show(opening, "gallery", cx);
+        show(opening, "gallery", None, cx);
     });
 }
