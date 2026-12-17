@@ -51,3 +51,12 @@ test('a touch menu acts on the selection only when it holds the item', () => {
 	assert.deepEqual(cursor.menuTargets(b), [a, b]);
 	assert.deepEqual(cursor.menuTargets(c), [c]);
 });
+
+test('a selection the view does not show leaves taps opening', () => {
+	const a = file('a');
+	const b = file('b');
+	// A search shows only b, and a, picked before it, stays selected out of view.
+	const cursor = new ViewCursor(() => ({ items: [b], selectedPaths: new Set([a.path]) }));
+	assert.equal(cursor.selecting, false);
+	assert.equal(cursor.tap(b), 'open');
+});

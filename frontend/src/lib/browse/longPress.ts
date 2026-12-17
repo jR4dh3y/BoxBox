@@ -5,24 +5,37 @@ const HOLD_MS = 500;
 const SLOP_PX = 10;
 
 /**
- * Swallows the click a lifted finger sends after a hold. It is caught on the window, since the
- * hold may have moved the page and put another item under the finger.
+ * Swallows the click a lifted finger sends after a hold. It is caught on `target`, the window,
+ * since the hold may have moved the page and put another item under the finger. The finger may
+ * rest for any time, so the wait for that click starts when it lifts.
  */
-function swallowNextClick() {
-	const swallow = (event: MouseEvent) => {
+export function swallowNextClick(target: EventTarget) {
+	let timer: ReturnType<typeof setTimeout> | undefined;
+	const swallow = (event: Event) => {
 		event.preventDefault();
 		event.stopImmediatePropagation();
 		done();
 	};
-	const done = () => {
-		clearTimeout(timer);
-		window.removeEventListener('click', swallow, { capture: true });
-		window.removeEventListener('pointerdown', done, { capture: true });
-	};
 	// A click comes right after the finger lifts, or not at all.
-	const timer = setTimeout(done, 1000);
-	window.addEventListener('click', swallow, { capture: true });
-	window.addEventListener('pointerdown', done, { capture: true });
+	const lifted = () => {
+		clearTimeout(timer);
+		timer = setTimeout(done, 1000);
+	};
+	const listeners: [string, (event: Event) => void][] = [
+		['click', swallow],
+		['pointerup', lifted],
+		['pointercancel', lifted],
+		// A new touch, or a key's click, is not the lifted finger's.
+		['pointerdown', done],
+		['keydown', done]
+	];
+	function done() {
+		clearTimeout(timer);
+		for (const [type, listener] of listeners)
+			target.removeEventListener(type, listener, { capture: true });
+	}
+	for (const [type, listener] of listeners)
+		target.addEventListener(type, listener, { capture: true });
 }
 
 /**
@@ -48,7 +61,7 @@ export function longPress(container: HTMLElement, onHold: (path: string) => void
 		release();
 		if (held || path === undefined) return;
 		held = true;
-		swallowNextClick();
+		swallowNextClick(window);
 		navigator.vibrate?.(10);
 		onHold(path);
 	};

@@ -389,6 +389,7 @@
 		serverName={data.serverName}
 		canGoBack={location.canGoBack}
 		canGoForward={location.canGoForward}
+		browserHistory={!paneState}
 		onBack={location.back}
 		onForward={location.forward}
 		onHistoryMenu={(back, x, y) => void openHistoryMenu(back, x, y)}
@@ -431,7 +432,7 @@
 			favoritePaths={files.favoritePaths}
 			onSelectAll={() => selection.set(new Set(data.displayItems.map((item) => item.path)))}
 			onClear={selection.clear}
-			onAction={(action, items) => void files.handleContextMenuAction(action, items)}
+			onAction={(action, items) => files.handleContextMenuAction(action, items)}
 		/>
 	{:catch}
 		<LoadError label="selection bar" inline />
@@ -484,7 +485,8 @@
 		<!-- Toolbar with navigation and path bar -->
 		{#if paneState?.location.page !== 'trash'}
 			<!-- The selection bar covers the toolbar instead of replacing it, so no row moves under the finger. -->
-			<div class="relative">
+			<!-- The wrapper holds both on the toolbar's z-50 layer, so a later z-50 menu such as More draws over them. -->
+			<div class="relative z-50">
 				{@render browserToolbar()}
 				{#if touchSelecting}
 					<div class="absolute inset-0 z-[51]">{@render selectionBar('top')}</div>

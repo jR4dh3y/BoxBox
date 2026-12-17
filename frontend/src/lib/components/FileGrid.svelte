@@ -171,7 +171,7 @@
 	} | null>(null);
 	const touch = $derived(touchScreen.current);
 	/** Touch selection: tiles show round checks, and a tap picks instead of opening. */
-	const selecting = $derived(touch && selectedPaths.size > 0);
+	const selecting = $derived(touch && cursor.selecting);
 	// Fingers select by long press, so the setting's checkboxes are for a mouse.
 	const showCheckboxes = $derived(selectionCheckboxes && !touch);
 	// The keyboard cursor's mark means nothing to a finger.

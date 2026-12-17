@@ -31,6 +31,8 @@
 		serverName?: string;
 		canGoBack?: boolean;
 		canGoForward?: boolean;
+		/** Back and Forward walk the browser's history, so a narrow toolbar can leave Forward to it. */
+		browserHistory?: boolean;
 		onBack?: () => void;
 		onForward?: () => void;
 		/** Right-click on Back or Forward: the places in that direction. */
@@ -69,6 +71,7 @@
 		serverName,
 		canGoBack = false,
 		canGoForward = false,
+		browserHistory = false,
 		onBack,
 		onForward,
 		onHistoryMenu,
@@ -140,10 +143,10 @@
 		>
 			<ChevronLeft size={18} />
 		</button>
-		<!-- Phones go forward with the browser; the room goes to the path. -->
+		<!-- Phones go forward with the browser; the room goes to the path. A pane's history is its own. -->
 		<button
 			type="button"
-			class="{navBtnClass} @max-md:hidden"
+			class="{navBtnClass} {browserHistory ? '@max-md:hidden' : ''}"
 			disabled={!canGoForward}
 			onclick={onForward}
 			oncontextmenu={(event) => {

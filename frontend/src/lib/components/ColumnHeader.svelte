@@ -59,6 +59,11 @@
 		<!-- One column has no headers to tap, so sorting moves to a menu. Phones alone load it. -->
 		{#await import('./SortByRow.svelte') then { default: SortByRow }}
 			<SortByRow {height} {thClass} {sortedBy} {sortDir} {sortable} {onSort} />
+		{:catch}
+			<!-- Keep a header, so the list says why sorting is gone and how to get it back. -->
+			<tr>
+				<th class={thClass}><span role="alert">Sorting could not load. Reload the page.</span></th>
+			</tr>
 		{/await}
 	{:else}
 		<tr

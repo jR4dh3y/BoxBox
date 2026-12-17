@@ -35,15 +35,16 @@
 		favoritePaths: Set<string>;
 		onSelectAll: () => void;
 		onClear: () => void;
-		onAction: (action: string, items: FileInfo[]) => void;
+		onAction: (action: string, items: FileInfo[]) => Promise<boolean>;
 	} = $props();
 
 	let menu = $state<{ x: number; y: number } | null>(null);
 	const buttons = $derived(selectionButtons(selected, readOnly));
 
-	function run(action: SelectionAction) {
+	async function run(action: SelectionAction) {
 		const items = selected;
-		onAction(action, items);
+		// Report success only once the command ran: the first waits for the actions code to load.
+		if (!(await onAction(action, items))) return;
 		// The paste happens in another folder, so selecting here is over.
 		if (action === 'copy' || action === 'cut') {
 			toastStore.info(clipboardHint(action, items.length));
@@ -88,7 +89,7 @@
 				type="button"
 				class="flex min-w-14 flex-1 flex-col items-center gap-0.5 py-2 text-[11px] text-text-secondary active:bg-surface-tertiary disabled:text-text-disabled"
 				disabled={button.disabled}
-				onclick={() => run(button.id)}
+				onclick={() => void run(button.id)}
 			>
 				<Icon size={20} />
 				{button.label}
@@ -120,7 +121,7 @@
 			{readOnly}
 			x={menu.x}
 			y={menu.y}
-			onSelect={(action) => onAction(action, selected)}
+			onSelect={(action) => void onAction(action, selected)}
 			onClose={() => (menu = null)}
 		/>
 	{:catch}

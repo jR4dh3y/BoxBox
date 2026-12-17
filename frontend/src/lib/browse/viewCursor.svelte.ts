@@ -114,11 +114,20 @@ export class ViewCursor {
 	}
 
 	/**
+	 * Touch selection is on while a shown item is selected. A search can hide selected items, and
+	 * those alone must not turn taps into picks, since the selection bars do not count them.
+	 */
+	get selecting(): boolean {
+		const { items, selectedPaths } = this.props();
+		return selectedPaths.size > 0 && items.some((item) => selectedPaths.has(item.path));
+	}
+
+	/**
 	 * A tap on a touch screen, as phone file managers take it: it opens the item, or picks and
 	 * unpicks it while something is selected. Returns whether to open it.
 	 */
 	tap(item: FileInfo): 'open' | 'picked' {
-		if (this.props().selectedPaths.size === 0) return 'open';
+		if (!this.selecting) return 'open';
 		this.toggle(item);
 		return 'picked';
 	}
