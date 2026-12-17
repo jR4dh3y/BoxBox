@@ -1451,7 +1451,7 @@ impl Workspace {
     /// Drops every thumbnail, releasing their GPU textures.
     pub(crate) fn clear_thumbnails(&mut self, cx: &mut Context<Self>) {
         for image in self.thumbnail_cache.invalidate() {
-            cx.drop_image(image, None);
+            crate::gpu_images::release(image, cx);
         }
         self.folder_peeks.clear();
     }
@@ -1482,7 +1482,7 @@ impl Workspace {
             let _ = this.update(cx, |this, cx| match result {
                 Some(result) => {
                     for image in this.thumbnail_cache.finish(key, generation, result) {
-                        cx.drop_image(image, None);
+                        crate::gpu_images::release(image, cx);
                     }
                     cx.notify();
                 }

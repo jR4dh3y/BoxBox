@@ -139,7 +139,7 @@ impl Workspace {
         let position = match cursor {
             Some(index) => {
                 let (row, column) = (index / columns, index % columns);
-                let tile = self.grid_metrics();
+                let tile = self.grid_metrics().filling(self.pane_width(target, window));
                 let x = if columns == 1 { 40. } else { tile.padding + column as f32 * (tile.tile_width + tile.gap) + tile.tile_width / 2. };
                 bounds.origin + offset + gpui::point(px(x), px((row as f32 + 0.75) * item_height))
             }

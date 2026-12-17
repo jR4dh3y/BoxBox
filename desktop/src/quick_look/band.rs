@@ -19,7 +19,10 @@ use gpui::{
 
 use super::player::{clock, speaker, Playback};
 use super::view::{black, white};
-use super::{Close, Content, MediaView, NextPage, OpenInApp, PreviousPage, QuickLook, Rotate, ZoomActual, ZoomFit, ZoomIn, ZoomOut, CHROME_FADE, STRIP_SLIDE, TEXT_SIZE};
+use super::{
+    Close, Content, MediaView, NextPage, OpenFind, OpenInApp, PreviousPage, QuickLook, Rotate, RotateBack, ToggleWrap, ZoomActual, ZoomFit, ZoomIn, ZoomOut, CHROME_FADE,
+    STRIP_SLIDE, TEXT_SIZE,
+};
 use crate::components::glass::{draggable, glass_button, glass_divider, glass_reading, slider, wheel_step, GlassFace, SliderLook, GLASS_HEIGHT, READING_WIDTH};
 use crate::components::{marquee, motion, Ellipsis};
 use crate::format::{file_size, type_description};
@@ -77,9 +80,9 @@ fn span(buttons: usize, readings: usize, dividers: usize, others: &[f32]) -> f32
 /// The least width of the controls `content` shows, as `QuickLook::controls` lays them out.
 fn controls_width(content: &Content) -> f32 {
     match content {
-        Content::Picture(_) => span(3, 0, 1, &[PICTURE_READING]),
-        Content::Pdf(_) => span(4, 2, 1, &[]),
-        Content::Text(_) => span(2, 1, 0, &[]),
+        Content::Picture(_) => span(4, 0, 1, &[PICTURE_READING]),
+        Content::Pdf(_) => span(5, 2, 2, &[]),
+        Content::Text(_) => span(4, 1, 1, &[]),
         Content::Media(media) if !matches!(media.status.playback, Playback::Failed(_)) => span(2, 0, 0, &[TIME_WIDTH, SEEK_MIN, TIME_WIDTH, VOLUME_WIDTH]),
         _ => 0.,
     }
@@ -247,7 +250,8 @@ impl QuickLook {
                     reading("quick-look-zoom", words, Some(toggle)).min_w(px(84.)).into_any_element(),
                     action_button("quick-look-zoom-in", "plus", ZoomIn.boxed_clone(), scale < super::zoom::MAX_SCALE).into_any_element(),
                     glass_divider().into_any_element(),
-                    action_button("quick-look-rotate", "rotate-cw", Rotate.boxed_clone(), !picture.rotating).into_any_element(),
+                    action_button("quick-look-rotate-back", "rotate-ccw", RotateBack.boxed_clone(), true).into_any_element(),
+                    action_button("quick-look-rotate", "rotate-cw", Rotate.boxed_clone(), true).into_any_element(),
                 ]
             }
             Content::Pdf(pdf) => {
@@ -260,9 +264,14 @@ impl QuickLook {
                     action_button("quick-look-zoom-out", "minus", ZoomOut.boxed_clone(), pdf.zoom > super::pages::MIN_ZOOM).into_any_element(),
                     reading("quick-look-zoom", percent(pdf.zoom), Some(ZoomFit.boxed_clone())).into_any_element(),
                     action_button("quick-look-zoom-in", "plus", ZoomIn.boxed_clone(), pdf.zoom < super::pages::MAX_ZOOM).into_any_element(),
+                    glass_divider().into_any_element(),
+                    action_button("quick-look-rotate", "rotate-cw", Rotate.boxed_clone(), true).into_any_element(),
                 ]
             }
             Content::Text(text) => vec![
+                action_button("quick-look-find", "search", OpenFind.boxed_clone(), true).when(text.find.is_some(), |button| button.bg(white(0.16))).into_any_element(),
+                action_button("quick-look-wrap", "wrap-text", ToggleWrap.boxed_clone(), true).when(text.wrap, |button| button.bg(white(0.16))).into_any_element(),
+                glass_divider().into_any_element(),
                 action_button("quick-look-zoom-out", "a-arrow-down", ZoomOut.boxed_clone(), text.size > super::TEXT_SIZES.0).into_any_element(),
                 reading("quick-look-zoom", percent(text.size / TEXT_SIZE), Some(ZoomFit.boxed_clone())).into_any_element(),
                 action_button("quick-look-zoom-in", "a-arrow-up", ZoomIn.boxed_clone(), text.size < super::TEXT_SIZES.1).into_any_element(),

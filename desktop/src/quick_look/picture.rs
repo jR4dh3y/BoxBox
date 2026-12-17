@@ -182,13 +182,14 @@ fn vector(path: &Path, edge: u32) -> Result<Picture> {
     Ok(Picture { frames: vec![image::Frame::new(buffer)], width: natural.width().round() as u32, height: natural.height().round() as u32 })
 }
 
-/// `image` turned a quarter clockwise, every frame of it, for viewing.
-pub(crate) fn turned(image: &gpui::RenderImage) -> Option<Picture> {
+/// `image` turned a quarter, clockwise or back, every frame of it, for viewing.
+pub(crate) fn turned(image: &gpui::RenderImage, clockwise: bool) -> Option<Picture> {
     let frames = (0..image.frame_count())
         .map(|index| {
             let size = image.size(index);
             let pixels = image::RgbaImage::from_raw(size.width.0 as u32, size.height.0 as u32, image.as_bytes(index)?.to_vec())?;
-            Some(image::Frame::from_parts(image::imageops::rotate90(&pixels), 0, 0, image.delay(index)))
+            let turned = if clockwise { image::imageops::rotate90(&pixels) } else { image::imageops::rotate270(&pixels) };
+            Some(image::Frame::from_parts(turned, 0, 0, image.delay(index)))
         })
         .collect::<Option<Vec<_>>>()?;
     let (width, height) = frames.first()?.buffer().dimensions();

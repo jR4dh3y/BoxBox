@@ -88,6 +88,13 @@ impl Zoom {
         self.zoom_to(to, anchor, natural, room);
     }
 
+    /// The same zoom on the picture turned a quarter: the part shown stays
+    /// in the middle, turned with it.
+    pub(crate) fn turned(&self, clockwise: bool) -> Self {
+        let (x, y) = self.offset;
+        Self { scale: self.scale, offset: if clockwise { (-y, x) } else { (y, -x) } }
+    }
+
     /// Keeps the picture inside a room that changed size.
     pub(crate) fn follow(&mut self, natural: (f32, f32), room: Bounds<Pixels>) {
         self.clamp(natural, room);
@@ -158,6 +165,17 @@ mod tests {
         let rect = zoom.rect(natural, large);
         assert_eq!((rect.origin.x, rect.origin.y), (px(100.), px(100.)), "centred, as it would open there");
         assert_eq!(zoom.scale(natural, large), 1., "the zoom stays");
+    }
+
+    #[test]
+    fn a_turned_zoom_keeps_its_scale_and_turns_its_offset() {
+        let mut zoom = Zoom::default();
+        zoom.zoom_to(1., room().center(), (800., 600.), room());
+        zoom.pan((30., -10.), (800., 600.), room());
+        let turned = zoom.turned(true);
+        assert_eq!((turned.scale, turned.offset), (zoom.scale, (10., 30.)));
+        assert_eq!(turned.turned(false), zoom);
+        assert!(Zoom::default().turned(true).is_fitted());
     }
 
     #[test]

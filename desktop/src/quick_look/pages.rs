@@ -1,12 +1,14 @@
 //! A PDF in Quick Look scrolls as one column of pages, as Evince and Preview
-//! show it, and zooms with Ctrl and the wheel or the band's buttons. Only the
-//! pages on screen are drawn, one at a time and nearest the middle first, at
-//! the width they are shown; the rest wait as blank sheets.
+//! show it, zooms with Ctrl and the wheel, a pinch or the band's buttons, and
+//! turns a quarter at a time. Only the pages on screen are drawn, one at a
+//! time and nearest the middle first, at the width they are shown; the rest
+//! wait as blank sheets.
 
 use std::collections::HashMap;
 use std::ops::Range;
+use std::sync::Arc;
 
-use gpui::{Bounds, Context, Pixels, Point};
+use gpui::{Bounds, Context, Pixels, Point, RenderImage};
 
 use super::pdf::{Document, PageSize};
 use super::{Content, Drawn, QuickLook};
@@ -66,14 +68,23 @@ impl Layout {
     }
 }
 
+/// A page drawn, the pixel width it was drawn at before turning, and the
+/// quarter turns it was drawn with.
+pub(crate) struct DrawnPage {
+    pub(crate) drawn: Drawn,
+    width: u32,
+    pub(crate) quarter: u8,
+}
+
 pub(crate) struct PdfView {
     pub(crate) document: Document,
     /// 1 fits the widest page to the room.
     pub(crate) zoom: f32,
     /// How far the column is scrolled, right and down.
     pub(crate) scroll: (f32, f32),
-    /// Drawn pages, and the pixel width each was drawn at.
-    pub(crate) pages: HashMap<usize, (Drawn, u32)>,
+    pub(crate) pages: HashMap<usize, DrawnPage>,
+    /// Quarter turns clockwise the pages are shown with.
+    pub(crate) quarter: u8,
     drawing: Option<usize>,
     /// Pages that failed to draw, and why; asked for again once they leave the screen.
     failed: HashMap<usize, String>,
@@ -89,8 +100,23 @@ pub(crate) struct PdfView {
 impl PdfView {
     pub(crate) fn new(document: Document, first: image::Frame, room: Bounds<Pixels>, scale_factor: f32) -> Self {
         let width = first.buffer().width();
-        let pages = HashMap::from([(0, (Drawn::new(vec![first], None), width))]);
-        Self { document, zoom: 1., scroll: (0., 0.), pages, drawing: None, failed: HashMap::new(), turned: Some(0), room, scale_factor }
+        let pages = HashMap::from([(0, DrawnPage { drawn: Drawn::new(vec![first], None), width, quarter: 0 })]);
+        Self { document, zoom: 1., scroll: (0., 0.), pages, quarter: 0, drawing: None, failed: HashMap::new(), turned: Some(0), room, scale_factor }
+    }
+
+    /// Whether pages show on their side, so their width and height swap.
+    fn sideways(&self) -> bool {
+        self.quarter % 2 == 1
+    }
+
+    /// Turns the pages a quarter, keeping the current one at the top.
+    pub(crate) fn rotate(&mut self, clockwise: bool) {
+        let page = self.current();
+        self.quarter = (self.quarter + if clockwise { 1 } else { 3 }) % 4;
+        let layout = self.layout();
+        self.turned = Some(page);
+        self.scroll = (self.scroll.0, layout.tops.get(page).map_or(0., |top| top - PAD_TOP));
+        self.clamp(&layout);
     }
 
     pub(crate) fn count(&self) -> usize {
@@ -98,7 +124,12 @@ impl PdfView {
     }
 
     pub(crate) fn layout(&self) -> Layout {
-        layout(self.document.sizes(), f32::from(self.room.size.width), self.zoom)
+        let width = f32::from(self.room.size.width);
+        if self.sideways() {
+            let sizes: Vec<PageSize> = self.document.sizes().iter().map(|&(width, height)| (height, width)).collect();
+            return layout(&sizes, width, self.zoom);
+        }
+        layout(self.document.sizes(), width, self.zoom)
     }
 
     /// The page most of the screen shows, for "Page 3 of 12".
@@ -191,9 +222,12 @@ impl PdfView {
             .visible(self.scroll.1, room_height)
             .filter(|page| !self.failed.contains_key(page))
             .filter_map(|page| {
-                let pixels = (layout.sizes[page].0 * self.scale_factor).ceil() as u32;
+                // Drawn upright, then turned: a page on its side is drawn as wide as it shows tall.
+                let (shown_width, shown_height) = layout.sizes[page];
+                let upright = if self.sideways() { shown_height } else { shown_width };
+                let pixels = (upright * self.scale_factor).ceil() as u32;
                 let width = pixels.div_ceil(DRAW_STEP).saturating_mul(DRAW_STEP).clamp(DRAW_STEP, MAX_DRAW);
-                let sharp = self.pages.get(&page).is_some_and(|(_, drawn)| *drawn >= pixels.min(MAX_DRAW));
+                let sharp = self.pages.get(&page).is_some_and(|drawn| drawn.quarter == self.quarter && drawn.width >= pixels.min(MAX_DRAW));
                 (!sharp).then_some((page, width))
             })
             .min_by(|a, b| distance(a.0).total_cmp(&distance(b.0)))
@@ -214,8 +248,8 @@ impl QuickLook {
         let generation = self.generation;
         let Content::Pdf(pdf) = &mut self.content else { return };
         for page in pdf.far() {
-            if let Some((drawn, _)) = pdf.pages.remove(&page) {
-                drawn.release(cx);
+            if let Some(page) = pdf.pages.remove(&page) {
+                page.drawn.release(cx);
             }
         }
         // A failed page is tried again when it comes back on screen.
@@ -226,25 +260,26 @@ impl QuickLook {
         }
         let Some((page, width)) = pdf.wanted() else { return };
         pdf.drawing = Some(page);
-        let pages = pdf.document.pages();
+        let (pages, quarter) = (pdf.document.pages(), pdf.quarter);
         cx.spawn(async move |this, cx| {
-            let drawn = cx.background_executor().spawn(async move { pages.render(page, width) }).await;
-            this.update(cx, |this, cx| this.page_drawn(generation, page, width, drawn, cx)).ok();
+            let drawn = cx.background_executor().spawn(async move { pages.render(page, width).map(|frame| turn_frame(frame, quarter)) }).await;
+            this.update(cx, |this, cx| this.page_drawn(generation, page, (width, quarter), drawn, cx)).ok();
         })
         .detach();
     }
 
-    fn page_drawn(&mut self, generation: u64, page: usize, width: u32, drawn: anyhow::Result<image::Frame>, cx: &mut Context<Self>) {
+    fn page_drawn(&mut self, generation: u64, page: usize, (width, quarter): (u32, u8), drawn: anyhow::Result<image::Frame>, cx: &mut Context<Self>) {
         if generation != self.generation {
             return;
         }
         let Content::Pdf(pdf) = &mut self.content else { return };
         pdf.drawing = None;
         match drawn {
+            // Turned meanwhile: drawn again the new way.
+            Ok(_) if quarter != pdf.quarter => {}
             Ok(frame) => {
-                if let Some((old, _)) = pdf.pages.insert(page, (Drawn::new(vec![frame], None), width)) {
-                    // Drawn this frame still; freed with the next retired images.
-                    self.retired.push(old.image);
+                if let Some(old) = pdf.pages.insert(page, DrawnPage { drawn: Drawn::new(vec![frame], None), width, quarter }) {
+                    old.drawn.release(cx);
                 }
                 pdf.failed.remove(&page);
             }
@@ -254,6 +289,54 @@ impl QuickLook {
         }
         self.draw_pages(cx);
         cx.notify();
+    }
+}
+
+/// A page drawn upright, turned `quarter` times clockwise.
+fn turn_frame(frame: image::Frame, quarter: u8) -> image::Frame {
+    let buffer = frame.into_buffer();
+    image::Frame::new(match quarter % 4 {
+        1 => image::imageops::rotate90(&buffer),
+        2 => image::imageops::rotate180(&buffer),
+        3 => image::imageops::rotate270(&buffer),
+        _ => buffer,
+    })
+}
+
+impl QuickLook {
+    /// The pages drawn the old way are turned too, off the UI thread, so they
+    /// show turned at once instead of blank until Poppler draws them again.
+    pub(crate) fn turn_pages(&mut self, clockwise: bool, cx: &mut Context<Self>) {
+        let generation = self.generation;
+        let Content::Pdf(pdf) = &mut self.content else { return };
+        let (to, from) = (pdf.quarter, (pdf.quarter + if clockwise { 3 } else { 1 }) % 4);
+        let drawn: Vec<(usize, Arc<RenderImage>)> = pdf.pages.iter().filter(|(_, page)| page.quarter == from).map(|(index, page)| (*index, page.drawn.image.clone())).collect();
+        cx.spawn(async move |this, cx| {
+            let turned: Vec<(usize, super::picture::Picture)> = cx
+                .background_executor()
+                .spawn(async move { drawn.into_iter().filter_map(|(index, image)| Some((index, super::picture::turned(&image, clockwise)?))).collect() })
+                .await;
+            this.update(cx, |this, cx| {
+                if generation != this.generation {
+                    return;
+                }
+                let Content::Pdf(pdf) = &mut this.content else { return };
+                if pdf.quarter != to {
+                    return;
+                }
+                for (index, picture) in turned {
+                    let Some(page) = pdf.pages.get_mut(&index).filter(|page| page.quarter == from) else { continue };
+                    let old = std::mem::replace(&mut page.drawn, Drawn::new(picture.frames, None));
+                    page.quarter = to;
+                    old.release(cx);
+                }
+                this.draw_pages(cx);
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+        self.draw_pages(cx);
     }
 }
 

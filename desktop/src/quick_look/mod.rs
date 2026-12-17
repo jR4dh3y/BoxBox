@@ -17,6 +17,8 @@ pub(crate) mod panel;
 pub(crate) mod pdf;
 pub(crate) mod picture;
 pub(crate) mod player;
+mod reader;
+pub(crate) mod syntax;
 mod text;
 mod view;
 mod zoom;
@@ -28,7 +30,7 @@ use std::time::{Duration, Instant};
 
 use gpui::{
     actions, point, px, size, App, Bounds, Context, Entity, FocusHandle, KeyBinding, Pixels, Point, RenderImage, ScrollDelta, ScrollWheelEvent,
-    SharedString, Subscription, UniformListScrollHandle, WeakEntity, Window,
+    SharedString, Subscription, WeakEntity, Window,
 };
 
 pub(crate) use band::STRIP_H;
@@ -37,6 +39,7 @@ pub(crate) use view::white as glass;
 use content::{Load, Loaded, Room, Shown};
 use pages::PdfView;
 use player::{Player, Status};
+use reader::{TextScroll, TextView};
 use crate::components::glass::{slider_share, SliderDrag, SliderPointer};
 use zoom::Zoom;
 
@@ -45,7 +48,10 @@ use crate::workspace::Workspace;
 
 actions!(
     quick_look,
-    [Close, OpenInApp, Previous, Next, PreviousPage, NextPage, FirstPage, LastPage, TogglePlaying, ZoomIn, ZoomOut, ZoomFit, ZoomActual, Rotate]
+    [
+        Close, OpenInApp, Previous, Next, PreviousPage, NextPage, FirstPage, LastPage, TogglePlaying, ZoomIn, ZoomOut, ZoomFit, ZoomActual, Rotate, RotateBack,
+        OpenFind, FindNext, FindPrevious, ToggleWrap, CopyText, SelectAllText
+    ]
 );
 
 /// "Loading…" waits this long, so a quick load never flashes it.
@@ -66,8 +72,22 @@ const TEXT_SIZE: f32 = 13.;
 const TEXT_SIZES: (f32, f32) = (9., 32.);
 
 pub fn bind_keys(cx: &mut App) {
-    let context = Some("QuickLook");
+    // Typed into Find, these are letters, not commands.
+    let context = Some("QuickLook && !TextField");
+    let find = Some("QuickLook");
     cx.bind_keys([
+        KeyBinding::new("ctrl-f", OpenFind, find),
+        KeyBinding::new("/", OpenFind, context),
+        KeyBinding::new("f3", FindNext, find),
+        KeyBinding::new("ctrl-g", FindNext, find),
+        KeyBinding::new("shift-f3", FindPrevious, find),
+        KeyBinding::new("ctrl-shift-g", FindPrevious, find),
+        KeyBinding::new("shift-enter", FindPrevious, Some("QuickLookFind")),
+        KeyBinding::new("alt-z", ToggleWrap, context),
+        KeyBinding::new("w", ToggleWrap, context),
+        KeyBinding::new("ctrl-c", CopyText, context),
+        KeyBinding::new("ctrl-a", SelectAllText, context),
+        KeyBinding::new("shift-r", RotateBack, context),
         KeyBinding::new("space", Close, context),
         KeyBinding::new("escape", Close, context),
         KeyBinding::new("enter", OpenInApp, context),
@@ -117,9 +137,9 @@ impl Drawn {
     }
 
     fn release(self, cx: &mut App) {
-        cx.drop_image(self.image, None);
+        crate::gpu_images::release(self.image, cx);
         if let Some(ambient) = self.ambient {
-            cx.drop_image(ambient, None);
+            crate::gpu_images::release(ambient, cx);
         }
     }
 }
@@ -141,6 +161,8 @@ pub(crate) struct PictureView {
     height: u32,
     zoom: Zoom,
     rotating: bool,
+    /// Quarter turns asked for while one was being made, clockwise positive.
+    queued_turns: i8,
     /// Where the pointer was at the last step of a drag that moves the picture.
     dragging: Option<Point<Pixels>>,
 }
@@ -150,15 +172,6 @@ impl PictureView {
     fn natural(&self, scale_factor: f32) -> (f32, f32) {
         (self.width as f32 / scale_factor, self.height as f32 / scale_factor)
     }
-}
-
-pub(crate) struct TextView {
-    lines: Arc<Vec<SharedString>>,
-    truncated: bool,
-    scroll: UniformListScrollHandle,
-    size: f32,
-    /// The longest line, which sets how far the text scrolls sideways.
-    widest: usize,
 }
 
 pub(crate) struct MediaView {
@@ -181,8 +194,6 @@ pub(crate) struct QuickLook {
     _staged: Option<content::Staged>,
     focus: FocusHandle,
     style: Style,
-    /// Images replaced but perhaps still on screen; freed a frame later.
-    retired: Vec<Arc<RenderImage>>,
     /// Where the file is shown, and the window's scale, as of the last frame.
     stage: Bounds<Pixels>,
     scale_factor: f32,
@@ -198,8 +209,16 @@ pub(crate) struct QuickLook {
     name_hovered: Option<Instant>,
     /// From Space to the first preview drawn, when profiling.
     journey: Option<crate::profile::Journey>,
+    /// Where the pointer is, which a pinch zooms about.
+    pointer: Point<Pixels>,
+    /// How far a pinch has turned since its last quarter turn, in degrees.
+    twist: f32,
+    _pinches: Option<gpui::Task<()>>,
     _subscriptions: Vec<Subscription>,
 }
+
+/// A pinch turned this far, in degrees, turns the picture or pages a quarter.
+const TWIST: f32 = 40.;
 
 /// Whether the bottom band shows, and when that last changed, for its fade.
 struct Chrome {
@@ -230,6 +249,16 @@ impl QuickLook {
         window.focus(&focus);
         let subscriptions = vec![cx.observe(&workspace, |this, workspace, cx| this.follow(workspace, cx)), cx.on_release(|this, cx| this.release(cx))];
         let strip_from = (subject.index as f32, None);
+        let pinches = crate::gestures::listen(window).map(|pinches| {
+            cx.spawn(async move |this, cx| {
+                while let Ok(pinch) = pinches.recv().await {
+                    if this.update(cx, |this, cx| this.pinch(pinch, cx)).is_err() {
+                        break;
+                    }
+                }
+            })
+        });
+        let viewport = window.viewport_size();
         let mut quick_look = Self {
             workspace: workspace.downgrade(),
             subject: subject.clone(),
@@ -239,7 +268,6 @@ impl QuickLook {
             _staged: None,
             focus,
             style,
-            retired: Vec::new(),
             stage: stage(window.viewport_size()),
             scale_factor: window.scale_factor(),
             seek_bar: Rc::default(),
@@ -249,6 +277,9 @@ impl QuickLook {
             strip_from,
             name_hovered: None,
             journey,
+            pointer: point(viewport.width / 2., viewport.height / 2.),
+            twist: 0.,
+            _pinches: pinches,
             _subscriptions: subscriptions,
         };
         quick_look.load(subject, cx);
@@ -362,11 +393,9 @@ impl QuickLook {
         self.content = match load.loaded {
             Loaded::Picture(shown) => {
                 let (width, height) = (shown.picture.width, shown.picture.height);
-                Content::Picture(PictureView { drawn: Drawn::shown(shown), width, height, zoom: Zoom::default(), rotating: false, dragging: None })
+                Content::Picture(PictureView { drawn: Drawn::shown(shown), width, height, zoom: Zoom::default(), rotating: false, queued_turns: 0, dragging: None })
             }
-            Loaded::Text(text) => {
-                Content::Text(TextView { lines: Arc::new(text.lines), truncated: text.truncated, scroll: UniformListScrollHandle::new(), size: TEXT_SIZE, widest: text.widest })
-            }
+            Loaded::Text(text) => Content::Text(TextView::new(text)),
             Loaded::Pdf(document, first) => Content::Pdf(PdfView::new(document, first, self.pdf_room(), self.scale_factor)),
             Loaded::Media(player, poster) => {
                 let changes = player.changes();
@@ -399,7 +428,9 @@ impl QuickLook {
         media.status = player.status();
         if let Some(frame) = player.take_frame() {
             if let Some(buffer) = image::RgbaImage::from_raw(frame.width, frame.height, frame.bgra) {
-                self.retired.extend(media.frame.replace(render(vec![image::Frame::new(buffer)])));
+                if let Some(old) = media.frame.replace(render(vec![image::Frame::new(buffer)])) {
+                    crate::gpu_images::release(old, cx);
+                }
             }
         }
         cx.notify();
@@ -412,8 +443,8 @@ impl QuickLook {
         match std::mem::replace(&mut self.content, Content::Loading) {
             Content::Picture(picture) => picture.drawn.release(cx),
             Content::Pdf(pdf) => {
-                for (drawn, _) in pdf.pages.into_values() {
-                    drawn.release(cx);
+                for page in pdf.pages.into_values() {
+                    page.drawn.release(cx);
                 }
                 let_go((pdf.document, staged.take()), cx);
             }
@@ -422,7 +453,7 @@ impl QuickLook {
                     let_go((player, staged.take()), cx);
                 }
                 if let Some(frame) = media.frame {
-                    cx.drop_image(frame, None);
+                    crate::gpu_images::release(frame, cx);
                 }
                 if let Some(poster) = media.poster {
                     poster.release(cx);
@@ -434,19 +465,13 @@ impl QuickLook {
         if staged.is_some() {
             let_go(staged, cx);
         }
-        for image in self.retired.drain(..) {
-            cx.drop_image(image, None);
-        }
-    }
-
-    /// Frees replaced images the frame before last may still have drawn.
-    fn free_retired(&mut self, cx: &mut App) {
-        while self.retired.len() > 2 {
-            cx.drop_image(self.retired.remove(0), None);
-        }
     }
 
     fn close(&mut self, _: &Close, window: &mut Window, cx: &mut Context<Self>) {
+        // Escape hides Find first.
+        if self.close_find(window, cx) {
+            return;
+        }
         self.workspace.update(cx, |workspace, cx| workspace.close_quick_look(window, cx)).ok();
     }
 
@@ -581,34 +606,78 @@ impl QuickLook {
         cx.notify();
     }
 
-    /// Turns a picture a quarter clockwise, for viewing; the file is unchanged.
-    fn rotate(&mut self, cx: &mut Context<Self>) {
+    /// Turns a picture or a PDF's pages a quarter, for viewing; the file is unchanged.
+    fn rotate(&mut self, clockwise: bool, cx: &mut Context<Self>) {
         self.activity(cx);
+        if let Content::Pdf(pdf) = &mut self.content {
+            pdf.rotate(clockwise);
+            self.turn_pages(clockwise, cx);
+            cx.notify();
+            return;
+        }
         let generation = self.generation;
         let Content::Picture(picture) = &mut self.content else { return };
         if std::mem::replace(&mut picture.rotating, true) {
+            picture.queued_turns = (picture.queued_turns + if clockwise { 1 } else { -1 }).clamp(-3, 3);
             return;
         }
         let image = picture.drawn.image.clone();
         cx.spawn(async move |this, cx| {
-            let turned = cx.background_executor().spawn(async move { picture::turned(&image).map(Shown::new) }).await;
+            let turned = cx.background_executor().spawn(async move { picture::turned(&image, clockwise).map(Shown::new) }).await;
             this.update(cx, |this, cx| {
                 if generation != this.generation {
                     return;
                 }
                 let Content::Picture(picture) = &mut this.content else { return };
                 picture.rotating = false;
-                let Some(shown) = turned else { return };
-                let old = std::mem::replace(&mut picture.drawn, Drawn::shown(shown));
-                this.retired.push(old.image);
-                this.retired.extend(old.ambient);
-                std::mem::swap(&mut picture.width, &mut picture.height);
-                picture.zoom = Zoom::default();
+                if let Some(shown) = turned {
+                    std::mem::replace(&mut picture.drawn, Drawn::shown(shown)).release(cx);
+                    std::mem::swap(&mut picture.width, &mut picture.height);
+                    picture.zoom = picture.zoom.turned(clockwise);
+                }
+                let queued = std::mem::take(&mut picture.queued_turns);
                 cx.notify();
+                for _ in 0..queued.unsigned_abs() {
+                    this.rotate(queued > 0, cx);
+                }
             })
             .ok();
         })
         .detach();
+    }
+
+    /// A step of a touchpad pinch: spreading zooms about the pointer, and
+    /// turning past `TWIST` turns a quarter, as Preview and Loupe do.
+    fn pinch(&mut self, pinch: crate::gestures::Pinch, cx: &mut Context<Self>) {
+        use crate::gestures::Pinch;
+        self.activity(cx);
+        let Pinch::Update { scale, rotation } = pinch else {
+            self.twist = 0.;
+            return;
+        };
+        let (stage, scale_factor, at) = (self.stage, self.scale_factor, self.pointer);
+        match &mut self.content {
+            Content::Picture(picture) => {
+                let natural = picture.natural(scale_factor);
+                picture.zoom.zoom_by(scale, at, natural, stage);
+            }
+            Content::Pdf(pdf) => {
+                pdf.zoom_by(scale, Some(at));
+                self.draw_pages(cx);
+            }
+            Content::Text(text) => text.size = (text.size * scale).clamp(TEXT_SIZES.0, TEXT_SIZES.1),
+            _ => return,
+        }
+        if matches!(self.content, Content::Picture(_) | Content::Pdf(_)) {
+            self.twist += rotation;
+            if self.twist.abs() >= TWIST {
+                let clockwise = self.twist > 0.;
+                // Counted afresh, so turning back a little does not undo it.
+                self.twist = 0.;
+                self.rotate(clockwise, cx);
+            }
+        }
+        cx.notify();
     }
 
     /// A press on the picture: a double click zooms in or back, and a press on a zoomed one starts moving it.
@@ -640,6 +709,7 @@ impl QuickLook {
     }
 
     fn release_drag(&mut self, cx: &mut Context<Self>) {
+        self.release_text();
         if let Content::Picture(picture) = &mut self.content {
             if picture.dragging.take().is_some() {
                 cx.notify();
@@ -648,6 +718,9 @@ impl QuickLook {
     }
 
     fn turn_page(&mut self, delta: isize, cx: &mut Context<Self>) {
+        if self.scroll_text(TextScroll::Pages(delta as f32), cx) {
+            return;
+        }
         self.activity(cx);
         let Content::Pdf(pdf) = &mut self.content else { return };
         pdf.turn(delta);
@@ -656,6 +729,9 @@ impl QuickLook {
     }
 
     fn page_end(&mut self, end: bool, cx: &mut Context<Self>) {
+        if self.scroll_text(if end { TextScroll::End } else { TextScroll::Start }, cx) {
+            return;
+        }
         self.activity(cx);
         let Content::Pdf(pdf) = &mut self.content else { return };
         pdf.scroll_to_end(end);

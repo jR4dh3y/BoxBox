@@ -1943,3 +1943,51 @@ fn space_shows_the_item_in_quick_look_which_follows_the_cursor(cx: &mut TestAppC
     cx.run_until_parked();
     assert!(view.read_with(cx, |workspace, _| workspace.quick_look.is_none()), "Escape closes it");
 }
+
+#[gpui::test]
+fn quick_look_text_finds_wraps_and_copies(cx: &mut TestAppContext) {
+    let (view, cx, fixture) = open(cx, &["notes.md"]);
+    let long = format!("{} end", "word ".repeat(400));
+    std::fs::write(fixture.root.join("notes.md"), format!("# Box\nA box, a Box and BOX.\n{long}\n")).unwrap();
+    cx.simulate_keystrokes("down space");
+    cx.run_until_parked();
+    settle(cx);
+    let look = view.read_with(cx, |workspace, _| workspace.quick_look.clone()).expect("Space opens Quick Look");
+    let reading = |cx: &mut VisualTestContext| look.read_with(cx, |look, _| look.reading()).expect("text is shown");
+    assert_eq!(reading(cx), (None, false, 3));
+
+    // Ctrl+F finds every match, either case; letters and Space are typed, not commands.
+    cx.simulate_keystrokes("ctrl-f");
+    cx.run_until_parked();
+    settle(cx);
+    cx.simulate_input("box");
+    cx.run_until_parked();
+    assert_eq!(reading(cx).0, Some((4, Some(0))));
+    cx.simulate_keystrokes("enter");
+    assert_eq!(reading(cx).0, Some((4, Some(1))), "Enter goes to the next match");
+    cx.simulate_keystrokes("shift-enter shift-enter");
+    assert_eq!(reading(cx).0, Some((4, Some(3))), "Shift+Enter goes back, round to the last");
+    cx.simulate_keystrokes("space a");
+    cx.run_until_parked();
+    assert!(view.read_with(cx, |workspace, _| workspace.quick_look.is_some()), "Space in Find is typed");
+    assert_eq!(reading(cx).0, Some((1, Some(0))), "\"box a\" is in the second line once");
+
+    // Escape hides Find first, then Quick Look.
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+    assert_eq!(reading(cx).0, None);
+    // W wraps the long line into rows, and back.
+    cx.simulate_keystrokes("w");
+    settle(cx);
+    let (_, wrapped, rows) = reading(cx);
+    assert!(wrapped && rows > 3, "{rows} rows");
+    cx.simulate_keystrokes("w");
+    settle(cx);
+    assert_eq!(reading(cx), (None, false, 3));
+    // Ctrl+C copies all of it when nothing is selected.
+    cx.simulate_keystrokes("ctrl-c");
+    assert_eq!(cx.read_from_clipboard().and_then(|item| item.text()), Some(format!("# Box\nA box, a Box and BOX.\n{long}")));
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+    assert!(view.read_with(cx, |workspace, _| workspace.quick_look.is_none()));
+}

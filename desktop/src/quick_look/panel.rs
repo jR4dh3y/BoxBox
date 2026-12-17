@@ -22,6 +22,7 @@ use gpui::{
 use super::content::{self, Load, Loaded, Room, Staged, Subject};
 use super::pdf::Document;
 use super::player::{self, clock, speaker, Playback, Player, Sound, Status};
+use super::syntax::{self, Span};
 use super::Drawn;
 use crate::api::{Api, FileInfo};
 use crate::components::glass::{draggable, slider, slider_share, wheel_step, SliderDrag, SliderLook, SliderPointer};
@@ -95,7 +96,8 @@ enum Live {
     /// Not loaded yet, or a type the panel draws as its thumbnail.
     None,
     Picture(Drawn),
-    Text(Arc<Vec<SharedString>>),
+    /// The first lines, and their colours.
+    Text(Arc<Vec<(SharedString, Vec<Span>)>>),
     Page(Page),
     Media(Media),
 }
@@ -197,8 +199,6 @@ pub(crate) struct PanelPreview {
     mono: SharedString,
     seek_bar: Rc<Cell<Bounds<Pixels>>>,
     volume_bar: Rc<Cell<Bounds<Pixels>>>,
-    /// Frames replaced but perhaps still on screen; freed a frame later.
-    retired: Vec<Arc<RenderImage>>,
 }
 
 impl PanelPreview {
@@ -218,7 +218,6 @@ impl PanelPreview {
             mono,
             seek_bar: Rc::default(),
             volume_bar: Rc::default(),
-            retired: Vec::new(),
         }
     }
 
@@ -303,12 +302,8 @@ impl PanelPreview {
                 let Live::Page(page) = &mut this.live else { return };
                 match drawn {
                     Ok(frame) => {
-                        let old = std::mem::replace(&mut page.drawn, Drawn::new(vec![frame], None));
+                        std::mem::replace(&mut page.drawn, Drawn::new(vec![frame], None)).release(cx);
                         (page.width, page.redraw) = (width, Redraw::None);
-                        this.retired.push(old.image);
-                        while this.retired.len() > 2 {
-                            cx.drop_image(this.retired.remove(0), None);
-                        }
                         cx.notify();
                     }
                     Err(error) => {
@@ -346,7 +341,7 @@ impl PanelPreview {
                     super::let_go((player, staged.take()), cx);
                 }
                 if let Some(frame) = media.frame {
-                    cx.drop_image(frame, None);
+                    crate::gpu_images::release(frame, cx);
                 }
                 if let Some(poster) = media.poster {
                     poster.release(cx);
@@ -356,9 +351,6 @@ impl PanelPreview {
         }
         if staged.is_some() {
             super::let_go(staged, cx);
-        }
-        for image in self.retired.drain(..) {
-            cx.drop_image(image, None);
         }
     }
 
@@ -387,7 +379,7 @@ impl PanelPreview {
             }
             Loaded::Text(text) => {
                 self.shape = Some(Shape::Text);
-                Live::Text(Arc::new(text.lines.into_iter().take(TEXT_LINES).collect()))
+                Live::Text(Arc::new(text.lines.into_iter().zip(text.spans).take(TEXT_LINES).collect()))
             }
             Loaded::Pdf(document, first) => {
                 self.shape = Some(Shape::Page);
@@ -441,11 +433,10 @@ impl PanelPreview {
         media.status = player.status();
         if let Some(frame) = player.take_frame() {
             if let Some(buffer) = image::RgbaImage::from_raw(frame.width, frame.height, frame.bgra) {
-                self.retired.extend(media.frame.replace(super::render(vec![image::Frame::new(buffer)])));
+                if let Some(old) = media.frame.replace(super::render(vec![image::Frame::new(buffer)])) {
+                    crate::gpu_images::release(old, cx);
+                }
             }
-        }
-        while self.retired.len() > 2 {
-            cx.drop_image(self.retired.remove(0), None);
         }
         cx.notify();
     }
@@ -663,7 +654,11 @@ impl Render for PanelPreview {
                         .text_size(px(10.))
                         .line_height(px(15.))
                         .text_color(c(TEXT_SECONDARY))
-                        .children(lines.iter().flat_map(|lines| lines.iter()).map(|line| div().whitespace_nowrap().overflow_hidden().child(if line.is_empty() { SharedString::from(" ") } else { line.clone() }))),
+                        .children(lines.iter().flat_map(|lines| lines.iter()).map(|(line, spans)| {
+                            let words = if line.is_empty() { SharedString::from(" ") } else { line.clone() };
+                            let colours = spans.iter().map(|(range, token)| (range.clone(), syntax::style(*token)));
+                            div().whitespace_nowrap().overflow_hidden().child(gpui::StyledText::new(words).with_highlights(colours.collect::<Vec<_>>()))
+                        })),
                     cx,
                 )
                 .into_any_element()

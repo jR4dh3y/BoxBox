@@ -52,7 +52,7 @@ impl Workspace {
     pub(crate) fn close_quick_look(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.quick_look.take().is_some() {
             for crop in self.strip_tiles.clear() {
-                cx.drop_image(crop, None);
+                crate::gpu_images::release(crop, cx);
             }
             self.focus_handle.focus(window);
             cx.notify();
@@ -142,7 +142,7 @@ impl Workspace {
             let square = self.thumbnail(&api, &item).and_then(|thumbnail| {
                 let (square, evicted) = self.strip_tiles.square(&thumbnail);
                 if let Some(evicted) = evicted {
-                    cx.drop_image(evicted, None);
+                    crate::gpu_images::release(evicted, cx);
                 }
                 square
             });

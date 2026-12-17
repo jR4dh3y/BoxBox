@@ -1,10 +1,13 @@
-//! Text files for Quick Look: the start of the file, as lines.
+//! Text files for Quick Look: the start of the file, as lines, coloured for
+//! the language its name says.
 
 use std::io::Read;
 use std::path::Path;
 
 use anyhow::Result;
 use gpui::SharedString;
+
+use super::syntax::{Language, Span};
 
 /// Read from the start; a log of gigabytes shows its first part.
 const MAX_BYTES: u64 = 1 << 20;
@@ -17,6 +20,8 @@ const TAB: &str = "    ";
 
 pub(crate) struct Text {
     pub(crate) lines: Vec<SharedString>,
+    /// Each line's colours.
+    pub(crate) spans: Vec<Vec<Span>>,
     /// Whether the file goes on past what is shown.
     pub(crate) truncated: bool,
     /// The line that sets the width, in a monospace font's columns: CJK and
@@ -26,13 +31,17 @@ pub(crate) struct Text {
 
 /// The file as text, or `None` when it is not text. `known` is for types that
 /// are text by name, which may hold a stray invalid byte.
-pub(crate) fn read(path: &Path, known: bool) -> Result<Option<Text>> {
+pub(crate) fn read(path: &Path, known: bool, language: Language) -> Result<Option<Text>> {
     let mut bytes = Vec::new();
     let file = super::content::open_regular(path)?;
     file.take(MAX_BYTES + 1).read_to_end(&mut bytes)?;
     let cut = bytes.len() as u64 > MAX_BYTES;
     bytes.truncate(MAX_BYTES as usize);
-    Ok(decode(&bytes, known, cut).map(|text| split(&text, cut)))
+    Ok(decode(&bytes, known, cut).map(|text| {
+        let mut text = split(&text, cut);
+        text.spans = super::syntax::highlight(language, &text.lines);
+        text
+    }))
 }
 
 fn decode(bytes: &[u8], known: bool, cut: bool) -> Option<String> {
@@ -77,7 +86,7 @@ fn split(text: &str, cut: bool) -> Text {
         lines.push(SharedString::from(shown));
     }
     let widest = lines.iter().enumerate().max_by_key(|(_, line)| unicode_width::UnicodeWidthStr::width(line.as_ref())).map_or(0, |(index, _)| index);
-    Text { lines, truncated, widest }
+    Text { lines, spans: Vec::new(), truncated, widest }
 }
 
 #[cfg(test)]

@@ -1,21 +1,21 @@
 //! How Quick Look looks: the file over the dimmed folder, with no title bar.
-//! Pictures zoom about the pointer and move when dragged, PDFs are a column
-//! of pages, and text is a sheet of numbered lines. The band along the bottom
-//! is `band.rs`.
+//! Pictures zoom about the pointer and move when dragged, and PDFs are a
+//! column of pages. Text is `reader.rs`, and the band along the bottom is
+//! `band.rs`.
 
 use std::sync::Arc;
 
 use gpui::{
-    div, img, point, prelude::*, px, size, uniform_list, AnyElement, Bounds, Context, Div, FontWeight, Hsla, ListHorizontalSizingBehavior, MouseButton,
-    MouseDownEvent, MouseMoveEvent, MouseUpEvent, ObjectFit, Pixels, Render, RenderImage, ScrollWheelEvent, SharedString, Window,
+    div, img, point, prelude::*, px, size, AnyElement, Bounds, Context, Div, FontWeight, Hsla, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ObjectFit,
+    Pixels, Render, RenderImage, ScrollWheelEvent, Window,
 };
 
 use super::band::Frosted;
 use super::pages::PdfView;
 use super::player::Playback;
 use super::{
-    stage, Close, Content, FirstPage, LastPage, MediaView, Next, NextPage, PictureView, Previous, PreviousPage, QuickLook, Rotate, TextView,
-    TogglePlaying, ZoomActual, ZoomChange, ZoomFit, ZoomIn, ZoomOut, LOADING_DELAY,
+    stage, Close, Content, CopyText, FindNext, FindPrevious, FirstPage, LastPage, MediaView, Next, NextPage, OpenFind, PictureView, Previous, PreviousPage,
+    QuickLook, Rotate, RotateBack, SelectAllText, ToggleWrap, TogglePlaying, ZoomActual, ZoomChange, ZoomFit, ZoomIn, ZoomOut, LOADING_DELAY,
 };
 use crate::components::motion;
 use crate::components::{emblemed, EntryIcon};
@@ -72,17 +72,16 @@ impl Render for QuickLook {
             return div().into_any_element();
         }
         // The overlay keeps the keyboard while it is open.
-        if !self.focus.contains_focused(window, cx) {
+        if !self.focus.contains_focused(window, cx) && !self.typing(window, cx) {
             self.focus.focus(window);
         }
-        self.free_retired(cx);
         let viewport = window.viewport_size();
         let (width, height) = (f32::from(viewport.width), f32::from(viewport.height));
         self.scale_factor = window.scale_factor();
         self.stage = stage(viewport);
         self.icon_waiting.set(false);
-        self.follow_room(cx);
-        let (body, frosted) = self.body(cx);
+        self.follow_room(window, cx);
+        let (body, frosted) = self.body(window, cx);
         let chrome = self.chrome(width, height, frosted, window, cx);
         let root = div()
             .id("quick-look")
@@ -101,7 +100,14 @@ impl Render for QuickLook {
             .on_action(cx.listener(|this, _: &ZoomOut, _, cx| this.zoom(ZoomChange::Out, cx)))
             .on_action(cx.listener(|this, _: &ZoomFit, _, cx| this.zoom(ZoomChange::Fit, cx)))
             .on_action(cx.listener(|this, _: &ZoomActual, _, cx| this.zoom(ZoomChange::Actual, cx)))
-            .on_action(cx.listener(|this, _: &Rotate, _, cx| this.rotate(cx)))
+            .on_action(cx.listener(|this, _: &Rotate, _, cx| this.rotate(true, cx)))
+            .on_action(cx.listener(|this, _: &RotateBack, _, cx| this.rotate(false, cx)))
+            .on_action(cx.listener(|this, _: &OpenFind, window, cx| this.open_find(window, cx)))
+            .on_action(cx.listener(|this, _: &FindNext, _, cx| this.find_step(true, cx)))
+            .on_action(cx.listener(|this, _: &FindPrevious, _, cx| this.find_step(false, cx)))
+            .on_action(cx.listener(|this, _: &ToggleWrap, _, cx| this.toggle_wrap(cx)))
+            .on_action(cx.listener(|this, _: &CopyText, _, cx| this.copy_text(cx)))
+            .on_action(cx.listener(|this, _: &SelectAllText, _, cx| this.select_all_text(cx)))
             .absolute()
             .inset_0()
             .occlude()
@@ -111,8 +117,10 @@ impl Render for QuickLook {
             .line_height(gpui::relative(1.4))
             .bg(black(BACKDROP))
             .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, _, cx| {
+                this.pointer = event.position;
                 this.activity(cx);
                 this.drag(event, cx);
+                this.drag_text(event, cx);
             }))
             .on_mouse_up(MouseButton::Left, cx.listener(|this, _: &MouseUpEvent, _, cx| this.release_drag(cx)))
             .on_scroll_wheel(cx.listener(|this, event: &ScrollWheelEvent, _, cx| this.wheel(event, cx)))
@@ -128,8 +136,11 @@ impl QuickLook {
     /// The file follows the window's size: a PDF scrolls in the new room and
     /// draws what it now shows, a zoomed picture stays inside it, and video
     /// frames are scaled to it.
-    fn follow_room(&mut self, cx: &mut Context<Self>) {
+    fn follow_room(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let (room, scale_factor, stage) = (self.pdf_room(), self.scale_factor, self.stage);
+        if let Content::Text(text) = &mut self.content {
+            text.follow(stage, &gpui::font(self.style.mono.clone()), window);
+        }
         if let Content::Picture(picture) = &mut self.content {
             let natural = picture.natural(scale_factor);
             picture.zoom.follow(natural, stage);
@@ -146,7 +157,7 @@ impl QuickLook {
     }
 
     /// The file, and the frosted copy with where it is drawn, for the band.
-    fn body(&self, cx: &mut Context<Self>) -> (AnyElement, Option<Frosted>) {
+    fn body(&self, window: &Window, cx: &mut Context<Self>) -> (AnyElement, Option<Frosted>) {
         let stage = self.stage;
         match &self.content {
             Content::Loading => match self.stand_in(cx) {
@@ -157,7 +168,7 @@ impl QuickLook {
                 }
             },
             Content::Picture(picture) => self.picture(picture, cx),
-            Content::Text(text) => (self.text(text, cx), None),
+            Content::Text(text) => (self.text(text, window, cx), None),
             Content::Pdf(pdf) => (self.pages(pdf, cx), None),
             Content::Media(media) => self.media(media, cx),
             Content::Folder => (self.no_preview(None, None, cx), None),
@@ -183,54 +194,6 @@ impl QuickLook {
         (motion::enter_from(("quick-look-body", self.generation as usize), body, motion::MENU, (0., 0.), cx), frosted)
     }
 
-    /// A sheet of numbered lines that scrolls both ways; only the lines on screen are laid out.
-    fn text(&self, text: &TextView, cx: &mut Context<Self>) -> AnyElement {
-        let stage = self.stage;
-        let lines = text.lines.clone();
-        let font_size = text.size;
-        let line_height = (font_size * 1.6).round();
-        let digits = lines.len().to_string().len() as f32;
-        let gutter = digits * font_size * 0.62 + 12.;
-        let panel_width = f32::from(stage.size.width).min(1040.);
-        let rect = Bounds::new(stage.origin + point(px((f32::from(stage.size.width) - panel_width) / 2.), px(0.)), size(px(panel_width), stage.size.height));
-        let mut list = uniform_list("quick-look-text", lines.len(), move |range, _, _| {
-            range
-                .map(|index| {
-                    let line = lines[index].clone();
-                    div()
-                        .h(px(line_height))
-                        .flex()
-                        .items_center()
-                        .whitespace_nowrap()
-                        .child(div().flex_none().w(px(gutter)).pr(px(12.)).text_right().text_color(c(TEXT_DISABLED)).child(SharedString::from((index + 1).to_string())))
-                        .child(div().flex_none().w(px(1.)).h_full().bg(c(BORDER_SECONDARY)))
-                        .child(div().flex_none().pl(px(14.)).pr(px(24.)).child(if line.is_empty() { SharedString::from(" ") } else { line }))
-                })
-                .collect()
-        })
-        .track_scroll(text.scroll.clone())
-        .with_horizontal_sizing_behavior(ListHorizontalSizingBehavior::Unconstrained)
-        .with_width_from_item(Some(text.widest))
-        .size_full()
-        .pt(px(10.))
-        // The last lines can rise above the band.
-        .pb(px(super::band::height(true)));
-        list.style().overflow.x = Some(gpui::Overflow::Scroll);
-        let panel = kept(placed(rect))
-            .rounded(px(10.))
-            .border_1()
-            .border_color(c(BORDER_SECONDARY))
-            .bg(c(SURFACE_PRIMARY))
-            .shadow_2xl()
-            .overflow_hidden()
-            .font_family(self.style.mono.clone())
-            .text_size(px(font_size))
-            .line_height(px(line_height))
-            .text_color(c(TEXT_PRIMARY))
-            .child(list);
-        motion::enter_from(("quick-look-body", self.generation as usize), panel, motion::MENU, (0., 0.), cx)
-    }
-
     /// The pages on screen in their column; those not drawn yet are blank sheets.
     fn pages(&self, pdf: &PdfView, cx: &mut Context<Self>) -> AnyElement {
         let layout = pdf.layout();
@@ -249,7 +212,7 @@ impl QuickLook {
                 .h(px(height))
                 .bg(gpui::white())
                 .shadow_lg()
-                .children(pdf.pages.get(&page).map(|(drawn, _)| img(drawn.image.clone()).size_full().object_fit(ObjectFit::Fill)))
+                .children(pdf.pages.get(&page).filter(|drawn| drawn.quarter == pdf.quarter).map(|drawn| img(drawn.drawn.image.clone()).size_full().object_fit(ObjectFit::Fill)))
         });
         let column = placed(room).overflow_hidden().children(pages).children(
             pdf.error().map(|error| div().absolute().top(px(12.)).left_0().right_0().flex().justify_center().child(div().px(px(12.)).py(px(6.)).rounded(px(6.)).bg(black(0.7)).text_color(c(DANGER)).child(error))),

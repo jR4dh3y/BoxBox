@@ -161,7 +161,7 @@ impl Workspace {
             #[cfg(windows)]
             let app = matches!(source, IconSource::Theme(IconKey::File(_)));
             if let (true, Slot::Ready(image)) = (app, &*slot) {
-                cx.drop_image(image.clone(), None);
+                crate::gpu_images::release(image.clone(), cx);
             }
             !app
         });
@@ -252,7 +252,7 @@ impl Workspace {
             icons.slots.retain(|key, slot| {
                 let keep = on_screen(drawn, key);
                 if let (false, Slot::Ready(image)) = (keep, &*slot) {
-                    cx.drop_image(image.clone(), None);
+                    crate::gpu_images::release(image.clone(), cx);
                 }
                 keep
             });
@@ -294,7 +294,7 @@ impl Workspace {
                 // Dropped meanwhile: the image is not wanted.
                 let Some(slot) = this.file_icons.slots.get_mut(&key) else {
                     if let Some(image) = image {
-                        cx.drop_image(image, None);
+                        crate::gpu_images::release(image, cx);
                     }
                     return;
                 };
