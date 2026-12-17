@@ -34,7 +34,6 @@
 	import { ColumnTable } from '#lib/browse/columnTable.svelte.js';
 	import type { Column } from '#lib/browse/columns.js';
 	import ColumnHeader from './ColumnHeader.svelte';
-	import RoundCheck from './RoundCheck.svelte';
 	import { fingerInput, holdItems, touchScreen } from '#lib/browse/touch.svelte.js';
 
 	const PLAIN_FOLDER: FolderAppearance = { color: null, emblem: null, emblemColor: null };
@@ -600,7 +599,10 @@
 										>
 											{#if selecting}
 												<!-- While touch selection lasts, each icon turns into its round check. -->
-												<RoundCheck checked={isSelected(item.path)} size={metrics.icon} />
+												<!-- It loads with the first long press, so a mouse never downloads it. -->
+												{#await import('./RoundCheck.svelte') then { default: RoundCheck }}
+													<RoundCheck checked={isSelected(item.path)} size={metrics.icon} />
+												{/await}
 											{:else}
 												<span
 													class="flex items-center justify-center {showCheckboxes
