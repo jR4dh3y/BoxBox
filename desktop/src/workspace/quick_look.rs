@@ -42,7 +42,7 @@ impl Workspace {
         let Some(subject) = self.quick_look_subject(self.active_pane.0) else { return };
         let journey = crate::profile::journey("quick look", || subject.item.path.clone());
         self.request_quick_look_art(PaneTarget(subject.pane), &subject.item, cx);
-        let style = Style { sans: self.fonts.sans.clone(), mono: self.fonts.mono.clone(), accent: self.accent_hex() };
+        let style = Style { sans: self.fonts.sans.clone(), accent: self.accent_hex() };
         self.details_preview.update(cx, |preview, cx| preview.pause(cx));
         let workspace = cx.entity();
         self.quick_look = Some(cx.new(|cx| QuickLook::new(subject, workspace, style, journey, window, cx)));

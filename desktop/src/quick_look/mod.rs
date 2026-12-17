@@ -112,7 +112,6 @@ pub fn bind_keys(cx: &mut App) {
 /// The look Quick Look takes from the workspace.
 pub(crate) struct Style {
     pub(crate) sans: SharedString,
-    pub(crate) mono: SharedString,
     pub(crate) accent: u32,
 }
 

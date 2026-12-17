@@ -884,7 +884,6 @@ dependencies = [
  "tar",
  "tempfile",
  "unicode-segmentation",
- "unicode-width",
  "ureq",
  "url",
  "wayland-backend",

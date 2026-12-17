@@ -75,8 +75,11 @@ pub(crate) fn install(cx: &mut App) {
     theme.highlight_theme = std::sync::Arc::new(highlight);
 }
 
-/// The fonts the desktop resolves, for the editor too.
+/// The fonts the desktop resolves, for the editor too, once `install` ran.
 pub(crate) fn use_fonts(sans: SharedString, mono: SharedString, cx: &mut App) {
+    if !cx.has_global::<gpui_component::Theme>() {
+        return;
+    }
     let theme = gpui_component::Theme::global_mut(cx);
     theme.font_family = sans;
     theme.mono_font_family = mono;

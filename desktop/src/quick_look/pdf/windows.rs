@@ -43,8 +43,8 @@ impl Renderer {
     pub(super) fn open(path: &Path) -> Result<Self> {
         let apartment = Apartment::enter()?;
         let wide = crate::windows::shell_path(path);
-        let file = StorageFile::GetFileFromPathAsync(&HSTRING::from_wide(&wide[..wide.len() - 1]))?.get()?;
-        let document = PdfDocument::LoadFromFileAsync(&file)?.get().context("Windows could not open the PDF")?;
+        let file = StorageFile::GetFileFromPathAsync(&HSTRING::from_wide(&wide[..wide.len() - 1]))?.join()?;
+        let document = PdfDocument::LoadFromFileAsync(&file)?.join().context("Windows could not open the PDF")?;
         ensure!(document.PageCount()? > 0, "the PDF has no pages");
         Ok(Self { document, _apartment: apartment })
     }
@@ -78,7 +78,7 @@ impl Renderer {
         options.SetDestinationHeight(height)?;
         options.SetBitmapEncoderId(windows::Graphics::Imaging::BitmapEncoder::PngEncoderId()?)?;
         let stream = InMemoryRandomAccessStream::new()?;
-        page.RenderWithOptionsToStreamAsync(&stream, &options)?.get()?;
+        page.RenderWithOptionsToStreamAsync(&stream, &options)?.join()?;
         page.Close()?;
         let png = read_stream_up_to(stream.GetInputStreamAt(0)?, stream.Size()?, MAX_PNG)?;
         let mut limits = image::Limits::default();

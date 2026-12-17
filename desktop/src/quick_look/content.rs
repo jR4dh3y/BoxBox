@@ -219,11 +219,10 @@ fn system_picture(_: &Path) -> Option<Picture> {
     None
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
 
-    #[cfg(unix)]
     #[test]
     fn a_pipe_is_refused_without_waiting_for_a_writer() {
         let path = std::env::temp_dir().join(format!("boxbox-quick-look-{}-pipe.txt", std::process::id()));
