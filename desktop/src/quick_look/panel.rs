@@ -16,7 +16,7 @@ use std::time::Duration;
 
 use gpui::{
     div, img, prelude::*, px, AnyElement, App, Bounds, Context, Div, MouseButton, MouseDownEvent, ObjectFit, Pixels, Render, RenderImage,
-    ScrollWheelEvent, SharedString, Window,
+    ScrollEvent, SharedString, Window,
 };
 
 use super::content::{self, Load, Loaded, Room, Staged, Subject};
@@ -346,7 +346,7 @@ impl PanelPreview {
                     super::let_go((player, staged.take()), cx);
                 }
                 if let Some(frame) = media.frame {
-                    crate::gpu_images::release(frame, cx);
+                    cx.drop_image(frame, None);
                 }
                 if let Some(poster) = media.poster {
                     poster.release(cx);
@@ -445,7 +445,7 @@ impl PanelPreview {
         if let Some(frame) = player.take_frame() {
             if let Some(buffer) = image::RgbaImage::from_raw(frame.width, frame.height, frame.bgra) {
                 if let Some(old) = media.frame.replace(super::render(vec![image::Frame::new(buffer)])) {
-                    crate::gpu_images::release(old, cx);
+                    cx.drop_image(old, None);
                 }
             }
         }
@@ -603,7 +603,7 @@ impl PanelPreview {
         let volume = draggable(slider("details-volume", level, c(TEXT_SECONDARY).into(), surface(), self.volume_bar.clone()), cx, Self::volume_pointer)
             .flex_none()
             .w(px(VOLUME_WIDTH))
-            .on_scroll_wheel(cx.listener(|this, event: &ScrollWheelEvent, _, cx| {
+            .on_scroll(cx.listener(|this, event: &ScrollEvent, _, cx| {
                 cx.stop_propagation();
                 let sound = this.sound();
                 this.set_volume(if sound.muted { 0. } else { sound.volume } + wheel_step(event), cx);

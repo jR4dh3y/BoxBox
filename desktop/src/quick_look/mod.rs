@@ -29,7 +29,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use gpui::{
-    actions, point, px, size, App, Bounds, Context, Entity, FocusHandle, KeyBinding, Pixels, Point, RenderImage, ScrollDelta, ScrollWheelEvent,
+    actions, point, px, size, App, Bounds, Context, Entity, FocusHandle, KeyBinding, Pixels, Point, RenderImage, ScrollDelta, ScrollEvent,
     SharedString, Subscription, WeakEntity, Window,
 };
 
@@ -137,9 +137,9 @@ impl Drawn {
     }
 
     fn release(self, cx: &mut App) {
-        crate::gpu_images::release(self.image, cx);
+        cx.drop_image(self.image, None);
         if let Some(ambient) = self.ambient {
-            crate::gpu_images::release(ambient, cx);
+            cx.drop_image(ambient, None);
         }
     }
 }
@@ -209,8 +209,6 @@ pub(crate) struct QuickLook {
     name_hovered: Option<Instant>,
     /// From Space to the first preview drawn, when profiling.
     journey: Option<crate::profile::Journey>,
-    /// Where the pointer is, which a pinch zooms about.
-    pointer: Point<Pixels>,
     /// How far a pinch has turned since its last quarter turn, in degrees.
     twist: f32,
     _pinches: Option<gpui::Task<()>>,
@@ -246,7 +244,7 @@ fn wheel_zoom(delta: ScrollDelta) -> f32 {
 impl QuickLook {
     pub(crate) fn new(subject: Subject, workspace: Entity<Workspace>, style: Style, journey: Option<crate::profile::Journey>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let focus = cx.focus_handle();
-        window.focus(&focus);
+        window.focus(&focus, cx);
         let subscriptions = vec![cx.observe(&workspace, |this, workspace, cx| this.follow(workspace, cx)), cx.on_release(|this, cx| this.release(cx))];
         let strip_from = (subject.index as f32, None);
         let pinches = crate::gestures::listen(window).map(|pinches| {
@@ -258,7 +256,6 @@ impl QuickLook {
                 }
             })
         });
-        let viewport = window.viewport_size();
         let mut quick_look = Self {
             workspace: workspace.downgrade(),
             subject: subject.clone(),
@@ -277,7 +274,6 @@ impl QuickLook {
             strip_from,
             name_hovered: None,
             journey,
-            pointer: point(viewport.width / 2., viewport.height / 2.),
             twist: 0.,
             _pinches: pinches,
             _subscriptions: subscriptions,
@@ -429,7 +425,7 @@ impl QuickLook {
         if let Some(frame) = player.take_frame() {
             if let Some(buffer) = image::RgbaImage::from_raw(frame.width, frame.height, frame.bgra) {
                 if let Some(old) = media.frame.replace(render(vec![image::Frame::new(buffer)])) {
-                    crate::gpu_images::release(old, cx);
+                    cx.drop_image(old, None);
                 }
             }
         }
@@ -453,7 +449,7 @@ impl QuickLook {
                     let_go((player, staged.take()), cx);
                 }
                 if let Some(frame) = media.frame {
-                    crate::gpu_images::release(frame, cx);
+                    cx.drop_image(frame, None);
                 }
                 if let Some(poster) = media.poster {
                     poster.release(cx);
@@ -540,7 +536,7 @@ impl QuickLook {
     }
 
     /// The wheel: zooms a picture, scrolls or (with Ctrl) zooms a PDF, and sizes text with Ctrl.
-    fn wheel(&mut self, event: &ScrollWheelEvent, cx: &mut Context<Self>) {
+    fn wheel(&mut self, event: &ScrollEvent, cx: &mut Context<Self>) {
         self.activity(cx);
         let delta = event.delta.pixel_delta(px(LINE));
         let (stage, scale_factor) = (self.stage, self.scale_factor);
@@ -651,38 +647,43 @@ impl QuickLook {
         .detach();
     }
 
-    /// A step of a touchpad pinch: spreading zooms about the pointer, and
-    /// turning past `TWIST` turns a quarter, as Preview and Loupe do.
-    fn pinch(&mut self, pinch: crate::gestures::Pinch, cx: &mut Context<Self>) {
-        use crate::gestures::Pinch;
+    /// A touchpad pinch spreading or closing zooms about its centre, as Preview and Loupe do.
+    fn pinch_zoom(&mut self, event: &gpui::PinchEvent, cx: &mut Context<Self>) {
         self.activity(cx);
-        let Pinch::Update { scale, rotation } = pinch else {
-            self.twist = 0.;
-            return;
-        };
-        let (stage, scale_factor, at) = (self.stage, self.scale_factor, self.pointer);
+        let (stage, scale_factor) = (self.stage, self.scale_factor);
+        let factor = (1. + event.delta).max(0.01);
         match &mut self.content {
             Content::Picture(picture) => {
                 let natural = picture.natural(scale_factor);
-                picture.zoom.zoom_by(scale, at, natural, stage);
+                picture.zoom.zoom_by(factor, event.position, natural, stage);
             }
             Content::Pdf(pdf) => {
-                pdf.zoom_by(scale, Some(at));
+                pdf.zoom_by(factor, Some(event.position));
                 self.draw_pages(cx);
             }
-            Content::Text(text) => text.size = (text.size * scale).clamp(TEXT_SIZES.0, TEXT_SIZES.1),
+            Content::Text(text) => text.size = (text.size * factor).clamp(TEXT_SIZES.0, TEXT_SIZES.1),
             _ => return,
         }
-        if matches!(self.content, Content::Picture(_) | Content::Pdf(_)) {
-            self.twist += rotation;
-            if self.twist.abs() >= TWIST {
-                let clockwise = self.twist > 0.;
-                // Counted afresh, so turning back a little does not undo it.
-                self.twist = 0.;
-                self.rotate(clockwise, cx);
-            }
-        }
         cx.notify();
+    }
+
+    /// Two fingers turning past `TWIST` turn the picture or pages a quarter.
+    fn pinch(&mut self, pinch: crate::gestures::Pinch, cx: &mut Context<Self>) {
+        use crate::gestures::Pinch;
+        let Pinch::Update { rotation } = pinch else {
+            self.twist = 0.;
+            return;
+        };
+        if !matches!(self.content, Content::Picture(_) | Content::Pdf(_)) {
+            return;
+        }
+        self.twist += rotation;
+        if self.twist.abs() >= TWIST {
+            let clockwise = self.twist > 0.;
+            // Counted afresh, so turning back a little does not undo it.
+            self.twist = 0.;
+            self.rotate(clockwise, cx);
+        }
     }
 
     /// A press on the picture: a double click zooms in or back, and a press on a zoomed one starts moving it.

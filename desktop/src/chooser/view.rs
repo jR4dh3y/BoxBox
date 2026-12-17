@@ -879,7 +879,7 @@ impl Chooser {
             let _ = this.update(cx, |this, cx| match result {
                 Some(result) => {
                     for image in this.thumbnails.finish(key, generation, result) {
-                        crate::gpu_images::release(image, cx);
+                        cx.drop_image(image, None);
                     }
                     cx.notify();
                 }

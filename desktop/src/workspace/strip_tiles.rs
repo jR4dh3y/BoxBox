@@ -19,7 +19,7 @@ pub(crate) struct StripTiles {
 
 impl StripTiles {
     /// The centre square of `thumbnail`, cropped once. Returns it and any crop it
-    /// evicted, which the caller must release with `gpu_images::release`.
+    /// evicted, which the caller must release with `drop_image`.
     pub(crate) fn square(&mut self, thumbnail: &Arc<RenderImage>) -> (Option<Arc<RenderImage>>, Option<Arc<RenderImage>>) {
         if let Some(crop) = self.crops.get(&thumbnail.id) {
             return (Some(crop.clone()), None);

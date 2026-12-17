@@ -8,7 +8,7 @@ use std::cell::Cell;
 use std::rc::Rc;
 
 use gpui::{
-    div, prelude::*, px, relative, Bounds, Context, Div, FontWeight, Hsla, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, ScrollWheelEvent,
+    div, prelude::*, px, relative, Bounds, Context, Div, FontWeight, Hsla, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, ScrollEvent,
     SharedString, Stateful,
 };
 
@@ -156,7 +156,7 @@ pub fn draggable<V: 'static>(slider: Stateful<Div>, cx: &mut Context<V>, on: fn(
 
 /// A wheel turn or swipe over a volume control, as a step up or down: a
 /// twentieth a notch, as GNOME's volume steps.
-pub fn wheel_step(event: &ScrollWheelEvent) -> f32 {
+pub fn wheel_step(event: &ScrollEvent) -> f32 {
     let delta = event.delta.pixel_delta(px(20.));
     let along = if f32::from(delta.y).abs() >= f32::from(delta.x).abs() { delta.y } else { -delta.x };
     (f32::from(along) / 20.).clamp(-1., 1.) * 0.05

@@ -20,7 +20,6 @@ mod drag_out;
 mod file_icons;
 mod format;
 mod gestures;
-mod gpu_images;
 mod transfer;
 mod heap;
 #[cfg(target_os = "linux")]

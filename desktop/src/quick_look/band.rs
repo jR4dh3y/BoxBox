@@ -14,7 +14,7 @@ use std::time::Duration;
 
 use gpui::{
     div, img, linear_color_stop, linear_gradient, prelude::*, px, Action, AnyElement, Bounds, Context, Div, Font, FontWeight, ObjectFit, Pixels, RenderImage,
-    ScrollWheelEvent, Stateful, Window,
+    ScrollEvent, Stateful, Window,
 };
 
 use super::player::{clock, speaker, Playback};
@@ -24,7 +24,7 @@ use super::{
     STRIP_SLIDE, TEXT_SIZE,
 };
 use crate::components::glass::{draggable, glass_button, glass_divider, glass_reading, slider, wheel_step, GlassFace, SliderLook, GLASS_HEIGHT, READING_WIDTH};
-use crate::components::{marquee, motion, Ellipsis};
+use crate::components::{marquee, motion};
 use crate::format::{file_size, type_description};
 use crate::theme::*;
 
@@ -234,7 +234,7 @@ impl QuickLook {
                     .text_color(white(0.95))
                     .child(marquee(item.name.clone().into(), font, 13., side, self.name_hovered, window)),
             )
-            .child(div().w(px(side)).text_size(px(11.)).text_color(white(0.6)).ellipsis().child(facts.join(" · ")))
+            .child(div().w(px(side)).text_size(px(11.)).text_color(white(0.6)).truncate().child(facts.join(" · ")))
     }
 
     /// Zoom for pictures, PDFs and text, pages for a PDF, playback for video and audio.
@@ -293,7 +293,7 @@ impl QuickLook {
         let volume = draggable(slider("quick-look-volume", level, gpui::white(), SliderLook::Glass, self.volume_bar.clone()), cx, Self::volume_pointer)
             .flex_none()
             .w(px(VOLUME_WIDTH))
-            .on_scroll_wheel(cx.listener(|this, event: &ScrollWheelEvent, _, cx| {
+            .on_scroll(cx.listener(|this, event: &ScrollEvent, _, cx| {
                 cx.stop_propagation();
                 this.step_volume(wheel_step(event), cx);
             }));

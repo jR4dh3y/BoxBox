@@ -1,25 +1,21 @@
-//! Touchpad pinches for Quick Look: two fingers spreading zoom, and turning
-//! rotates. GPUI 0.2 delivers no gestures, so on Wayland this joins GPUI's own
-//! connection with a second event queue, as `drag_out/wayland.rs` does, and
-//! asks for `zwp_pointer_gestures_v1` pinches on a pointer of its own. Its
-//! events are read on a thread and sent to whoever listens on the window the
-//! pinch is over.
-//!
-//! X11 has pinches only in XInput 2.4, which GPUI does not select, and on
-//! Windows a touchpad pinch arrives as Ctrl and the wheel, which Quick Look
-//! already zooms with; so both get nothing here.
+//! How far two fingers turn in a touchpad pinch, for Quick Look's rotation.
+//! GPUI 0.3 reports a pinch's zoom on every platform but drops its rotation,
+//! so on Wayland this joins GPUI's own connection with a second event queue,
+//! as `drag_out/wayland.rs` does, and asks for `zwp_pointer_gestures_v1`
+//! pinches on a pointer of its own. Its events are read on a thread and sent
+//! to whoever listens on the window the pinch is over. Elsewhere a pinch only
+//! zooms.
 
-/// One step of a pinch.
+/// One step of a pinch's turn.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) enum Pinch {
     Begin,
-    /// How much the fingers spread since the last step, as a factor, and
-    /// turned, in degrees clockwise.
-    Update { scale: f32, rotation: f32 },
+    /// How far the fingers turned since the last step, in degrees clockwise.
+    Update { rotation: f32 },
     End,
 }
 
-/// Pinches over `window`, or `None` where they are not available.
+/// Pinch turns over `window`, or `None` where they are not available.
 #[cfg(target_os = "linux")]
 pub(crate) fn listen(window: &gpui::Window) -> Option<async_channel::Receiver<Pinch>> {
     // GPUI's test windows have no platform window to ask.
@@ -106,7 +102,7 @@ mod wayland {
         let handle = queue.handle();
         let gestures: ZwpPointerGesturesV1 = globals.bind(&handle, 1..=1, ()).map_err(|_| anyhow::anyhow!("the compositor has no pointer gestures"))?;
         let _seat: WlSeat = globals.bind(&handle, 1..=5, ())?;
-        let mut state = State { shared, gestures, pointer: None, pinch: None, surface: None, scale: 1. };
+        let mut state = State { shared, gestures, pointer: None, pinch: None, surface: None };
         loop {
             queue.blocking_dispatch(&mut state)?;
         }
@@ -119,8 +115,6 @@ mod wayland {
         pinch: Option<ZwpPointerGesturePinchV1>,
         /// The surface the pinch in progress began over.
         surface: Option<usize>,
-        /// The pinch's scale at its last step; the compositor's is since it began.
-        scale: f64,
     }
 
     impl State {
@@ -160,14 +154,9 @@ mod wayland {
             match event {
                 zwp_pointer_gesture_pinch_v1::Event::Begin { surface, .. } => {
                     state.surface = Some(surface.id().as_ptr() as usize);
-                    state.scale = 1.;
                     state.send(Pinch::Begin);
                 }
-                zwp_pointer_gesture_pinch_v1::Event::Update { scale, rotation, .. } => {
-                    let step = if state.scale > 0. { scale / state.scale } else { 1. };
-                    state.scale = scale;
-                    state.send(Pinch::Update { scale: step as f32, rotation: rotation as f32 });
-                }
+                zwp_pointer_gesture_pinch_v1::Event::Update { rotation, .. } => state.send(Pinch::Update { rotation: rotation as f32 }),
                 zwp_pointer_gesture_pinch_v1::Event::End { .. } => {
                     state.send(Pinch::End);
                     state.surface = None;

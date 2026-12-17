@@ -66,7 +66,7 @@ impl ThumbnailCache {
     }
 
     /// Stores a finished thumbnail. Returns the images it evicted, which the
-    /// caller must release from the GPU with `gpu_images::release`.
+    /// caller must release from the GPU with `drop_image`.
     #[must_use]
     pub fn finish(
         &mut self,

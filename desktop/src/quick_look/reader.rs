@@ -432,7 +432,7 @@ impl QuickLook {
                     let query = field.text().to_string();
                     field.set_text(query.clone(), 0..query.len(), cx);
                 });
-                field.read(cx).focus(window);
+                gpui::Focusable::focus_handle(&field, cx).focus(window, cx);
             }
             None => {
                 let field = cx.new(|cx| TextField::new("Find in file", cx));
@@ -452,7 +452,7 @@ impl QuickLook {
                         this.close_find(window, cx);
                     }
                 });
-                field.read(cx).focus(window);
+                gpui::Focusable::focus_handle(&field, cx).focus(window, cx);
                 text.find = Some(Find { field, matches: Arc::default(), current: None, _changes: changes });
             }
         }
@@ -474,7 +474,7 @@ impl QuickLook {
         if text.find.take().is_none() {
             return false;
         }
-        self.focus.focus(window);
+        self.focus.focus(window, cx);
         cx.notify();
         true
     }
@@ -500,7 +500,7 @@ impl QuickLook {
     fn select_line(&mut self, line: usize, extend: bool, window: &mut Window, cx: &mut Context<Self>) {
         self.activity(cx);
         // Ctrl+C then copies the text, not Find's query; Find stays open.
-        self.focus.focus(window);
+        self.focus.focus(window, cx);
         let Some(text) = self.text_view() else { return };
         let (start, end) = (Spot { line, at: 0 }, text.line_end(line));
         text.selection = Some(match text.selection {
@@ -516,7 +516,7 @@ impl QuickLook {
     /// A press on the text: places, extends or, clicked twice or three
     /// times, selects a word or a line.
     pub(super) fn press_text(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
-        self.focus.focus(window);
+        self.focus.focus(window, cx);
         let stage = self.stage;
         let Some(text) = self.text_view() else { return };
         let measures = text.measures(stage);
@@ -670,7 +670,7 @@ impl QuickLook {
                 })
                 .collect()
         })
-        .track_scroll(text.scroll.clone())
+        .track_scroll(&text.scroll)
         .size_full()
         .pt(px(TOP));
         list = if text.wrap {

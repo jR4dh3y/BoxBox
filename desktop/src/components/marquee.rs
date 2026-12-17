@@ -6,7 +6,6 @@ use std::time::Instant;
 
 use gpui::{div, prelude::*, px, AnyElement, Font, SharedString, TextRun, Window};
 
-use super::Ellipsis as _;
 
 /// The pointer rests this long before the label moves.
 const PAUSE: f32 = 0.6;
@@ -20,7 +19,7 @@ const GAP: f32 = 40.;
 /// name can hold, show as `⏎`, so the label stays one line.
 pub fn marquee(text: SharedString, font: Font, size: f32, width: f32, hovered: Option<Instant>, window: &mut Window) -> AnyElement {
     let text = one_line(text);
-    let label = div().w(px(width)).ellipsis().child(text.clone());
+    let label = div().w(px(width)).truncate().child(text.clone());
     let Some(since) = hovered else { return label.into_any_element() };
     let run = TextRun { len: text.len(), font, color: gpui::black(), background_color: None, underline: None, strikethrough: None };
     let length = f32::from(window.text_system().shape_line(text.clone(), px(size), &[run], None).width);

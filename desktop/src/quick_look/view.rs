@@ -7,7 +7,7 @@ use std::sync::Arc;
 
 use gpui::{
     div, img, point, prelude::*, px, size, AnyElement, Bounds, Context, Div, FontWeight, Hsla, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ObjectFit,
-    Pixels, Render, RenderImage, ScrollWheelEvent, Window,
+    Pixels, Render, RenderImage, ScrollEvent, Window,
 };
 
 use super::band::Frosted;
@@ -73,7 +73,7 @@ impl Render for QuickLook {
         }
         // The overlay keeps the keyboard while it is open.
         if !self.focus.contains_focused(window, cx) && !self.typing(window, cx) {
-            self.focus.focus(window);
+            self.focus.focus(window, cx);
         }
         let viewport = window.viewport_size();
         let (width, height) = (f32::from(viewport.width), f32::from(viewport.height));
@@ -118,13 +118,13 @@ impl Render for QuickLook {
             .line_height(gpui::relative(1.4))
             .bg(black(BACKDROP))
             .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, _, cx| {
-                this.pointer = event.position;
                 this.activity(cx);
                 this.drag(event, cx);
                 this.drag_text(event, cx);
             }))
             .on_mouse_up(MouseButton::Left, cx.listener(|this, _: &MouseUpEvent, _, cx| this.release_drag(cx)))
-            .on_scroll_wheel(cx.listener(|this, event: &ScrollWheelEvent, _, cx| this.wheel(event, cx)))
+            .on_scroll(cx.listener(|this, event: &ScrollEvent, _, cx| this.wheel(event, cx)))
+            .on_pinch(cx.listener(|this, event: &gpui::PinchEvent, _, cx| this.pinch_zoom(event, cx)))
             // A click beside the file closes it; the file and the band take their own.
             .on_mouse_down(MouseButton::Left, cx.listener(|this, _: &MouseDownEvent, window, cx| this.close(&Close, window, cx)))
             .child(body)
