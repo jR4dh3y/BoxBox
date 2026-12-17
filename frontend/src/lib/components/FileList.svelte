@@ -290,8 +290,7 @@
 		}
 
 		const target = event.target instanceof HTMLElement ? event.target : null;
-		// A menu opened from inside the table, such as Sort by, keeps its own keys.
-		if (target?.closest('[data-file-header="true"], [role="menu"]') || items.length === 0) return;
+		if (target?.closest('[data-file-header="true"]') || items.length === 0) return;
 
 		const moved = cursor.key(
 			event,

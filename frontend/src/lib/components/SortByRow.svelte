@@ -50,14 +50,24 @@
 </tr>
 
 {#if menu}
-	<ContextMenu
-		{items}
-		x={menu.x}
-		y={menu.y}
-		onSelect={(id) => {
-			const column = sortable.find((candidate) => candidate === id);
-			if (column) onSort?.(column);
+	<!-- The menu sits inside the list's table, whose keys would open or pick the active file. -->
+	<!-- Escape still reaches the window, where the menu closes on it. -->
+	<!-- svelte-ignore a11y_no_static_element_interactions -->
+	<div
+		class="contents"
+		onkeydown={(event) => {
+			if (event.key !== 'Escape') event.stopPropagation();
 		}}
-		onClose={() => (menu = null)}
-	/>
+	>
+		<ContextMenu
+			{items}
+			x={menu.x}
+			y={menu.y}
+			onSelect={(id) => {
+				const column = sortable.find((candidate) => candidate === id);
+				if (column) onSort?.(column);
+			}}
+			onClose={() => (menu = null)}
+		/>
+	</div>
 {/if}

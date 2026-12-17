@@ -62,7 +62,7 @@
 		{:catch}
 			<!-- Keep a header, so the list says why sorting is gone and how to get it back. -->
 			<tr>
-				<th class={thClass}><span role="alert">Sorting could not load. Reload the page.</span></th>
+				<th class={thClass}><span role="alert">Sorting failed to load. Reload.</span></th>
 			</tr>
 		{/await}
 	{:else}
