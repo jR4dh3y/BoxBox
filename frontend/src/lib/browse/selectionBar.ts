@@ -37,3 +37,12 @@ export function clipboardHint(action: 'copy' | 'cut', count: number): string {
 	const what = count === 1 ? '1 item' : `${count} items`;
 	return `${action === 'copy' ? 'Copied' : 'Cut'} ${what}. Open a folder, then tap + and Paste.`;
 }
+
+/** Whether two selections hold the same items, so a finished command may end the one it took. */
+export function sameSelection(
+	a: readonly { path: string }[],
+	b: readonly { path: string }[]
+): boolean {
+	const paths = new Set(a.map((item) => item.path));
+	return a.length === b.length && b.every((item) => paths.has(item.path));
+}

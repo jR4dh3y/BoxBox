@@ -42,7 +42,7 @@
 	import { settingsStore } from '#lib/stores/settings.svelte.js';
 	import { hoverPoint, type HoverTarget } from '#lib/browse/hoverPoint.js';
 	import RoundCheck from './RoundCheck.svelte';
-	import { holdItems, touchScreen } from '#lib/browse/touch.svelte.js';
+	import { fingerInput, holdItems, touchScreen } from '#lib/browse/touch.svelte.js';
 
 	const PLAIN_FOLDER: FolderAppearance = { color: null, emblem: null, emblemColor: null };
 
@@ -170,6 +170,8 @@
 		selectable?: boolean;
 	} | null>(null);
 	const touch = $derived(touchScreen.current);
+	// Clicks and drags follow the pointer used: a mouse on a tablet still clicks as a mouse.
+	const finger = $derived(fingerInput.current);
 	/** Touch selection: tiles show round checks, and a tap picks instead of opening. */
 	const selecting = $derived(touch && cursor.selecting);
 	// Fingers select by long press, so the setting's checkboxes are for a mouse.
@@ -180,7 +182,7 @@
 
 	function handleItemClick(item: FileInfo, event: MouseEvent) {
 		gridElement?.focus({ preventScroll: true });
-		if (touch) {
+		if (finger) {
 			if (cursor.tap(item) === 'open') onItemClick?.(item);
 			return;
 		}
@@ -197,7 +199,7 @@
 
 	function handleOpen(item: FileInfo) {
 		// A tap already opened it.
-		if (touch || (previewOnSingleClick && !item.isDir)) return;
+		if (finger || (previewOnSingleClick && !item.isDir)) return;
 		onItemClick?.(item);
 	}
 
@@ -244,6 +246,8 @@
 			handleKeyboardContextMenu();
 			return;
 		}
+		// A menu opened from inside the grid keeps its own keys.
+		if (event.target instanceof Element && event.target.closest('[role="menu"]')) return;
 		if (items.length === 0) return;
 
 		const columns = rowWindow.columnCount;
@@ -495,7 +499,7 @@
 							ondblclick={() => handleOpen(item)}
 							class:ring-1={dropTarget?.overPath === item.path}
 							class:ring-accent={dropTarget?.overPath === item.path}
-							draggable={!!dropTarget && !touch}
+							draggable={!!dropTarget && !finger}
 							ondragstart={(event) => {
 								if (!event.dataTransfer) return;
 								const selected = selectedPaths.has(item.path)
@@ -572,7 +576,7 @@
 											metrics.thumbnail.height
 										)}
 										alt=""
-										draggable={touch ? false : undefined}
+										draggable={finger ? false : undefined}
 										loading="lazy"
 										class="h-full w-full object-cover"
 										onerror={() => handleThumbnailError(item.path)}

@@ -2,7 +2,7 @@
 	/**
 	 * Browse page - the file browser. The logic lives in `#lib/browse`; this page wires it to the UI.
 	 */
-	import { onMount, untrack, type Snippet } from 'svelte';
+	import { flushSync, onMount, untrack, type Snippet } from 'svelte';
 	import { createDropZone } from '#lib/browse/dropZone.svelte.js';
 	import { useFileDrop, type DropQuestion } from '#lib/browse/fileDrop.js';
 	import { browseRequests } from '#lib/browse/requests.svelte.js';
@@ -311,6 +311,12 @@
 		)
 			return;
 		const inFolder = !data.isAtRoot;
+		// The location and search fields sit under the selection bar, so selecting ends first.
+		const covers = shortcut === 'focus-location' || (shortcut === 'search' && inFolder);
+		if (touchSelecting && covers) {
+			selection.clear();
+			flushSync();
+		}
 		switch (shortcut) {
 			case 'focus-location':
 				toolbar?.focusLocation();
@@ -487,7 +493,8 @@
 			<!-- The selection bar covers the toolbar instead of replacing it, so no row moves under the finger. -->
 			<!-- The wrapper holds both on the toolbar's z-50 layer, so a later z-50 menu such as More draws over them. -->
 			<div class="relative z-50">
-				{@render browserToolbar()}
+				<!-- Covered, the toolbar keeps its height but leaves focus to the selection bar. -->
+				<div class="contents" inert={touchSelecting}>{@render browserToolbar()}</div>
 				{#if touchSelecting}
 					<div class="absolute inset-0 z-[51]">{@render selectionBar('top')}</div>
 				{/if}

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { clipboardHint, selectionButtons } from './selectionBar.js';
+import { clipboardHint, sameSelection, selectionButtons } from './selectionBar.js';
 
 const enabled = (items: { path: string }[], readOnly = false) =>
 	selectionButtons(items, readOnly)
@@ -19,4 +19,12 @@ test('a read-only location still copies and shares', () => {
 test('the clipboard hint counts the items', () => {
 	assert.equal(clipboardHint('copy', 1), 'Copied 1 item. Open a folder, then tap + and Paste.');
 	assert.equal(clipboardHint('cut', 3), 'Cut 3 items. Open a folder, then tap + and Paste.');
+});
+
+test('a selection changed while a command waited is not the one it took', () => {
+	const a = { path: 'media/a' };
+	const b = { path: 'media/b' };
+	assert.equal(sameSelection([a, b], [{ ...b }, { ...a }]), true, 'a reload keeps it the same');
+	assert.equal(sameSelection([a], [a, b]), false);
+	assert.equal(sameSelection([a, b], [a]), false);
 });

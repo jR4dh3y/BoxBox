@@ -8,6 +8,7 @@
 	import LoadError from '#lib/components/LoadError.svelte';
 	import {
 		clipboardHint,
+		sameSelection,
 		selectionButtons,
 		type SelectionAction
 	} from '#lib/browse/selectionBar.js';
@@ -45,11 +46,10 @@
 		const items = selected;
 		// Report success only once the command ran: the first waits for the actions code to load.
 		if (!(await onAction(action, items))) return;
-		// The paste happens in another folder, so selecting here is over.
-		if (action === 'copy' || action === 'cut') {
-			toastStore.info(clipboardHint(action, items.length));
-			onClear();
-		}
+		if (action !== 'copy' && action !== 'cut') return;
+		toastStore.info(clipboardHint(action, items.length));
+		// The paste happens in another folder, so selecting here is over, unless picks changed meanwhile.
+		if (sameSelection(items, selected)) onClear();
 	}
 
 	const iconButton =

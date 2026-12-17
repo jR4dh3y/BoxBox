@@ -69,9 +69,11 @@ export function longPress(container: HTMLElement, onHold: (path: string) => void
 		held = false;
 		release();
 		if (event.pointerType !== 'touch' || !event.isPrimary) return;
-		const item = event.target instanceof Element ? event.target.closest('[data-file-path]') : null;
+		const target = event.target instanceof Element ? event.target : null;
+		const item = target?.closest('[data-file-path]');
 		const path = item?.getAttribute('data-file-path');
-		if (!path || item?.closest('button, input')) return;
+		// A finger on ⋯ or in a rename field is using that control, not holding the item.
+		if (!path || target?.closest('button, input, textarea')) return;
 		press = {
 			id: event.pointerId,
 			x: event.clientX,
