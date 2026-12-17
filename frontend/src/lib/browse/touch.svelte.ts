@@ -5,8 +5,9 @@
 const query = typeof matchMedia === 'function' ? matchMedia('(pointer: coarse)') : null;
 let coarse = $state(query?.matches ?? false);
 query?.addEventListener('change', (event) => (coarse = event.matches));
-let lastPointer = $state<string | null>(null);
-if (typeof window !== 'undefined')
+let lastPointer = $state('');
+// `query` exists only in a browser, which is where pointers press.
+if (query)
 	window.addEventListener('pointerdown', (event) => (lastPointer = event.pointerType), true);
 
 /** The main pointer is a finger. A mouse plugged into a tablet does not change it. */

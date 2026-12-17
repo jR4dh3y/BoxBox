@@ -312,8 +312,7 @@
 			return;
 		const inFolder = !data.isAtRoot;
 		// The location and search fields sit under the selection bar, so selecting ends first.
-		const covers = shortcut === 'focus-location' || (shortcut === 'search' && inFolder);
-		if (touchSelecting && covers) {
+		if (touchSelecting && (shortcut === 'focus-location' || shortcut === 'search')) {
 			selection.clear();
 			flushSync();
 		}
