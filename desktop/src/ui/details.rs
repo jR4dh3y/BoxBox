@@ -155,9 +155,14 @@ impl Workspace {
             .w(px(GRIP))
             .cursor(gpui::CursorStyle::ResizeColumn)
             .on_drag(DetailsResize, |_, _, _, cx| cx.new(|_| NoPreview));
+        // The pane under the pointer takes a press in the capture phase, and this
+        // panel sits in the rightmost pane. It describes the active pane, so a
+        // press here keeps that one active and the panel keeps its file.
+        let described = self.active_pane;
         let panel = div()
             .id("details-panel")
             .debug_selector(|| "details-panel".into())
+            .capture_any_mouse_down(cx.listener(move |this, _, _, _| this.active_pane = described))
             .relative()
             .w(px(width))
             .flex_none()

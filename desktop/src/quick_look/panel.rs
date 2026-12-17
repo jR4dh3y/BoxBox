@@ -27,6 +27,7 @@ use crate::api::{Api, FileInfo};
 use crate::components::glass::{draggable, slider, slider_share, wheel_step, SliderDrag, SliderLook, SliderPointer};
 use crate::components::skeleton;
 use crate::format::Kind;
+use crate::progress::Progress;
 use crate::theme::*;
 use crate::ui::icon;
 
@@ -190,6 +191,8 @@ pub(crate) struct PanelPreview {
     shown_at: std::time::Instant,
     /// Bumped per file, so a late load for an earlier one is dropped.
     generation: u64,
+    /// Cancelled once the file changes, so a skipped server file stops copying.
+    loading: Progress,
     _staged: Option<Staged>,
     /// The panel's inner width, set by the panel as it draws.
     width: f32,
@@ -211,6 +214,7 @@ impl PanelPreview {
             turning_volume: SliderDrag::default(),
             shown_at: std::time::Instant::now(),
             generation: 0,
+            loading: Progress::default(),
             _staged: None,
             width: 228.,
             scale_factor: 1.,
@@ -261,6 +265,8 @@ impl PanelPreview {
         self.shape = Shape::of(item);
         self.shown_at = std::time::Instant::now();
         let generation = self.generation;
+        self.loading = Progress::default();
+        let progress = self.loading.clone();
         let subject = Subject { pane: 0, index: 0, api: api.clone(), item: item.clone() };
         let room = Room { page_width: page_width(device), picture_edge: PICTURE_EDGE, video: (device, device) };
         cx.spawn(async move |this, cx| {
@@ -268,7 +274,7 @@ impl PanelPreview {
             if this.update(cx, |this, _| this.generation != generation).unwrap_or(true) {
                 return;
             }
-            let mut load = Some(cx.background_executor().spawn(async move { content::load(&subject, room) }).await);
+            let mut load = Some(cx.background_executor().spawn(async move { content::load(&subject, room, &progress) }).await);
             this.update(cx, |this, cx| {
                 if let Some(load) = load.take() {
                     this.loaded(generation, room.page_width, load, cx);
@@ -325,6 +331,7 @@ impl PanelPreview {
             return;
         }
         self.generation += 1;
+        self.loading.cancel();
         self.key = None;
         self.shape = None;
         self.thumbnail = None;
@@ -632,7 +639,7 @@ impl PanelPreview {
 
 /// A click on a picture, page or text: Quick Look on that file, larger.
 fn opens_quick_look(element: Div, cx: &mut Context<PanelPreview>) -> gpui::Stateful<Div> {
-    element.id("details-preview-open").cursor_pointer().on_click(cx.listener(|_, _, _, cx| cx.emit(OpenInQuickLook)))
+    element.id("details-preview-open").debug_selector(|| "details-preview-open".into()).cursor_pointer().on_click(cx.listener(|_, _, _, cx| cx.emit(OpenInQuickLook)))
 }
 
 impl Render for PanelPreview {

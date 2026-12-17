@@ -1392,6 +1392,26 @@ fn clicks_in_the_second_pane_select_there(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn the_details_preview_opens_the_first_panes_file_from_inside_the_second_pane(cx: &mut TestAppContext) {
+    let (view, cx, _fixture) = open(cx, &["a.txt", "b.txt"]);
+    view.update(cx, |workspace, cx| {
+        workspace.preferences.details_panel = true;
+        cx.notify();
+    });
+    cx.simulate_keystrokes("f3");
+    cx.run_until_parked();
+    let first = view.read_with(cx, |workspace, _| workspace.tabs[0].id);
+    click(cx, Box::leak(format!("row-{first}-1").into_boxed_str()));
+    settle(cx);
+    // Details sits in the second pane, and still describes the first.
+    click(cx, "details-preview-open");
+    cx.run_until_parked();
+    let look = view.read_with(cx, |workspace, _| workspace.quick_look.clone()).expect("the preview opens Quick Look");
+    assert_eq!(look.read_with(cx, |look, _| look.shown()), "text b.txt: b.txt");
+    view.read_with(cx, |workspace, _| assert_eq!(workspace.active_pane.0, first, "the first pane stays active"));
+}
+
+#[gpui::test]
 fn permission_clicks_are_all_written_after_properties_closes(cx: &mut TestAppContext) {
     use std::os::unix::fs::PermissionsExt as _;
     let (view, cx, fixture) = open(cx, &["a.txt"]);

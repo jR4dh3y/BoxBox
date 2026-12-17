@@ -13,6 +13,7 @@ use super::player::Player;
 use super::text::{self, Text};
 use crate::api::{Api, FileInfo};
 use crate::format::Kind;
+use crate::progress::Progress;
 
 /// Files on a server are copied here to be shown; past this they are not.
 const REMOTE_LIMIT: u64 = 256 << 20;
@@ -90,14 +91,24 @@ pub(crate) struct Room {
     pub(crate) video: (u32, u32),
 }
 
-/// Reads and decodes `subject`.
-pub(crate) fn load(subject: &Subject, room: Room) -> Load {
+/// Reads and decodes `subject`. Cancelling `progress` stops a server file's
+/// copy between chunks, and the load then returns without reading it.
+pub(crate) fn load(subject: &Subject, room: Room, progress: &Progress) -> Load {
+    progress.scope(|| read(subject, room))
+}
+
+fn read(subject: &Subject, room: Room) -> Load {
     let _span = crate::profile::span("quick look").with(|| subject.item.path.clone());
     let item = &subject.item;
     if item.is_dir {
         return Load { loaded: Loaded::Folder, _staged: None };
     }
-    let (path, staged) = match file(&subject.api, item) {
+    let found = file(&subject.api, item);
+    // Superseded while it was copied: neither its poster nor the file is read.
+    if crate::progress::check().is_err() {
+        return Load { loaded: Loaded::Other { poster: None, note: None }, _staged: found.ok().and_then(|(_, staged)| staged) };
+    }
+    let (path, staged) = match found {
         Ok(found) => found,
         Err(error) => return Load { loaded: Loaded::Other { poster: poster(subject), note: Some(format!("{error:#}")) }, _staged: None },
     };
@@ -239,5 +250,52 @@ mod tests {
         std::io::Read::read_to_string(&mut open_regular(&file).unwrap(), &mut text).unwrap();
         std::fs::remove_file(&file).unwrap();
         assert_eq!(text, "plain");
+    }
+
+    /// A server that sends `media/big.bin` slowly and never finishes. It says
+    /// when the first chunk is out, and when the client has gone.
+    fn endless_download() -> (String, std::sync::mpsc::Receiver<&'static str>) {
+        use std::io::{BufRead, BufReader, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let (events, received) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let Ok((mut stream, _)) = listener.accept() else { return };
+            let mut reader = BufReader::new(stream.try_clone().unwrap());
+            while reader.read_line(&mut String::new()).is_ok_and(|read| read > 2) {}
+            write!(stream, "HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nContent-Length: {}\r\n\r\n", 200u64 << 20).unwrap();
+            let chunk = vec![0u8; 64 << 10];
+            let mut first = true;
+            while stream.write_all(&chunk).is_ok() {
+                if std::mem::take(&mut first) {
+                    let _ = events.send("sending");
+                }
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            let _ = events.send("gone");
+        });
+        (url, received)
+    }
+
+    #[test]
+    fn a_cancelled_load_stops_copying_the_server_file() {
+        use std::time::Duration;
+        let (url, events) = endless_download();
+        let item = FileInfo { name: "big.bin".into(), path: "media/big.bin".into(), size: 100 << 20, is_dir: false, hidden: false, mod_time: None };
+        let subject = Subject { pane: 0, index: 0, api: Arc::new(Api::new(&url, None)), item };
+        let room = Room { page_width: 600, picture_edge: 512, video: (64, 64) };
+        let progress = Progress::default();
+        let cancel = progress.clone();
+        let (done, loaded) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = done.send(load(&subject, room, &progress));
+        });
+        assert_eq!(events.recv_timeout(Duration::from_secs(5)), Ok("sending"));
+        cancel.cancel();
+        // At 64 KB per 5 ms, the whole file would take about eight seconds.
+        let load = loaded.recv_timeout(Duration::from_secs(5)).expect("the load stops once cancelled");
+        assert!(matches!(load.loaded, Loaded::Other { poster: None, note: None }));
+        assert!(load._staged.is_none(), "the partial copy's folder is removed");
+        assert_eq!(events.recv_timeout(Duration::from_secs(5)), Ok("gone"), "the connection was dropped");
     }
 }

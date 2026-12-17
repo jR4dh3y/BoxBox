@@ -43,6 +43,7 @@ use reader::TextView;
 use crate::components::glass::{slider_share, SliderDrag, SliderPointer};
 use zoom::Zoom;
 
+use crate::progress::Progress;
 use crate::workspace::operations::PaneTarget;
 use crate::workspace::Workspace;
 
@@ -183,6 +184,9 @@ pub(crate) struct QuickLook {
     content: Content,
     /// Bumped per item, so a late load for an earlier one is dropped.
     generation: u64,
+    /// Cancelled once the item changes or Quick Look closes, so a skipped
+    /// server file stops copying.
+    loading: Progress,
     shown_at: Instant,
     _staged: Option<content::Staged>,
     focus: FocusHandle,
@@ -254,6 +258,7 @@ impl QuickLook {
             subject: subject.clone(),
             content: Content::Loading,
             generation: 0,
+            loading: Progress::default(),
             shown_at: Instant::now(),
             _staged: None,
             focus,
@@ -349,7 +354,9 @@ impl QuickLook {
             picture_edge: picture::MAX_EDGE,
             video: (device(self.stage.size.width), device(self.stage.size.height)),
         };
-        let loading = cx.background_executor().spawn(async move { content::load(&subject, room) });
+        self.loading = Progress::default();
+        let progress = self.loading.clone();
+        let loading = cx.background_executor().spawn(async move { content::load(&subject, room, &progress) });
         cx.spawn(async move |this, cx| {
             let mut load = Some(loading.await);
             this.update(cx, |this, cx| {
@@ -428,6 +435,7 @@ impl QuickLook {
     /// Frees what the preview drew and stops its player or helper, then removes
     /// a server file's copy, which Windows cannot delete while it is open.
     fn release(&mut self, cx: &mut App) {
+        self.loading.cancel();
         let mut staged = self._staged.take();
         match std::mem::replace(&mut self.content, Content::Loading) {
             Content::Picture(picture) => picture.drawn.release(cx),
