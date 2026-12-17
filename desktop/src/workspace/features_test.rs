@@ -40,6 +40,8 @@ pub(super) fn open<'a>(cx: &'a mut TestAppContext, files: &[&str]) -> (Entity<Wo
     let api = Api::local_with_root(root.clone()).unwrap();
     cx.update(bind_keys);
     cx.update(crate::components::text_field_bind_keys);
+    // These run on the real filesystem and system services, whose threads wake the app.
+    cx.executor().allow_parking();
     let (view, cx) = cx.add_window_view(|window, cx| {
         Workspace::new(startup::Startup::deferred(api, "home"), Fonts { sans: "sans-serif".into(), mono: "monospace".into() }, window, cx)
     });

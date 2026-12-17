@@ -1,6 +1,6 @@
 # BoxBox Desktop
 
-A native Windows and Linux file manager with the BoxBox look, written in Rust with [GPUI](https://gpui.rs) 0.2.2. It replaced the Electrobun/CEF desktop app. Local files use Rust directly; a BoxBox server is browsed through its `/api/v1` endpoints. [`UI_MAP.md`](UI_MAP.md) lists what exists and what is left.
+A native Windows and Linux file manager with the BoxBox look, written in Rust with [GPUI](https://gpui.rs) 0.3. It replaced the Electrobun/CEF desktop app. Local files use Rust directly; a BoxBox server is browsed through its `/api/v1` endpoints. [`UI_MAP.md`](UI_MAP.md) lists what exists and what is left.
 
 ## Where the look comes from
 
@@ -22,7 +22,7 @@ Browse behavior includes drive/folder navigation, history, breadcrumbs, tabs, li
 
 ### Dragging files to other apps
 
-Drag a row or tile out of the window to drop it into another app, such as a file manager, browser, or editor. Dragging a selected item carries the whole selection. GPUI 0.2 can only receive drops from other apps, so `src/drag_out/` implements the X11 drag-and-drop protocol (XDND v5) itself, offering the files as `text/uri-list` with the copy action.
+Drag a row or tile out of the window to drop it into another app, such as a file manager, browser, or editor. Dragging a selected item carries the whole selection. GPUI 0.3 starts drags to other apps only on Wayland and macOS, and only with the files on disk when the drag starts, so `src/drag_out/` implements the X11 drag-and-drop protocol (XDND v5) itself, offering the files as `text/uri-list` with the copy action.
 
 Local files are handed to other apps by their real filesystem paths. Remote files are staged into a private `$TMPDIR/boxbox-gpui-drag-*` folder. Folders arrive as the server's ZIP archive. The staged copies are not deleted automatically.
 
@@ -30,7 +30,7 @@ On Wayland the drag is handed to the compositor when the pointer leaves the wind
 
 ### Wayland
 
-The app is a native Wayland client on Niri, Hyprland and sway. At start it asks the compositor which GPU it uses (the `linux-dmabuf` main device) and draws on that one. GPUI would otherwise take the first Vulkan device, which on a laptop with two GPUs is often the discrete card while the compositor runs on the integrated one, so every frame crosses GPUs. Set `ZED_DEVICE_ID` to a PCI device ID (such as `25a2`) to choose a GPU yourself, or start with `WAYLAND_DISPLAY=` to use XWayland.
+The app is a native Wayland client on Niri, Hyprland and sway. It draws on the GPU the compositor uses (the `linux-dmabuf` main device), so on a laptop with two GPUs frames do not cross between them, and it loads only that GPU's Vulkan driver. Set `GPUI_DEVICE_ID` to a PCI device ID (such as `25a2`) to choose a GPU yourself, or start with `WAYLAND_DISPLAY=` to use XWayland.
 
 Search matches every word of the query against file names below the open folder, ranks the best matches first, and shows local results while it is still walking. Settings opens as a native modal and persists browse preferences. Native thumbnails use the existing Rust renderer. 
 ### Devices and network locations

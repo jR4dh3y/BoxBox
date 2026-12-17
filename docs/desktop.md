@@ -40,7 +40,7 @@ Optional, for the features that use them:
 - `ffmpeg` and `poppler-utils`: video and PDF thumbnails.
 - A Secret Service keyring, such as GNOME Keyring or KeePassXC: saved server credentials.
 
-On a laptop with two GPUs it draws on the GPU the compositor uses. Set `ZED_DEVICE_ID` to a PCI device ID to pick one yourself.
+On a laptop with two GPUs it draws on the GPU the compositor uses. Set `GPUI_DEVICE_ID` to a PCI device ID to pick one yourself.
 
 ### Download and install on Linux
 

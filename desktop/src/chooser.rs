@@ -11,7 +11,7 @@ pub mod view;
 use std::collections::HashMap;
 use std::time::Duration;
 
-use gpui::{px, size, App, AppContext as _, Application, Bounds, SharedString, WindowBounds, WindowDecorations, WindowHandle, WindowOptions};
+use gpui::{px, size, App, AppContext as _, Bounds, SharedString, Task, WindowBounds, WindowDecorations, WindowHandle, WindowOptions};
 
 use portal::Event;
 use view::Chooser;
@@ -28,7 +28,7 @@ pub fn run(sans: SharedString) {
             std::process::exit(1);
         }
     };
-    Application::new().with_assets(crate::assets::Assets).run(move |cx: &mut App| {
+    gpui_platform::application().with_assets(crate::assets::Assets).run(move |cx: &mut App| {
         cx.set_global(crate::components::UiFont(sans));
         crate::components::text_field_bind_keys(cx);
         let idle = incoming.clone();
@@ -37,11 +37,13 @@ pub fn run(sans: SharedString) {
             while let Ok(event) = incoming.recv().await {
                 windows.retain(|_, handle| handle.update(cx, |_, _, _| ()).is_ok());
                 match event {
-                    Event::Open { id, request, reply } => {
-                        if let Ok(Some(handle)) = cx.update(|cx| open_window(id, *request, reply, cx)) {
+                    Event::Open { id, request, reply } => match cx.update(|cx| open_window(*request, reply, cx)).await {
+                        Ok(handle) => {
+                            cx.update(|cx| cx.activate(true));
                             windows.insert(id, handle);
                         }
-                    }
+                        Err(error) => log::warn!("Could not open file chooser {id}: {error:#}"),
+                    },
                     Event::Close(id) => {
                         if let Some(handle) = windows.remove(&id) {
                             let _ = handle.update(cx, |_, window, _| window.remove_window());
@@ -54,8 +56,8 @@ pub fn run(sans: SharedString) {
         // Started for a request that never came, or that was refused: end anyway.
         cx.spawn(async move |cx| loop {
             cx.background_executor().timer(IDLE).await;
-            if idle.is_empty() && cx.update(|cx| cx.windows().is_empty()).unwrap_or(true) {
-                let _ = cx.update(|cx| cx.quit());
+            if idle.is_empty() && cx.update(|cx| cx.windows().is_empty()) {
+                cx.update(|cx| cx.quit());
                 break;
             }
         })
@@ -66,10 +68,10 @@ pub fn run(sans: SharedString) {
     drop(connection);
 }
 
-fn open_window(id: u64, request: request::Request, reply: async_channel::Sender<request::Response>, cx: &mut App) -> Option<WindowHandle<Chooser>> {
+fn open_window(request: request::Request, reply: async_channel::Sender<request::Response>, cx: &mut App) -> Task<anyhow::Result<WindowHandle<Chooser>>> {
     let title = Chooser::title(&request);
     let bounds = Bounds::centered(None, size(px(960.), px(620.)), cx);
-    let handle = cx.open_window(
+    cx.open_window(
         WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(bounds)),
             titlebar: Some(gpui::TitlebarOptions { title: Some(title.into()), appears_transparent: false, traffic_light_position: None }),
@@ -79,15 +81,5 @@ fn open_window(id: u64, request: request::Request, reply: async_channel::Sender<
             ..Default::default()
         },
         |window, cx| cx.new(|cx| Chooser::new(request, reply, window, cx)),
-    );
-    match handle {
-        Ok(handle) => {
-            cx.activate(true);
-            Some(handle)
-        }
-        Err(error) => {
-            log::warn!("Could not open file chooser {id}: {error:#}");
-            None
-        }
-    }
+    )
 }

@@ -13,7 +13,8 @@ const AUDIO: u32 = MF_SOURCE_READER_FIRST_AUDIO_STREAM.0 as u32;
 struct MediaFoundation(unsafe extern "system" fn() -> HRESULT);
 impl Drop for MediaFoundation {
     fn drop(&mut self) {
-        unsafe { self.0() };
+        // Shutting down has nothing left to report to.
+        let _ = unsafe { self.0() };
     }
 }
 

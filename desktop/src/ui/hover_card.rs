@@ -5,7 +5,6 @@
 //! takes a disk read (a folder's contents, an image's size, the app that opens
 //! a file) loads off the UI thread and stops when the card closes.
 
-use crate::components::Ellipsis as _;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
@@ -353,7 +352,7 @@ fn drive_row(label: &'static str, value: impl Into<SharedString>) -> gpui::Div {
         .items_start()
         .gap(px(8.))
         .child(div().w(px(LABEL_WIDTH)).flex_none().text_color(c(TEXT_MUTED)).child(label))
-        .child(if label == "Reason" { value } else { value.ellipsis() })
+        .child(if label == "Reason" { value } else { value.truncate() })
 }
 
 impl Render for DriveHover {
@@ -401,7 +400,7 @@ impl Render for DriveHover {
                     .flex()
                     .items_baseline()
                     .gap(px(8.))
-                    .child(div().flex_1().min_w_0().ellipsis().text_sm_tw().text_color(c(TEXT_PRIMARY)).child(self.info.name.clone()))
+                    .child(div().flex_1().min_w_0().truncate().text_sm_tw().text_color(c(TEXT_PRIMARY)).child(self.info.name.clone()))
                     .child(div().flex_none().max_w(px(WIDTH / 2.)).truncate().text_color(c(TEXT_MUTED)).child(self.origin.clone())),
             )
             .child(usage)

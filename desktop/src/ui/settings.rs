@@ -466,7 +466,7 @@ impl Workspace {
     fn cancel_settings_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.settings_panel.dialog = None;
         self.settings_panel.error = None;
-        window.focus(&self.focus_handle);
+        window.focus(&self.focus_handle, cx);
         cx.notify();
     }
 

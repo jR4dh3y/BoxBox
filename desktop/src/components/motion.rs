@@ -23,7 +23,7 @@ use std::time::{Duration, Instant};
 use gpui::{
     fill, px, Animation, AnimationExt as _, AnyElement, App, Bounds, Corners, DispatchPhase, Element, ElementId, GlobalElementId, Global,
     Hitbox, HitboxBehavior, InspectorElementId, IntoElement, LayoutId, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels,
-    Rgba, ScrollWheelEvent, Styled, Window,
+    Rgba, ScrollEvent, Styled, Window,
 };
 
 // Long enough to be seen moving, eased so the start does not jump: snappier
@@ -303,14 +303,6 @@ impl Interact {
 /// A white layer over pressed controls; it reads on the dark theme and on accent buttons.
 const PRESS_LAYER: f32 = 0.1;
 
-impl IntoElement for Interact {
-    type Element = Self;
-
-    fn into_element(self) -> Self::Element {
-        self
-    }
-}
-
 impl Element for Interact {
     type RequestLayoutState = (AnyElement, Rc<RefCell<Track>>);
     type PrepaintState = Hitbox;
@@ -409,7 +401,7 @@ impl Element for Interact {
             }
         });
         let (scroll_track, scroll_box) = (track.clone(), hitbox.clone());
-        window.on_mouse_event(move |_: &ScrollWheelEvent, phase, window, cx| {
+        window.on_mouse_event(move |_: &ScrollEvent, phase, window, cx| {
             if phase == DispatchPhase::Capture && scroll_track.borrow_mut().set_hovered(scroll_box.is_hovered(window), enabled(cx)) {
                 window.refresh();
             }

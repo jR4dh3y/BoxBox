@@ -1,6 +1,7 @@
 //! Rename in place: the name in a row or tile becomes a field. Enter or a click
 //! elsewhere renames; Escape keeps the old name, as in Thunar and Nautilus.
 
+use gpui::Focusable as _;
 use gpui::{Context, Window};
 
 use super::names::{basename_end, name_problem};
@@ -21,7 +22,7 @@ impl Workspace {
         let end = basename_end(&item.name, item.is_dir);
         let name = item.name.clone();
         self.rename_field.update(cx, |field, cx| field.set_text(name, 0..end, cx));
-        self.rename_field.read(cx).focus(window);
+        self.rename_field.focus_handle(cx).focus(window, cx);
         if let Some(index) = self.pane_by_id(target.0).and_then(|pane| pane.items.iter().position(|entry| entry.path == item.path)) {
             self.reveal(target, index, window);
         }
@@ -68,7 +69,7 @@ impl Workspace {
             }
         }
         if focused {
-            self.focus_handle.focus(window);
+            self.focus_handle.focus(window, cx);
         }
         cx.notify();
     }

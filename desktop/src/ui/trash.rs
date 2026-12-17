@@ -85,7 +85,7 @@ impl Workspace {
                             .collect::<Vec<_>>()
                     }),
                 )
-                .track_scroll(self.trash_table.scroll.clone())
+                .track_scroll(&self.trash_table.scroll)
                 .flex_1();
                 sideways("trash-table", table_frame(&layout, Table::Trash).child(header).child(rows)).into_any_element()
             }
