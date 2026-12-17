@@ -358,7 +358,9 @@ pub(crate) fn serve(args: Vec<OsString>, mut input: Input, output: &mut Output) 
                     VOLUME => {
                         if let Ok(volume) = fields.f32() {
                             if volume.is_finite() {
+                                // A volume unmutes, as `Player::set_volume` does.
                                 engine.set_volume(volume.clamp(0., 1.));
+                                engine.set_muted(false);
                             }
                         }
                     }

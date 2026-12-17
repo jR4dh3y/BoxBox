@@ -35,6 +35,7 @@ pub enum GlassFace {
 pub fn glass_button(id: &'static str, face: GlassFace, enabled: bool) -> Stateful<Div> {
     div()
         .id(id)
+        .debug_selector(move || id.to_string())
         .flex_none()
         .h(px(GLASS_HEIGHT))
         .flex()

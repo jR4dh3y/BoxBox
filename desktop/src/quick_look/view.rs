@@ -88,6 +88,7 @@ impl Render for QuickLook {
             .key_context("QuickLook")
             .track_focus(&self.focus)
             .on_action(cx.listener(Self::close))
+            .on_action(cx.listener(Self::dismiss))
             .on_action(cx.listener(Self::open_in_app))
             .on_action(cx.listener(|this, _: &Previous, window, cx| this.step(-1, window, cx)))
             .on_action(cx.listener(|this, _: &Next, window, cx| this.step(1, window, cx)))
@@ -160,7 +161,7 @@ impl QuickLook {
     fn body(&self, window: &Window, cx: &mut Context<Self>) -> (AnyElement, Option<Frosted>) {
         let stage = self.stage;
         match &self.content {
-            Content::Loading => match self.stand_in(cx) {
+            Content::Loading => match self.stand_in(false, cx) {
                 Some(stand_in) => (stand_in, None),
                 None => {
                     let late = self.shown_at.elapsed() >= LOADING_DELAY;
@@ -244,7 +245,7 @@ impl QuickLook {
                 let cover = placed(rect).shadow_2xl().cursor_pointer().on_mouse_down(MouseButton::Left, toggle).child(img(poster.image.clone()).size_full().object_fit(ObjectFit::Fill));
                 (cover.into_any_element(), poster.ambient.clone().map(|ambient| (ambient, rect)))
             }
-            (None, None) => match self.stand_in(cx) {
+            (None, None) => match self.stand_in(true, cx) {
                 Some(stand_in) => (stand_in, None),
                 None => (placed(stage).flex().items_center().justify_center().child(div().on_mouse_down(MouseButton::Left, toggle).child(self.icon(cx))).into_any_element(), None),
             },
@@ -255,7 +256,8 @@ impl QuickLook {
     /// video's first frame and a PDF's first page take the place and shape
     /// of their thumbnail, so the switch shows only as the picture sharpening.
     /// Pictures are left out, since their size depends on their own pixels.
-    fn stand_in(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+    /// A press on it is its own; once the video's player exists, it plays or pauses.
+    fn stand_in(&self, playable: bool, cx: &mut Context<Self>) -> Option<AnyElement> {
         let (api, item) = (&self.subject.api, &self.subject.item);
         let kind = Kind::of(&item.name, item.is_dir);
         if !matches!(kind, Kind::Video | Kind::Pdf) {
@@ -266,14 +268,25 @@ impl QuickLook {
         let picture = img(thumbnail).size_full().object_fit(ObjectFit::Fill);
         if kind == Kind::Video {
             let rect = fit((width, height), self.stage, true);
-            return Some(placed(rect).bg(gpui::black()).shadow_2xl().child(picture).into_any_element());
+            let frame = placed(rect).bg(gpui::black()).shadow_2xl().child(picture);
+            let frame = match playable {
+                true => frame.cursor_pointer().on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|this, _: &MouseDownEvent, _, cx| {
+                        cx.stop_propagation();
+                        this.toggle_playing(cx);
+                    }),
+                ),
+                false => kept(frame),
+            };
+            return Some(frame.into_any_element());
         }
         // The first page, as `pages` lays it out at the top of the column.
         let room = self.pdf_room();
         let layout = super::pages::layout(&[(width, height)], f32::from(room.size.width), 1.);
         let (page_width, page_height) = layout.sizes[0];
         let x = (f32::from(room.size.width) - layout.column).max(0.) / 2. + (layout.column - page_width) / 2.;
-        let sheet = div().absolute().left(px(x)).top(px(layout.tops[0])).w(px(page_width)).h(px(page_height)).bg(gpui::white()).shadow_lg().child(picture);
+        let sheet = kept(div()).absolute().left(px(x)).top(px(layout.tops[0])).w(px(page_width)).h(px(page_height)).bg(gpui::white()).shadow_lg().child(picture);
         let column = placed(room).overflow_hidden().child(sheet);
         Some(motion::enter_from(("quick-look-body", self.generation as usize), column, motion::MENU, (0., 0.), cx))
     }

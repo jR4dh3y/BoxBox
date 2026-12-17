@@ -1987,7 +1987,12 @@ fn quick_look_text_finds_wraps_and_copies(cx: &mut TestAppContext) {
     // Ctrl+C copies all of it when nothing is selected.
     cx.simulate_keystrokes("ctrl-c");
     assert_eq!(cx.read_from_clipboard().and_then(|item| item.text()), Some(format!("# Box\nA box, a Box and BOX.\n{long}")));
-    cx.simulate_keystrokes("escape");
+    // Only Escape hides Find first: Close closes Quick Look with Find showing.
+    cx.simulate_keystrokes("ctrl-f");
     cx.run_until_parked();
-    assert!(view.read_with(cx, |workspace, _| workspace.quick_look.is_none()));
+    settle(cx);
+    assert!(reading(cx).0.is_some());
+    click(cx, "quick-look-close");
+    cx.run_until_parked();
+    assert!(view.read_with(cx, |workspace, _| workspace.quick_look.is_none()), "Close closes Quick Look");
 }

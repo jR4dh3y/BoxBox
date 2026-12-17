@@ -497,8 +497,10 @@ impl QuickLook {
     }
 
     /// A click on a line's number selects the line; with Shift, the lines to it.
-    fn select_line(&mut self, line: usize, extend: bool, cx: &mut Context<Self>) {
+    fn select_line(&mut self, line: usize, extend: bool, window: &mut Window, cx: &mut Context<Self>) {
         self.activity(cx);
+        // Ctrl+C then copies the text, not Find's query; Find stays open.
+        self.focus.focus(window);
         let Some(text) = self.text_view() else { return };
         let (start, end) = (Spot { line, at: 0 }, text.line_end(line));
         text.selection = Some(match text.selection {
@@ -513,7 +515,8 @@ impl QuickLook {
 
     /// A press on the text: places, extends or, clicked twice or three
     /// times, selects a word or a line.
-    pub(super) fn press_text(&mut self, event: &MouseDownEvent, cx: &mut Context<Self>) {
+    pub(super) fn press_text(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        self.focus.focus(window);
         let stage = self.stage;
         let Some(text) = self.text_view() else { return };
         let measures = text.measures(stage);
@@ -650,9 +653,9 @@ impl QuickLook {
                             .text_color(c(if in_selection || current_line == Some(line) { TEXT_SECONDARY } else { TEXT_DISABLED }))
                             .cursor_pointer()
                             .when(first, |number| number.child(SharedString::from((line + 1).to_string())))
-                            .on_mouse_down(MouseButton::Left, move |event: &MouseDownEvent, _, cx| {
+                            .on_mouse_down(MouseButton::Left, move |event: &MouseDownEvent, window, cx| {
                                 cx.stop_propagation();
-                                this.update(cx, |this, cx| this.select_line(line, event.modifiers.shift, cx)).ok();
+                                this.update(cx, |this, cx| this.select_line(line, event.modifiers.shift, window, cx)).ok();
                             })
                     };
                     div()
@@ -691,7 +694,7 @@ impl QuickLook {
             .line_height(px(line_height))
             .text_color(c(TEXT_PRIMARY))
             .cursor(gpui::CursorStyle::IBeam)
-            .on_mouse_down(MouseButton::Left, cx.listener(|this, event: &MouseDownEvent, _, cx| this.press_text(event, cx)))
+            .on_mouse_down(MouseButton::Left, cx.listener(|this, event: &MouseDownEvent, window, cx| this.press_text(event, window, cx)))
             .child(gutter_column)
             .child(list)
             .children(text.find.as_ref().map(|find| self.find_bar(find, window, cx)));

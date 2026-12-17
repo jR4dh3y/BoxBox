@@ -49,7 +49,7 @@ use crate::workspace::Workspace;
 actions!(
     quick_look,
     [
-        Close, OpenInApp, Previous, Next, PreviousPage, NextPage, FirstPage, LastPage, TogglePlaying, ZoomIn, ZoomOut, ZoomFit, ZoomActual, Rotate, RotateBack,
+        Close, Dismiss, OpenInApp, Previous, Next, PreviousPage, NextPage, FirstPage, LastPage, TogglePlaying, ZoomIn, ZoomOut, ZoomFit, ZoomActual, Rotate, RotateBack,
         OpenFind, FindNext, FindPrevious, ToggleWrap, CopyText, SelectAllText
     ]
 );
@@ -89,7 +89,7 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("ctrl-a", SelectAllText, context),
         KeyBinding::new("shift-r", RotateBack, context),
         KeyBinding::new("space", Close, context),
-        KeyBinding::new("escape", Close, context),
+        KeyBinding::new("escape", Dismiss, context),
         KeyBinding::new("enter", OpenInApp, context),
         KeyBinding::new("left", Previous, context),
         KeyBinding::new("up", Previous, context),
@@ -161,8 +161,8 @@ pub(crate) struct PictureView {
     height: u32,
     zoom: Zoom,
     rotating: bool,
-    /// Quarter turns asked for while one was being made, clockwise positive.
-    queued_turns: i8,
+    /// Quarter turns clockwise asked for while one was being made, modulo four.
+    queued_turns: u8,
     /// Where the pointer was at the last step of a drag that moves the picture.
     dragging: Option<Point<Pixels>>,
 }
@@ -467,11 +467,14 @@ impl QuickLook {
         }
     }
 
-    fn close(&mut self, _: &Close, window: &mut Window, cx: &mut Context<Self>) {
-        // Escape hides Find first.
-        if self.close_find(window, cx) {
-            return;
+    /// Escape: hides Find first, then closes.
+    fn dismiss(&mut self, _: &Dismiss, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.close_find(window, cx) {
+            self.close(&Close, window, cx);
         }
+    }
+
+    fn close(&mut self, _: &Close, window: &mut Window, cx: &mut Context<Self>) {
         self.workspace.update(cx, |workspace, cx| workspace.close_quick_look(window, cx)).ok();
     }
 
@@ -618,7 +621,7 @@ impl QuickLook {
         let generation = self.generation;
         let Content::Picture(picture) = &mut self.content else { return };
         if std::mem::replace(&mut picture.rotating, true) {
-            picture.queued_turns = (picture.queued_turns + if clockwise { 1 } else { -1 }).clamp(-3, 3);
+            picture.queued_turns = (picture.queued_turns + if clockwise { 1 } else { 3 }) % 4;
             return;
         }
         let image = picture.drawn.image.clone();
@@ -637,8 +640,10 @@ impl QuickLook {
                 }
                 let queued = std::mem::take(&mut picture.queued_turns);
                 cx.notify();
-                for _ in 0..queued.unsigned_abs() {
-                    this.rotate(queued > 0, cx);
+                // Three turns one way are one the other.
+                match queued {
+                    3 => this.rotate(false, cx),
+                    turns => (0..turns).for_each(|_| this.rotate(true, cx)),
                 }
             })
             .ok();

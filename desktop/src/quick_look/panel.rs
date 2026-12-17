@@ -139,7 +139,6 @@ struct Media {
     /// Played or sought: the frames show from then on, not the poster.
     touched: bool,
     seeking: SliderDrag,
-    turning_volume: SliderDrag,
 }
 
 /// A file, as one listing reported it; a new listing of it keeps its preview.
@@ -187,6 +186,8 @@ pub(crate) struct PanelPreview {
     live: Live,
     /// Play was pressed before the player was ready.
     play_on_load: bool,
+    /// A drag on the volume slider, which goes on while the player opens.
+    turning_volume: SliderDrag,
     /// When the file was selected, for the placeholder's pulse.
     shown_at: std::time::Instant,
     /// Bumped per file, so a late load for an earlier one is dropped.
@@ -209,6 +210,7 @@ impl PanelPreview {
             thumbnail: None,
             live: Live::None,
             play_on_load: false,
+            turning_volume: SliderDrag::default(),
             shown_at: std::time::Instant::now(),
             generation: 0,
             _staged: None,
@@ -234,7 +236,6 @@ impl PanelPreview {
     /// until it loads, which it does once the selection settles.
     pub(crate) fn show(&mut self, api: &Arc<Api>, item: &FileInfo, thumbnail: Option<Arc<RenderImage>>, panel: Panel, cx: &mut Context<Self>) {
         let Panel { width, scale_factor, accent } = panel;
-        self.thumbnail = thumbnail;
         self.width = width;
         self.accent = accent;
         self.scale_factor = scale_factor;
@@ -252,9 +253,12 @@ impl PanelPreview {
             if let Some(width) = redraw {
                 self.redraw_page(width, cx);
             }
+            self.thumbnail = thumbnail;
             return;
         }
+        // After `clear`, which lets the old file's thumbnail go.
         self.clear(cx);
+        self.thumbnail = thumbnail;
         self.key = Some(key);
         self.shape = Shape::of(item);
         self.shown_at = std::time::Instant::now();
@@ -327,6 +331,7 @@ impl PanelPreview {
         self.shape = None;
         self.thumbnail = None;
         self.play_on_load = false;
+        self.turning_volume = SliderDrag::default();
         // The player or document goes first, then the server file's copy it
         // read, which Windows cannot delete while it is open.
         let mut staged = self._staged.take();
@@ -356,6 +361,10 @@ impl PanelPreview {
 
     /// Quick Look opened over it: the panel's player stops talking over it.
     pub(crate) fn pause(&mut self, cx: &mut Context<Self>) {
+        // A Play pressed while it opened would start it hidden behind Quick Look.
+        if std::mem::take(&mut self.play_on_load) {
+            cx.notify();
+        }
         // The player's own status: Play may have been pressed since the last refresh.
         if let Live::Media(Media { player: Some(player), .. }) = &self.live {
             if player.status().playback == Playback::Playing {
@@ -389,10 +398,12 @@ impl PanelPreview {
                 // A volume set while the player opened, which it did not hear.
                 let Sound { volume, muted } = player::sound();
                 let opened = player.status();
-                if opened.volume != volume {
+                let turned = opened.volume != volume;
+                if turned {
                     player.set_volume(volume);
                 }
-                if opened.muted != muted {
+                // Setting the volume unmutes, so the mute is set again after it.
+                if turned || opened.muted != muted {
                     player.set_muted(muted);
                 }
                 let touched = std::mem::take(&mut self.play_on_load);
@@ -410,7 +421,7 @@ impl PanelPreview {
                 .detach();
                 let status = player.status();
                 let poster = poster.map(|poster| Drawn::new(poster.picture.frames, None));
-                Live::Media(Media { player: Some(player), frame: None, poster, status, touched, seeking: SliderDrag::default(), turning_volume: SliderDrag::default() })
+                Live::Media(Media { player: Some(player), frame: None, poster, status, touched, seeking: SliderDrag::default() })
             }
             // The panel draws its icon instead.
             Loaded::Folder | Loaded::Other { .. } => {
@@ -501,12 +512,11 @@ impl PanelPreview {
     /// The pointer on the volume slider, at `x`.
     fn volume_pointer(&mut self, x: Pixels, pointer: SliderPointer, cx: &mut Context<Self>) {
         let bar = self.volume_bar.get();
-        let follows = match &mut self.live {
-            Live::Media(media) => media.turning_volume.follow(pointer),
-            // Before the player, a press or drag still sets the volume it opens with.
-            _ => matches!(pointer, SliderPointer::Down | SliderPointer::Move { held: true }),
-        };
-        if let (true, Some(volume)) = (follows, slider_share(bar, x)) {
+        // Before the player too, so a press or drag sets the volume it opens with.
+        if !matches!(self.live, Live::Media(_) | Live::None) {
+            return;
+        }
+        if let (true, Some(volume)) = (self.turning_volume.follow(pointer), slider_share(bar, x)) {
             self.set_volume(volume, cx);
         }
     }
