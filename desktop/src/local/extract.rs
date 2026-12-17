@@ -305,7 +305,7 @@ fn discard(staging: &Path) -> Result<()> {
 /// Unpacks in the helper, passing on its progress; Cancel stops it.
 fn run_helper(archive: &Path, staging: &Path, raw: String) -> Result<()> {
     let args = vec![archive.as_os_str().to_owned(), staging.as_os_str().to_owned(), OsString::from(raw)];
-    let helper = Helper::spawn("extract", args, Limits { address_space: Some(ADDRESS_SPACE) })?;
+    let helper = Helper::spawn("extract", args, Limits::AddressSpace(ADDRESS_SPACE))?;
     let mut reported = 0u64;
     loop {
         if crate::progress::check().is_err() {

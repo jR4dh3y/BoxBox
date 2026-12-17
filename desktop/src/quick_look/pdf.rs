@@ -53,7 +53,7 @@ pub(crate) struct Pages {
 
 impl Document {
     pub(crate) fn open(path: &Path) -> Result<Self> {
-        let helper = Helper::spawn("pdf", vec![path.as_os_str().to_owned()], Limits { address_space: Some(ADDRESS_SPACE) })?;
+        let helper = Helper::spawn("pdf", vec![path.as_os_str().to_owned()], Limits::AddressSpace(ADDRESS_SPACE))?;
         let (tag, payload) = helper.receive(Some(OPEN_WAIT)).context("the PDF did not open")?;
         match tag {
             SIZES => Ok(Self { helper: Arc::new(helper), turn: Arc::default(), sizes: read_sizes(&payload)? }),

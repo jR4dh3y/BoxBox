@@ -26,6 +26,9 @@ mod engine;
 pub(crate) const MAX_EDGE: u32 = 1920;
 /// How long a file may take to open.
 const OPEN_WAIT: Duration = Duration::from_secs(20);
+/// Private memory for the decoders: an 8K stream's reference frames take
+/// about 1 GB, and a file that claims a larger frame stops the helper.
+const DATA: u64 = 4 << 30;
 
 const STATUS: u8 = 1;
 const FRAME: u8 = 2;
@@ -185,7 +188,7 @@ impl Player {
             volume.to_string().into(),
             u8::from(muted).to_string().into(),
         ];
-        let helper = Arc::new(Helper::spawn("media", args, Limits::default())?);
+        let helper = Arc::new(Helper::spawn("media", args, Limits::Data(DATA))?);
         let (tag, payload) = helper.receive(Some(OPEN_WAIT)).context("the file did not open")?;
         let status = match tag {
             STATUS => Status::decode(&payload)?,

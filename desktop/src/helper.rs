@@ -25,12 +25,16 @@ const MAX_MESSAGE: usize = 128 << 20;
 /// A message: its kind, then its bytes.
 pub(crate) type Message = (u8, Vec<u8>);
 
-/// What a helper may use, past which the system stops it.
-#[derive(Clone, Copy, Default)]
-pub(crate) struct Limits {
-    /// Address space in bytes; Linux only. Not for media, whose GPU decoders map large regions.
-    #[cfg_attr(any(test, not(target_os = "linux")), allow(dead_code))]
-    pub(crate) address_space: Option<u64>,
+/// The memory a helper may use, in bytes, past which its allocations fail.
+/// Linux only for now.
+#[derive(Clone, Copy)]
+#[cfg_attr(any(test, not(target_os = "linux")), allow(dead_code))]
+pub(crate) enum Limits {
+    /// All of its address space.
+    AddressSpace(u64),
+    /// Its heap and other private writable memory, for a helper whose GPU
+    /// decoders map large regions of address space that this leaves out.
+    Data(u64),
 }
 
 /// A started helper and its stdin and stdout.
@@ -195,16 +199,17 @@ fn start(kind: &str, args: Vec<OsString>, limits: Limits) -> Result<Started> {
     #[cfg(target_os = "linux")]
     {
         use std::os::unix::process::CommandExt as _;
-        let address_space = limits.address_space;
+        let (resource, bytes) = match limits {
+            Limits::AddressSpace(bytes) => (libc::RLIMIT_AS, bytes),
+            Limits::Data(bytes) => (libc::RLIMIT_DATA, bytes),
+        };
         // SAFETY: prctl and setrlimit are async-signal-safe and touch only the child.
         unsafe {
             command.pre_exec(move || {
                 // Gone with the app, even if it crashed before closing the pipe.
                 libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL);
-                if let Some(bytes) = address_space {
-                    let limit = libc::rlimit { rlim_cur: bytes, rlim_max: bytes };
-                    libc::setrlimit(libc::RLIMIT_AS, &limit);
-                }
+                let limit = libc::rlimit { rlim_cur: bytes, rlim_max: bytes };
+                libc::setrlimit(resource, &limit);
                 Ok(())
             });
         }
