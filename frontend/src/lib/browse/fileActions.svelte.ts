@@ -33,7 +33,8 @@ export function useFileActions(
 		)
 	);
 
-	async function run(command: (actions: BrowseActions) => void | Promise<void>) {
+	/** Resolves true once `command` has run; false when the page moved on before it could. */
+	async function run(command: (actions: BrowseActions) => void | Promise<void>): Promise<boolean> {
 		const path = location.path;
 		const signal = browseRequests.sessionSignal;
 		try {
@@ -43,10 +44,13 @@ export function useFileActions(
 					({ useBrowseActions }) =>
 						(controller = useBrowseActions(location, data, selection, paste))
 				)));
-			if (active && !signal.aborted && location.path === path) await command(actions);
+			if (!active || signal.aborted || location.path !== path) return false;
+			await command(actions);
+			return true;
 		} catch (error) {
 			if (active && !signal.aborted)
 				toastStore.error(error instanceof Error ? error.message : 'Could not load file actions');
+			return false;
 		}
 	}
 

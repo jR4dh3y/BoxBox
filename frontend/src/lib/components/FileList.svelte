@@ -16,9 +16,9 @@
 	import { getFileTypeDescription, getFileIcon, getFileTint } from '#lib/utils/fileTypes.js';
 	import { SvelteSet } from 'svelte/reactivity';
 	import { untrack } from 'svelte';
-	import { Spinner } from '#lib/components/ui/index.js';
+	import Spinner from '#lib/components/ui/Spinner.svelte';
 	import LoadError from '#lib/components/LoadError.svelte';
-	import { FolderOpen } from 'lucide-svelte';
+	import { Ellipsis, FolderOpen } from 'lucide-svelte';
 	import { CONFIG } from '#lib/config.js';
 	import { createDelayedFlag } from '#lib/utils/delayedFlag.svelte.js';
 	import { createFixedRowWindow } from '#lib/utils/fixedRowWindow.svelte.js';
@@ -26,7 +26,7 @@
 	import { RubberBand } from '#lib/browse/rubberBand.svelte.js';
 	import { isMiddleButton, openInNewTab } from '#lib/browse/newTab.js';
 	import { dragScrollStep } from '#lib/browse/springLoad.js';
-	import { DEFAULT_ZOOM, listMetrics } from '#lib/browse/zoom.js';
+	import { DEFAULT_ZOOM, listMetrics, narrowListMetrics } from '#lib/browse/zoom.js';
 	import type { FolderAppearance } from '#lib/browse/folderLooks.js';
 	import FolderGlyph from './FolderGlyph.svelte';
 	import type { RenameEditor } from '#lib/browse/renameEditor.js';
@@ -34,6 +34,7 @@
 	import { ColumnTable } from '#lib/browse/columnTable.svelte.js';
 	import type { Column } from '#lib/browse/columns.js';
 	import ColumnHeader from './ColumnHeader.svelte';
+	import { holdItems, touchScreen } from '#lib/browse/touch.svelte.js';
 
 	const PLAIN_FOLDER: FolderAppearance = { color: null, emblem: null, emblemColor: null };
 
@@ -109,17 +110,18 @@
 	const LIST_HEADER_HEIGHT = 32;
 	const columns = new ColumnTable();
 	const observeColumns = columns.observe;
-	const SORT_FIELDS: Partial<Record<Column, SortField>> = {
+	const SORTABLE = ['name', 'size', 'type', 'modified'] as const satisfies readonly Column[];
+	const SORT_FIELDS: Record<(typeof SORTABLE)[number], SortField> = {
 		name: 'name',
 		size: 'size',
 		type: 'type',
 		modified: 'modTime'
 	};
-	const sortedColumn = $derived(
-		(Object.keys(SORT_FIELDS) as Column[]).find((column) => SORT_FIELDS[column] === sortBy) ?? null
-	);
+	const sortedColumn = $derived(SORTABLE.find((column) => SORT_FIELDS[column] === sortBy) ?? null);
 	let tableElement = $state<HTMLTableElement | null>(null);
-	const metrics = $derived(listMetrics(zoom));
+	const metrics = $derived(
+		columns.narrow ? narrowListMetrics(listMetrics(zoom)) : listMetrics(zoom)
+	);
 	const cursor = new ViewCursor(() => ({
 		items,
 		selectedPaths,
@@ -202,11 +204,34 @@
 	});
 
 	// Context menu state
-	let contextMenu = $state<{ x: number; y: number; items: FileInfo[] } | null>(null);
+	let contextMenu = $state<{
+		x: number;
+		y: number;
+		items: FileInfo[];
+		selectable?: boolean;
+	} | null>(null);
+	const touch = $derived(touchScreen.current);
+	/** Touch selection: rows show round checks, and a tap picks instead of opening. */
+	const selecting = $derived(touch && cursor.selecting);
+	// The round checks load with the first selection. Until they do, or if they fail, rows keep
+	// their icons and the selected background still marks what is picked.
+	let RoundCheck = $state.raw<typeof import('./RoundCheck.svelte').default>();
+	$effect(() => {
+		if (selecting && !RoundCheck)
+			import('./RoundCheck.svelte').then(
+				(module) => (RoundCheck = module.default),
+				() => {}
+			);
+	});
+	// Fingers select by long press, so the setting's checkboxes are for a mouse.
+	const showCheckboxes = $derived(selectionCheckboxes && !touch);
+	// The keyboard cursor's mark means nothing to a finger.
+	const shownActive = $derived(touch ? -1 : activeItemIndex);
 
 	function handleSort(column: Column) {
-		const field = SORT_FIELDS[column];
-		if (!field) return;
+		const sortable = SORTABLE.find((candidate) => candidate === column);
+		if (!sortable) return;
+		const field = SORT_FIELDS[sortable];
 		if (sortBy === field) {
 			const newDir = sortDir === 'asc' ? 'desc' : 'asc';
 			onSortChange?.(field, newDir);
@@ -217,6 +242,10 @@
 
 	function handleRowClick(item: FileInfo, event: MouseEvent) {
 		focusTable();
+		if (touchScreen.finger) {
+			if (cursor.tap(item) === 'open') onItemClick?.(item);
+			return;
+		}
 		if (cursor.click(item, event) !== 'replaced') return;
 		// A plain click opens a folder, or a file when Settings preview on one click.
 		if (item.isDir || previewOnSingleClick) onItemClick?.(item);
@@ -229,7 +258,8 @@
 	}
 
 	function handleDoubleClick(item: FileInfo) {
-		if (previewOnSingleClick && !item.isDir) return;
+		// A tap already opened it.
+		if (touchScreen.finger || (previewOnSingleClick && !item.isDir)) return;
 		onItemClick?.(item);
 	}
 
@@ -314,20 +344,30 @@
 		onContextMenuAction?.(action, targetItems);
 	}
 
-	function handleContextMenu(item: FileInfo, event: MouseEvent) {
+	function openItemMenu(item: FileInfo, x: number, y: number) {
 		focusTable();
-		event.preventDefault();
-		// A right-click on an item that is not picked picks only it.
+		// A mouse's right-click on a tablet picks the item, as it does on a desktop.
+		if (touchScreen.finger) {
+			// A finger's menu leaves the selection, and selection mode, as they were.
+			contextMenu = { x, y, items: cursor.menuTargets(item), selectable: !selecting };
+			return;
+		}
+		// Opening the menu on an item that is not picked picks only it.
 		cursor.point(item);
-
-		// Get all selected items for context menu
 		const selectedItems = items.filter((i) => selectedPaths.has(i.path) || i.path === item.path);
+		contextMenu = { x, y, items: selectedItems.length > 0 ? selectedItems : [item] };
+	}
 
-		contextMenu = {
-			x: event.clientX,
-			y: event.clientY,
-			items: selectedItems.length > 0 ? selectedItems : [item]
-		};
+	function handleContextMenu(item: FileInfo, event: MouseEvent) {
+		event.preventDefault();
+		openItemMenu(item, event.clientX, event.clientY);
+	}
+
+	/** The ⋯ button: iOS fires no `contextmenu` on a long press, so touch needs a tap target. */
+	function handleMoreClick(item: FileInfo, event: MouseEvent & { currentTarget: HTMLElement }) {
+		event.stopPropagation();
+		const bounds = event.currentTarget.getBoundingClientRect();
+		openItemMenu(item, bounds.left, bounds.bottom + 4);
 	}
 
 	function handleBackgroundContextMenu(event: MouseEvent) {
@@ -350,7 +390,9 @@
 	}
 
 	function handleContextMenuSelect(action: string) {
-		if (contextMenu && onContextMenuAction) {
+		if (contextMenu && action === 'select') {
+			onSelectionChange?.(new SvelteSet(contextMenu.items.map((entry) => entry.path)));
+		} else if (contextMenu && onContextMenuAction) {
 			onContextMenuAction(action, contextMenu.items);
 		}
 		contextMenu = null;
@@ -396,6 +438,12 @@
 					: formatFileDate(item.modTime);
 		return { text, title: text };
 	}
+
+	/** The line under a name in the one-column list: what the Size and Modified columns say. */
+	function narrowDetails(item: FileInfo): string {
+		const modified = metaCell(item, 'modified').text;
+		return item.isDir ? modified : `${metaCell(item, 'size').text} · ${modified}`;
+	}
 </script>
 
 <!-- svelte-ignore a11y_no_static_element_interactions -->
@@ -403,6 +451,10 @@
 	class="file-surface relative h-full w-full overflow-auto bg-surface-primary [overflow-anchor:none]"
 	use:attachRowWindow
 	use:observeColumns
+	{@attach holdItems((path) => {
+		const held = items.find((item) => item.path === path);
+		if (held) cursor.hold(held);
+	})}
 	use:attachBand={viewKey}
 	onscroll={handleViewportScroll}
 	ondragovercapture={(event) => {
@@ -455,6 +507,7 @@
 			height={LIST_HEADER_HEIGHT}
 			sortedBy={sortedColumn}
 			{sortDir}
+			sortable={SORTABLE}
 			onSort={handleSort}
 		/>
 		<tbody>
@@ -486,14 +539,19 @@
 						: 'text-text-secondary'}
 					<tr
 						style={`height: ${metrics.rowHeight}px`}
-						class="cursor-default transition-colors duration-50 {isSelected(item.path)
+						class="cursor-default transition-colors duration-50 pointer-coarse:select-none pointer-coarse:[-webkit-touch-callout:none] {isSelected(
+							item.path
+						)
 							? 'bg-selection hover:bg-selection-hover'
-							: activeItemIndex === itemIndex
+							: shownActive === itemIndex
 								? 'bg-surface-secondary'
-								: 'hover:bg-surface-secondary'} {activeItemIndex === itemIndex
+								: 'hover:bg-surface-secondary'} {shownActive === itemIndex
 							? 'shadow-[inset_2px_0_0_var(--color-accent)]'
 							: ''} {isCut(item.path) ? 'opacity-50' : ''}"
-						onpointerdown={() => (cursor.activePath = item.path)}
+						onpointerdown={(event) => {
+							// A finger that lands to scroll leaves the cursor where it was.
+							if (event.pointerType !== 'touch') cursor.activePath = item.path;
+						}}
 						onclick={(e) => handleRowClick(item, e)}
 						onpointerenter={(event) => {
 							if (item.isDir) onFolderHover?.(item.path);
@@ -507,7 +565,7 @@
 						ondblclick={() => handleDoubleClick(item)}
 						class:ring-1={dropTarget?.overPath === item.path}
 						class:ring-accent={dropTarget?.overPath === item.path}
-						draggable={!!dropTarget}
+						draggable={!!dropTarget && !touchScreen.finger}
 						ondragstart={(event) => {
 							if (!event.dataTransfer) return;
 							const selected = selectedPaths.has(item.path)
@@ -553,20 +611,25 @@
 												? 'text-folder'
 												: 'text-text-secondary'}"
 										>
-											<span
-												class="flex items-center justify-center {selectionCheckboxes
-													? isSelected(item.path)
-														? 'invisible'
-														: 'group-hover/icon:invisible pointer-coarse:invisible'
-													: ''}"
-											>
-												{#if item.isDir}
-													<FolderGlyph size={metrics.icon} {...folderAppearance(item.path)} />
-												{:else}
-													<IconComponent size={metrics.icon} />
-												{/if}
-											</span>
-											{#if selectionCheckboxes}
+											{#if selecting && RoundCheck}
+												<!-- While touch selection lasts, each icon turns into its round check. -->
+												<RoundCheck checked={isSelected(item.path)} size={metrics.icon} />
+											{:else}
+												<span
+													class="flex items-center justify-center {showCheckboxes
+														? isSelected(item.path)
+															? 'invisible'
+															: 'group-hover/icon:invisible'
+														: ''}"
+												>
+													{#if item.isDir}
+														<FolderGlyph size={metrics.icon} {...folderAppearance(item.path)} />
+													{:else}
+														<IconComponent size={metrics.icon} />
+													{/if}
+												</span>
+											{/if}
+											{#if showCheckboxes}
 												<!-- Selected items keep their checkbox after the pointer leaves. -->
 												<input
 													type="checkbox"
@@ -577,7 +640,7 @@
 														item.path
 													)
 														? ''
-														: 'opacity-0 group-hover/icon:opacity-100 pointer-coarse:opacity-100'}"
+														: 'opacity-0 group-hover/icon:opacity-100'}"
 													onclick={(event) => event.stopPropagation()}
 													ondblclick={(event) => event.stopPropagation()}
 													onchange={() => handleCheck(item)}
@@ -601,6 +664,13 @@
 													}}
 												/>
 											{/await}
+										{:else if columns.narrow}
+											<span class="flex min-w-0 flex-1 flex-col">
+												<span class={clippedCellClass}>{displayName}</span>
+												<span class="{clippedCellClass} text-xs {secondaryText}">
+													{narrowDetails(item)}
+												</span>
+											</span>
 										{:else}
 											<span
 												class="{clippedCellClass} min-w-0 flex-1"
@@ -608,6 +678,19 @@
 											>
 												{displayName}
 											</span>
+										{/if}
+										{#if onContextMenuAction && !selecting}
+											<button
+												type="button"
+												tabindex="-1"
+												aria-label={`More actions for ${item.name}`}
+												aria-haspopup="menu"
+												class="-my-1 hidden h-8 w-8 shrink-0 items-center justify-center rounded text-text-secondary active:bg-surface-tertiary pointer-coarse:flex"
+												onclick={(event) => handleMoreClick(item, event)}
+												ondblclick={(event) => event.stopPropagation()}
+											>
+												<Ellipsis size={16} />
+											</button>
 										{/if}
 									</div>
 								</td>
@@ -651,6 +734,7 @@
 			{favoritePaths}
 			{canCreate}
 			{readOnly}
+			selectable={contextMenu.selectable}
 			x={contextMenu.x}
 			y={contextMenu.y}
 			onSelect={handleContextMenuSelect}
