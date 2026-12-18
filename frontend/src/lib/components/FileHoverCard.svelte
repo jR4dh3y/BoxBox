@@ -1,7 +1,7 @@
 <script lang="ts">
 	/** What a rested-on row or tile is, as the desktop app's hover card shows it. */
 	import { getThumbnailUrl } from '#lib/api/files.js';
-	import { fullFileDate } from '#lib/browse/details.js';
+	import { fullDate } from '#lib/utils/dateFormat.js';
 	import type { FolderAppearance } from '#lib/browse/folderLooks.js';
 	import {
 		cardPlacement,
@@ -46,7 +46,7 @@
 			list.push(['Contains', describeTotals(contents.totals)]);
 			list.push(['Size', formatFileSize(contents.totals.bytes)]);
 		}
-		list.push(['Modified', fullFileDate(item.modTime)]);
+		list.push(['Modified', fullDate(item.modTime, settingsStore.current.dateFormat)]);
 		if (card.location !== null) list.push(['Location', card.location || '/']);
 		return list;
 	});

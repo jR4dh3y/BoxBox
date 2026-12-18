@@ -9,6 +9,7 @@
 	} from '#lib/settings/options.js';
 	import type { Preferences } from '#lib/settings/preferences.js';
 	import { START_LOCATION_OPTIONS } from '#lib/browse/startLocation.js';
+	import { DATE_FORMAT_OPTIONS } from '#lib/utils/dateFormat.js';
 	import SettingsRow from './SettingsRow.svelte';
 
 	let { preferences }: { preferences: Preferences } = $props();
@@ -109,6 +110,35 @@
 		label="Remember view per folder"
 		showLabel={false}
 		onchange={(viewPerFolder) => preferences.update({ viewPerFolder })}
+	/>
+</SettingsRow>
+<SettingsRow label="Date format">
+	<div class="w-40">
+		<Select
+			label="Date format"
+			options={DATE_FORMAT_OPTIONS}
+			value={settings.dateFormat}
+			onchange={(value) => {
+				const dateFormat = pickOption(DATE_FORMAT_OPTIONS, value);
+				if (dateFormat) preferences.update({ dateFormat });
+			}}
+		/>
+	</div>
+</SettingsRow>
+<SettingsRow label="Show time in List view">
+	<Toggle
+		checked={settings.listShowTime}
+		label="Show time in List view"
+		showLabel={false}
+		onchange={(listShowTime) => preferences.update({ listShowTime })}
+	/>
+</SettingsRow>
+<SettingsRow label="Show date in Grid view">
+	<Toggle
+		checked={settings.gridShowDate}
+		label="Show date in Grid view"
+		showLabel={false}
+		onchange={(gridShowDate) => preferences.update({ gridShowDate })}
 	/>
 </SettingsRow>
 <SettingsRow label="Start location">

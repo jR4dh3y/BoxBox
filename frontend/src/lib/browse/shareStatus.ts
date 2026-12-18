@@ -3,7 +3,7 @@
  * listing by path so directory responses stay the same for every viewer.
  */
 import { hasShareExpiry, type ShareRecord } from '#lib/api/shares.js';
-import { formatFileDate } from '#lib/utils/format.js';
+import { fileDate, fullDate, type DateFormat } from '#lib/utils/dateFormat.js';
 
 /** An item's active links. `expiresAt` is the last of their deadlines, or null when one never ends. */
 export interface ShareStatus {
@@ -60,23 +60,29 @@ export function sharedLabel(status: ShareStatus | undefined): string {
 	return status.links === 1 ? 'Yes' : `${status.links} links`;
 }
 
-export function expiryLabel(status: ShareStatus | undefined): string {
+export function expiryLabel(
+	status: ShareStatus | undefined,
+	format: DateFormat,
+	withTime: boolean
+): string {
 	if (!status) return '';
-	return status.expiresAt === null ? 'Never' : formatFileDate(status.expiresAt);
+	return status.expiresAt === null ? 'Never' : fileDate(status.expiresAt, format, withTime);
 }
 
 /** Text and tooltip for a Shared or Expiry table cell. */
 export function shareCell(
 	status: ShareStatus | undefined,
-	column: 'shared' | 'expiry'
+	column: 'shared' | 'expiry',
+	format: DateFormat,
+	withTime: boolean
 ): { text: string; title: string } {
 	if (column === 'shared') {
 		const text = sharedLabel(status);
 		return { text, title: text };
 	}
-	const text = expiryLabel(status);
+	const text = expiryLabel(status, format, withTime);
 	return {
 		text,
-		title: status?.expiresAt ? new Date(status.expiresAt).toLocaleString() : text
+		title: status?.expiresAt ? fullDate(status.expiresAt, format) : text
 	};
 }

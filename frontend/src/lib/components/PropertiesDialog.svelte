@@ -6,8 +6,10 @@
 	import { onMount } from 'svelte';
 	import type { FileInfo } from '#lib/api/files.js';
 	import { getProperties, type SelectionProperties } from '#lib/api/properties.js';
-	import { fullFileDate, parentFolder } from '#lib/browse/details.js';
+	import { parentFolder } from '#lib/browse/details.js';
 	import { formatFileSize } from '#lib/utils/format.js';
+	import { fullDate } from '#lib/utils/dateFormat.js';
+	import { settingsStore } from '#lib/stores/settings.svelte.js';
 	import { getFileTypeDescription } from '#lib/utils/fileTypes.js';
 	import { Modal } from '#lib/components/ui/index.js';
 
@@ -88,10 +90,11 @@
 			list.push(['Size', `${atLeast}${formatFileSize(bytes)}`]);
 		}
 		if (only) {
-			list.push(['Modified', fullFileDate(only.modTime)]);
+			const format = settingsStore.current.dateFormat;
+			list.push(['Modified', fullDate(only.modTime, format)]);
 			const item = totals.kind === 'ready' ? totals.value.items[0] : undefined;
-			if (item?.accessed) list.push(['Accessed', fullFileDate(item.accessed)]);
-			if (item?.changed) list.push(['Changed', fullFileDate(item.changed)]);
+			if (item?.accessed) list.push(['Accessed', fullDate(item.accessed, format)]);
+			if (item?.changed) list.push(['Changed', fullDate(item.changed, format)]);
 		}
 		const owner = shared((index) =>
 			totals.kind === 'ready' ? (totals.value.items[index]?.owner ?? null) : null

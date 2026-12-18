@@ -3,7 +3,9 @@
 	import { File, Folder, Trash2, Undo2 } from 'lucide-svelte';
 	import { Button, Spinner } from '#lib/components/ui/index.js';
 	import { CONFIG } from '#lib/config.js';
-	import { fullFileDate, parentFolder } from '#lib/browse/details.js';
+	import { parentFolder } from '#lib/browse/details.js';
+	import { fullDate } from '#lib/utils/dateFormat.js';
+	import { settingsStore } from '#lib/stores/settings.svelte.js';
 	import { TrashController, type TrashAction } from '#lib/desktop/trash.svelte.js';
 	import { createDelayedFlag } from '#lib/utils/delayedFlag.svelte.js';
 
@@ -176,7 +178,9 @@
 								</span>
 							</td>
 							<td class="truncate px-3 text-text-secondary" title={from}>{from || '—'}</td>
-							<td class="truncate px-3 text-text-secondary">{fullFileDate(item.deletedAt)}</td>
+							<td class="truncate px-3 text-text-secondary">
+								{fullDate(item.deletedAt, settingsStore.current.dateFormat)}
+							</td>
 						</tr>
 					{/each}
 				</tbody>

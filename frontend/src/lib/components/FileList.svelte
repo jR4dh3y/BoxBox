@@ -12,7 +12,9 @@
 	import type { FileInfo } from '#lib/api/files.js';
 	import { DEFAULT_SORT_BY, DEFAULT_SORT_DIR } from '#lib/browse/sortFiles.js';
 	import type { SortField, SortDir } from '#lib/types/files.js';
-	import { formatFileSize, formatFileDate } from '#lib/utils/format.js';
+	import { formatFileSize } from '#lib/utils/format.js';
+	import { fileDate } from '#lib/utils/dateFormat.js';
+	import { settingsStore } from '#lib/stores/settings.svelte.js';
 	import { getFileTypeDescription, getFileIcon, getFileTint } from '#lib/utils/fileTypes.js';
 	import { SvelteSet } from 'svelte/reactivity';
 	import { untrack } from 'svelte';
@@ -387,7 +389,11 @@
 					? item.isDir
 						? 'Folder'
 						: getFileTypeDescription(item.name)
-					: formatFileDate(item.modTime);
+					: fileDate(
+							item.modTime,
+							settingsStore.current.dateFormat,
+							settingsStore.current.listShowTime
+						);
 		return { text, title: text };
 	}
 </script>

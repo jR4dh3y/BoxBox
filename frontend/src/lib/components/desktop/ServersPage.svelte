@@ -7,6 +7,7 @@
 	import { ServersController, type ServerEditor } from '#lib/desktop/servers.svelte.js';
 	import { createDelayedFlag } from '#lib/utils/delayedFlag.svelte.js';
 	import { connectionSummary, connectionView, serverAddress } from '#lib/desktop/connectionView.js';
+	import { settingsStore } from '#lib/stores/settings.svelte.js';
 	import { Pencil, Plus, Trash2 } from 'lucide-svelte';
 
 	let { onChanged = () => {} }: { onChanged?: () => void } = $props();
@@ -176,7 +177,11 @@
 		{:else}
 			<ul class="m-0 list-none divide-y divide-border-secondary p-0" aria-label="Saved servers">
 				{#each servers.state.value as server (server.id)}
-					{@const view = connectionView(server, controller.statuses.get(server.id))}
+					{@const view = connectionView(
+						server,
+						controller.statuses.get(server.id),
+						settingsStore.current.dateFormat
+					)}
 					{@const confirming = controller.confirmingRemoveId === server.id}
 					<li class="flex items-center gap-3 py-2.5">
 						<span
