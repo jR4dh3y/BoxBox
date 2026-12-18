@@ -122,8 +122,14 @@
 	const metrics = $derived(
 		columns.narrow ? narrowListMetrics(listMetrics(zoom)) : listMetrics(zoom)
 	);
-	const cursor = new ViewCursor(() => ({ items, selectedPaths, onSelectionChange }));
+	const cursor = new ViewCursor(() => ({
+		items,
+		selectedPaths,
+		onSelectionChange,
+		onContextMenuAction
+	}));
 	const activeItemIndex = $derived(cursor.activeIndex);
+	$effect(() => cursor.follow(selectedPaths));
 	const band = new RubberBand(() => ({
 		itemsTop: LIST_HEADER_HEIGHT,
 		layout: () => ({ kind: 'list', rowHeight: metrics.rowHeight }),
