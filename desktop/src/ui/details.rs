@@ -222,6 +222,9 @@ impl Workspace {
         let name = self.selectable("details-name", item.name.clone(), cx);
         let preview = if item.is_dir {
             self.preview(item)
+        } else if self.quick_look.is_some() {
+            // Hidden behind Quick Look, which loads the file itself; closing it renders this again.
+            self.preview(item)
         } else {
             let api = self.pane().api.clone();
             let panel = crate::quick_look::panel::Panel { width, scale_factor: window.scale_factor(), accent: self.accent_hex() };

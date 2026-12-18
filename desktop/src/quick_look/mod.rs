@@ -739,18 +739,12 @@ impl QuickLook {
         cx.notify();
     }
 
-    fn player(&self) -> Option<&Player> {
-        match &self.content {
-            Content::Media(media) => media.player.as_ref(),
-            _ => None,
-        }
-    }
-
     fn toggle_playing(&mut self, cx: &mut Context<Self>) {
-        let Content::Media(media) = &self.content else { return };
-        let playing = media.status.playback == player::Playback::Playing;
-        if let Some(player) = self.player() {
-            player.set_playing(!playing);
+        let Content::Media(media) = &mut self.content else { return };
+        // The player's own state, which a second press before the helper replies has already moved.
+        if let Some(player) = &media.player {
+            player.set_playing(player.status().playback != player::Playback::Playing);
+            media.status = player.status();
         }
         self.activity(cx);
         cx.notify();

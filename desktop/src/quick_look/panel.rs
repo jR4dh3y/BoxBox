@@ -234,6 +234,11 @@ impl PanelPreview {
         self.shape.is_some()
     }
 
+    #[cfg(test)]
+    pub(crate) fn shown_path(&self) -> Option<&str> {
+        self.key.as_ref().map(|key| key.path.as_str())
+    }
+
     /// Shows `item` as `panel` has room for it, with `thumbnail` standing in
     /// until it loads, which it does once the selection settles.
     pub(crate) fn show(&mut self, api: &Arc<Api>, item: &FileInfo, thumbnail: Option<Arc<RenderImage>>, panel: Panel, cx: &mut Context<Self>) {
