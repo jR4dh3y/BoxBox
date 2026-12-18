@@ -31,12 +31,14 @@ function numericLimits(value: unknown): Map<string, number> {
 
 /**
  * Budgets may only tighten. A key may disappear only when `retired` names the key that now
- * measures the same work, and that successor is no looser than the limit it replaces.
+ * measures the same work, and that successor is no looser than the limit it replaces. A key in
+ * `raised` may move from exactly its first value to exactly its second, and nowhere else.
  */
 export function checkRatchets(
 	base: unknown,
 	head: unknown,
-	retired: Readonly<Record<string, string>> = {}
+	retired: Readonly<Record<string, string>> = {},
+	raised: Readonly<Record<string, readonly [number, number]>> = {}
 ): string[] {
 	const oldLimits = numericLimits(base);
 	const newLimits = numericLimits(head);
@@ -44,6 +46,8 @@ export function checkRatchets(
 		const successor = Object.entries(retired).find(([name]) => name === key)?.[1];
 		const name = newLimits.has(key) || successor === undefined ? key : successor;
 		const next = newLimits.get(name);
+		const approved = Object.entries(raised).find(([raise]) => raise === key)?.[1];
+		if (approved && name === key && approved[0] === limit && approved[1] === next) return [];
 		return next === undefined || next > limit ? [`${key}: ${limit} → ${next ?? 'deleted'}`] : [];
 	});
 }
