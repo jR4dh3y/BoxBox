@@ -27,11 +27,14 @@
 			<div class="relative size-full overflow-hidden">
 				{#each layout.tiles as tile (items[tile.index].path)}
 					{@const item = items[tile.index]}
+					<!-- A tile faded out past the dock's edge is out of the Tab order and the tree. -->
 					<button
 						type="button"
 						title={item.name}
 						aria-label={item.name}
 						aria-current={tile.selected || undefined}
+						tabindex={tile.opacity > 0 ? undefined : -1}
+						aria-hidden={tile.opacity > 0 ? undefined : true}
 						class={[
 							'absolute cursor-pointer rounded-lg border-none p-0 transition-[left,top,width,height,opacity] duration-[240ms] ease-out',
 							tile.selected ? 'bg-white/95 p-0.5 shadow-md' : 'bg-transparent hover:!opacity-90'

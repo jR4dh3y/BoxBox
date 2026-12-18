@@ -67,13 +67,15 @@
 	const native = $derived(isNativePath(file.path));
 	const previewUrl = $derived(getPreviewUrl(file.path));
 	const index = $derived(items.findIndex((item) => item.path === file.path));
+	// A refreshed listing passes a new object for the same file; the views follow its path only.
+	const path = $derived(file.path);
 	// One view per item, so a new item opens fitted and paused.
 	const picture = $derived.by(() => {
-		void file.path;
+		void path;
 		return new PictureView(() => stage);
 	});
 	const media = $derived.by(() => {
-		void file.path;
+		void path;
 		return new MediaPlayback();
 	});
 	let videoSize = $state<{ path: string; width: number; height: number } | null>(null);
