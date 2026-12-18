@@ -5,11 +5,6 @@
 
 export type DateFormat = 'default' | 'iso';
 
-export const DATE_FORMAT_OPTIONS: { value: DateFormat; label: string }[] = [
-	{ value: 'default', label: 'Dec 14, 2026' },
-	{ value: 'iso', label: '2026-12-14 (ISO)' }
-];
-
 /** Saved settings are external data; anything unknown reads as the default. */
 export function parseDateFormat(value: unknown): DateFormat {
 	return value === 'iso' ? 'iso' : 'default';
@@ -22,58 +17,46 @@ function toDate(value: DateInput): Date | null {
 	return Number.isNaN(date.getTime()) ? null : date;
 }
 
-function pad(value: number): string {
-	return String(value).padStart(2, '0');
-}
+const pad = (value: number) => String(value).padStart(2, '0');
+const isoDay = (date: Date) =>
+	`${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`;
+const isoTime = (date: Date) => `${pad(date.getHours())}:${pad(date.getMinutes())}`;
 
-function isoDay(date: Date): string {
-	return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`;
-}
+const DAY = { month: 'short', day: 'numeric' } as const;
+const YEAR_DAY = { ...DAY, year: 'numeric' } as const;
+const TIME = { hour: 'numeric', minute: '2-digit' } as const;
 
-function isoTime(date: Date): string {
-	return `${pad(date.getHours())}:${pad(date.getMinutes())}`;
-}
+// A formatter keeps the time zone it was made in, so they are made again when the zone moves.
+const formatters = new Map<string, Intl.DateTimeFormat>();
+let zone: number | null = null;
 
-// The full and calendar forms follow the browser's locale; the compact listing form has always been en-US.
-const FULL = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'short' });
-const CALENDAR = new Intl.DateTimeFormat(undefined, {
-	day: 'numeric',
-	month: 'short',
-	year: 'numeric'
-});
-const TIME = new Intl.DateTimeFormat('en-US', { hour: 'numeric', minute: '2-digit' });
-const MONTH_DAY = new Intl.DateTimeFormat('en-US', { month: 'short', day: 'numeric' });
-const MONTH_DAY_TIME = new Intl.DateTimeFormat('en-US', {
-	month: 'short',
-	day: 'numeric',
-	hour: 'numeric',
-	minute: '2-digit'
-});
-const YEAR_DAY = new Intl.DateTimeFormat('en-US', {
-	year: 'numeric',
-	month: 'short',
-	day: 'numeric'
-});
-const YEAR_DAY_TIME = new Intl.DateTimeFormat('en-US', {
-	year: 'numeric',
-	month: 'short',
-	day: 'numeric',
-	hour: 'numeric',
-	minute: '2-digit'
-});
+/** `locale` undefined follows the browser; the compact listing form has always been en-US. */
+function format(date: Date, options: Intl.DateTimeFormatOptions, locale?: string): string {
+	const offset = new Date().getTimezoneOffset();
+	if (offset !== zone) {
+		formatters.clear();
+		zone = offset;
+	}
+	const key = `${locale}${JSON.stringify(options)}`;
+	let formatter = formatters.get(key);
+	if (!formatter) formatters.set(key, (formatter = new Intl.DateTimeFormat(locale, options)));
+	return formatter.format(date);
+}
 
 /** A date and time in full, for Details, Properties, hover cards and Trash. */
-export function fullDate(value: DateInput, format: DateFormat): string {
+export function fullDate(value: DateInput, dateFormat: DateFormat): string {
 	const date = toDate(value);
 	if (!date) return 'Unknown';
-	return format === 'iso' ? `${isoDay(date)} ${isoTime(date)}` : FULL.format(date);
+	return dateFormat === 'iso'
+		? `${isoDay(date)} ${isoTime(date)}`
+		: format(date, { dateStyle: 'medium', timeStyle: 'short' });
 }
 
 /** A day without a time, such as when a pairing expires. */
-export function calendarDate(value: DateInput, format: DateFormat): string {
+export function calendarDate(value: DateInput, dateFormat: DateFormat): string {
 	const date = toDate(value);
 	if (!date) return 'Unknown';
-	return format === 'iso' ? isoDay(date) : CALENDAR.format(date);
+	return dateFormat === 'iso' ? isoDay(date) : format(date, YEAR_DAY);
 }
 
 /**
@@ -83,15 +66,14 @@ export function calendarDate(value: DateInput, format: DateFormat): string {
  */
 export function fileDate(
 	value: DateInput,
-	format: DateFormat,
+	dateFormat: DateFormat,
 	withTime: boolean,
 	now: Date = new Date()
 ): string {
 	const date = toDate(value);
 	if (!date) return '-';
-	if (format === 'iso') return withTime ? `${isoDay(date)} ${isoTime(date)}` : isoDay(date);
-	if (date.toDateString() === now.toDateString()) return `Today ${TIME.format(date)}`;
-	if (date.getFullYear() === now.getFullYear())
-		return (withTime ? MONTH_DAY_TIME : MONTH_DAY).format(date);
-	return (withTime ? YEAR_DAY_TIME : YEAR_DAY).format(date);
+	if (dateFormat === 'iso') return withTime ? `${isoDay(date)} ${isoTime(date)}` : isoDay(date);
+	if (date.toDateString() === now.toDateString()) return `Today ${format(date, TIME, 'en-US')}`;
+	const day = date.getFullYear() === now.getFullYear() ? DAY : YEAR_DAY;
+	return format(date, withTime ? { ...day, ...TIME } : day, 'en-US');
 }

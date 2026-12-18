@@ -17,6 +17,11 @@ export const VIEW_MODE_OPTIONS: { value: UserSettings['defaultViewMode']; label:
 	{ value: 'grid', label: 'Grid' }
 ];
 
+export const DATE_FORMAT_OPTIONS: { value: UserSettings['dateFormat']; label: string }[] = [
+	{ value: 'default', label: 'Dec 14, 2026' },
+	{ value: 'iso', label: '2026-12-14 (ISO)' }
+];
+
 /** Narrows a string from a <select> to one of its options, without a cast. */
 export function pickOption<T extends string>(
 	options: readonly { value: T }[],

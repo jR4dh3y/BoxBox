@@ -5,11 +5,11 @@
 		SORT_BY_OPTIONS,
 		SORT_DIR_OPTIONS,
 		VIEW_MODE_OPTIONS,
+		DATE_FORMAT_OPTIONS,
 		pickOption
 	} from '#lib/settings/options.js';
 	import type { Preferences } from '#lib/settings/preferences.js';
 	import { START_LOCATION_OPTIONS } from '#lib/browse/startLocation.js';
-	import { DATE_FORMAT_OPTIONS } from '#lib/utils/dateFormat.js';
 	import SettingsRow from './SettingsRow.svelte';
 
 	let { preferences }: { preferences: Preferences } = $props();

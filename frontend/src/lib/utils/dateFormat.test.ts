@@ -78,3 +78,19 @@ test('a grid that shows dates is one line taller at every zoom step', () => {
 		assert.deepEqual(gridMetrics(index, true), { ...step, rowHeight: step.rowHeight + 14 });
 	});
 });
+
+test('a time zone change while open moves every format together', () => {
+	const zone = process.env.TZ;
+	const instant = '2026-12-14T23:30:00Z';
+	const later = new Date('2026-12-20T12:00:00Z');
+	try {
+		process.env.TZ = 'UTC';
+		assert.equal(fileDate(instant, 'default', false, later), 'Dec 14');
+		process.env.TZ = 'Asia/Kolkata';
+		assert.equal(fileDate(instant, 'iso', false, later), '2026-12-15');
+		assert.equal(fileDate(instant, 'default', false, later), 'Dec 15');
+	} finally {
+		if (zone === undefined) delete process.env.TZ;
+		else process.env.TZ = zone;
+	}
+});
