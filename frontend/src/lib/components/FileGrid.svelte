@@ -120,8 +120,14 @@
 				}
 			: undefined
 	);
-	const cursor = new ViewCursor(() => ({ items, selectedPaths, onSelectionChange }));
+	const cursor = new ViewCursor(() => ({
+		items,
+		selectedPaths,
+		onSelectionChange,
+		onContextMenuAction
+	}));
 	const activeItemIndex = $derived(cursor.activeIndex);
+	$effect(() => cursor.follow(selectedPaths));
 	const band = new RubberBand(() => ({
 		itemsTop: 0,
 		layout: () => ({ kind: 'grid', metrics, columns: rowWindow.columnCount }),

@@ -5,7 +5,6 @@ import { untrack } from 'svelte';
 import type { BrowseSelection } from './selection.svelte';
 import type { FileInfo } from '#lib/api/files.js';
 import { settingsStore } from '#lib/stores/settings.svelte.js';
-import { canPreview } from '#lib/utils/fileTypes.js';
 import { sortFiles } from './sortFiles';
 import type { BrowseLocation } from './location.svelte';
 
@@ -185,9 +184,6 @@ export function useBrowseData(
 		namesIn(path: string): string[] | null {
 			const listing = folder.value;
 			return listing && listing.path === path ? listing.items.map((item) => item.name) : null;
-		},
-		get previewableFiles() {
-			return displayItems.filter((item) => !item.isDir && canPreview(item.name));
 		},
 		get emptyListMessage() {
 			return location.isSearchActive

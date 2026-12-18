@@ -273,6 +273,15 @@ export function useBrowseActions(
 		showPreview(file: FileInfo) {
 			previewFile = file;
 		},
+		/** Quick Look's arrows and strip select the item alone, as in the folder behind it. */
+		quickLookSelect(file: FileInfo) {
+			selection.set(new SvelteSet([file.path]));
+			previewFile = file;
+		},
+		quickLookOpenFolder(folder: FileInfo) {
+			previewFile = null;
+			location.navigate(folder.path);
+		},
 		closePreview() {
 			previewFile = null;
 		},

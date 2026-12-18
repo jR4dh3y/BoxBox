@@ -36,6 +36,16 @@ test('a retired budget may go only to a successor that is no looser', () => {
 	assert.match(checkRatchets({ 'list/type': 2300 }, { list: 2048 }, retired).join(), /list\/type/);
 });
 
+test('an approved raise allows only its exact values', () => {
+	const raised = { bytes: [100, 120] } as const;
+	assert.deepEqual(checkRatchets({ bytes: 100 }, { bytes: 120 }, {}, raised), []);
+	assert.deepEqual(checkRatchets({ bytes: 120 }, { bytes: 110 }, {}, raised), []);
+	assert.match(checkRatchets({ bytes: 100 }, { bytes: 121 }, {}, raised).join(), /bytes/);
+	assert.match(checkRatchets({ bytes: 120 }, { bytes: 140 }, {}, raised).join(), /bytes/);
+	assert.match(checkRatchets({ other: 100 }, { other: 120 }, {}, raised).join(), /other/);
+	assert.match(checkRatchets({ bytes: 100 }, {}, {}, raised).join(), /bytes/);
+});
+
 function benchmarks(allocations: number, bytes: number, ns: number) {
 	return Array.from(
 		{ length: 10 },
