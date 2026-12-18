@@ -20,6 +20,7 @@
 		onselect,
 		onact,
 		onclose,
+		controls = $bindable(0),
 		children
 	}: {
 		file: FileInfo;
@@ -37,6 +38,8 @@
 		onselect: (item: FileInfo) => void;
 		onact: () => void;
 		onclose: () => void;
+		/** The height of the controls and strip, below the fade, measured. */
+		controls?: number;
 		children: Snippet;
 	} = $props();
 
@@ -74,7 +77,11 @@
 		class="absolute inset-0"
 		style:background="linear-gradient(to bottom, transparent, rgb(0 0 0 / {frosted ? 0.5 : 0.8}) {FADE}px)"
 	></div>
-	<div class="relative flex flex-col gap-2.5 py-3.5" style:padding-inline="{PAD_X}px">
+	<div
+		class="relative flex flex-col gap-2.5 py-3.5"
+		style:padding-inline="{PAD_X}px"
+		bind:clientHeight={controls}
+	>
 		<!-- Narrow windows give the controls a row of their own under the name and actions. -->
 		<div
 			class="grid grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] items-center gap-4 max-md:grid-cols-[minmax(0,1fr)_auto] max-md:gap-y-2 md:h-9"

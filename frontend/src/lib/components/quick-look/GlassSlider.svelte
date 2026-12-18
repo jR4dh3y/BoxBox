@@ -35,7 +35,13 @@
 	}
 
 	function key(event: KeyboardEvent) {
-		const step = event.key === 'ArrowRight' ? 0.05 : event.key === 'ArrowLeft' ? -0.05 : 0;
+		// The ARIA slider keys; Up and Down would otherwise reach Quick Look and switch files.
+		const step =
+			event.key === 'ArrowRight' || event.key === 'ArrowUp'
+				? 0.05
+				: event.key === 'ArrowLeft' || event.key === 'ArrowDown'
+					? -0.05
+					: 0;
 		if (step === 0) return;
 		event.preventDefault();
 		event.stopPropagation();

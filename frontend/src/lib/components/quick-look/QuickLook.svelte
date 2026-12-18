@@ -45,6 +45,8 @@
 	const MARGIN_Y = 36;
 	const PDF_COLUMN = 960;
 	const TEXT_SHEET = 1040;
+	/** Between a text sheet and the band's controls. */
+	const SHEET_GAP = 12;
 
 	let root = $state<HTMLDivElement | null>(null);
 	let width = $state(0);
@@ -258,6 +260,13 @@
 	});
 
 	const sheetWidth = $derived(Math.min(stage.width, kind === 'pdf' ? PDF_COLUMN : TEXT_SHEET));
+	let bandControls = $state(0);
+	/** A text sheet ends above the band, so its last lines, scrollbar and caret stay in view. */
+	const sheetHeight = $derived(
+		kind === 'pdf'
+			? height - stage.y
+			: Math.max(1, Math.min(stage.height, height - stage.y - bandControls - SHEET_GAP))
+	);
 	const Icon = $derived(getFileIcon(file.name, file.isDir));
 
 	async function save(content: string) {
@@ -284,6 +293,7 @@
 		picture.move(event);
 	}}
 	onpointerup={() => picture.release()}
+	onpointercancel={() => picture.release()}
 	onwheel={wheel}
 >
 	{#key file.path}
@@ -311,7 +321,9 @@
 						'absolute max-w-none transition-transform duration-200 ease-out select-none',
 						!pictureBox && 'opacity-0',
 						picture.fitted && 'shadow-2xl',
-						picture.pannable && (picture.dragging ? 'cursor-grabbing' : 'cursor-grab')
+						picture.pannable && (picture.dragging ? 'cursor-grabbing' : 'cursor-grab'),
+						// A finger on a zoomed picture pans it instead of scrolling or zooming the page.
+						picture.pannable && 'touch-none'
 					]}
 					style:left="{pictureBox?.left ?? 0}px"
 					style:top="{pictureBox?.top ?? 0}px"
@@ -326,6 +338,10 @@
 					onmousedown={(event) => {
 						event.preventDefault();
 						picture.press(event);
+					}}
+					onpointerdown={(event) => {
+						// Touch sends its mouse events only after a tap, too late to start a drag.
+						if (event.pointerType !== 'mouse') picture.grab(event);
 					}}
 				/>
 			{:else if kind === 'video'}
@@ -409,7 +425,7 @@
 					style:left="{stage.x + (stage.width - sheetWidth) / 2}px"
 					style:top="{stage.y}px"
 					style:width="{sheetWidth}px"
-					style:height="{kind === 'pdf' ? height - stage.y : stage.height}px"
+					style:height="{sheetHeight}px"
 				>
 					{#await loadPreviewComponent(previewType)}
 						<div class="flex size-full items-center justify-center"><Spinner /></div>
@@ -475,6 +491,7 @@
 		{onselect}
 		onact={act}
 		{onclose}
+		bind:controls={bandControls}
 	>
 		<QuickLookControls {kind} {picture} {media} {text} {edit} onzoom={zoom} />
 	</QuickLookBand>

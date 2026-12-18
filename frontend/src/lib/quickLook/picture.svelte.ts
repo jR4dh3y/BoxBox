@@ -123,10 +123,14 @@ export class PictureView {
 			this.zoom = toggle(this.zoom, { x: event.clientX, y: event.clientY }, shown, this.room());
 			this.dragFrom = null;
 			this.dragging = false;
-		} else if (this.pannable) {
-			this.dragFrom = { x: event.clientX, y: event.clientY };
-			this.dragging = true;
-		}
+		} else this.grab(event);
+	}
+
+	/** A press on a zoomed picture starts a drag; touch and pens start one here, before any click. */
+	grab(event: MouseEvent): void {
+		if (!this.shown || !this.pannable) return;
+		this.dragFrom = { x: event.clientX, y: event.clientY };
+		this.dragging = true;
 	}
 
 	move(event: PointerEvent): void {
