@@ -103,6 +103,10 @@ fn read(subject: &Subject, room: Room) -> Load {
     if item.is_dir {
         return Load { loaded: Loaded::Folder, _staged: None };
     }
+    // A server file is copied only when its type can be previewed; an archive shows its poster.
+    if !subject.api.is_local() && !previewable(kind(&item.name, Path::new(&item.name)), Path::new(&item.name)) {
+        return Load { loaded: Loaded::Other { poster: poster(subject), note: None }, _staged: None };
+    }
     let found = file(&subject.api, item);
     // Superseded while it was copied: neither its poster nor the file is read.
     if crate::progress::check().is_err() {
@@ -160,6 +164,12 @@ fn textual(kind: Kind, path: &Path) -> Option<bool> {
         Kind::Other => Some(crate::local::mime::from_name(path).is_some_and(|mime| crate::local::mime::is_a(&mime, "text/plain"))),
         _ => None,
     }
+}
+
+/// Whether `read` has a preview for the type, as opposed to only its poster. A
+/// type it does not know is tried as text, so only known other kinds are not.
+fn previewable(kind: Kind, path: &Path) -> bool {
+    matches!(kind, Kind::Image | Kind::Pdf | Kind::Video | Kind::Audio) || textual(kind, path).is_some()
 }
 
 /// The file on this computer, or a private copy of a server's file.
@@ -275,6 +285,32 @@ mod tests {
             let _ = events.send("gone");
         });
         (url, received)
+    }
+
+    #[test]
+    fn a_server_archive_is_not_copied_to_show_its_poster() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let (requests, received) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let Ok(stream) = stream else { return };
+                let mut reader = std::io::BufReader::new(stream);
+                let mut line = String::new();
+                let _ = std::io::BufRead::read_line(&mut reader, &mut line);
+                // Recorded before the connection closes, which is when the client returns.
+                let _ = requests.send(line);
+                drop(reader);
+            }
+        });
+        let item = FileInfo { name: "photos.zip".into(), path: "media/photos.zip".into(), size: 100 << 20, is_dir: false, hidden: false, mod_time: None };
+        let subject = Subject { pane: 0, index: 0, api: Arc::new(Api::new(&url, None)), item };
+        let room = Room { page_width: 600, picture_edge: 512, video: (64, 64) };
+        let load = load(&subject, room, &Progress::default());
+        assert!(matches!(load.loaded, Loaded::Other { note: None, .. }));
+        assert!(load._staged.is_none(), "nothing was staged");
+        let downloads: Vec<String> = received.try_iter().filter(|line| line.contains("/stream/download/")).collect();
+        assert!(downloads.is_empty(), "only the poster was asked for: {downloads:?}");
     }
 
     #[test]
