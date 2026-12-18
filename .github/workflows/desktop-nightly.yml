@@ -55,8 +55,9 @@ jobs:
       - uses: ./.github/actions/setup-desktop
         with:
           save-cache: "true"
+      # GPUI 0.3 records the test selectors (`debug_bounds`) only with debug assertions.
       - name: Test desktop
-        run: cargo test --release --workspace --locked --manifest-path desktop/Cargo.toml
+        run: cargo test --release --workspace --locked --manifest-path desktop/Cargo.toml --config 'profile.release.package.gpui.debug-assertions=true' --config 'profile.release.package.gpui-macros.debug-assertions=true'
       - name: Build and verify release packages
         run: |
           bun scripts/package-release.ts
