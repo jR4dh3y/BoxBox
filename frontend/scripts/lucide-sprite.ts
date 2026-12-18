@@ -25,7 +25,16 @@ export function lucideSprite(): Plugin {
 	);
 	const license = readFileSync(licenseFile, 'utf8');
 	function sprite(names: Iterable<string>) {
-		const selected = [...new Set(names)].sort().map((name) => symbols.get(name));
+		// A renamed icon's symbol is a <use> of its new name, which must ship too.
+		const included = new Set<string>();
+		const include = (name: string) => {
+			if (included.has(name)) return;
+			included.add(name);
+			for (const [, target] of symbols.get(name)?.matchAll(/<use href="#([^"]+)"/g) ?? [])
+				if (target) include(target);
+		};
+		for (const name of names) include(name);
+		const selected = [...included].sort().map((name) => symbols.get(name));
 		return `<svg xmlns="http://www.w3.org/2000/svg"><!--${license.replaceAll('--', '—')}--><defs>${selected.join('')}</defs></svg>`;
 	}
 	return {

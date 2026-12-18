@@ -8,7 +8,8 @@
 	import { page } from '$app/state';
 	const dev = import.meta.env.DEV;
 	import { browseRequests } from '#lib/browse/requests.svelte.js';
-	import { Spinner, Button } from '#lib/components/ui/index.js';
+	import Spinner from '#lib/components/ui/Spinner.svelte';
+	import Button from '#lib/components/ui/Button.svelte';
 	import { AlertTriangle, X } from 'lucide-svelte';
 	import { AuthRefreshEvent } from '#lib/api/client.js';
 	import { jobsStore } from '#lib/stores/jobs.svelte.js';

@@ -31,6 +31,8 @@
 		serverName?: string;
 		canGoBack?: boolean;
 		canGoForward?: boolean;
+		/** Back and Forward walk the browser's history, so a narrow toolbar can leave Forward to it. */
+		browserHistory?: boolean;
 		onBack?: () => void;
 		onForward?: () => void;
 		/** Right-click on Back or Forward: the places in that direction. */
@@ -48,6 +50,8 @@
 		onToggleSidebar?: () => void;
 		onAdd?: (action: AddAction) => void;
 		canCreate?: boolean;
+		/** Something is cut or copied, ready to paste here. */
+		canPaste?: boolean;
 		uploadDisabled?: boolean;
 		showSearch?: boolean;
 		searchValue?: string;
@@ -67,6 +71,7 @@
 		serverName,
 		canGoBack = false,
 		canGoForward = false,
+		browserHistory = false,
 		onBack,
 		onForward,
 		onHistoryMenu,
@@ -80,6 +85,7 @@
 		onToggleSidebar,
 		onAdd,
 		canCreate = false,
+		canPaste = false,
 		uploadDisabled = false,
 		showSearch = false,
 		searchValue = '',
@@ -105,11 +111,11 @@
 	}
 
 	const navBtnClass =
-		'w-7 h-7 shrink-0 flex items-center justify-center bg-transparent border-none rounded text-text-secondary cursor-pointer transition-all duration-100 hover:enabled:bg-surface-elevated hover:enabled:text-text-primary active:enabled:opacity-60 disabled:text-text-disabled disabled:cursor-not-allowed';
+		'w-7 h-7 pointer-coarse:w-9 pointer-coarse:h-9 shrink-0 flex items-center justify-center bg-transparent border-none rounded text-text-secondary cursor-pointer transition-all duration-100 hover:enabled:bg-surface-elevated hover:enabled:text-text-primary active:enabled:opacity-60 disabled:text-text-disabled disabled:cursor-not-allowed';
 </script>
 
 <div
-	class="browse-chrome @container relative z-50 flex items-center gap-2 border-b border-border-secondary bg-surface-primary px-3 py-1.5"
+	class="browse-chrome @container relative z-50 flex flex-wrap items-center gap-x-2 gap-y-1.5 border-b border-border-secondary bg-surface-primary px-3 py-1.5"
 >
 	<!-- Navigation buttons -->
 	<div class="flex shrink-0 gap-0.5">
@@ -137,9 +143,10 @@
 		>
 			<ChevronLeft size={18} />
 		</button>
+		<!-- Phones go forward with the browser; the room goes to the path. A pane's history is its own. -->
 		<button
 			type="button"
-			class={navBtnClass}
+			class="{navBtnClass} {browserHistory ? '@max-md:hidden' : ''}"
 			disabled={!canGoForward}
 			onclick={onForward}
 			oncontextmenu={(event) => {
@@ -165,7 +172,10 @@
 	/>
 
 	{#if showSearch}
-		<div class="w-28 min-w-28 shrink @lg:w-48 @3xl:w-64 @5xl:w-96">
+		<!-- A narrow toolbar gives search its own row, so the path keeps its room. -->
+		<div
+			class="order-last w-full @lg:order-none @lg:w-48 @lg:min-w-28 @lg:shrink @3xl:w-64 @5xl:w-96"
+		>
 			<SearchBar
 				bind:this={searchBar}
 				value={searchValue}
@@ -208,7 +218,9 @@
 		{#if onToggleDetails}
 			<button
 				type="button"
-				class="{navBtnClass} {detailsOpen ? 'bg-surface-elevated text-text-primary' : ''}"
+				class="{navBtnClass} max-md:hidden {detailsOpen
+					? 'bg-surface-elevated text-text-primary'
+					: ''}"
 				onclick={onToggleDetails}
 				title="Details (F11)"
 				aria-pressed={detailsOpen}
@@ -229,6 +241,7 @@
 			y={addMenu.y}
 			{canCreate}
 			canUpload={!uploadDisabled}
+			{canPaste}
 			onSelect={(action) => onAdd?.(action)}
 			onClose={() => (addMenu = null)}
 		/>
