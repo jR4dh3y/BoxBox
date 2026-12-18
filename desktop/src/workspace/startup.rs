@@ -19,6 +19,7 @@ use crate::pane::View;
 pub struct Startup {
     pub(super) api: Arc<Api>,
     pub(super) preferences: Preferences,
+    pub(super) desktop_settings: crate::settings_state::DesktopSettings,
     pub(super) folder_views: super::folder_views::FolderViews,
     pub(super) drive_names: super::drive_names::DriveNames,
     /// The virtual path to open; empty for the drive list.
@@ -33,6 +34,7 @@ pub(super) struct Prefetch {
     remembered: Receiver<super::servers::Remembered>,
     listing: Receiver<ListingRead>,
     drives: Receiver<DrivesRead>,
+    pub(super) wallpaper: Option<std::thread::JoinHandle<Option<super::appearance::WallpaperState>>>,
 }
 
 /// A folder's entries, `arrange`d, and what the pane needs to know about the folder.
@@ -59,30 +61,45 @@ impl Startup {
         }
     }
 
-    /// Starts reading the launch folder and the drives at once.
+    /// Starts reading the launch folder, drives, and cached wallpaper at once.
     pub fn prefetch(api: Api, argument: &str) -> Self {
         let mut start = Self::deferred(api, argument);
         let (remembered_sender, remembered) = async_channel::bounded(1);
         let (listing_sender, listing) = async_channel::bounded(1);
         let (drives_sender, drives) = async_channel::bounded(1);
         let api = start.api.clone();
+        let drives_api = start.api.clone();
         let path = start.path.clone();
         let view = View {
             sort: Some(start.folder_views.sort(&api, &path, &start.preferences)),
             show_hidden_files: start.preferences.show_hidden_files,
         };
+        // Decode the cached wallpaper in parallel with GPUI's Vulkan/fontdb init (~180 ms)
+        // so `Workspace::new` does not block the UI thread decoding 4 PNGs (~78 ms).
+        let wallpaper = start.desktop_settings.wallpaper.clone().and_then(|wp| {
+            std::thread::Builder::new()
+                .name("wallpaper cache".into())
+                .spawn(move || super::appearance::read_cached(&wp))
+                .ok()
+        });
+        // Read drives on a separate thread so a slow mount's `statvfs` never holds back the launch folder.
+        let _ = std::thread::Builder::new()
+            .name("first drives".into())
+            .spawn(move || {
+                let _ = drives_sender.try_send(read_drives(&drives_api));
+            });
         let reader = std::thread::Builder::new().name("first listing".into()).spawn(move || {
             // A small file, which lays out the servers' drives before they answer.
             let _ = remembered_sender.try_send(super::servers::load_remembered());
-            // The drives come first: a large folder would hold them back.
-            let _ = drives_sender.try_send(read_drives(&api));
             if !path.is_empty() {
                 let _ = listing_sender.try_send(read_listing(&api, &path, view));
             }
             // What this thread and the stat threads freed: 2.4 MB for 20,000 entries.
             crate::heap::release_freed();
         });
-        start.prefetch = reader.is_ok().then_some(Prefetch { remembered, listing, drives });
+        start.prefetch = reader
+            .is_ok()
+            .then_some(Prefetch { remembered, listing, drives, wallpaper });
         start
     }
 
@@ -90,11 +107,12 @@ impl Startup {
     pub fn deferred(api: Api, argument: &str) -> Self {
         let api = Arc::new(api);
         let preferences = Preferences::load();
+        let desktop_settings = crate::settings_state::DesktopSettings::load();
         let (path, fallback) = match argument.is_empty() {
             false => (launch_path(&api, argument), false),
             true => (start_path(&api, preferences.start_location), true),
         };
-        Self { api, preferences, folder_views: super::folder_views::FolderViews::load(), drive_names: super::drive_names::DriveNames::load(), path, fallback, prefetch: None }
+        Self { api, preferences, desktop_settings, folder_views: super::folder_views::FolderViews::load(), drive_names: super::drive_names::DriveNames::load(), path, fallback, prefetch: None }
     }
 }
 

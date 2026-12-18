@@ -5,3 +5,20 @@
 # Redistributable, so the C runtime is linked into the executable.
 [target.x86_64-pc-windows-msvc]
 rustflags = ["-C", "target-feature=+crt-static"]
+
+# RELR packing shrinks `.rela.dyn` by ~95% (glibc >= 2.36; packages require 2.39).
+# Release `.eh_frame` discarding is scoped to `boxbox-gpui` in `desktop/build.rs`
+# so test binaries keep unwind tables.
+[target.x86_64-unknown-linux-gnu]
+rustflags = [
+    "-C", "link-arg=-Wl,--gc-sections",
+    "-C", "link-arg=-Wl,--as-needed",
+    "-C", "link-arg=-Wl,-z,pack-relative-relocs",
+]
+
+[target.aarch64-unknown-linux-gnu]
+rustflags = [
+    "-C", "link-arg=-Wl,--gc-sections",
+    "-C", "link-arg=-Wl,--as-needed",
+    "-C", "link-arg=-Wl,-z,pack-relative-relocs",
+]

@@ -7,7 +7,7 @@ use std::path::Path;
 
 use anyhow::{bail, ensure, Context as _};
 
-use super::archive::{normalize, xz, Flow, Member, Visitor};
+use super::archive::{normalize, xz, zstd, Flow, Member, Visitor};
 
 pub(super) fn walk(path: &Path, visit: Visitor) -> anyhow::Result<()> {
     let mut file = BufReader::new(File::open(path)?);
@@ -23,10 +23,22 @@ pub(super) fn walk(path: &Path, visit: Visitor) -> anyhow::Result<()> {
         if let Some(compression) = name.strip_prefix("data.tar") {
             let data = (&mut file).take(size);
             return match compression {
-                "" => walk_tar(data, visit),
-                ".gz" => walk_tar(flate2::read::MultiGzDecoder::new(data), visit),
-                ".xz" => walk_tar(xz(data, false)?, visit),
-                ".zst" => walk_tar(zstd::stream::read::Decoder::new(data)?, visit),
+                "" => {
+                    let mut r = data;
+                    walk_tar(&mut r, visit)
+                }
+                ".gz" => {
+                    let mut r = flate2::read::MultiGzDecoder::new(data);
+                    walk_tar(&mut r, visit)
+                }
+                ".xz" => {
+                    let mut r = xz(data, false)?;
+                    walk_tar(&mut r, visit)
+                }
+                ".zst" => {
+                    let mut r = zstd(data)?;
+                    walk_tar(&mut r, visit)
+                }
                 other => bail!("data.tar{other} is not supported"),
             };
         }
@@ -35,7 +47,7 @@ pub(super) fn walk(path: &Path, visit: Visitor) -> anyhow::Result<()> {
     }
 }
 
-fn walk_tar(reader: impl Read, visit: Visitor) -> anyhow::Result<()> {
+fn walk_tar(reader: &mut dyn Read, visit: Visitor) -> anyhow::Result<()> {
     let mut archive = tar::Archive::new(reader);
     for entry in archive.entries()? {
         let mut entry = entry?;

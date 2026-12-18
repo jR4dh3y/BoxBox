@@ -29,9 +29,12 @@ impl Workspace {
             .map(|row| if selected { row.bg(self.selection_color()) } else { row.hover(|style| style.bg(c(SURFACE_SECONDARY))).active(crate::components::pressed) })
             .child(check::radio(selected, accent))
             .child(
-                div().size(px(24.)).flex_none().flex().items_center().justify_center().map(|slot| match &app.icon {
-                    Some(path) => slot.child(img(path.clone()).size(px(24.)).object_fit(ObjectFit::Contain)),
-                    None => slot.child(icon("app-window", 22., c(TEXT_MUTED))),
+                div().size(px(24.)).flex_none().flex().items_center().justify_center().map(|slot| {
+                    let icon_img = self.open_with.as_ref().and_then(|dialog| dialog.icons.get(&app.id));
+                    match icon_img {
+                        Some(image) => slot.child(img(image.clone()).size(px(24.)).object_fit(ObjectFit::Contain)),
+                        None => slot.child(icon("app-window", 22., c(TEXT_MUTED))),
+                    }
                 }),
             )
             .child(div().flex_1().min_w_0().truncate().text_color(c(TEXT_PRIMARY)).child(app.name.clone()))

@@ -1,8 +1,8 @@
 use std::{io::{Cursor, Read}, path::{Path, PathBuf}, sync::Arc};
 
 use anyhow::{bail, Context as _, Result};
-use gpui::{div, img, prelude::*, px, Context, Image, ImageFormat, ObjectFit, Rgba, Window, WindowBackgroundAppearance};
-use image::{GenericImageView, Limits};
+use gpui::{div, img, prelude::*, px, Context, ObjectFit, RenderImage, Rgba, Window, WindowBackgroundAppearance};
+use image::{GenericImageView, Limits, RgbaImage};
 use sha2::{Digest, Sha256};
 
 use crate::{settings_state::WallpaperFit, theme::*};
@@ -13,7 +13,7 @@ pub(crate) enum WallpaperState {
     #[default]
     Empty,
     Loading,
-    Ready { image: Arc<Image>, frosted: Arc<Image>, tile: Arc<Image>, frosted_tile: Arc<Image>, dimensions: (u32, u32), tile_dimensions: (u32, u32), tint: u32, accent: Option<u32> },
+    Ready { image: Arc<RenderImage>, frosted: Arc<RenderImage>, tile: Arc<RenderImage>, frosted_tile: Arc<RenderImage>, dimensions: (u32, u32), tile_dimensions: (u32, u32), tint: u32, accent: Option<u32> },
     Failed(String),
 }
 
@@ -45,14 +45,35 @@ fn cache_dir(path: &Path) -> Option<PathBuf> {
     Some(base.join("wallpapers").join(key))
 }
 
+fn rgba_to_render_image(mut pixels: RgbaImage) -> Arc<RenderImage> {
+    for pixel in pixels.chunks_exact_mut(4) {
+        pixel.swap(0, 2);
+    }
+    Arc::new(RenderImage::new(vec![image::Frame::new(pixels)]))
+}
+
+fn decode_render_image(bytes: &[u8]) -> Option<Arc<RenderImage>> {
+    let pixels = boxbox_thumbnail::decode_png(Cursor::new(bytes), Limits::default()).ok()?.into_rgba8();
+    Some(rgba_to_render_image(pixels))
+}
+
 /// The prepared wallpaper from the cache: a few file reads, fast enough to do
 /// before the first frame. `None` when it was never prepared.
-fn read_cached(path: &Path) -> Option<WallpaperState> {
+pub(super) fn read_cached(path: &Path) -> Option<WallpaperState> {
     let dir = cache_dir(path)?;
     let prepared: Prepared = serde_json::from_slice(&std::fs::read(dir.join("prepared.json")).ok()?).ok()?;
-    let mut pictures = PICTURES.iter().map(|name| std::fs::read(dir.join(format!("{name}.png"))).ok().map(|bytes| Arc::new(Image::from_bytes(ImageFormat::Png, bytes))));
-    let mut next = || pictures.next().flatten();
-    let (image, frosted, tile, frosted_tile) = (next()?, next()?, next()?, next()?);
+    let decoded: Vec<Option<Arc<RenderImage>>> = std::thread::scope(|scope| {
+        let workers: Vec<_> = PICTURES
+            .iter()
+            .map(|name| {
+                let file = dir.join(format!("{name}.png"));
+                scope.spawn(move || std::fs::read(&file).ok().and_then(|bytes| decode_render_image(&bytes)))
+            })
+            .collect();
+        workers.into_iter().map(|worker| worker.join().ok().flatten()).collect()
+    });
+    let mut iter = decoded.into_iter();
+    let (image, frosted, tile, frosted_tile) = (iter.next()??, iter.next()??, iter.next()??, iter.next()??);
     let Prepared { dimensions, tile_dimensions, tint, accent } = prepared;
     Some(WallpaperState::Ready { image, frosted, tile, frosted_tile, dimensions, tile_dimensions, tint, accent })
 }
@@ -62,21 +83,23 @@ fn load_wallpaper(path: &Path) -> Result<WallpaperState> {
     if let Some(cached) = read_cached(path) {
         return Ok(cached);
     }
-    let (prepared, pictures) = prepare_wallpaper(&read_wallpaper(path)?)?;
+    let (prepared, images) = prepare_wallpaper(&read_wallpaper(path)?)?;
     if let Some(dir) = cache_dir(path) {
         // A cache that cannot be written only costs the next launch this work again.
-        let written = (|| -> std::io::Result<()> {
+        let written = (|| -> Result<()> {
             std::fs::create_dir_all(&dir)?;
-            for (name, bytes) in PICTURES.iter().zip(&pictures) {
-                crate::persist::atomic_write(&dir.join(format!("{name}.png")), bytes)?;
+            for (name, picture) in PICTURES.iter().zip(&images) {
+                let bytes = boxbox_thumbnail::encode_png(&image::DynamicImage::ImageRgba8(picture.clone()))?;
+                crate::persist::atomic_write(&dir.join(format!("{name}.png")), &bytes)?;
             }
-            crate::persist::atomic_write(&dir.join("prepared.json"), &serde_json::to_vec(&prepared)?)
+            crate::persist::atomic_write(&dir.join("prepared.json"), &serde_json::to_vec(&prepared)?)?;
+            Ok(())
         })();
         if let Err(error) = written {
             log::warn!("Could not cache the wallpaper: {error}");
         }
     }
-    let [image, frosted, tile, frosted_tile] = pictures.map(|bytes| Arc::new(Image::from_bytes(ImageFormat::Png, bytes)));
+    let [image, frosted, tile, frosted_tile] = images.map(rgba_to_render_image);
     let Prepared { dimensions, tile_dimensions, tint, accent } = prepared;
     Ok(WallpaperState::Ready { image, frosted, tile, frosted_tile, dimensions, tile_dimensions, tint, accent })
 }
@@ -88,9 +111,107 @@ fn read_wallpaper(path: &Path) -> Result<Vec<u8>> {
     Ok(bytes)
 }
 
-/// Decodes the wallpaper and makes its pictures as PNG: the image (at most 4096px),
+fn resize_fit(src: &RgbaImage, max_w: u32, max_h: u32) -> RgbaImage {
+    let (w, h) = boxbox_thumbnail::fit(src.width(), src.height(), max_w, max_h);
+    let raw = boxbox_thumbnail::resize_rgba(src.as_raw(), src.width(), src.height(), w, h);
+    RgbaImage::from_raw(w, h, raw).expect("resize_rgba size matches dimensions")
+}
+
+/// 3-pass separable sliding-window box blur approximating a Gaussian of `sigma` in O(1) per pixel.
+fn fast_blur_rgba(src: &RgbaImage, sigma: f32) -> RgbaImage {
+    let (w, h) = (src.width() as usize, src.height() as usize);
+    if w == 0 || h == 0 || sigma <= 0.0 {
+        return src.clone();
+    }
+    let n = 3.0_f32;
+    let w_ideal = (12.0 * sigma * sigma / n + 1.0).sqrt();
+    let mut wl = w_ideal.floor() as usize;
+    if wl.is_multiple_of(2) {
+        wl = wl.saturating_sub(1);
+    }
+    let wu = wl + 2;
+    let m_ideal = (12.0 * sigma * sigma - n * (wl * wl) as f32 - 4.0 * n * wl as f32 - 3.0 * n)
+        / (-4.0 * wl as f32 - 4.0);
+    let m = m_ideal.round().clamp(0.0, n) as usize;
+    let radii = [
+        ((if 0 < m { wl } else { wu }).saturating_sub(1)) / 2,
+        ((if 1 < m { wl } else { wu }).saturating_sub(1)) / 2,
+        ((if 2 < m { wl } else { wu }).saturating_sub(1)) / 2,
+    ];
+
+    let mut cur = src.as_raw().to_vec();
+    let mut tmp = vec![0u8; cur.len()];
+
+    for r in radii {
+        if r == 0 {
+            continue;
+        }
+        let diam = (2 * r + 1) as u32;
+        let half = diam / 2;
+        // Horizontal pass: cur -> tmp
+        for y in 0..h {
+            let row_off = y * w * 4;
+            let row = &cur[row_off..row_off + w * 4];
+            let out = &mut tmp[row_off..row_off + w * 4];
+            let first = [u32::from(row[0]), u32::from(row[1]), u32::from(row[2]), u32::from(row[3])];
+            let mut sum = [
+                first[0] * (r as u32 + 1),
+                first[1] * (r as u32 + 1),
+                first[2] * (r as u32 + 1),
+                first[3] * (r as u32 + 1),
+            ];
+            for dx in 1..=r {
+                let idx = dx.min(w - 1) * 4;
+                for c in 0..4 {
+                    sum[c] += u32::from(row[idx + c]);
+                }
+            }
+            for x in 0..w {
+                let dst = x * 4;
+                for c in 0..4 {
+                    out[dst + c] = ((sum[c] + half) / diam) as u8;
+                }
+                let rem = x.saturating_sub(r) * 4;
+                let add = (x + r + 1).min(w - 1) * 4;
+                for c in 0..4 {
+                    sum[c] = sum[c] + u32::from(row[add + c]) - u32::from(row[rem + c]);
+                }
+            }
+        }
+        // Vertical pass: tmp -> cur (row-major sum buffer for cache locality)
+        let row_bytes = w * 4;
+        let mut col_sum = vec![0u32; row_bytes];
+        let first_row = &tmp[..row_bytes];
+        for (s, &b) in col_sum.iter_mut().zip(first_row) {
+            *s = u32::from(b) * (r as u32 + 1);
+        }
+        for dy in 1..=r {
+            let row = &tmp[dy.min(h - 1) * row_bytes..(dy.min(h - 1) + 1) * row_bytes];
+            for (s, &b) in col_sum.iter_mut().zip(row) {
+                *s += u32::from(b);
+            }
+        }
+        for y in 0..h {
+            let out = &mut cur[y * row_bytes..(y + 1) * row_bytes];
+            for (dst, &s) in out.iter_mut().zip(&col_sum) {
+                *dst = ((s + half) / diam) as u8;
+            }
+            let rem_y = y.saturating_sub(r);
+            let add_y = (y + r + 1).min(h - 1);
+            let rem_row = &tmp[rem_y * row_bytes..(rem_y + 1) * row_bytes];
+            let add_row = &tmp[add_y * row_bytes..(add_y + 1) * row_bytes];
+            for ((s, &a), &rm) in col_sum.iter_mut().zip(add_row).zip(rem_row) {
+                *s = *s + u32::from(a) - u32::from(rm);
+            }
+        }
+    }
+
+    RgbaImage::from_raw(src.width(), src.height(), cur).expect("blur size matches dimensions")
+}
+
+/// Decodes the wallpaper and makes its pictures: the image (at most 4096px),
 /// a blurred copy, a tile, and a blurred tile, with the same crop for both variants.
-fn prepare_wallpaper(bytes: &[u8]) -> Result<(Prepared, [Vec<u8>; 4])> {
+fn prepare_wallpaper(bytes: &[u8]) -> Result<(Prepared, [RgbaImage; 4])> {
     let mut limits = Limits::default();
     limits.max_image_width = Some(16384);
     limits.max_image_height = Some(16384);
@@ -101,29 +222,47 @@ fn prepare_wallpaper(bytes: &[u8]) -> Result<(Prepared, [Vec<u8>; 4])> {
     let dimensions = decoded.dimensions();
     // Expand tiny tiles before rendering, so a 1px image cannot create millions of elements.
     let tile_dimensions = (dimensions.0.max(64), dimensions.1.max(64));
-    let mut tile = image::RgbaImage::new(tile_dimensions.0, tile_dimensions.1);
-    let rgba = decoded.to_rgba8();
+    let mut tile = RgbaImage::new(tile_dimensions.0, tile_dimensions.1);
+    let rgba = decoded.into_rgba8();
     for (x, y, pixel) in tile.enumerate_pixels_mut() {
         *pixel = *rgba.get_pixel(x % dimensions.0, y % dimensions.1);
     }
-    let softened = decoded.resize(1280, 1280, image::imageops::FilterType::Triangle).blur(24.);
+    let softened = fast_blur_rgba(&resize_fit(&rgba, 1280, 1280), 24.);
     // Blur a repeated border as well, so the tile's opposite edges remain continuous.
-    let padding = 72;
-    let bordered = image::RgbaImage::from_fn(tile.width() + padding * 2, tile.height() + padding * 2, |x, y| {
+    let padding = 72u32;
+    let bordered = RgbaImage::from_fn(tile.width() + padding * 2, tile.height() + padding * 2, |x, y| {
         *tile.get_pixel((x + tile.width() - padding % tile.width()) % tile.width(), (y + tile.height() - padding % tile.height()) % tile.height())
     });
-    let frosted_tile = image::imageops::crop_imm(&image::imageops::blur(&bordered, 24.), padding, padding, tile.width(), tile.height()).to_image();
-    let encode = |image: image::DynamicImage| -> Result<Vec<u8>> {
-        Ok(boxbox_thumbnail::encode_png(&image)?)
+    let blurred_bordered = fast_blur_rgba(&bordered, 24.);
+    let mut frosted_tile = RgbaImage::new(tile.width(), tile.height());
+    let stride = (bordered.width() * 4) as usize;
+    let row_bytes = (tile.width() * 4) as usize;
+    let src_raw = blurred_bordered.as_raw();
+    let dst_raw: &mut [u8] = frosted_tile.as_mut();
+    let x_off = (padding * 4) as usize;
+    for y in 0..tile.height() as usize {
+        let src_start = (y + padding as usize) * stride + x_off;
+        dst_raw[y * row_bytes..(y + 1) * row_bytes].copy_from_slice(&src_raw[src_start..src_start + row_bytes]);
+    }
+    let image = if dimensions.0.max(dimensions.1) > 4096 {
+        resize_fit(&rgba, 4096, 4096)
+    } else {
+        rgba
     };
-    let image = if decoded.dimensions().0.max(decoded.dimensions().1) > 4096 {
-        decoded.resize(4096, 4096, image::imageops::FilterType::Triangle)
-    } else { decoded };
-    let pictures = [encode(image)?, encode(softened)?, encode(tile.into())?, encode(frosted_tile.into())?];
-    Ok((Prepared { dimensions, tile_dimensions, tint, accent }, pictures))
+    Ok((Prepared { dimensions, tile_dimensions, tint, accent }, [image, softened, tile, frosted_tile]))
 }
 
 impl Workspace {
+    pub(super) fn set_wallpaper(&mut self, next: WallpaperState, cx: &mut Context<Self>) {
+        if let WallpaperState::Ready { image, frosted, tile, frosted_tile, .. } =
+            std::mem::replace(&mut self.wallpaper, next)
+        {
+            for picture in [image, frosted, tile, frosted_tile] {
+                cx.drop_image(picture, None);
+            }
+        }
+    }
+
     pub(crate) fn install_wallpaper(&mut self, path: PathBuf, cx: &mut Context<Self>) {
         self.wallpaper_generation = self.wallpaper_generation.wrapping_add(1);
         self.wallpaper_choice = self.wallpaper_choice.wrapping_add(1);
@@ -145,7 +284,7 @@ impl Workspace {
                         this.desktop_settings.wallpaper = Some(path);
                         // A chosen wallpaper is meant to be seen.
                         this.desktop_settings.transparent = false;
-                        this.wallpaper = image;
+                        this.set_wallpaper(image, cx);
                         this.save_desktop_settings(cx);
                     }
                     Err(error) => { this.settings_panel.error = Some(format!("Could not use wallpaper: {error:#}")); cx.notify(); }
@@ -159,43 +298,34 @@ impl Workspace {
         self.wallpaper_generation = self.wallpaper_generation.wrapping_add(1);
         let generation = self.wallpaper_generation;
         let Some(path) = self.desktop_settings.wallpaper.clone() else {
-            self.wallpaper = WallpaperState::Empty;
+            self.set_wallpaper(WallpaperState::Empty, cx);
             cx.notify();
             return;
         };
         // A wallpaper prepared before shows in the first frame.
         if let Some(cached) = read_cached(&path) {
-            self.wallpaper = cached;
+            self.set_wallpaper(cached, cx);
             cx.notify();
             return;
         }
-        self.wallpaper = WallpaperState::Loading;
+        self.set_wallpaper(WallpaperState::Loading, cx);
         cx.spawn(async move |this, cx| {
             let result = cx.background_executor().spawn(async move { load_wallpaper(&path) }).await;
             let _ = this.update(cx, |this, cx| {
                 if this.wallpaper_generation != generation { return; }
-                this.wallpaper = result.unwrap_or_else(|error| {
+                let next = result.unwrap_or_else(|error| {
                     log::warn!("Could not load wallpaper: {error:#}");
                     WallpaperState::Failed(format!("Could not load wallpaper: {error:#}"))
                 });
+                this.set_wallpaper(next, cx);
                 log::debug!("Wallpaper ready={}", this.has_wallpaper());
                 cx.notify();
             });
         }).detach();
     }
 
-    /// Starts decoding the picture the wallpaper shows, so it is ready as soon as can be.
-    pub(crate) fn warm_wallpaper(&self, window: &mut Window, cx: &mut Context<Self>) {
-        if let WallpaperState::Ready { image, frosted, tile, frosted_tile, .. } = &self.wallpaper {
-            let picture = match (self.desktop_settings.wallpaper_fit == WallpaperFit::Tile, self.preferences.frosted_glass) {
-                (true, true) => frosted_tile,
-                (true, false) => tile,
-                (false, true) => frosted,
-                (false, false) => image,
-            };
-            let _ = picture.clone().get_render_image(window, cx);
-        }
-    }
+    /// Wallpapers are decoded directly into `RenderImage`s, so nothing extra needs warming.
+    pub(crate) fn warm_wallpaper(&self, _window: &mut Window, _cx: &mut Context<Self>) {}
 
     pub(crate) fn accent_hex(&self) -> u32 {
         if self.desktop_settings.accent_from_wallpaper && !self.transparent() {

@@ -30,11 +30,25 @@ const COPY_POLL_INTERVAL: Duration = Duration::from_millis(250);
 const COPY_TIMEOUT: Duration = Duration::from_secs(30 * 60);
 static NEXT_UPLOAD_ID: AtomicU64 = AtomicU64::new(1);
 
+#[cfg(target_os = "linux")]
+#[path = "http_linux.rs"]
+mod linux_client;
+
+#[cfg(target_os = "linux")]
+type HttpAgent = linux_client::Agent;
+#[cfg(not(target_os = "linux"))]
+type HttpAgent = ureq::Agent;
+
+#[cfg(target_os = "linux")]
+type HttpResponse = linux_client::Response;
+#[cfg(not(target_os = "linux"))]
+type HttpResponse = ureq::Response;
+
 pub(super) struct RemoteApi {
     server_url: Option<String>,
     api_base: Option<String>,
-    agent: ureq::Agent,
-    job_agent: ureq::Agent,
+    agent: HttpAgent,
+    job_agent: HttpAgent,
     token: Option<String>,
 }
 
@@ -44,15 +58,25 @@ impl RemoteApi {
         let api_base = server_url
             .as_ref()
             .map(|url| format!("{}/api/v1", url.trim_end_matches('/')));
+        #[cfg(target_os = "linux")]
+        let (agent, job_agent) = (
+            linux_client::Agent::with_connect_timeout(CONNECT_TIMEOUT),
+            linux_client::Agent::with_timeout(Duration::from_secs(30)),
+        );
+        #[cfg(not(target_os = "linux"))]
+        let (agent, job_agent) = (
+            ureq::AgentBuilder::new().timeout_connect(CONNECT_TIMEOUT).build(),
+            ureq::AgentBuilder::new()
+                .timeout(Duration::from_secs(30))
+                .build(),
+        );
         Self {
             server_url,
             api_base,
             // An unreachable server otherwise waits on the system's TCP timeout,
             // about two minutes, with its drives shown as connecting.
-            agent: ureq::AgentBuilder::new().timeout_connect(CONNECT_TIMEOUT).build(),
-            job_agent: ureq::AgentBuilder::new()
-                .timeout(Duration::from_secs(30))
-                .build(),
+            agent,
+            job_agent,
             token,
         }
     }
@@ -443,7 +467,7 @@ impl RemoteApi {
 
     fn get_with_agent<T: DeserializeOwned>(
         &self,
-        agent: &ureq::Agent,
+        agent: &HttpAgent,
         endpoint: &str,
     ) -> Result<T> {
         let response = self.call_with_agent(agent, "GET", endpoint, None)?;
@@ -461,7 +485,7 @@ impl RemoteApi {
 
     fn mutate_json_with_agent<T: DeserializeOwned>(
         &self,
-        agent: &ureq::Agent,
+        agent: &HttpAgent,
         method: &str,
         endpoint: &str,
         body: Value,
@@ -481,7 +505,7 @@ impl RemoteApi {
 
     fn mutate_empty_with_agent(
         &self,
-        agent: &ureq::Agent,
+        agent: &HttpAgent,
         method: &str,
         endpoint: &str,
         body: Option<Value>,
@@ -491,7 +515,7 @@ impl RemoteApi {
         Ok(())
     }
 
-    fn decode_json<T: DeserializeOwned>(&self, response: ureq::Response) -> Result<T> {
+    fn decode_json<T: DeserializeOwned>(&self, response: HttpResponse) -> Result<T> {
         let bytes = read_limited(response, MAX_JSON_BYTES, "server response")?;
         serde_json::from_slice(&bytes).context("invalid JSON response from BoxBox server")
     }
@@ -501,17 +525,42 @@ impl RemoteApi {
         method: &str,
         endpoint: &str,
         body: Option<Value>,
-    ) -> Result<ureq::Response> {
+    ) -> Result<HttpResponse> {
         self.call_with_agent(&self.agent, method, endpoint, body)
     }
 
+    #[cfg(target_os = "linux")]
     fn call_with_agent(
         &self,
-        agent: &ureq::Agent,
+        agent: &HttpAgent,
         method: &str,
         endpoint: &str,
         body: Option<Value>,
-    ) -> Result<ureq::Response> {
+    ) -> Result<HttpResponse> {
+        let url = self.endpoint_url(endpoint)?;
+        let auth = self.token.as_ref().map(|t| format!("Bearer {t}"));
+        let json_bytes = match body {
+            Some(ref value) => Some(serde_json::to_vec(value).context("cannot encode JSON request")?),
+            None => None,
+        };
+        let mut headers: Vec<(&str, &str)> = Vec::with_capacity(2);
+        if let Some(ref auth) = auth {
+            headers.push(("Authorization", auth.as_str()));
+        }
+        if json_bytes.is_some() {
+            headers.push(("Content-Type", "application/json"));
+        }
+        handle_result_linux(agent.send(method, &url, &headers, json_bytes.as_deref()))
+    }
+
+    #[cfg(not(target_os = "linux"))]
+    fn call_with_agent(
+        &self,
+        agent: &HttpAgent,
+        method: &str,
+        endpoint: &str,
+        body: Option<Value>,
+    ) -> Result<HttpResponse> {
         let request = self.request_with_agent(agent, method, endpoint)?;
         let result = match body {
             Some(body) => request.send_json(body),
@@ -520,13 +569,32 @@ impl RemoteApi {
         handle_result(result)
     }
 
+    #[cfg(target_os = "linux")]
     fn call_bytes(
         &self,
         method: &str,
         endpoint: &str,
         headers: &[(&str, &str)],
         body: &[u8],
-    ) -> Result<ureq::Response> {
+    ) -> Result<HttpResponse> {
+        let url = self.endpoint_url(endpoint)?;
+        let auth = self.token.as_ref().map(|t| format!("Bearer {t}"));
+        let mut all_headers: Vec<(&str, &str)> = Vec::with_capacity(headers.len() + 1);
+        if let Some(ref auth) = auth {
+            all_headers.push(("Authorization", auth.as_str()));
+        }
+        all_headers.extend_from_slice(headers);
+        handle_result_linux(self.agent.send(method, &url, &all_headers, Some(body)))
+    }
+
+    #[cfg(not(target_os = "linux"))]
+    fn call_bytes(
+        &self,
+        method: &str,
+        endpoint: &str,
+        headers: &[(&str, &str)],
+        body: &[u8],
+    ) -> Result<HttpResponse> {
         let mut request = self.request(method, endpoint)?;
         for &(name, value) in headers {
             request = request.set(name, value);
@@ -534,10 +602,22 @@ impl RemoteApi {
         handle_result(request.send_bytes(body))
     }
 
+    #[cfg(target_os = "linux")]
+    fn endpoint_url(&self, endpoint: &str) -> Result<String> {
+        let base = self.api_base.as_deref().ok_or_else(|| {
+            anyhow::anyhow!(
+                "BOXBOX_URL must be an http(s) URL without credentials, query, or fragment"
+            )
+        })?;
+        Ok(format!("{base}{endpoint}"))
+    }
+
+    #[cfg(not(target_os = "linux"))]
     fn request(&self, method: &str, endpoint: &str) -> Result<ureq::Request> {
         self.request_with_agent(&self.agent, method, endpoint)
     }
 
+    #[cfg(not(target_os = "linux"))]
     fn request_with_agent(
         &self,
         agent: &ureq::Agent,
@@ -558,6 +638,32 @@ impl RemoteApi {
     }
 }
 
+#[cfg(target_os = "linux")]
+fn handle_result_linux(
+    result: std::result::Result<HttpResponse, linux_client::HttpError>,
+) -> Result<HttpResponse> {
+    match result {
+        Ok(response) => Ok(response),
+        Err(linux_client::HttpError::Status(code, response)) => {
+            let body =
+                read_limited(response, MAX_ERROR_BYTES, "error response").unwrap_or_default();
+            let message = std::str::from_utf8(&body)
+                .ok()
+                .and_then(super::server_message)
+                .unwrap_or_else(|| format!("HTTP {code}"));
+            if code == 401 {
+                return Err(super::Unauthorized(message).into());
+            }
+            anyhow::bail!(message)
+        }
+        Err(linux_client::HttpError::Transport(reason)) => {
+            log::debug!("HTTP transport error: {reason}");
+            anyhow::bail!("cannot reach BoxBox server");
+        }
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
 fn handle_result(
     result: std::result::Result<ureq::Response, ureq::Error>,
 ) -> Result<ureq::Response> {
@@ -579,7 +685,7 @@ fn handle_result(
     }
 }
 
-fn read_limited(response: ureq::Response, max_bytes: usize, label: &str) -> Result<Vec<u8>> {
+fn read_limited(response: HttpResponse, max_bytes: usize, label: &str) -> Result<Vec<u8>> {
     let limit = u64::try_from(max_bytes).unwrap_or(u64::MAX).saturating_add(1);
     let mut bytes = Vec::new();
     response

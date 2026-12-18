@@ -178,10 +178,35 @@ impl LocalFiles {
         let mounted = self.current_mounts();
         #[cfg(not(windows))]
         let mounted = &self.mounts;
-        mounted
+        let targets: Vec<&Mount> = mounted
             .iter()
             .filter(|mount| mount.point.kind != RootKind::Place)
-            .filter_map(|mount| match drive_stats(mount) {
+            .collect();
+        #[cfg(target_os = "linux")]
+        let mountinfo = fs::read_to_string("/proc/self/mountinfo").ok();
+        #[cfg(target_os = "linux")]
+        let results: Vec<Result<DriveStats>> = if targets.len() > 1 {
+            let mountinfo = mountinfo.as_deref();
+            std::thread::scope(|scope| {
+                let handles: Vec<_> = targets
+                    .iter()
+                    .map(|mount| scope.spawn(move || drive_stats(mount, mountinfo)))
+                    .collect();
+                handles
+                    .into_iter()
+                    .map(|h| h.join().expect("drive_stats panicked"))
+                    .collect()
+            })
+        } else {
+            targets
+                .iter()
+                .map(|mount| drive_stats(mount, mountinfo.as_deref()))
+                .collect()
+        };
+        #[cfg(not(target_os = "linux"))]
+        let results: Vec<Result<DriveStats>> = targets
+            .iter()
+            .filter_map(|mount| match drive_stats(mount, None) {
                 #[cfg(windows)]
                 Err(error) => {
                     log::debug!("Could not read {}: {error:#}", mount.path.display());
@@ -189,7 +214,8 @@ impl LocalFiles {
                 }
                 result => Some(result),
             })
-            .collect()
+            .collect();
+        results.into_iter().collect()
     }
 
     pub fn list(&self, path: &str) -> Result<Vec<FileInfo>> {
@@ -204,16 +230,183 @@ impl LocalFiles {
             _ => {}
         }
         let (mount, directory) = self.resolve_directory(path)?;
-        let entries = fs::read_dir(&directory)
-            .with_context(|| format!("cannot list {}", path))?
-            .map(|entry| entry.map_err(anyhow::Error::from))
-            .collect::<Result<Vec<_>>>()?;
-        let items = map_entries(&entries, |entry| self.info_for_entry(&mount, path, entry))
-            .into_iter()
-            // Deleted since the folder was read, as happens in a busy Downloads. A name that is
-            // not UTF-8 has no virtual path to reach it, so it is left out, not the folder.
-            .filter(|result| !matches!(result, Err(error) if is_not_found(error) || error.is::<NotUtf8Name>()))
-            .collect::<Result<Vec<_>>>()?;
+        #[cfg(target_os = "linux")]
+        {
+            return self.list_linux(&mount, path, &directory);
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            let entries = fs::read_dir(&directory)
+                .with_context(|| format!("cannot list {}", path))?
+                .map(|entry| entry.map_err(anyhow::Error::from))
+                .collect::<Result<Vec<_>>>()?;
+            let items = map_entries(&entries, |entry| self.info_for_entry(&mount, path, entry))
+                .into_iter()
+                // Deleted since the folder was read, as happens in a busy Downloads. A name that is
+                // not UTF-8 has no virtual path to reach it, so it is left out, not the folder.
+                .filter(|result| !matches!(result, Err(error) if is_not_found(error) || error.is::<NotUtf8Name>()))
+                .collect::<Result<Vec<_>>>()?;
+            Ok(items)
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    fn list_linux(&self, mount: &Mount, parent: &str, directory: &Path) -> Result<Vec<FileInfo>> {
+        use std::os::fd::{AsRawFd as _, FromRawFd as _, OwnedFd};
+        use std::os::unix::ffi::OsStrExt as _;
+
+        let c_dir = CString::new(directory.as_os_str().as_bytes())
+            .with_context(|| format!("cannot list {parent}"))?;
+        // SAFETY: `c_dir` is NUL-terminated.
+        let raw_fd = unsafe {
+            libc::open(
+                c_dir.as_ptr(),
+                libc::O_RDONLY | libc::O_DIRECTORY | libc::O_CLOEXEC,
+            )
+        };
+        if raw_fd < 0 {
+            return Err(std::io::Error::last_os_error())
+                .with_context(|| format!("cannot list {parent}"));
+        }
+        // SAFETY: `raw_fd` is a valid open directory fd owned exclusively here.
+        let dir_fd = unsafe { OwnedFd::from_raw_fd(raw_fd) };
+        let fd = dir_fd.as_raw_fd();
+
+        // Read all directory entries via getdents64 into a single flat NUL-terminated arena.
+        let mut buf = vec![0u64; 8192]; // 64 KiB, 8-byte aligned
+        let mut arena: Vec<u8> = Vec::with_capacity(4096);
+        let mut spans: Vec<(u32, u32)> = Vec::with_capacity(256);
+
+        loop {
+            // SAFETY: `fd` is an open directory fd and `buf` is writable for `buf.len() * 8` bytes.
+            let n = unsafe {
+                libc::syscall(
+                    libc::SYS_getdents64,
+                    fd,
+                    buf.as_mut_ptr(),
+                    buf.len() * std::mem::size_of::<u64>(),
+                )
+            };
+            if n < 0 {
+                return Err(std::io::Error::last_os_error())
+                    .with_context(|| format!("cannot list {parent}"));
+            }
+            if n == 0 {
+                break;
+            }
+            // SAFETY: kernel wrote `n` bytes into `buf`.
+            let bytes = unsafe { std::slice::from_raw_parts(buf.as_ptr().cast::<u8>(), n as usize) };
+            let mut pos = 0usize;
+            while pos + 19 <= bytes.len() {
+                let reclen = u16::from_ne_bytes([bytes[pos + 16], bytes[pos + 17]]) as usize;
+                if reclen < 19 || pos + reclen > bytes.len() {
+                    break;
+                }
+                let name_slice = &bytes[pos + 19..pos + reclen];
+                let nul = name_slice.iter().position(|&b| b == 0).unwrap_or(name_slice.len());
+                let raw_name = &name_slice[..nul];
+                pos += reclen;
+                if raw_name == b"." || raw_name == b".." || raw_name.is_empty() {
+                    continue;
+                }
+                if std::str::from_utf8(raw_name).is_err() {
+                    log::info!(
+                        "{} is left out: its name is not UTF-8",
+                        directory.join(std::ffi::OsStr::from_bytes(raw_name)).display()
+                    );
+                    continue;
+                }
+                let start = arena.len() as u32;
+                arena.extend_from_slice(raw_name);
+                arena.push(0);
+                spans.push((start, raw_name.len() as u32));
+            }
+        }
+
+        let prefix = if parent.is_empty() { mount.point.name.as_str() } else { parent };
+        let stat_chunk = |chunk: &[(u32, u32)]| -> Result<Vec<FileInfo>> {
+            let mut out = Vec::with_capacity(chunk.len());
+            let mut stx: libc::statx = unsafe { std::mem::zeroed() };
+            for &(start, len) in chunk {
+                let start = start as usize;
+                let len = len as usize;
+                // SAFETY: UTF-8 was validated above and byte at `start + len` is NUL.
+                let name_str = unsafe { std::str::from_utf8_unchecked(&arena[start..start + len]) };
+                let c_ptr = arena[start..].as_ptr().cast::<libc::c_char>();
+                // SAFETY: `fd` is open for the duration of `list_linux`, `c_ptr` is NUL-terminated.
+                let rc = unsafe {
+                    libc::statx(
+                        fd,
+                        c_ptr,
+                        libc::AT_SYMLINK_NOFOLLOW | libc::AT_STATX_DONT_SYNC,
+                        libc::STATX_TYPE | libc::STATX_SIZE | libc::STATX_MTIME,
+                        &mut stx,
+                    )
+                };
+                if rc != 0 {
+                    let err = std::io::Error::last_os_error();
+                    if err.kind() == std::io::ErrorKind::NotFound {
+                        continue;
+                    }
+                    return Err(anyhow::Error::from(err)
+                        .context(format!("cannot inspect entry {name_str:?}")));
+                }
+                let mode_type = u32::from(stx.stx_mode) & libc::S_IFMT;
+                if mode_type == libc::S_IFLNK {
+                    let full = directory.join(name_str);
+                    match fs::canonicalize(&full) {
+                        Ok(target) if target.starts_with(&mount.path) => match fs::metadata(target) {
+                            Ok(meta) => {
+                                out.push(build_file_info(mount, parent, name_str.to_owned(), meta));
+                                continue;
+                            }
+                            Err(err) if err.kind() == std::io::ErrorKind::NotFound => continue,
+                            Err(err) => return Err(err.into()),
+                        },
+                        _ => {}
+                    }
+                }
+                let mut virtual_path = String::with_capacity(prefix.len() + 1 + len);
+                virtual_path.push_str(prefix);
+                virtual_path.push('/');
+                virtual_path.push_str(name_str);
+                let mod_time = Some(
+                    stx.stx_mtime
+                        .tv_sec
+                        .saturating_mul(1000)
+                        .saturating_add(i64::from(stx.stx_mtime.tv_nsec) / 1_000_000),
+                );
+                out.push(FileInfo {
+                    name: name_str.to_owned(),
+                    path: virtual_path,
+                    size: stx.stx_size,
+                    is_dir: mode_type == libc::S_IFDIR,
+                    hidden: false,
+                    mod_time,
+                });
+            }
+            Ok(out)
+        };
+
+        let threads = std::thread::available_parallelism().map_or(1, |count| count.get().min(ENTRY_THREADS));
+        if spans.len() < PARALLEL_ENTRIES || threads < 2 {
+            return stat_chunk(&spans);
+        }
+        let chunk_size = spans.len().div_ceil(threads);
+        let parts: Vec<Result<Vec<FileInfo>>> = std::thread::scope(|scope| {
+            let workers: Vec<_> = spans
+                .chunks(chunk_size)
+                .map(|part| scope.spawn(move || stat_chunk(part)))
+                .collect();
+            workers
+                .into_iter()
+                .map(|worker| worker.join().unwrap_or_else(|panic| std::panic::resume_unwind(panic)))
+                .collect()
+        });
+        let mut items = Vec::with_capacity(spans.len());
+        for part in parts {
+            items.extend(part?);
+        }
         Ok(items)
     }
 
@@ -674,20 +867,24 @@ impl LocalFiles {
 }
 
 /// An entry whose name is not UTF-8, which a virtual path cannot name.
+#[cfg(not(target_os = "linux"))]
 #[derive(Debug)]
 struct NotUtf8Name;
 
+#[cfg(not(target_os = "linux"))]
 impl std::fmt::Display for NotUtf8Name {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         formatter.write_str("file name is not valid UTF-8")
     }
 }
 
+#[cfg(not(target_os = "linux"))]
 impl std::error::Error for NotUtf8Name {}
 
 impl LocalFiles {
     /// Stats relative to the open folder, which skips resolving the whole path
     /// again and avoids allocating a full `PathBuf` unless the entry is a symlink.
+    #[cfg(not(target_os = "linux"))]
     fn info_for_entry(&self, mount: &Mount, parent: &str, entry: &fs::DirEntry) -> Result<FileInfo> {
         let name = match entry.file_name().into_string() {
             Ok(name) => name,
@@ -792,6 +989,7 @@ const ENTRY_THREADS: usize = 4;
 /// One stat per entry dominates a large folder; spread over threads, 20,000 entries
 /// took 7 ms instead of 25 ms. A thread costs more than a small folder gains. Each
 /// thread builds the final values, so no per-entry buffer outlives the listing.
+#[cfg(not(target_os = "linux"))]
 fn map_entries<T: Send>(entries: &[fs::DirEntry], read: impl Fn(&fs::DirEntry) -> T + Sync) -> Vec<T> {
     let threads = std::thread::available_parallelism().map_or(1, |count| count.get().min(ENTRY_THREADS));
     if entries.len() < PARALLEL_ENTRIES || threads < 2 {
@@ -897,6 +1095,7 @@ fn parent_of_virtual(path: &str) -> &str {
     path.rsplit_once('/').map_or("", |(parent, _)| parent)
 }
 
+#[cfg(not(target_os = "linux"))]
 fn is_not_found(error: &anyhow::Error) -> bool {
     error.chain().any(|cause| cause.downcast_ref::<std::io::Error>().is_some_and(|io| io.kind() == std::io::ErrorKind::NotFound))
 }
@@ -910,7 +1109,7 @@ fn skip_search_directory(mount: &Mount, path: &Path) -> bool {
         .any(|prefix| path == Path::new(prefix))
 }
 
-fn drive_stats(mount: &Mount) -> Result<DriveStats> {
+fn drive_stats(mount: &Mount, mountinfo: Option<&str>) -> Result<DriveStats> {
     #[cfg(unix)]
     {
         use std::os::unix::ffi::OsStrExt as _;
@@ -941,7 +1140,7 @@ fn drive_stats(mount: &Mount) -> Result<DriveStats> {
                 false
             }
         };
-        let (device, fs_type) = mount_details(&mount.path);
+        let (device, fs_type) = mount_details(&mount.path, mountinfo);
         Ok(DriveStats {
             name: mount.point.name.clone(),
             label: mount.point.label.clone(),
@@ -955,13 +1154,24 @@ fn drive_stats(mount: &Mount) -> Result<DriveStats> {
         })
     }
     #[cfg(windows)]
-    crate::windows::drive_stats(mount)
+    {
+        let _ = mountinfo;
+        crate::windows::drive_stats(mount)
+    }
 }
 
 #[cfg(target_os = "linux")]
-fn mount_details(path: &Path) -> (Option<String>, Option<String>) {
-    let Some(mountinfo) = fs::read_to_string("/proc/self/mountinfo").ok() else {
-        return (None, None);
+fn mount_details(path: &Path, mountinfo: Option<&str>) -> (Option<String>, Option<String>) {
+    let owned;
+    let mountinfo = match mountinfo {
+        Some(text) => text,
+        None => {
+            let Ok(text) = fs::read_to_string("/proc/self/mountinfo") else {
+                return (None, None);
+            };
+            owned = text;
+            owned.as_str()
+        }
     };
     let best = mountinfo
         .lines()
@@ -985,7 +1195,7 @@ fn mount_details(path: &Path) -> (Option<String>, Option<String>) {
 }
 
 #[cfg(all(unix, not(target_os = "linux")))]
-fn mount_details(_path: &Path) -> (Option<String>, Option<String>) {
+fn mount_details(_path: &Path, _mountinfo: Option<&str>) -> (Option<String>, Option<String>) {
     (None, None)
 }
 

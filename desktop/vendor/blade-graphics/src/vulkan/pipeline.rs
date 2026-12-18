@@ -1,4 +1,5 @@
 use ash::vk;
+#[cfg(not(all(target_os = "linux", not(gles))))]
 use naga::back::spv;
 use std::{ffi, mem, str};
 
@@ -13,6 +14,66 @@ struct CompiledShader<'a> {
 }
 
 impl super::Context {
+    #[cfg(all(target_os = "linux", not(gles)))]
+    fn load_shader_precompiled(
+        &self,
+        sf: crate::ShaderFunction,
+        group_layouts: &[&crate::ShaderDataLayout],
+        group_infos: &mut [crate::ShaderDataInfo],
+        vertex_fetch_states: &[crate::VertexFetchState],
+    ) -> CompiledShader {
+        assert!(sf.constants.is_empty(), "precompiled shaders do not support overrides");
+        assert!(vertex_fetch_states.is_empty(), "precompiled shaders do not support vertex fetches");
+        let layout_hash = super::precompiled::hash_layouts(group_layouts);
+        let bundle = super::precompiled::bundle();
+        let entry = bundle
+            .entries
+            .iter()
+            .find(|e| e.entry_point == sf.entry_point && e.layout_hash == layout_hash)
+            .unwrap_or_else(|| {
+                panic!(
+                    "Entry point '{}' not found in precompiled GPUI shaders",
+                    sf.entry_point
+                )
+            });
+
+        assert_eq!(group_infos.len(), 1);
+        let dst = &mut group_infos[0];
+        dst.visibility |= crate::ShaderVisibility::from_bits_truncate(entry.visibility);
+        for (dst_acc, &src_acc) in dst.binding_access.iter_mut().zip(&entry.binding_access) {
+            *dst_acc |= crate::StorageAccess::from_bits_truncate(src_acc);
+        }
+
+        let vk_info = vk::ShaderModuleCreateInfo::default().code(&entry.spv);
+        let vk_module = unsafe {
+            self.device
+                .core
+                .create_shader_module(&vk_info, None)
+                .unwrap()
+        };
+        let vk_stage = match entry.stage {
+            0 => vk::ShaderStageFlags::VERTEX,
+            1 => vk::ShaderStageFlags::FRAGMENT,
+            2 => vk::ShaderStageFlags::COMPUTE,
+            other => panic!("Unsupported shader stage: {other}"),
+        };
+        let entry_point = ffi::CString::new(sf.entry_point).unwrap();
+        let create_info = vk::PipelineShaderStageCreateInfo {
+            stage: vk_stage,
+            module: vk_module,
+            p_name: entry_point.as_ptr(),
+            ..Default::default()
+        };
+        CompiledShader {
+            vk_module,
+            _entry_point: entry_point,
+            create_info,
+            attribute_mappings: Vec::new(),
+            wg_size: entry.wg_size,
+        }
+    }
+
+    #[cfg(not(all(target_os = "linux", not(gles))))]
     fn make_spv_options(&self, data_layouts: &[&crate::ShaderDataLayout]) -> spv::Options {
         // collect all the array bindings into overrides
         let mut binding_map = spv::BindingMap::default();
@@ -53,6 +114,7 @@ impl super::Context {
         }
     }
 
+    #[cfg(not(all(target_os = "linux", not(gles))))]
     fn spv_cache_key(
         sf: &crate::ShaderFunction,
         naga_options: &spv::Options,
@@ -112,6 +174,7 @@ impl super::Context {
         h.finish()
     }
 
+    #[cfg(not(all(target_os = "linux", not(gles))))]
     fn load_shader(
         &self,
         sf: crate::ShaderFunction,
@@ -505,14 +568,19 @@ impl crate::traits::ShaderDevice for super::Context {
             .map(|layout| layout.to_info())
             .collect::<Vec<_>>();
 
-        let options = self.make_spv_options(desc.data_layouts);
-        let cs = self.load_shader(
-            desc.compute,
-            &options,
-            desc.data_layouts,
-            &mut group_infos,
-            &[],
-        );
+        #[cfg(all(target_os = "linux", not(gles)))]
+        let cs = self.load_shader_precompiled(desc.compute, desc.data_layouts, &mut group_infos, &[]);
+        #[cfg(not(all(target_os = "linux", not(gles))))]
+        let cs = {
+            let options = self.make_spv_options(desc.data_layouts);
+            self.load_shader(
+                desc.compute,
+                &options,
+                desc.data_layouts,
+                &mut group_infos,
+                &[],
+            )
+        };
 
         let layout = self.create_pipeline_layout(desc.data_layouts, &group_infos);
 
@@ -569,23 +637,45 @@ impl crate::traits::ShaderDevice for super::Context {
             .map(|layout| layout.to_info())
             .collect::<Vec<_>>();
 
-        let options = self.make_spv_options(desc.data_layouts);
-        let vs = self.load_shader(
-            desc.vertex,
-            &options,
-            desc.data_layouts,
-            &mut group_infos,
-            desc.vertex_fetches,
-        );
-        let fs = desc.fragment.map(|desc_fragment| {
-            self.load_shader(
-                desc_fragment,
+        #[cfg(all(target_os = "linux", not(gles)))]
+        let (vs, fs) = {
+            let vs = self.load_shader_precompiled(
+                desc.vertex,
+                desc.data_layouts,
+                &mut group_infos,
+                desc.vertex_fetches,
+            );
+            let fs = desc.fragment.map(|desc_fragment| {
+                self.load_shader_precompiled(
+                    desc_fragment,
+                    desc.data_layouts,
+                    &mut group_infos,
+                    &[],
+                )
+            });
+            (vs, fs)
+        };
+        #[cfg(not(all(target_os = "linux", not(gles))))]
+        let (vs, fs) = {
+            let options = self.make_spv_options(desc.data_layouts);
+            let vs = self.load_shader(
+                desc.vertex,
                 &options,
                 desc.data_layouts,
                 &mut group_infos,
-                &[],
-            )
-        });
+                desc.vertex_fetches,
+            );
+            let fs = desc.fragment.map(|desc_fragment| {
+                self.load_shader(
+                    desc_fragment,
+                    &options,
+                    desc.data_layouts,
+                    &mut group_infos,
+                    &[],
+                )
+            });
+            (vs, fs)
+        };
 
         let mut stages = [vs.create_info, vk::PipelineShaderStageCreateInfo::default()];
         let mut stage_count = 1;
@@ -922,7 +1012,11 @@ impl super::Context {
         let cache = &self.pipeline_cache;
         let count = cache.creates.fetch_add(1, Ordering::Relaxed) + 1;
         // On a warm run with a valid cache and no new shaders, defer until Drop.
-        if cache.initially_usable && !self.shader_cache.is_dirty() {
+        #[cfg(not(all(target_os = "linux", not(gles))))]
+        let shader_dirty = self.shader_cache.is_dirty();
+        #[cfg(all(target_os = "linux", not(gles)))]
+        let shader_dirty = false;
+        if cache.initially_usable && !shader_dirty {
             return;
         }
         // GPUI creates 8 pipelines per BladePipelines::new; flush once per batch.
@@ -934,6 +1028,7 @@ impl super::Context {
 
     pub(super) fn flush_caches(&self) {
         use std::sync::atomic::Ordering;
+        #[cfg(not(all(target_os = "linux", not(gles))))]
         self.shader_cache.save_if_dirty();
         let cache = &self.pipeline_cache;
         let Some(ref file) = cache.file else { return };

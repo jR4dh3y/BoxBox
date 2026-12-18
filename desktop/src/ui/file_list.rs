@@ -133,23 +133,36 @@ impl Workspace {
         let (path, is_dir) = (item.path.clone(), item.is_dir);
         let folder = DropTarget::Folder { pane: target, path: path.clone() };
         let style = self.glyph_style(&pane.api, item);
-        let kind: SharedString = if is_dir { SharedString::from("Folder") } else { SharedString::from(type_description(&item.name)) };
-        let row = FileRow::new(("row", index), display_name(&item.name, is_dir, self.preferences.show_file_extensions), is_dir, self.selection_style())
+        let mut row = FileRow::new(("row", index), display_name(&item.name, is_dir, self.preferences.show_file_extensions), is_dir, self.selection_style())
             .icon(style.glyph)
             .tint(style.tint, style.emblem)
             .image(image)
             .location(if pane.shows_locations() { crate::search::location(&pane.path, &item.path).to_string() } else { String::new() })
-            .value(Column::Type, kind)
-            .value(Column::Size, if is_dir { SharedString::from("—") } else { SharedString::from(file_size(item.size)) })
-            .value(Column::Modified, file_date_at(item.mod_time, today, year))
-            .value(Column::Shared, crate::share_status::shared_label(pane.share_status(&item.path)))
-            .value(Column::Expiry, crate::share_status::expiry_label(pane.share_status(&item.path), |millis| file_date_at(Some(millis), today, year)))
             .selected(pane.is_selected(&item.path))
             .active(pane.active == Some(index))
             .cut(self.is_cut(pane, item))
             .drop_target(self.drop_hover(cx) == Some(&folder))
-            .zoom(self.preferences.list_zoom)
-            .columns(specs);
+            .zoom(self.preferences.list_zoom);
+        for spec in specs.iter().skip(1) {
+            row = match spec.column {
+                Column::Type => row.value(
+                    Column::Type,
+                    if is_dir { SharedString::from("Folder") } else { SharedString::from(type_description(&item.name)) },
+                ),
+                Column::Size => row.value(
+                    Column::Size,
+                    if is_dir { SharedString::from("—") } else { SharedString::from(file_size(item.size)) },
+                ),
+                Column::Modified => row.value(Column::Modified, file_date_at(item.mod_time, today, year)),
+                Column::Shared => row.value(Column::Shared, crate::share_status::shared_label(pane.share_status(&item.path))),
+                Column::Expiry => row.value(
+                    Column::Expiry,
+                    crate::share_status::expiry_label(pane.share_status(&item.path), |millis| file_date_at(Some(millis), today, year)),
+                ),
+                _ => row,
+            };
+        }
+        let row = row.columns(specs);
         let row = match self.renaming(target, &item.path) {
             true => row.editor(crate::components::rename_box(self.rename_field.clone())),
             false => row,

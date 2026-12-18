@@ -5,15 +5,45 @@
 //! line ends at a word break that fits, and a second line too long to fit loses
 //! its middle, so the end of the name (`(1).pdf`) stays readable.
 
-use gpui::{px, Font, SharedString, TextRun, Window};
+use std::cell::RefCell;
+use std::collections::HashMap;
+
+use gpui::{px, Font, FontStyle, FontWeight, SharedString, TextRun, Window};
 
 /// Where each character starts, as `(byte index, x)`, and the text's width.
 type Measure<'a> = dyn Fn(&str) -> (Vec<(usize, f32)>, f32) + 'a;
 
 const ELLIPSIS: &str = "…";
+const CACHE_LIMIT: usize = 2048;
+
+#[derive(Hash, PartialEq, Eq)]
+struct LabelKey {
+    name: String,
+    width_bits: u32,
+    size_bits: u32,
+    family: SharedString,
+    weight: FontWeight,
+    style: FontStyle,
+}
+
+thread_local! {
+    static LABEL_CACHE: RefCell<HashMap<LabelKey, (SharedString, Option<SharedString>)>> =
+        RefCell::new(HashMap::with_capacity(256));
+}
 
 /// The lines of `name` in `width` pixels of `font` at `size`.
 pub fn lines(name: &str, width: f32, font: &Font, size: f32, window: &Window) -> (SharedString, Option<SharedString>) {
+    let key = LabelKey {
+        name: name.to_owned(),
+        width_bits: width.to_bits(),
+        size_bits: size.to_bits(),
+        family: font.family.clone(),
+        weight: font.weight,
+        style: font.style,
+    };
+    if let Some(hit) = LABEL_CACHE.with(|cache| cache.borrow().get(&key).cloned()) {
+        return hit;
+    }
     let measure = |text: &str| {
         let run = TextRun { len: text.len(), font: font.clone(), color: gpui::black(), background_color: None, underline: None, strikethrough: None };
         let line = window.text_system().shape_line(SharedString::from(text.to_string()), px(size), &[run], None);
@@ -21,7 +51,15 @@ pub fn lines(name: &str, width: f32, font: &Font, size: f32, window: &Window) ->
         (starts, f32::from(line.width))
     };
     let (first, second) = split(name, width, &measure);
-    (first.into(), second.map(Into::into))
+    let result: (SharedString, Option<SharedString>) = (first.into(), second.map(Into::into));
+    LABEL_CACHE.with(|cache| {
+        let mut cache = cache.borrow_mut();
+        if cache.len() >= CACHE_LIMIT {
+            cache.clear();
+        }
+        cache.insert(key, result.clone());
+    });
+    result
 }
 
 /// The first line, and the rest when it does not fit on one line.

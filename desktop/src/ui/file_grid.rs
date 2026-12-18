@@ -56,9 +56,9 @@ impl Workspace {
                                     .children((start..end).filter_map(|index| {
                                         let item = this.pane_by_id(target.0)?.items.get(index)?.clone();
                                         this.request_folder_peek(target, &item, cx);
-                                        this.request_thumbnail(target, item, cx);
+                                        this.request_thumbnail(target, &item, cx);
                                         let image = this.request_and_item_icon(target, index, metrics.theme_icon(), cx);
-                                        this.render_tile(target, index, image, cx)
+                                        this.render_tile(target, index, &item, image, cx)
                                     }))
                             })
                             .collect::<Vec<_>>()
@@ -103,13 +103,12 @@ impl Workspace {
             .collect()
     }
 
-    fn render_tile(&self, target: PaneTarget, index: usize, image: EntryIcon, cx: &mut Context<Self>) -> Option<FileTile> {
+    fn render_tile(&self, target: PaneTarget, index: usize, item: &crate::api::FileInfo, image: EntryIcon, cx: &mut Context<Self>) -> Option<FileTile> {
         let pane = self.pane_by_id(target.0)?;
-        let item = pane.items.get(index)?.clone();
         let (path, is_dir) = (item.path.clone(), item.is_dir);
-        let thumbnail = self.thumbnail(&pane.api, &item);
+        let thumbnail = self.thumbnail(&pane.api, item);
         let folder = DropTarget::Folder { pane: target, path: path.clone() };
-        let style = self.glyph_style(&pane.api, &item);
+        let style = self.glyph_style(&pane.api, item);
         let metrics = self.grid_metrics();
         let tile = FileTile::new(
             ("tile", index),
@@ -126,12 +125,12 @@ impl Workspace {
             (false, true) => gpui::SharedString::default(),
             (false, false) => file_size(item.size).into(),
         })
-        .badge(thumbnail.as_ref().and_then(|_| self.app_badge(&pane.api, &item, metrics.theme_icon())))
-        .peek(self.peek_cards(&pane.api, &item, style.emblem, metrics.peek_icon()))
+        .badge(thumbnail.as_ref().and_then(|_| self.app_badge(&pane.api, item, metrics.theme_icon())))
+        .peek(self.peek_cards(&pane.api, item, style.emblem, metrics.peek_icon()))
         .thumbnail(thumbnail)
         .selected(pane.is_selected(&item.path))
         .active(pane.active == Some(index))
-        .cut(self.is_cut(pane, &item))
+        .cut(self.is_cut(pane, item))
         .drop_target(self.drop_hover(cx) == Some(&folder))
         .zoom(self.preferences.grid_zoom);
         let tile = match self.renaming(target, &item.path) {
@@ -143,7 +142,7 @@ impl Workspace {
             false => tile,
         };
         let (workspace, api) = (cx.entity().downgrade(), pane.api.clone());
-        let card = self.hover_card(target, &item, cx);
+        let card = self.hover_card(target, item, cx);
         let on_menu = cx.listener(move |this, event: &gpui::MouseDownEvent, window, cx| {
             this.show_item_context_menu(target, index, event.position, window, cx);
             cx.stop_propagation();

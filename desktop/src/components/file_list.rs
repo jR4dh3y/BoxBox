@@ -270,8 +270,8 @@ pub struct FileRow {
     image: EntryIcon,
     tint: Option<u32>,
     emblem: Option<Emblem>,
-    /// The cells after Name, by column.
-    values: Vec<(Column, SharedString)>,
+    /// The cells after Name, indexed by `Column as usize`.
+    values: [SharedString; 8],
     selected: bool,
     active: bool,
     cut: bool,
@@ -314,7 +314,7 @@ impl FileRow {
             image: EntryIcon::Glyph,
             tint: None,
             emblem: None,
-            values: Vec::new(),
+            values: Default::default(),
             selected: false,
             active: false,
             cut: false,
@@ -336,7 +336,7 @@ impl FileRow {
 
     /// A cell after Name, already formatted.
     pub fn value(mut self, column: Column, value: impl Into<SharedString>) -> Self {
-        self.values.push((column, value.into()));
+        self.values[column as usize] = value.into();
         self
     }
 
@@ -414,8 +414,8 @@ impl RenderOnce for FileRow {
         let Selection { background, accent } = self.selection;
         let secondary = c(if self.selected { TEXT_PRIMARY } else { TEXT_SECONDARY });
         let tone = c(self.tint.unwrap_or(if self.is_dir { FOLDER } else { TEXT_SECONDARY }));
-        let group = SharedString::from(format!("file-icon-{}", self.id));
         let has_checkbox = self.checkbox.is_some();
+        let group = has_checkbox.then(|| SharedString::from(format!("file-icon-{}", self.id)));
         let ListMetrics { row_height, icon: glyph_size } = self.metrics;
         let slot_size = glyph_size + 4.;
 
@@ -426,7 +426,10 @@ impl RenderOnce for FileRow {
             .justify_center()
             .size_full()
             .when(has_checkbox && self.selected, |el| el.invisible())
-            .when(has_checkbox && !self.selected, |el| el.group_hover(group.clone(), |style| style.invisible()))
+            .when_some(
+                (!self.selected).then(|| group.clone()).flatten(),
+                |el, group| el.group_hover(group, |style| style.invisible()),
+            )
             .map(|glyph| match self.image {
                 // Theme icons are full pictures and fill the slot; glyphs keep their margin.
                 EntryIcon::Theme(image) => glyph.child(img(image).size(px(slot_size))),
@@ -435,7 +438,7 @@ impl RenderOnce for FileRow {
             });
         let slot = div()
             .id("icon")
-            .group(group.clone())
+            .when_some(group.clone(), |el, group| el.group(group))
             .relative()
             .flex()
             .flex_none()
@@ -444,6 +447,7 @@ impl RenderOnce for FileRow {
             .size(px(slot_size))
             .child(glyph)
             .when_some(self.checkbox, |slot, on_check| {
+                let group = group.unwrap();
                 slot.child(
                     checkbox(self.selected, accent, list_checkbox(slot_size))
                         .absolute()
@@ -464,7 +468,7 @@ impl RenderOnce for FileRow {
         let name_width = specs.first().map_or(Width::Fill(0.), |spec| spec.width);
         let values = self.values;
         let cells = specs.iter().skip(1).copied().map(move |ColumnSpec { column, width }| {
-            let value = values.iter().find(|(key, _)| *key == column).map(|(_, value)| value.clone()).unwrap_or_default();
+            let value = values[column as usize].clone();
             cell(width).overflow_hidden().when(column.right_aligned(), |cell| cell.justify_end()).text_color(secondary).child(text(value))
         });
         let feedback_id = self.id.clone();

@@ -1,8 +1,9 @@
 //! Ports of `frontend/src/lib/utils/format.ts` and `fileTypes.ts`.
 
 use std::borrow::Cow;
+use std::fmt::Write as _;
 
-use chrono::{DateTime, Datelike, Local, NaiveDate};
+use chrono::{DateTime, Datelike, Local, NaiveDate, Timelike};
 
 const SIZE_UNITS: [&str; 6] = ["B", "KB", "MB", "GB", "TB", "PB"];
 
@@ -27,19 +28,25 @@ pub fn file_date(mod_time: Option<i64>) -> String {
     file_date_at(mod_time, now.date_naive(), now.year())
 }
 
+const MONTHS: [&str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+
 /// `file_date` reusing a pre-fetched local date and year across a frame of rows.
 pub fn file_date_at(mod_time: Option<i64>, today: NaiveDate, year: i32) -> String {
     let Some(date) = mod_time.and_then(DateTime::from_timestamp_millis) else {
         return "-".into();
     };
     let date = date.with_timezone(&Local);
-    if date.date_naive() == today {
-        format!("Today {}", date.format("%-I:%M %p"))
-    } else if date.year() == year {
-        date.format("%b %-d").to_string()
+    let naive = date.date_naive();
+    let mut out = String::with_capacity(16);
+    if naive == today {
+        let (pm, hour12) = date.hour12();
+        let _ = write!(out, "Today {}:{:02} {}", hour12, date.minute(), if pm { "PM" } else { "AM" });
+    } else if naive.year() == year {
+        let _ = write!(out, "{} {}", MONTHS[naive.month0() as usize], naive.day());
     } else {
-        date.format("%b %-d, %Y").to_string()
+        let _ = write!(out, "{} {}, {}", MONTHS[naive.month0() as usize], naive.day(), naive.year());
     }
+    out
 }
 
 fn extension_slice(name: &str) -> &str {

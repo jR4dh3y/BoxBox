@@ -9,6 +9,9 @@ mod descriptor;
 mod init;
 mod pipeline;
 mod resource;
+#[cfg(all(target_os = "linux", not(gles)))]
+pub(crate) mod precompiled;
+#[cfg(not(all(target_os = "linux", not(gles))))]
 pub(crate) mod shader_cache;
 mod surface;
 
@@ -158,7 +161,9 @@ pub struct Context {
     queue_family_index: u32,
     queue: Mutex<Queue>,
     physical_device: vk::PhysicalDevice,
+    #[cfg(not(all(target_os = "linux", not(gles))))]
     naga_flags: naga::back::spv::WriterFlags,
+    #[cfg(not(all(target_os = "linux", not(gles))))]
     shader_debug_path: Option<PathBuf>,
     min_buffer_alignment: u64,
     sample_count_flags: vk::SampleCountFlags,
@@ -167,6 +172,7 @@ pub struct Context {
     /// Compiled pipelines, kept on disk between runs. (BoxBox patch)
     pipeline_cache: PipelineCache,
     /// Parsed shader struct spans and compiled SPIR-V, kept on disk between runs. (BoxBox patch)
+    #[cfg(not(all(target_os = "linux", not(gles))))]
     pub(crate) shader_cache: shader_cache::ShaderCache,
 }
 

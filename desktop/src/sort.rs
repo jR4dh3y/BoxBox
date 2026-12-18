@@ -92,49 +92,159 @@ impl Sort {
 /// Folders lead every sort. Size, date and type sort by the displayed column,
 /// breaking ties by ascending natural name. Paths break remaining ties.
 pub fn sort_files(items: &mut Vec<FileInfo>, sort: Sort) {
-    let directed = |ordering: Ordering| match sort.dir {
-        SortDir::Asc => ordering,
-        SortDir::Desc => ordering.reverse(),
-    };
-    if sort.field == SortField::Type {
-        let mut keyed: Vec<_> = items
-            .drain(..)
-            .map(|item| {
-                let kind = (!item.is_dir).then(|| crate::format::type_description(&item.name));
-                (kind, item)
-            })
-            .collect();
-        keyed.sort_unstable_by(|(left_kind, left), (right_kind, right)| {
-            if left.is_dir != right.is_dir {
-                return if left.is_dir { Ordering::Less } else { Ordering::Greater };
-            }
-            let order = natural_cmp(
-                left_kind.as_deref().unwrap_or_default(),
-                right_kind.as_deref().unwrap_or_default(),
-            );
-            directed(order)
-                .then_with(|| natural_cmp(&left.name, &right.name))
-                .then_with(|| natural_cmp(&left.path, &right.path))
-        });
-        items.extend(keyed.into_iter().map(|(_, item)| item));
+    if items.len() <= 1 {
         return;
     }
-    items.sort_unstable_by(|left, right| {
-        if left.is_dir != right.is_dir {
-            return if left.is_dir { Ordering::Less } else { Ordering::Greater };
+    // Partition folders before files once in O(N) instead of branching on `is_dir` in every compare.
+    let mut split = 0usize;
+    for i in 0..items.len() {
+        if items[i].is_dir {
+            items.swap(split, i);
+            split += 1;
         }
-        match sort.field {
-            SortField::Name => directed(natural_cmp(&left.name, &right.name))
-                .then_with(|| natural_cmp(&left.path, &right.path)),
-            SortField::Size => directed(left.size.cmp(&right.size))
-                .then_with(|| natural_cmp(&left.name, &right.name))
-                .then_with(|| natural_cmp(&left.path, &right.path)),
-            SortField::Modified => directed(left.mod_time.unwrap_or(0).cmp(&right.mod_time.unwrap_or(0)))
-                .then_with(|| natural_cmp(&left.name, &right.name))
-                .then_with(|| natural_cmp(&left.path, &right.path)),
-            SortField::Type => unreachable!(),
+    }
+    let desc = sort.dir == SortDir::Desc;
+    sort_partition(&mut items[..split], sort.field, desc, true);
+    sort_partition(&mut items[split..], sort.field, desc, false);
+}
+
+/// Encodes `text` into a byte key whose lexicographical order matches `natural_cmp`
+/// up to exact string tie-breaking (`left.cmp(right)`).
+fn encode_natural_key(text: &str, out: &mut Vec<u8>) {
+    let bytes = text.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if b.is_ascii_digit() {
+            let start = i;
+            while i < bytes.len() && bytes[i].is_ascii_digit() {
+                i += 1;
+            }
+            let mut sig = start;
+            while sig < i && bytes[sig] == b'0' {
+                sig += 1;
+            }
+            let len = i - sig;
+            // Sentinel `b'0'` keeps digit runs ordered after <'0' punctuation and before >'9' bytes.
+            out.push(b'0');
+            if len < 255 {
+                out.push(len as u8);
+            } else {
+                out.push(255);
+                out.extend_from_slice(&(len as u32).to_be_bytes());
+            }
+            out.extend_from_slice(&bytes[sig..i]);
+        } else if b.is_ascii() {
+            out.push(b.to_ascii_lowercase());
+            i += 1;
+        } else {
+            let ch = text[i..].chars().next().unwrap();
+            let mut tmp = [0u8; 4];
+            for lc in ch.to_lowercase() {
+                out.extend_from_slice(lc.encode_utf8(&mut tmp).as_bytes());
+            }
+            i += ch.len_utf8();
         }
-    });
+    }
+}
+
+fn apply_permutation(slice: &mut [FileInfo], perm: &mut [u32]) {
+    for i in 0..perm.len() {
+        let mut current = i;
+        while perm[current] as usize != i {
+            let next = perm[current] as usize;
+            slice.swap(current, next);
+            perm[current] = current as u32;
+            current = next;
+        }
+        perm[current] = current as u32;
+    }
+}
+
+fn sort_partition(slice: &mut [FileInfo], field: SortField, desc: bool, is_dir: bool) {
+    let n = slice.len();
+    if n <= 1 {
+        return;
+    }
+    let directed = |ord: Ordering| if desc { ord.reverse() } else { ord };
+    match field {
+        SortField::Name => {
+            let mut arena = Vec::with_capacity(n * 24);
+            let mut spans: Vec<(u32, u32, u32)> = Vec::with_capacity(n);
+            for (idx, item) in slice.iter().enumerate() {
+                let start = arena.len() as u32;
+                encode_natural_key(&item.name, &mut arena);
+                let end = arena.len() as u32;
+                spans.push((start, end, idx as u32));
+            }
+            spans.sort_unstable_by(|&(sa, ea, ia), &(sb, eb, ib)| {
+                let ord = arena[sa as usize..ea as usize]
+                    .cmp(&arena[sb as usize..eb as usize])
+                    .then_with(|| slice[ia as usize].name.cmp(&slice[ib as usize].name));
+                directed(ord)
+                    .then_with(|| natural_cmp(&slice[ia as usize].path, &slice[ib as usize].path))
+            });
+            let mut perm: Vec<u32> = spans.into_iter().map(|(_, _, idx)| idx).collect();
+            apply_permutation(slice, &mut perm);
+        }
+        SortField::Size => {
+            let mut keys: Vec<(u64, u32)> = slice
+                .iter()
+                .enumerate()
+                .map(|(i, item)| (item.size, i as u32))
+                .collect();
+            keys.sort_unstable_by(|&(sa, ia), &(sb, ib)| {
+                directed(sa.cmp(&sb))
+                    .then_with(|| natural_cmp(&slice[ia as usize].name, &slice[ib as usize].name))
+                    .then_with(|| natural_cmp(&slice[ia as usize].path, &slice[ib as usize].path))
+            });
+            let mut perm: Vec<u32> = keys.into_iter().map(|(_, idx)| idx).collect();
+            apply_permutation(slice, &mut perm);
+        }
+        SortField::Modified => {
+            let mut keys: Vec<(i64, u32)> = slice
+                .iter()
+                .enumerate()
+                .map(|(i, item)| (item.mod_time.unwrap_or(0), i as u32))
+                .collect();
+            keys.sort_unstable_by(|&(ma, ia), &(mb, ib)| {
+                directed(ma.cmp(&mb))
+                    .then_with(|| natural_cmp(&slice[ia as usize].name, &slice[ib as usize].name))
+                    .then_with(|| natural_cmp(&slice[ia as usize].path, &slice[ib as usize].path))
+            });
+            let mut perm: Vec<u32> = keys.into_iter().map(|(_, idx)| idx).collect();
+            apply_permutation(slice, &mut perm);
+        }
+        SortField::Type => {
+            if is_dir {
+                // Folders all share empty type description; ties break by ascending natural name.
+                sort_partition(slice, SortField::Name, false, true);
+                return;
+            }
+            let mut arena = Vec::with_capacity(n * 32);
+            let mut entries: Vec<(u32, u32, u32, u32, u32)> = Vec::with_capacity(n);
+            for (idx, item) in slice.iter().enumerate() {
+                let kind = crate::format::type_description(&item.name);
+                let ks = arena.len() as u32;
+                encode_natural_key(&kind, &mut arena);
+                let ke = arena.len() as u32;
+                let ns = arena.len() as u32;
+                encode_natural_key(&item.name, &mut arena);
+                let ne = arena.len() as u32;
+                entries.push((ks, ke, ns, ne, idx as u32));
+            }
+            entries.sort_unstable_by(|&(ksa, kea, nsa, nea, ia), &(ksb, keb, nsb, neb, ib)| {
+                let kind_ord = arena[ksa as usize..kea as usize]
+                    .cmp(&arena[ksb as usize..keb as usize]);
+                directed(kind_ord)
+                    .then_with(|| arena[nsa as usize..nea as usize].cmp(&arena[nsb as usize..neb as usize]))
+                    .then_with(|| slice[ia as usize].name.cmp(&slice[ib as usize].name))
+                    .then_with(|| natural_cmp(&slice[ia as usize].path, &slice[ib as usize].path))
+            });
+            let mut perm: Vec<u32> = entries.into_iter().map(|(_, _, _, _, idx)| idx).collect();
+            apply_permutation(slice, &mut perm);
+        }
+    }
 }
 
 /// Approximates `Intl.Collator(undefined, { numeric: true })`: case-insensitive, digit runs by value.
@@ -236,6 +346,27 @@ mod tests {
         assert_eq!(names(&items), ["z.txt", "b.pdf", "d.pdf", "a.TXT", "c.txt"]);
         sort_files(&mut items, Sort { field: SortField::Type, dir: SortDir::Desc });
         assert_eq!(names(&items), ["z.txt", "a.TXT", "c.txt", "b.pdf", "d.pdf"]);
+    }
+
+    #[test]
+    fn encoded_natural_key_matches_natural_cmp_across_edge_cases() {
+        let samples = [
+            "", "0", "00", "1", "01", "2", "10", "100", "a", "A", "a0", "a00", "a1", "a01", "a2",
+            "a10", "a-1", "a_1", "a!1", "1-2", "10", "1!", "1a", "9", ":", "é", "É", "file99.txt",
+            "file100.txt", ".hidden", "Zeta", "alpha",
+        ];
+        let mut ka = Vec::new();
+        let mut kb = Vec::new();
+        for &a in &samples {
+            for &b in &samples {
+                ka.clear();
+                kb.clear();
+                encode_natural_key(a, &mut ka);
+                encode_natural_key(b, &mut kb);
+                let fast = ka.cmp(&kb).then_with(|| a.cmp(b));
+                assert_eq!(fast, natural_cmp(a, b), "mismatch on ({a:?}, {b:?})");
+            }
+        }
     }
 }
 

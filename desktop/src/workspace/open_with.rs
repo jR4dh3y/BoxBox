@@ -1,8 +1,10 @@
 //! The Open With dialog's state: the file, the apps for it, the choice.
 
+use std::collections::HashMap;
 use std::path::PathBuf;
+use std::sync::Arc;
 
-use gpui::{Context, Window};
+use gpui::{Context, RenderImage, Window};
 
 use super::{Load, Workspace};
 use crate::api::FileInfo;
@@ -13,6 +15,7 @@ pub(crate) struct OpenWith {
     pub item: FileInfo,
     pub path: PathBuf,
     pub apps: Load<Apps>,
+    pub icons: HashMap<String, Arc<RenderImage>>,
     pub selected: Option<String>,
     pub make_default: bool,
     pub launching: bool,
@@ -39,19 +42,41 @@ impl Workspace {
             .detach();
             return;
         }
-        self.open_with = Some(OpenWith { item, path: path.clone(), apps: Load::Loading, selected: None, make_default: false, launching: false });
+        self.open_with = Some(OpenWith { item, path: path.clone(), apps: Load::Loading, icons: HashMap::new(), selected: None, make_default: false, launching: false });
         self.open_with_search.update(cx, |field, cx| field.set_text("", 0..0, cx));
         self.open_with_search.read(cx).focus(window);
         cx.spawn(async move |this, cx| {
             let request = path.clone();
-            let apps = cx.background_executor().spawn(async move { open_with::list(&request) }).await;
+            let loaded = cx
+                .background_executor()
+                .spawn(async move {
+                    let apps = open_with::list(&request)?;
+                    let mut icons = HashMap::new();
+                    #[cfg(target_os = "linux")]
+                    for app in apps.recommended.iter().chain(&apps.other) {
+                        if let Some(icon_path) = app.icon.as_deref() {
+                            if let Some(image) = super::menu_extras::cached_icon(icon_path, 48) {
+                                icons.insert(app.id.clone(), image);
+                            }
+                        }
+                    }
+                    Ok::<_, anyhow::Error>((apps, icons))
+                })
+                .await;
             this.update(cx, |this, cx| {
                 if let Some(dialog) = this.open_with.as_mut().filter(|dialog| dialog.path == path) {
-                    dialog.selected = apps.as_ref().ok().and_then(open_with::initial_choice);
-                    dialog.apps = match apps {
-                        Ok(apps) => Load::Loaded(apps),
-                        Err(error) => Load::Failed(format!("{error:#}")),
-                    };
+                    match loaded {
+                        Ok((apps, icons)) => {
+                            dialog.selected = open_with::initial_choice(&apps);
+                            dialog.icons = icons;
+                            dialog.apps = Load::Loaded(apps);
+                        }
+                        Err(error) => {
+                            dialog.selected = None;
+                            dialog.icons.clear();
+                            dialog.apps = Load::Failed(format!("{error:#}"));
+                        }
+                    }
                     cx.notify();
                 }
             })

@@ -1,3 +1,4 @@
+#[cfg(not(all(target_os = "linux", not(gles))))]
 use codespan_reporting::{
     diagnostic::{Diagnostic, Label},
     files::SimpleFile,
@@ -24,6 +25,7 @@ pub fn print_err(error: &dyn Error) {
     }
 }
 
+#[cfg(not(all(target_os = "linux", not(gles))))]
 pub fn emit_annotated_error<E: Error>(ann_err: &naga::WithSpan<E>, filename: &str, source: &str) {
     let files = SimpleFile::new(filename, source);
     let config = term::Config::default();

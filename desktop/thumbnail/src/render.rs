@@ -1,6 +1,5 @@
-use std::io::{BufRead, Seek};
+use std::io::{BufRead, Read, Seek, SeekFrom};
 
-use fast_image_resize::{FilterType, PixelType, ResizeAlg, ResizeOptions, Resizer, images::Image};
 use image::{
     DynamicImage, ExtendedColorType, ImageDecoder, ImageEncoder, ImageError, ImageFormat,
     ImageReader, Limits,
@@ -9,7 +8,7 @@ use image::{
         gif::GifDecoder,
         ico::IcoDecoder,
         jpeg::JpegDecoder,
-        png::{PngDecoder, PngEncoder},
+        png::{CompressionType, FilterType as PngFilterType, PngDecoder, PngEncoder},
         qoi::QoiDecoder,
         tiff::TiffDecoder,
         webp::WebPDecoder,
@@ -40,10 +39,38 @@ fn unsupported_format(format: ImageFormat) -> ImageError {
     ))
 }
 
+/// Type-erased `BufRead + Seek` so all 8 raster decoders monomorphize once
+/// instead of once per concrete reader (`BufReader<File>`, `Cursor<&[u8]>`, `Cursor<Vec<u8>>`).
+trait BufReadSeek: BufRead + Seek {}
+impl<T: BufRead + Seek + ?Sized> BufReadSeek for T {}
+
+struct DynReader<'a>(&'a mut dyn BufReadSeek);
+
+impl Read for DynReader<'_> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        self.0.read(buf)
+    }
+}
+
+impl BufRead for DynReader<'_> {
+    fn fill_buf(&mut self) -> std::io::Result<&[u8]> {
+        self.0.fill_buf()
+    }
+    fn consume(&mut self, amt: usize) {
+        self.0.consume(amt)
+    }
+}
+
+impl Seek for DynReader<'_> {
+    fn seek(&mut self, pos: SeekFrom) -> std::io::Result<u64> {
+        self.0.seek(pos)
+    }
+}
+
 /// Opens a decoder only for the raster formats BoxBox advertises, so LTO can drop
 /// unused codecs (`exr`, `hdr`, `pnm`, `tga`, `dds`, `ff`) that `gpui` enables on `image`.
-fn open_supported_decoder<'a, R: BufRead + Seek + 'a>(
-    source: R,
+fn open_supported_decoder<'a>(
+    source: DynReader<'a>,
     limits: &Limits,
 ) -> Result<Box<dyn ImageDecoder + 'a>, ImageError> {
     let reader = ImageReader::new(source).with_guessed_format()?;
@@ -70,14 +97,59 @@ fn open_supported_decoder<'a, R: BufRead + Seek + 'a>(
 }
 
 pub fn decode_supported<R: BufRead + Seek>(
-    source: R,
+    mut source: R,
+    limits: Limits,
+) -> Result<DynamicImage, ImageError> {
+    decode_supported_dyn(DynReader(&mut source), limits)
+}
+
+fn decode_supported_dyn(
+    source: DynReader<'_>,
     limits: Limits,
 ) -> Result<DynamicImage, ImageError> {
     let decoder = open_supported_decoder(source, &limits)?;
     decode_with_limits(decoder, limits)
 }
 
-pub fn decode_png<R: BufRead + Seek>(source: R, limits: Limits) -> Result<DynamicImage, ImageError> {
+pub fn decode_png<R: BufRead + Seek>(mut source: R, limits: Limits) -> Result<DynamicImage, ImageError> {
+    decode_png_dyn(DynReader(&mut source), limits)
+}
+
+/// Decodes a raster image (including animated GIF and WebP) into BGRA frames using
+/// the single `DynReader` monomorphization shared across `boxbox-thumbnail` and `gpui`.
+pub fn decode_bgra_frames(bytes: &[u8]) -> Result<Vec<image::Frame>, ImageError> {
+    use image::AnimationDecoder as _;
+    let format = image::guess_format(bytes)?;
+    let mut cursor = std::io::Cursor::new(bytes);
+    let source = DynReader(&mut cursor);
+    let mut frames = match format {
+        ImageFormat::Gif => {
+            let decoder = GifDecoder::new(source)?;
+            decoder.into_frames().collect::<Result<Vec<_>, _>>()?
+        }
+        ImageFormat::WebP => {
+            let mut decoder = WebPDecoder::new(source)?;
+            if decoder.has_animation() {
+                let _ = decoder.set_background_color(image::Rgba([0, 0, 0, 0]));
+                decoder.into_frames().collect::<Result<Vec<_>, _>>()?
+            } else {
+                vec![image::Frame::new(DynamicImage::from_decoder(decoder)?.into_rgba8())]
+            }
+        }
+        _ => {
+            let img = decode_supported_dyn(source, Limits::default())?;
+            vec![image::Frame::new(img.into_rgba8())]
+        }
+    };
+    for frame in &mut frames {
+        for pixel in frame.buffer_mut().chunks_exact_mut(4) {
+            pixel.swap(0, 2);
+        }
+    }
+    Ok(frames)
+}
+
+fn decode_png_dyn(source: DynReader<'_>, limits: Limits) -> Result<DynamicImage, ImageError> {
     let decoder = PngDecoder::with_limits(source, limits.clone())?;
     decode_with_limits(decoder, limits)
 }
@@ -91,7 +163,11 @@ fn decode_with_limits(
     DynamicImage::from_decoder(decoder)
 }
 
-pub fn dimensions_supported<R: BufRead + Seek>(source: R) -> Result<(u32, u32), ImageError> {
+pub fn dimensions_supported<R: BufRead + Seek>(mut source: R) -> Result<(u32, u32), ImageError> {
+    dimensions_supported_dyn(DynReader(&mut source))
+}
+
+fn dimensions_supported_dyn(source: DynReader<'_>) -> Result<(u32, u32), ImageError> {
     let decoder = open_supported_decoder(source, &Limits::default())?;
     Ok(decoder.dimensions())
 }
@@ -103,8 +179,148 @@ pub fn encode_png(image: &DynamicImage) -> Result<Vec<u8>, ImageError> {
         _ => None,
     };
     let mut output = Vec::new();
-    converted.as_ref().unwrap_or(image).write_with_encoder(PngEncoder::new(&mut output))?;
+    let encoder = PngEncoder::new_with_quality(
+        &mut output,
+        CompressionType::Fast,
+        PngFilterType::Sub,
+    );
+    converted.as_ref().unwrap_or(image).write_with_encoder(encoder)?;
     Ok(output)
+}
+
+const FP_SHIFT: i32 = 14;
+const FP_ONE: f64 = (1 << FP_SHIFT) as f64;
+
+fn catmull_rom(x: f64) -> f64 {
+    let x = x.abs();
+    if x < 1.0 {
+        (1.5 * x - 2.5) * x * x + 1.0
+    } else if x < 2.0 {
+        ((-0.5 * x + 2.5) * x - 4.0) * x + 2.0
+    } else {
+        0.0
+    }
+}
+
+struct FilterTable {
+    spans: Vec<(usize, usize, usize)>,
+    weights: Vec<i32>,
+}
+
+fn build_filter(src_len: usize, dst_len: usize) -> FilterTable {
+    let ratio = src_len as f64 / dst_len as f64;
+    let filter_scale = ratio.max(1.0);
+    let inv_scale = 1.0 / filter_scale;
+    let radius = 2.0 * filter_scale;
+    let mut spans = Vec::with_capacity(dst_len);
+    let mut weights = Vec::with_capacity(dst_len * ((radius * 2.0).ceil() as usize + 2));
+    let mut scratch = Vec::new();
+
+    for out_idx in 0..dst_len {
+        let center = (out_idx as f64 + 0.5) * ratio - 0.5;
+        let left = ((center - radius).floor() as isize).max(0) as usize;
+        let right = ((center + radius).ceil() as isize).min(src_len as isize - 1).max(0) as usize;
+        scratch.clear();
+        let mut sum = 0.0;
+        for src_idx in left..=right {
+            let w = catmull_rom((src_idx as f64 - center) * inv_scale);
+            scratch.push(w);
+            sum += w;
+        }
+        let offset = weights.len();
+        if sum == 0.0 {
+            let nearest = (center.round() as isize).clamp(0, src_len as isize - 1) as usize;
+            weights.push(1 << FP_SHIFT);
+            spans.push((nearest, offset, 1));
+            continue;
+        }
+        let norm = FP_ONE / sum;
+        let mut fp_sum = 0i32;
+        let mut best_i = 0usize;
+        let mut best_abs = -1i32;
+        for (i, &w) in scratch.iter().enumerate() {
+            let q = (w * norm).round() as i32;
+            fp_sum += q;
+            if q.abs() > best_abs {
+                best_abs = q.abs();
+                best_i = i;
+            }
+            weights.push(q);
+        }
+        weights[offset + best_i] += (1 << FP_SHIFT) - fp_sum;
+        spans.push((left, offset, scratch.len()));
+    }
+    FilterTable { spans, weights }
+}
+
+/// Resizes an RGBA8 buffer using separable Catmull-Rom filtering.
+pub fn resize_rgba(src: &[u8], src_w: u32, src_h: u32, dst_w: u32, dst_h: u32) -> Vec<u8> {
+    let (sw, sh, dw, dh) = (src_w as usize, src_h as usize, dst_w as usize, dst_h as usize);
+    if sw == 0 || sh == 0 || dw == 0 || dh == 0 {
+        return Vec::new();
+    }
+    if sw == dw && sh == dh {
+        return src[..sw * sh * 4].to_vec();
+    }
+
+    // Horizontal pass: sw x sh -> dw x sh
+    let horiz = if sw == dw {
+        None
+    } else {
+        let table = build_filter(sw, dw);
+        let mut tmp = vec![0u8; dw * sh * 4];
+        let src_stride = sw * 4;
+        let tmp_stride = dw * 4;
+        for y in 0..sh {
+            let src_row = &src[y * src_stride..(y + 1) * src_stride];
+            let dst_row = &mut tmp[y * tmp_stride..(y + 1) * tmp_stride];
+            for (x, &(start, offset, len)) in table.spans.iter().enumerate() {
+                let half = 1 << (FP_SHIFT - 1);
+                let (mut r, mut g, mut b, mut a) = (half, half, half, half);
+                let taps = &table.weights[offset..offset + len];
+                let mut p = start * 4;
+                for &w in taps {
+                    r += i32::from(src_row[p]) * w;
+                    g += i32::from(src_row[p + 1]) * w;
+                    b += i32::from(src_row[p + 2]) * w;
+                    a += i32::from(src_row[p + 3]) * w;
+                    p += 4;
+                }
+                let out = x * 4;
+                dst_row[out] = (r >> FP_SHIFT).clamp(0, 255) as u8;
+                dst_row[out + 1] = (g >> FP_SHIFT).clamp(0, 255) as u8;
+                dst_row[out + 2] = (b >> FP_SHIFT).clamp(0, 255) as u8;
+                dst_row[out + 3] = (a >> FP_SHIFT).clamp(0, 255) as u8;
+            }
+        }
+        Some(tmp)
+    };
+
+    if sh == dh {
+        return horiz.unwrap_or_else(|| src[..sw * sh * 4].to_vec());
+    }
+
+    // Vertical pass: dw x sh -> dw x dh (contiguous row accumulation auto-vectorizes cleanly)
+    let mid = horiz.as_deref().unwrap_or(src);
+    let vtable = build_filter(sh, dh);
+    let row_bytes = dw * 4;
+    let mut dst = vec![0u8; row_bytes * dh];
+    let mut row_acc = vec![0i32; row_bytes];
+
+    for (y, &(start, offset, len)) in vtable.spans.iter().enumerate() {
+        row_acc.fill(1 << (FP_SHIFT - 1));
+        for (dy, &w) in vtable.weights[offset..offset + len].iter().enumerate() {
+            let src_row = &mid[(start + dy) * row_bytes..(start + dy + 1) * row_bytes];
+            for (acc, &byte) in row_acc.iter_mut().zip(src_row.iter()) {
+                *acc += i32::from(byte) * w;
+            }
+        }
+        let dst_row = &mut dst[y * row_bytes..(y + 1) * row_bytes];
+        for (out, &acc) in dst_row.iter_mut().zip(row_acc.iter()) {
+            *out = (acc >> FP_SHIFT).clamp(0, 255) as u8;
+        }
+    }
+    dst
 }
 
 pub fn fit(width: u32, height: u32, max_width: u32, max_height: u32) -> (u32, u32) {
@@ -117,8 +333,8 @@ pub fn fit(width: u32, height: u32, max_width: u32, max_height: u32) -> (u32, u3
     }
 }
 
-fn resized_rgb<R: BufRead + Seek>(
-    source: R,
+fn resized_rgb(
+    source: DynReader<'_>,
     width: u32,
     height: u32,
 ) -> Result<(Vec<u8>, u32, u32), RenderError> {
@@ -139,26 +355,20 @@ fn resized_rgb<R: BufRead + Seek>(
     }
     let decoded = decode_with_limits(decoder, limits).map_err(image_error)?;
     let (target_width, target_height) = fit(source_width, source_height, width, height);
-    let options = ResizeOptions::new().resize_alg(ResizeAlg::Convolution(FilterType::CatmullRom));
-    let mut resizer = Resizer::new();
     let has_alpha = decoded.color().has_alpha();
-    // Always resize as U8x4 so fast_image_resize only compiles its RGBA SIMD kernels.
     let source = decoded.into_rgba8();
-    let mut target = Image::new(target_width, target_height, PixelType::U8x4);
-    resizer
-        .resize(&source, &mut target, &options)
-        .map_err(|_| RenderError::Invalid)?;
+    let resized = resize_rgba(source.as_raw(), source_width, source_height, target_width, target_height);
     let mut rgb = Vec::with_capacity((target_width * target_height * 3) as usize);
     if has_alpha {
         // Match the existing JPEG thumbnail's black matte for transparency.
-        for pixel in target.buffer().chunks_exact(4) {
+        for pixel in resized.chunks_exact(4) {
             let alpha = u16::from(pixel[3]);
             rgb.push(((u16::from(pixel[0]) * alpha + 127) / 255) as u8);
             rgb.push(((u16::from(pixel[1]) * alpha + 127) / 255) as u8);
             rgb.push(((u16::from(pixel[2]) * alpha + 127) / 255) as u8);
         }
     } else {
-        for pixel in target.buffer().chunks_exact(4) {
+        for pixel in resized.chunks_exact(4) {
             rgb.extend_from_slice(&pixel[..3]);
         }
     }
@@ -166,13 +376,21 @@ fn resized_rgb<R: BufRead + Seek>(
 }
 
 pub fn render_png<R: BufRead + Seek>(
-    source: R,
+    mut source: R,
+    width: u32,
+    height: u32,
+) -> Result<Vec<u8>, RenderError> {
+    render_png_dyn(DynReader(&mut source), width, height)
+}
+
+fn render_png_dyn(
+    source: DynReader<'_>,
     width: u32,
     height: u32,
 ) -> Result<Vec<u8>, RenderError> {
     let (rgb, width, height) = resized_rgb(source, width, height)?;
     let mut output = Vec::new();
-    PngEncoder::new(&mut output)
+    PngEncoder::new_with_quality(&mut output, CompressionType::Fast, PngFilterType::Sub)
         .write_image(&rgb, width, height, ExtendedColorType::Rgb8)
         .map_err(image_error)?;
     Ok(output)

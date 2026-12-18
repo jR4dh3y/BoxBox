@@ -30,8 +30,10 @@ serde_json = "1"
 sha2 = "0.11"
 shlex = "2"
 unicode-segmentation = "1"
-ureq = { version = "2", features = ["json"] }
 zip = { version = "9", default-features = false, features = ["deflate-flate2"] }
+
+[target.'cfg(not(target_os = "linux"))'.dependencies]
+ureq = { version = "2", default-features = false, features = ["json", "tls", "gzip"] }
 
 [build-dependencies]
 flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
@@ -54,10 +56,9 @@ windows-sys = { version = "0.61", features = [
 
 [target.'cfg(target_os = "linux")'.dependencies]
 # both already come in through gpui; same versions, so no new crates.
-ashpd = { version = "0.11", default-features = false, features = ["async-std"] }
+ashpd = { version = "0.12", default-features = false, features = ["async-std"] }
 async-io = "2"
-backhand = { version = "0.25.5", default-features = false, features = ["gzip", "xz", "zstd"] }
-liblzma = { version = "0.4", default-features = false }
+backhand = { version = "0.25.5", default-features = false, features = ["gzip"] }
 md-5 = "0.10.6"
 oo7 = { version = "0.5", default-features = false, features = ["async-std", "native_crypto"] }
 raw-window-handle = "0.6"
@@ -71,7 +72,6 @@ x11-clipboard = "0.9"
 x11rb = "0.13"
 yeslogic-fontconfig-sys = "6.0.1"
 zbus = { version = "5.19", default-features = false, features = ["async-io", "blocking-api"] }
-zstd = { version = "0.13", default-features = false }
 
 [profile.dev]
 opt-level = 1
@@ -80,18 +80,24 @@ opt-level = 1
 opt-level = 3
 
 [profile.release]
-opt-level = "s"
+opt-level = "z"
 lto = "fat"
 codegen-units = 1
-strip = "symbols"
+strip = true
 panic = "abort"
 
 [dev-dependencies]
 gpui = { version = "0.2.2", features = ["test-support"] }
 
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+liblzma = { version = "0.4", default-features = false }
+zstd = { version = "0.13", default-features = false }
+
 # GPUI builds its font list on the UI thread at launch; this fontdb reads it from
 # fontconfig's cache instead of parsing every installed font. See the vendored crate.
 [patch.crates-io]
+gpui = { path = "vendor/gpui" }
+zvariant = { path = "vendor/zvariant" }
 fontdb = { path = "vendor/fontdb" }
 # NVIDIA reports the swapchain out of date when the compositor sends new dmabuf
 # feedback, and GPUI only rebuilds it on a resize; the window then stops drawing.

@@ -7,6 +7,7 @@
 mod appimage;
 mod archive;
 mod deb;
+mod native_decompress;
 mod rpm;
 
 use std::collections::HashMap;

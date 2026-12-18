@@ -136,7 +136,11 @@ impl super::Context {
                     &mut capabilities2_khr,
                 )
         };
-        log::debug!("{:?}", capabilities2_khr.surface_capabilities);
+        log::debug!(
+            "Surface capabilities: min_images={}, max_images={}",
+            capabilities2_khr.surface_capabilities.min_image_count,
+            capabilities2_khr.surface_capabilities.max_image_count,
+        );
 
         let semaphore_create_info = vk::SemaphoreCreateInfo::default();
         let next_semaphore = unsafe {
@@ -230,8 +234,8 @@ impl super::Surface {
                 )
             } else {
                 log::error!(
-                    "No composite alpha flag for transparency: {:?}",
-                    capabilities.supported_composite_alpha
+                    "No composite alpha flag for transparency: {:#x}",
+                    capabilities.supported_composite_alpha.as_raw()
                 );
                 (
                     crate::AlphaMode::Ignored,
@@ -269,7 +273,7 @@ impl super::Surface {
             .iter()
             .find(|mode| present_modes.contains(mode))
             .unwrap();
-        log::info!("Using surface present mode {:?}", present_mode);
+        log::info!("Using surface present mode {}", present_mode.as_raw());
 
         let queue_families = [rebuild.queue_family_index];
 
@@ -334,14 +338,14 @@ impl super::Surface {
             }
         };
         if !supported_formats.is_empty() && !supported_formats.contains(&surface_format) {
-            log::error!("Surface formats are incompatible: {:?}", supported_formats);
+            log::error!("Surface formats are incompatible ({} supported)", supported_formats.len());
         }
 
         let vk_usage = super::resource::map_texture_usage(config.usage, crate::TexelAspects::COLOR);
         if !capabilities.supported_usage_flags.contains(vk_usage) {
             log::error!(
-                "Surface usages are incompatible: {:?}",
-                capabilities.supported_usage_flags
+                "Surface usages are incompatible: {:#x}",
+                capabilities.supported_usage_flags.as_raw()
             );
         }
 

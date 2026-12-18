@@ -477,7 +477,7 @@ impl Workspace {
     pub fn new(start: startup::Startup, fonts: Fonts, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let focus_handle = cx.focus_handle();
         window.focus(&focus_handle);
-        let startup::Startup { api, preferences, folder_views, drive_names, path: initial_path, fallback, prefetch } = start;
+        let startup::Startup { api, preferences, desktop_settings, folder_views, drive_names, path: initial_path, fallback, mut prefetch } = start;
         let last_location = Some(initial_path.clone());
         let mut initial_pane = Pane::with_api(
             0,
@@ -547,7 +547,7 @@ impl Workspace {
             preferences,
             desktop_motion: None,
             first_new_pane: usize::MAX,
-            desktop_settings: DesktopSettings::load(),
+            desktop_settings,
             settings_panel: SettingsPanelState::default(),
             operation_status: OperationStatus::Idle,
             operation_dialog: None,
@@ -655,7 +655,17 @@ impl Workspace {
             window_transparent: None,
             mutation_generation: 0,
         };
-        workspace.reload_wallpaper(cx);
+        let prefetched_wallpaper = prefetch
+            .as_mut()
+            .and_then(|p| p.wallpaper.take())
+            .and_then(|handle| handle.join().ok().flatten());
+        if let Some(cached) = prefetched_wallpaper {
+            workspace.wallpaper_generation = workspace.wallpaper_generation.wrapping_add(1);
+            workspace.set_wallpaper(cached, cx);
+            cx.notify();
+        } else {
+            workspace.reload_wallpaper(cx);
+        }
         workspace.warm_wallpaper(window, cx);
         match prefetch {
             Some(prefetch) => workspace.receive_prefetch(prefetch, fallback, cx),

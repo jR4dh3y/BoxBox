@@ -7,10 +7,57 @@ use std::io::{self, BufReader, Read, Seek, SeekFrom};
 use std::path::Path;
 
 use anyhow::{bail, ensure, Context as _};
-use backhand::{FilesystemReader, InnerNode};
+use backhand::compression::{CompressionAction, Compressor};
+use backhand::kind::{Kind, LE_V4_0};
+use backhand::{BackhandError, FilesystemCompressor, FilesystemReader, InnerNode, SuperBlock};
 
-use super::archive::{normalize, Member, Survey};
+use super::archive::{normalize, xz, zstd, Member, Survey};
 use super::{resolve, ICON_LIMIT};
+
+struct NativeCompressor;
+
+impl CompressionAction for NativeCompressor {
+    type Error = BackhandError;
+    type Compressor = Compressor;
+    type FilesystemCompressor = FilesystemCompressor;
+    type SuperBlock = SuperBlock;
+
+    fn decompress(
+        &self,
+        bytes: &[u8],
+        out: &mut Vec<u8>,
+        compressor: Compressor,
+    ) -> Result<(), BackhandError> {
+        match compressor {
+            Compressor::Uncompressed => out.extend_from_slice(bytes),
+            Compressor::Gzip => {
+                flate2::read::ZlibDecoder::new(bytes).read_to_end(out)?;
+            }
+            Compressor::Xz => {
+                xz(bytes, false)?.read_to_end(out)?;
+            }
+            Compressor::Lzma => {
+                xz(bytes, true)?.read_to_end(out)?;
+            }
+            Compressor::Zstd => {
+                zstd(bytes)?.read_to_end(out)?;
+            }
+            _ => return Err(BackhandError::UnsupportedCompression("unsupported squashfs compressor".into())),
+        }
+        Ok(())
+    }
+
+    fn compress(
+        &self,
+        _bytes: &[u8],
+        _fc: FilesystemCompressor,
+        _block_size: u32,
+    ) -> Result<Vec<u8>, BackhandError> {
+        Err(BackhandError::UnsupportedCompression("read-only squashfs compressor".into()))
+    }
+}
+
+static NATIVE_COMPRESSOR: NativeCompressor = NativeCompressor;
 
 /// Links followed to reach the icon.
 const HOPS: usize = 8;
@@ -18,7 +65,8 @@ const HOPS: usize = 8;
 pub(super) fn icon(path: &Path, size: u32) -> anyhow::Result<Option<Vec<u8>>> {
     let mut file = BufReader::new(File::open(path)?);
     let offset = image_offset(&mut file)?;
-    let image = FilesystemReader::from_reader_with_offset(file, offset)?;
+    let kind = Kind::new_v4_with_const(&NATIVE_COMPRESSOR, LE_V4_0);
+    let image = FilesystemReader::from_reader_with_offset_and_kind(file, offset, kind)?;
     if let Some(bytes) = dir_icon(&image)? {
         return Ok(Some(bytes));
     }
@@ -125,6 +173,7 @@ mod tests {
         elf[0x3a] = 64;
         elf[0x3c] = 1;
         let mut image = FilesystemWriter::default();
+        image.set_compressor(FilesystemCompressor::new(Compressor::Gzip, None).unwrap());
         for (path, data) in files {
             if let Some((dir, _)) = path.rsplit_once('/') {
                 image.push_dir_all(dir, NodeHeader::default()).unwrap();

@@ -1,4 +1,5 @@
 use ash::{amd, ext, khr, vk};
+#[cfg(not(all(target_os = "linux", not(gles))))]
 use naga::back::spv;
 use std::{ffi, fs, sync::Mutex};
 
@@ -46,7 +47,6 @@ struct SystemBugs {
     intel_fix_descriptor_pool_leak: bool,
 }
 
-#[derive(Debug)]
 struct AdapterCapabilities {
     api_version: u32,
     properties: vk::PhysicalDeviceProperties,
@@ -175,28 +175,17 @@ unsafe fn inspect_adapter(
         || inline_uniform_block_properties.max_descriptor_set_inline_uniform_blocks == 0
         || inline_uniform_block_features.inline_uniform_block == 0
     {
-        log::warn!(
-            "\tRejected for inline uniform blocks. Properties = {:?}, Features = {:?}",
-            inline_uniform_block_properties,
-            inline_uniform_block_features,
-        );
+        log::warn!("\tRejected for inline uniform blocks.");
         return None;
     }
 
     if timeline_semaphore_features.timeline_semaphore == 0 {
-        log::warn!(
-            "\tRejected for timeline semaphore. Properties = {:?}, Features = {:?}",
-            timeline_semaphore_properties,
-            timeline_semaphore_features,
-        );
+        log::warn!("\tRejected for timeline semaphore.");
         return None;
     }
 
     if dynamic_rendering_features.dynamic_rendering == 0 {
-        log::warn!(
-            "\tRejected for dynamic rendering. Features = {:?}",
-            dynamic_rendering_features,
-        );
+        log::warn!("\tRejected for dynamic rendering.");
         return None;
     }
 
@@ -226,33 +215,21 @@ unsafe fn inspect_adapter(
             == vk::FALSE
         || descriptor_indexing_features.shader_sampled_image_array_non_uniform_indexing == vk::FALSE
     {
-        log::info!(
-            "No ray tracing because of the descriptor indexing. Properties = {:?}. Features = {:?}",
-            descriptor_indexing_properties,
-            descriptor_indexing_features
-        );
+        log::info!("No ray tracing because of the descriptor indexing.");
         None
     } else if buffer_device_address_features.buffer_device_address == vk::FALSE {
-        log::info!(
-            "No ray tracing because of the buffer device address. Features = {:?}",
-            buffer_device_address_features
-        );
+        log::info!("No ray tracing because of the buffer device address.");
         None
     } else if acceleration_structure_properties.max_geometry_count == 0
         || acceleration_structure_features.acceleration_structure == vk::FALSE
     {
-        log::info!("No ray tracing because of the acceleration structure. Properties = {:?}. Features = {:?}",
-            acceleration_structure_properties, acceleration_structure_features);
+        log::info!("No ray tracing because of the acceleration structure.");
         None
     } else if ray_query_features.ray_query == vk::FALSE {
-        log::info!(
-            "No ray tracing because of the ray query. Features = {:?}",
-            ray_query_features
-        );
+        log::info!("No ray tracing because of the ray query.");
         None
     } else {
         log::info!("Ray tracing is supported");
-        log::debug!("Ray tracing properties: {acceleration_structure_properties:#?}");
         Some(RayTracingCapabilities {
             min_scratch_buffer_alignment: acceleration_structure_properties
                 .min_acceleration_structure_scratch_offset_alignment
@@ -451,7 +428,7 @@ impl super::Context {
             })
             .ok_or_else(|| NotSupportedError::NoSupportedDeviceFound)?;
 
-        log::debug!("Adapter {:#?}", capabilities);
+        log::debug!("Adapter {:?}", capabilities.device_information);
         let mut min_buffer_alignment = 1;
         if let Some(ref rt) = capabilities.ray_tracing {
             min_buffer_alignment = min_buffer_alignment.max(rt.min_scratch_buffer_alignment);
@@ -686,9 +663,9 @@ impl super::Context {
             let valid_ash_memory_types = memory_types.iter().enumerate().fold(0, |u, (i, mem)| {
                 if !known_memory_flags.contains(mem.property_flags) {
                     log::debug!(
-                        "Skipping memory type={} for having unknown flags: {:?}",
+                        "Skipping memory type={} for having unknown flags: {:#x}",
                         i,
-                        mem.property_flags & !known_memory_flags
+                        (mem.property_flags & !known_memory_flags).as_raw()
                     );
                     u
                 } else if mem
@@ -728,7 +705,9 @@ impl super::Context {
             .create_semaphore(&timeline_semaphore_create_info, None)
             .unwrap();
 
+        #[cfg(not(all(target_os = "linux", not(gles))))]
         let mut naga_flags = spv::WriterFlags::FORCE_POINT_SIZE;
+        #[cfg(not(all(target_os = "linux", not(gles))))]
         let shader_debug_path = if desc.validation || desc.capture {
             use std::{env, fs};
             naga_flags |= spv::WriterFlags::DEBUG;
@@ -740,6 +719,7 @@ impl super::Context {
         };
 
         let pipeline_cache = super::PipelineCache::open(&device.core, &capabilities.properties);
+        #[cfg(not(all(target_os = "linux", not(gles))))]
         let shader_cache = super::shader_cache::ShaderCache::open();
 
         Ok(super::Context {
@@ -752,7 +732,9 @@ impl super::Context {
                 last_progress,
             }),
             physical_device,
+            #[cfg(not(all(target_os = "linux", not(gles))))]
             naga_flags,
+            #[cfg(not(all(target_os = "linux", not(gles))))]
             shader_debug_path,
             min_buffer_alignment,
             sample_count_flags: capabilities
@@ -766,6 +748,7 @@ impl super::Context {
             instance,
             entry,
             pipeline_cache,
+            #[cfg(not(all(target_os = "linux", not(gles))))]
             shader_cache,
         })
     }
@@ -822,7 +805,11 @@ impl super::PipelineCache {
     /// The driver checks the header and ignores data from another device or
     /// version; a file it cannot use is replaced.
     fn open(device: &ash::Device, properties: &vk::PhysicalDeviceProperties) -> Self {
-        let file = super::shader_cache::cache_dir().map(|folder| {
+        #[cfg(all(target_os = "linux", not(gles)))]
+        let cache_folder = super::precompiled::cache_dir();
+        #[cfg(not(all(target_os = "linux", not(gles))))]
+        let cache_folder = super::shader_cache::cache_dir();
+        let file = cache_folder.map(|folder| {
             folder.join(format!(
                 "vulkan-pipelines-{:04x}-{:04x}-{:x}.bin",
                 properties.vendor_id, properties.device_id, properties.driver_version
