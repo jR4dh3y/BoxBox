@@ -16,6 +16,8 @@ export interface ViewCursorProps {
 	items: readonly FileInfo[];
 	selectedPaths: ReadonlySet<string>;
 	onSelectionChange?: (paths: Set<string>) => void;
+	/** Space: Quick Look on the item under the cursor. Without it, Space selects. */
+	onQuickLook?: (item: FileInfo) => void;
 }
 
 /** How a click changed the selection; a plain click may also open the item. */
@@ -26,8 +28,8 @@ export type KeyResult = { kind: 'ignored' } | { kind: 'moved'; index: number } |
 
 /**
  * The keyboard cursor and the selection gestures the list and the grid share: arrows, page
- * keys and type-ahead move the cursor, clicks and Ctrl+Space pick items, and Shift ranges
- * start from the anchor the last plain pick left.
+ * keys and type-ahead move the cursor, Space opens Quick Look when the view has it, clicks and
+ * Ctrl+Space pick items, and Shift ranges start from the anchor the last plain pick left.
  */
 export class ViewCursor {
 	/** The item under the keyboard cursor. */
@@ -125,6 +127,11 @@ export class ViewCursor {
 		if (event.altKey) return { kind: 'ignored' };
 		if (event.key === ' ' && !event.shiftKey) {
 			if (active === null) return { kind: 'ignored' };
+			const { onQuickLook } = this.props();
+			if (onQuickLook && !event.ctrlKey && !event.metaKey) {
+				onQuickLook(items[active]);
+				return { kind: 'used' };
+			}
 			this.apply(toggleAt(paths, this.selection(), active));
 			return { kind: 'moved', index: active };
 		}

@@ -82,16 +82,17 @@
 </script>
 
 {#if actions?.previewFile && focused}
-	{#await import('#lib/components/FilePreview.svelte') then { default: FilePreview }}
-		<FilePreview
+	{#await import('#lib/components/quick-look/QuickLook.svelte') then { default: QuickLook }}
+		<QuickLook
 			file={actions.previewFile}
-			allFiles={data.previewableFiles}
-			onNavigate={actions.showPreview}
-			onFileSaved={actions.fileSaved}
-			onClose={actions.closePreview}
+			items={data.displayItems}
+			onselect={actions.quickLookSelect}
+			onopenfolder={actions.quickLookOpenFolder}
+			onfilesaved={actions.fileSaved}
+			onclose={actions.closePreview}
 		/>
 	{:catch}
-		<LoadError label="preview" onClose={actions.closePreview} />
+		<LoadError label="Quick Look" onClose={actions.closePreview} />
 	{/await}
 {/if}
 

@@ -14,9 +14,11 @@
 		url: string;
 		filename: string;
 		onSave?: (content: string) => Promise<void>;
+		fontSize?: number;
+		wrap?: boolean;
 	}
 
-	let { url, filename, onSave }: Props = $props();
+	let { url, filename, onSave, fontSize = 13, wrap = true }: Props = $props();
 
 	let containerElement: HTMLDivElement | null = $state(null);
 	let editor: Monaco.editor.IStandaloneCodeEditor | null = $state(null);
@@ -66,12 +68,12 @@
 			readOnly: !editable,
 			minimap: { enabled: true },
 			scrollBeyondLastLine: false,
-			fontSize: 13,
+			fontSize,
 			fontFamily: "'Fira Code', 'Cascadia Code', 'JetBrains Mono', Consolas, monospace",
 			lineNumbers: 'on',
 			renderLineHighlight: 'line',
 			automaticLayout: true,
-			wordWrap: 'on',
+			wordWrap: wrap ? 'on' : 'off',
 			scrollbar: {
 				vertical: 'auto',
 				horizontal: 'auto',
@@ -142,6 +144,10 @@
 		if (editor) {
 			editor.dispose();
 		}
+	});
+
+	$effect(() => {
+		editor?.updateOptions({ fontSize, wordWrap: wrap ? 'on' : 'off' });
 	});
 
 	// Load file content whenever preview navigation changes the URL.
