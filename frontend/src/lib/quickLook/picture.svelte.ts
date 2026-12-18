@@ -23,6 +23,8 @@ export type ZoomChange = 'in' | 'out' | 'fit' | 'actual';
 /** A picture's zoom, turn and drag in a room; the room follows the window. */
 export class PictureView {
 	natural = $state<Size | null>(null);
+	/** The picture did not load: missing, refused, or a format the browser cannot draw. */
+	failed = $state(false);
 	zoom = $state.raw<Zoom>(FITTED);
 	/** Quarter turns clockwise, for viewing; the file is unchanged. */
 	quarters = $state(0);

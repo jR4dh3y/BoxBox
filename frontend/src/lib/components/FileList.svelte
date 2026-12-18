@@ -62,7 +62,6 @@
 		hover,
 		renameEditor = null,
 		onItemClick,
-		onQuickLook,
 		onFolderHover,
 		onSortChange,
 		onSelectionChange,
@@ -99,8 +98,6 @@
 		/** The item being renamed in place, if any. */
 		renameEditor?: RenameEditor | null;
 		onItemClick?: (item: FileInfo) => void;
-		/** Space: Quick Look on the item under the cursor. Without it, Space selects. */
-		onQuickLook?: (item: FileInfo) => void;
 		/** Path of the folder under the pointer, or null once it leaves */
 		onFolderHover?: (path: string | null) => void;
 		onSortChange?: (field: SortField, dir: SortDir) => void;
@@ -123,8 +120,14 @@
 	);
 	let tableElement = $state<HTMLTableElement | null>(null);
 	const metrics = $derived(listMetrics(zoom));
-	const cursor = new ViewCursor(() => ({ items, selectedPaths, onSelectionChange, onQuickLook }));
+	const cursor = new ViewCursor(() => ({
+		items,
+		selectedPaths,
+		onSelectionChange,
+		onContextMenuAction
+	}));
 	const activeItemIndex = $derived(cursor.activeIndex);
+	$effect(() => cursor.follow(selectedPaths));
 	const band = new RubberBand(() => ({
 		itemsTop: LIST_HEADER_HEIGHT,
 		layout: () => ({ kind: 'list', rowHeight: metrics.rowHeight }),

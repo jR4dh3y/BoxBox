@@ -66,7 +66,6 @@
 		renameEditor = null,
 		folderPreviews = false,
 		onItemClick,
-		onQuickLook,
 		onFolderHover,
 		onSelectionChange,
 		onContextMenuAction
@@ -98,8 +97,6 @@
 		/** Folders draw what they hold inside their tiles. */
 		folderPreviews?: boolean;
 		onItemClick?: (item: FileInfo) => void;
-		/** Space: Quick Look on the item under the cursor. Without it, Space selects. */
-		onQuickLook?: (item: FileInfo) => void;
 		/** Path of the folder under the pointer, or null once it leaves */
 		onFolderHover?: (path: string | null) => void;
 		onSelectionChange?: (paths: Set<string>) => void;
@@ -118,8 +115,14 @@
 				}
 			: undefined
 	);
-	const cursor = new ViewCursor(() => ({ items, selectedPaths, onSelectionChange, onQuickLook }));
+	const cursor = new ViewCursor(() => ({
+		items,
+		selectedPaths,
+		onSelectionChange,
+		onContextMenuAction
+	}));
 	const activeItemIndex = $derived(cursor.activeIndex);
+	$effect(() => cursor.follow(selectedPaths));
 	const band = new RubberBand(() => ({
 		itemsTop: 0,
 		layout: () => ({ kind: 'grid', metrics, columns: rowWindow.columnCount }),

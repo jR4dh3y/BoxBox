@@ -50,7 +50,7 @@
 	aria-valuemin={0}
 	aria-valuemax={100}
 	aria-valuenow={Math.round(value * 100)}
-	class="relative flex h-5 w-full cursor-pointer touch-none items-center outline-none"
+	class="relative flex h-5 w-full cursor-pointer touch-none items-center rounded-sm"
 	onpointerdown={press}
 	onpointermove={move}
 	onpointerup={() => (dragging = false)}

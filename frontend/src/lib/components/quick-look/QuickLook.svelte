@@ -292,7 +292,15 @@
 			data-quick-look-backdrop="true"
 			aria-live="polite"
 		>
-			{#if kind === 'picture'}
+			{#if kind === 'picture' && picture.failed}
+				<p
+					class="absolute inset-0 m-auto flex max-w-[480px] items-center justify-center text-center text-white/75"
+					data-quick-look-backdrop="true"
+				>
+					This picture could not be shown. It may be missing, or in a format the browser cannot
+					draw.
+				</p>
+			{:else if kind === 'picture'}
 				<!-- The keys zoom and turn it too; the pointer adds dragging and double clicks. -->
 				<!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
 				<img
@@ -314,6 +322,7 @@
 						if (event.currentTarget instanceof HTMLImageElement)
 							picture.loaded(event.currentTarget.naturalWidth, event.currentTarget.naturalHeight);
 					}}
+					onerror={() => (picture.failed = true)}
 					onmousedown={(event) => {
 						event.preventDefault();
 						picture.press(event);
@@ -462,6 +471,7 @@
 			: null}
 		shown={chrome.shown}
 		onhover={(hovered) => chrome.hover(hovered)}
+		onfocus={(focused) => chrome.focus(focused)}
 		{onselect}
 		onact={act}
 		{onclose}

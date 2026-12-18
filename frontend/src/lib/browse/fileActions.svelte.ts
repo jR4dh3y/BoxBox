@@ -68,9 +68,6 @@ export function useFileActions(
 			if (file.isDir) location.navigate(file.path);
 			else void run((actions) => actions.openFile(file));
 		},
-		quickLook(item: FileInfo) {
-			void run((actions) => actions.showPreview(item));
-		},
 		handleContextMenuAction(action: string, items: FileInfo[]) {
 			return run((actions) => actions.handleContextMenuAction(action, items));
 		}

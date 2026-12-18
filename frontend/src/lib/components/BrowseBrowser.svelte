@@ -184,7 +184,6 @@
 		hover: settings.hoverDetails && !hover.failed ? hover.files : undefined,
 		renameEditor,
 		onItemClick: files.openFile,
-		onQuickLook: files.quickLook,
 		onFolderHover,
 		onSelectionChange: selection.set,
 		onContextMenuAction: files.handleContextMenuAction

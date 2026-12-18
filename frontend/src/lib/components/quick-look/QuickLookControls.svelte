@@ -106,7 +106,7 @@
 	{/if}
 {:else if (kind === 'video' || kind === 'audio') && !media.failure}
 	{@const icon = speaker()}
-	<div class="flex w-[min(52vw,520px)] items-center gap-1.5">
+	<div class="flex w-full items-center gap-1.5 md:w-[min(52vw,520px)]">
 		<GlassButton title={media.paused ? 'Play' : 'Pause'} onclick={() => media.toggle()}>
 			{#if media.paused}<Play size={18} />{:else}<Pause size={18} />{/if}
 		</GlassButton>

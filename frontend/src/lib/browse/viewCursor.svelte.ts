@@ -16,9 +16,12 @@ export interface ViewCursorProps {
 	items: readonly FileInfo[];
 	selectedPaths: ReadonlySet<string>;
 	onSelectionChange?: (paths: Set<string>) => void;
-	/** Space: Quick Look on the item under the cursor. Without it, Space selects. */
-	onQuickLook?: (item: FileInfo) => void;
+	/** Given, Space opens Quick Look on the cursor's item through its `preview` action; without it, Space selects. */
+	onContextMenuAction?: (action: string, items: FileInfo[]) => void;
 }
+
+const IGNORED: KeyResult = { kind: 'ignored' };
+const USED: KeyResult = { kind: 'used' };
 
 /** How a click changed the selection; a plain click may also open the item. */
 export type ClickResult = 'replaced' | 'changed';
@@ -41,6 +44,11 @@ export class ViewCursor {
 
 	constructor(props: () => ViewCursorProps) {
 		this.props = props;
+	}
+
+	/** A lone selected item takes the cursor and the anchor, as when Quick Look's arrows pick it. */
+	follow(selected: ReadonlySet<string>): void {
+		if (selected.size === 1) for (const path of selected) this.activePath = this.anchor = path;
 	}
 
 	get activeIndex(): number {
@@ -124,13 +132,13 @@ export class ViewCursor {
 		const { items } = this.props();
 		const paths = this.paths();
 		const active = this.activeIndex < 0 ? null : this.activeIndex;
-		if (event.altKey) return { kind: 'ignored' };
+		if (event.altKey) return IGNORED;
 		if (event.key === ' ' && !event.shiftKey) {
-			if (active === null) return { kind: 'ignored' };
-			const { onQuickLook } = this.props();
-			if (onQuickLook && !event.ctrlKey && !event.metaKey) {
-				onQuickLook(items[active]);
-				return { kind: 'used' };
+			if (active === null) return IGNORED;
+			const { onContextMenuAction } = this.props();
+			if (onContextMenuAction && !event.ctrlKey && !event.metaKey) {
+				onContextMenuAction('preview', [items[active]]);
+				return USED;
 			}
 			this.apply(toggleAt(paths, this.selection(), active));
 			return { kind: 'moved', index: active };
@@ -138,20 +146,20 @@ export class ViewCursor {
 		const delta = cursorDelta(event.key, layout);
 		if (delta !== null) {
 			const index = cursorStep(active, items.length, delta);
-			if (index === null) return { kind: 'ignored' };
+			if (index === null) return IGNORED;
 			this.apply(moveCursor(paths, this.selection(), active, index, cursorMoveFor(event)));
 			this.activePath = paths[index] ?? null;
 			return { kind: 'moved', index };
 		}
 		const typed = typedCharacter(event);
-		if (typed === null) return { kind: 'ignored' };
+		if (typed === null) return IGNORED;
 		const index = this.typing.type(
 			typed,
 			now,
 			items.map((item) => item.name),
 			active
 		);
-		if (index === null) return { kind: 'used' };
+		if (index === null) return USED;
 		this.apply(moveCursor(paths, this.selection(), active, index, 'select'));
 		this.activePath = paths[index] ?? null;
 		return { kind: 'moved', index };
