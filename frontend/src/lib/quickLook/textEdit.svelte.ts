@@ -27,10 +27,3 @@ export class TextEdit {
 		if (this.canSave) void this.saver?.();
 	}
 }
-
-export const SAVE_LABELS: Record<Exclude<SaveStatus['kind'], 'failed'>, string> = {
-	clean: '',
-	dirty: 'Unsaved changes',
-	saving: 'Saving…',
-	saved: 'Saved'
-};

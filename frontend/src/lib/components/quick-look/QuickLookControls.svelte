@@ -2,6 +2,7 @@
 	import {
 		AArrowDown,
 		AArrowUp,
+		Check,
 		Minus,
 		Pause,
 		Play,
@@ -24,7 +25,7 @@
 	} from '#lib/quickLook/media.svelte.js';
 	import type { PictureView, ZoomChange } from '#lib/quickLook/picture.svelte.js';
 	import type { TextView } from '#lib/quickLook/text.svelte.js';
-	import { SAVE_LABELS, type TextEdit } from '#lib/quickLook/textEdit.svelte.js';
+	import type { TextEdit } from '#lib/quickLook/textEdit.svelte.js';
 	import GlassButton from './GlassButton.svelte';
 	import GlassSlider from './GlassSlider.svelte';
 
@@ -85,17 +86,28 @@
 	<GlassButton title="Larger text" disabled={!text.canGrow} onclick={() => onzoom('in')}>
 		<AArrowUp size={18} />
 	</GlassButton>
-	<span class={divider}></span>
-	{#if edit.status.kind === 'failed'}
-		<span class="max-w-60 truncate text-danger" title={edit.status.message}>
-			{edit.status.message}
-		</span>
-	{:else if edit.status.kind !== 'clean'}
-		<span class="text-white/60">{SAVE_LABELS[edit.status.kind]}</span>
+	<!-- One control that says where the file stands: nothing until it is edited, Save while it
+	     has changes, Saving while it saves, and Saved afterwards. -->
+	{#if edit.status.kind !== 'clean'}
+		<span class={divider}></span>
 	{/if}
-	<GlassButton title="Save (Ctrl+S)" words disabled={!edit.canSave} onclick={() => edit.save()}>
-		Save
-	</GlassButton>
+	{#if edit.status.kind === 'saved'}
+		<span class="flex h-[30px] items-center gap-1 px-1.5 text-white/60">
+			<Check size={14} />
+			Saved
+		</span>
+	{:else if edit.status.kind === 'saving'}
+		<GlassButton title="Saving" words disabled onclick={() => undefined}>Saving…</GlassButton>
+	{:else if edit.status.kind === 'dirty' || edit.status.kind === 'failed'}
+		{#if edit.status.kind === 'failed'}
+			<span class="max-w-60 truncate text-danger" title={edit.status.message}>
+				{edit.status.message}
+			</span>
+		{/if}
+		<GlassButton title="Save (Ctrl+S)" words disabled={!edit.canSave} onclick={() => edit.save()}>
+			Save
+		</GlassButton>
+	{/if}
 {:else if (kind === 'video' || kind === 'audio') && !media.failure}
 	{@const icon = speaker()}
 	<div class="flex w-[min(52vw,520px)] items-center gap-1.5">
