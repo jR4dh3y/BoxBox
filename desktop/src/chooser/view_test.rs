@@ -53,6 +53,8 @@ fn open<'a>(
     let request = Request::parse(kind, "org.example.Test", "", &options).unwrap();
     let (reply, answer) = async_channel::bounded(1);
     cx.update(crate::components::text_field_bind_keys);
+    // These run on the real filesystem and system services, whose threads wake the app.
+    cx.executor().allow_parking();
     let (view, cx) = cx.add_window_view(|window, cx| Chooser::new(request, reply, window, cx));
     cx.update(|window, _| window.activate_window());
     cx.run_until_parked();
@@ -123,10 +125,12 @@ fn escape_cancels_and_closing_answers(cx: &mut TestAppContext) {
 #[gpui::test]
 fn closing_the_window_still_answers(cx: &mut TestAppContext) {
     let (view, cx, answer, _fixture) = open(cx, Kind::Open, &["a.txt"], vec![]);
+    let weak = view.downgrade();
     drop(view);
     cx.update(|window, _| window.remove_window());
     cx.run_until_parked();
     cx.run_until_parked();
+    weak.assert_released();
     assert_eq!(answer.try_recv().unwrap().code, 1);
 }
 

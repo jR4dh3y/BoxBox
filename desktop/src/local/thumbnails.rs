@@ -66,6 +66,17 @@ fn builtin_fails(path: &Path, width: u32, height: u32) -> bool {
     matches!(boxbox_thumbnail::thumbnail_path(path, width, height), Err(boxbox_thumbnail::ThumbnailError::UnsupportedFormat))
 }
 
+/// What the system's thumbnailer for the file's type draws at `size`, in the
+/// format it chose: for a preview larger than the thumbnails the grid keeps.
+pub fn system_drawing(path: &Path, size: u32) -> Result<Vec<u8>> {
+    let mime = super::mime::from_name(path).context("the file has no known type")?;
+    let thumbnailer = super::thumbnailers::find(&mime).with_context(|| format!("no thumbnailer draws {mime}"))?;
+    thumbnailer.run(path, &file_uri(path), size).map_err(|failure| match failure {
+        Failure::Failed(error) => error,
+        Failure::TimedOut => anyhow::anyhow!("the thumbnailer ran out of time"),
+    })
+}
+
 fn cached(root: &Path, path: &Path, size: u32) -> Result<Vec<u8>> {
     let metadata = fs::metadata(path).with_context(|| format!("cannot read {}", path.display()))?;
     let uri = file_uri(path);

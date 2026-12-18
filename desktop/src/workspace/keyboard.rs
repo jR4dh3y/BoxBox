@@ -29,7 +29,7 @@ pub struct MoveCursor {
     pub how: Move,
 }
 
-gpui::actions!(boxbox, [ToggleActive, OpenMenuKey]);
+gpui::actions!(boxbox, [ToggleActive, OpenMenuKey, ToggleQuickLook]);
 
 /// How long a pause ends a typed name.
 const TYPE_AHEAD_PAUSE: Duration = Duration::from_millis(1000);
@@ -43,23 +43,30 @@ pub(crate) struct TypeAhead {
 pub fn bind_keys(cx: &mut App) {
     // In a text field these keys edit the text.
     let context = Some("BrowseWorkspace && !TextField && !Dialog");
+    // Plain moves the selection, Shift extends it, Ctrl moves only the cursor.
+    // GPUI's bindings take static keystrokes.
+    macro_rules! step {
+        ($key:literal, $step:expr) => {
+            [(concat!($key), $step, Move::Select), (concat!("shift-", $key), $step, Move::Extend), (concat!("ctrl-", $key), $step, Move::Focus)]
+        };
+    }
     let steps = [
-        ("up", Step::Up),
-        ("down", Step::Down),
-        ("left", Step::Left),
-        ("right", Step::Right),
-        ("home", Step::Home),
-        ("end", Step::End),
-        ("pageup", Step::PageUp),
-        ("pagedown", Step::PageDown),
+        step!("up", Step::Up),
+        step!("down", Step::Down),
+        step!("left", Step::Left),
+        step!("right", Step::Right),
+        step!("home", Step::Home),
+        step!("end", Step::End),
+        step!("pageup", Step::PageUp),
+        step!("pagedown", Step::PageDown),
     ];
     let mut bindings = Vec::new();
-    for (key, step) in steps {
-        for (modifier, how) in [("", Move::Select), ("shift-", Move::Extend), ("ctrl-", Move::Focus)] {
-            bindings.push(KeyBinding::new(&format!("{modifier}{key}"), MoveCursor { step, how }, context));
-        }
+    for (keys, step, how) in steps.into_iter().flatten() {
+        bindings.push(KeyBinding::new(keys, MoveCursor { step, how }, context));
     }
     bindings.push(KeyBinding::new("ctrl-space", ToggleActive, context));
+    // As in Nautilus and Finder: Space shows the item, and Space again closes it.
+    bindings.push(KeyBinding::new("space", ToggleQuickLook, context));
     bindings.push(KeyBinding::new("menu", OpenMenuKey, context));
     bindings.push(KeyBinding::new("shift-f10", OpenMenuKey, context));
     cx.bind_keys(bindings);
@@ -132,7 +139,7 @@ impl Workspace {
         let position = match cursor {
             Some(index) => {
                 let (row, column) = (index / columns, index % columns);
-                let tile = self.grid_metrics();
+                let tile = self.grid_metrics().filling(self.pane_width(target, window));
                 let x = if columns == 1 { 40. } else { tile.padding + column as f32 * (tile.tile_width + tile.gap) + tile.tile_width / 2. };
                 bounds.origin + offset + gpui::point(px(x), px((row as f32 + 0.75) * item_height))
             }

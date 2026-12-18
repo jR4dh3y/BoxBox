@@ -207,7 +207,7 @@ impl Workspace {
                     .collect::<Vec<_>>()
             }),
         )
-        .track_scroll(self.customize_scroll.clone())
+        .track_scroll(&self.customize_scroll)
         .h(px(CELL * GRID_ROWS))
         .w(px(CELL * COLUMNS as f32));
 

@@ -92,7 +92,7 @@ impl Workspace {
             .capture_any_mouse_down(cx.listener(move |this, _, window, cx| {
                 this.active_pane = target;
                 // A text field clicked here takes focus back in the bubble phase.
-                this.focus_handle.focus(window);
+                this.focus_handle.focus(window, cx);
                 cx.notify();
             }))
             .on_mouse_down(gpui::MouseButton::Right, cx.listener(move |this, event: &gpui::MouseDownEvent, window, cx| {

@@ -7,7 +7,7 @@
 
 	interface Props extends Pick<
 		FileContextMenuOptions,
-		'items' | 'canPaste' | 'favoritePaths' | 'canCreate' | 'readOnly'
+		'items' | 'canPaste' | 'favoritePaths' | 'canCreate' | 'readOnly' | 'selectable'
 	> {
 		x: number;
 		y: number;
@@ -15,11 +15,21 @@
 		onClose: () => void;
 	}
 
-	let { items, canPaste, favoritePaths, canCreate, readOnly, x, y, onSelect, onClose }: Props =
-		$props();
+	let {
+		items,
+		canPaste,
+		favoritePaths,
+		canCreate,
+		readOnly,
+		selectable,
+		x,
+		y,
+		onSelect,
+		onClose
+	}: Props = $props();
 
 	const menuItems = $derived(
-		getFileContextMenuItems({ items, canPaste, favoritePaths, canCreate, readOnly })
+		getFileContextMenuItems({ items, canPaste, favoritePaths, canCreate, readOnly, selectable })
 	);
 </script>
 

@@ -30,40 +30,53 @@ pub fn thumbnail(path: &Path, width: u32, height: u32) -> Result<Vec<u8>> {
         Err(boxbox_thumbnail::ThumbnailError::UnsupportedFormat) => {}
         Err(error) => return Err(error.into()),
     }
+    run_worker(
+        &[
+            "--thumbnail-worker".into(),
+            width.to_string().into(),
+            height.to_string().into(),
+            path.into(),
+        ],
+        Duration::from_secs(10),
+        MAX_STREAM,
+    )
+    .context("the Windows thumbnail provider failed")
+}
+
+/// Runs this executable with `args` as a helper process and returns what it
+/// wrote, at most `max` bytes, within `limit`. A renderer that crashes or hangs
+/// on a broken file takes only the helper down.
+pub(crate) fn run_worker(args: &[std::ffi::OsString], limit: Duration, max: u64) -> Result<Vec<u8>> {
     let mut output = tempfile::tempfile()?;
     let mut child = Command::new(std::env::current_exe()?)
-        .arg("--thumbnail-worker")
-        .arg(width.to_string())
-        .arg(height.to_string())
-        .arg(path)
+        .args(args)
         .stdin(Stdio::null())
         .stdout(Stdio::from(output.try_clone()?))
         .stderr(Stdio::null())
         .creation_flags(windows_sys::Win32::System::Threading::CREATE_NO_WINDOW)
         .spawn()?;
-    let deadline = Instant::now() + Duration::from_secs(10);
+    let deadline = Instant::now() + limit;
     let status = loop {
         if let Some(status) = child.try_wait()? {
             break status;
         }
         if Instant::now() >= deadline {
-            let _ = child.kill();
-            let _ = child.wait();
-            anyhow::bail!("the Windows thumbnail provider timed out");
+            // Windows ends a process asynchronously; one stuck in a driver is not waited for long.
+            let killed = child.kill();
+            let gone = Instant::now() + Duration::from_secs(2);
+            while Instant::now() < gone && matches!(child.try_wait(), Ok(None)) {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            killed.context("the helper timed out and could not be stopped")?;
+            anyhow::bail!("the helper timed out");
         }
         std::thread::sleep(Duration::from_millis(10));
     };
-    ensure!(
-        status.success(),
-        "the Windows thumbnail provider returned {status}"
-    );
+    ensure!(status.success(), "the helper returned {status}");
     output.seek(SeekFrom::Start(0))?;
     let mut bytes = Vec::new();
-    output.take(MAX_STREAM + 1).read_to_end(&mut bytes)?;
-    ensure!(
-        (1..=MAX_STREAM as usize).contains(&bytes.len()),
-        "invalid Windows thumbnail"
-    );
+    output.take(max + 1).read_to_end(&mut bytes)?;
+    ensure!((1..=max as usize).contains(&bytes.len()), "the helper wrote no valid output");
     Ok(bytes)
 }
 
@@ -120,7 +133,7 @@ fn native_thumbnail(path: &Path, width: u32, height: u32) -> Result<Vec<u8>> {
 
     let path_wide = crate::windows::shell_path(path);
     let name = HSTRING::from_wide(&path_wide[..path_wide.len() - 1]);
-    let file = StorageFile::GetFileFromPathAsync(&name)?.get()?;
+    let file = StorageFile::GetFileFromPathAsync(&name)?.join()?;
     let size = width.max(height);
     let bytes = if path
         .extension()
@@ -153,7 +166,7 @@ fn native_thumbnail(path: &Path, width: u32, height: u32) -> Result<Vec<u8>> {
 fn shell_thumbnail(file: &StorageFile, size: u32) -> Result<Vec<u8>> {
     let thumbnail = file
         .GetThumbnailAsync(ThumbnailMode::SingleItem, size, ThumbnailOptions::None)?
-        .get()?;
+        .join()?;
     ensure!(
         thumbnail.Type()? == ThumbnailType::Image,
         "the file has no thumbnail"
@@ -162,7 +175,7 @@ fn shell_thumbnail(file: &StorageFile, size: u32) -> Result<Vec<u8>> {
 }
 
 fn pdf_thumbnail(file: &StorageFile, size: u32) -> Result<Vec<u8>> {
-    let document = PdfDocument::LoadFromFileAsync(file)?.get()?;
+    let document = PdfDocument::LoadFromFileAsync(file)?.join()?;
     let page = document.GetPage(0)?;
     let bounds = page.Size()?;
     let options = PdfPageRenderOptions::new()?;
@@ -174,20 +187,24 @@ fn pdf_thumbnail(file: &StorageFile, size: u32) -> Result<Vec<u8>> {
     options.SetBitmapEncoderId(windows::Graphics::Imaging::BitmapEncoder::PngEncoderId()?)?;
     let stream = InMemoryRandomAccessStream::new()?;
     page.RenderWithOptionsToStreamAsync(&stream, &options)?
-        .get()?;
+        .join()?;
     page.Close()?;
     read_stream(stream.GetInputStreamAt(0)?, stream.Size()?)
 }
 
 fn read_stream(stream: IInputStream, size: u64) -> Result<Vec<u8>> {
+    read_stream_up_to(stream, size, MAX_STREAM)
+}
+
+pub(crate) fn read_stream_up_to(stream: IInputStream, size: u64, max: u64) -> Result<Vec<u8>> {
     ensure!(
-        (1..=MAX_STREAM).contains(&size),
+        (1..=max).contains(&size),
         "invalid thumbnail stream size"
     );
     let size = u32::try_from(size)?;
     let reader = DataReader::CreateDataReader(&stream)?;
     ensure!(
-        reader.LoadAsync(size)?.get()? == size,
+        reader.LoadAsync(size)?.join()? == size,
         "incomplete thumbnail"
     );
     let mut bytes = vec![0; size as usize];

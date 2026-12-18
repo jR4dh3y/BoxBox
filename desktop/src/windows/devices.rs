@@ -122,9 +122,15 @@ pub fn smb_path(uri: &str) -> Result<PathBuf> {
             && !url.path().to_ascii_lowercase().contains("%5c"),
         "an SMB path component contains a separator"
     );
-    let path = url::Url::parse(&format!("file://{host}{}", url.path()))?
-        .to_file_path()
-        .map_err(|_| anyhow::anyhow!("invalid SMB path"))?;
+    // Built by hand: `Url::to_file_path` panics on a UNC path in url 2.5.9.
+    let mut path = format!(r"\\{host}");
+    for segment in url.path_segments().into_iter().flatten().filter(|segment| !segment.is_empty()) {
+        let segment = percent_decoded(segment).context("invalid SMB path")?;
+        ensure!(!segment.contains(['\\', '/']) && segment != "..", "an SMB path component contains a separator");
+        path.push('\\');
+        path.push_str(&segment);
+    }
+    let path = PathBuf::from(path);
     let root = crate::windows::mount_name(&path).context("missing SMB share")?;
     ensure!(
         root.starts_with(r"\\") && root.trim_start_matches('\\').contains('\\'),
@@ -177,4 +183,22 @@ pub mod spec {
         (scheme.eq_ignore_ascii_case("smb") && !host.is_empty() && !host.contains('/'))
             .then_some(host)
     }
+}
+
+/// `%XX` escapes decoded, as UTF-8.
+fn percent_decoded(segment: &str) -> Option<String> {
+    let bytes = segment.as_bytes();
+    let mut decoded = Vec::with_capacity(bytes.len());
+    let mut at = 0;
+    while at < bytes.len() {
+        if bytes[at] == b'%' {
+            let hex = std::str::from_utf8(bytes.get(at + 1..at + 3)?).ok()?;
+            decoded.push(u8::from_str_radix(hex, 16).ok()?);
+            at += 3;
+        } else {
+            decoded.push(bytes[at]);
+            at += 1;
+        }
+    }
+    String::from_utf8(decoded).ok()
 }

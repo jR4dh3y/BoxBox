@@ -10,6 +10,7 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
+use gpui::Focusable as _;
 use gpui::{Context, Task, Window};
 
 use super::{IconStyle, Workspace};
@@ -172,7 +173,7 @@ impl Workspace {
         let own = self.special_emblem(&api, &folder);
         self.customize = Some(CustomizeFolder { api, folder, look, own, paint: Paint::Folder });
         self.customize_search.update(cx, |field, cx| field.set_text(String::new(), 0..0, cx));
-        self.customize_search.read(cx).focus(window);
+        self.customize_search.focus_handle(cx).focus(window, cx);
         cx.notify();
     }
 
@@ -185,7 +186,7 @@ impl Workspace {
 
     pub(crate) fn close_customize_folder(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.customize = None;
-        self.focus_handle.focus(window);
+        self.focus_handle.focus(window, cx);
         cx.notify();
     }
 
@@ -236,7 +237,7 @@ impl Workspace {
     /// Done: keeps the chosen look, by the folder's real path.
     pub(crate) fn save_customize_folder(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(dialog) = self.customize.take() else { return };
-        self.focus_handle.focus(window);
+        self.focus_handle.focus(window, cx);
         cx.notify();
         let Some(written) = Written::of(&dialog.api, &dialog.folder.path) else { return };
         let real = match written {

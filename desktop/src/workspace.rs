@@ -60,6 +60,9 @@ pub(crate) mod file_icons;
 pub(crate) mod folder_views;
 pub(crate) mod drive_names;
 pub(crate) mod about;
+pub(crate) mod quick_look;
+pub(crate) mod strip_tiles;
+pub(crate) mod extract;
 #[cfg(target_os = "linux")]
 pub(crate) mod menu_extras;
 #[cfg(windows)]
@@ -113,6 +116,8 @@ pub(crate) struct Preferences {
     pub window_controls_in_tab_bar: bool,
     /// The Details panel at the right (F11).
     pub details_panel: bool,
+    /// Its width, which dragging its left edge sets.
+    pub details_width: f32,
     /// The folder lists' columns, as last shown and sized; `None` until changed.
     #[serde(deserialize_with = "crate::components::columns::lenient")]
     pub file_columns: Option<crate::components::ColumnLayout>,
@@ -174,6 +179,7 @@ impl Default for Preferences {
             #[cfg(windows)]
             window_controls_in_tab_bar: true,
             details_panel: false,
+            details_width: crate::ui::DETAILS_WIDTH,
             file_columns: None,
             trash_columns: None,
         }
@@ -315,6 +321,7 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("up", LocationUp, Some("LocationField")),
     ]);
     keyboard::bind_keys(cx);
+    crate::quick_look::bind_keys(cx);
 }
 
 
@@ -415,6 +422,14 @@ pub struct Workspace {
     /// The last move to Trash or rename, for Ctrl+Z.
     pub(crate) last_undo: Option<undo::Undo>,
     pub(crate) shortcuts_open: bool,
+    /// Quick Look over the folder, while it is open.
+    pub(crate) quick_look: Option<Entity<crate::quick_look::QuickLook>>,
+    /// Square crops of the thumbnails in Quick Look's strip.
+    pub(crate) strip_tiles: strip_tiles::StripTiles,
+    /// The selected file, drawn at the top of the Details panel.
+    pub(crate) details_preview: Entity<crate::quick_look::panel::PanelPreview>,
+    /// Bumped per Details panel resize, so only the last one saves.
+    pub(crate) details_resized: u64,
     /// Text selected in the Details panel, which Ctrl+C copies.
     pub(crate) text_selection: Option<crate::components::TextSelection>,
     /// The folders Tab can complete in the location field.
@@ -475,10 +490,17 @@ pub struct Workspace {
 
 impl Workspace {
     pub fn new(start: startup::Startup, fonts: Fonts, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        crate::quick_look::use_fonts(fonts.sans.clone(), fonts.mono.clone(), cx);
         let focus_handle = cx.focus_handle();
-        window.focus(&focus_handle);
+        window.focus(&focus_handle, cx);
         let startup::Startup { api, preferences, folder_views, drive_names, path: initial_path, fallback, prefetch } = start;
         let last_location = Some(initial_path.clone());
+        let mono = fonts.mono.clone();
+        let details_preview = cx.new(|_| crate::quick_look::panel::PanelPreview::new(crate::theme::BORDER_FOCUS, mono));
+        cx.subscribe(&details_preview, |_, _, _: &crate::quick_look::panel::LiveChanged, cx| cx.notify()).detach();
+        cx.subscribe_in(&details_preview, window, |this, _, _: &crate::quick_look::panel::OpenInQuickLook, window, cx| this.details_quick_look(window, cx)).detach();
+        // The item menu offers Extract once this has found libarchive.
+        cx.background_executor().spawn(async { crate::local::extract::probe() }).detach();
         let mut initial_pane = Pane::with_api(
             0,
             initial_path,
@@ -615,6 +637,10 @@ impl Workspace {
             confirm: None,
             last_undo: None,
             shortcuts_open: false,
+            quick_look: None,
+            strip_tiles: Default::default(),
+            details_preview,
+            details_resized: 0,
             text_selection: None,
             location_completion: None,
             completion_generation: 0,
@@ -712,7 +738,7 @@ impl Workspace {
     /// The width a pane's list or grid gets: its share of the window, less the Details panel beside it.
     pub(crate) fn pane_width(&self, target: PaneTarget, window: &Window) -> f32 {
         let details = if self.is_rightmost_pane(target) { self.details_share() } else { 0. };
-        self.browser_width(window) - (crate::ui::DETAILS_WIDTH + 1.) * details
+        (self.browser_width(window) - (self.details_width(window) + 1.) * details).max(0.)
     }
 
     /// How much of its width the Details panel has, 0 to 1, as it opens or closes.
@@ -1442,7 +1468,7 @@ impl Workspace {
                 if let Some(pane) = self.pane_mut_by_id(pane_id) {
                     pane.clear_search();
                 }
-                window.focus(&self.focus_handle);
+                window.focus(&self.focus_handle, cx);
             }
         }
         cx.notify();
@@ -1455,7 +1481,7 @@ impl Workspace {
     fn focus_search(&mut self, _: &FocusSearch, window: &mut Window, cx: &mut Context<Self>) {
         if !self.pane().is_at_root() {
             if let Some(field) = self.search_field(self.active_pane.0) {
-                field.read(cx).focus(window);
+                gpui::Focusable::focus_handle(field, cx).focus(window, cx);
             }
             cx.notify();
         }
@@ -1486,7 +1512,7 @@ impl Workspace {
         self.location_editor = None;
         self.location_completion = None;
         if self.location_field.read(cx).is_focused(window) {
-            self.focus_handle.focus(window);
+            self.focus_handle.focus(window, cx);
         }
     }
 
@@ -1511,6 +1537,7 @@ impl Workspace {
             || self.properties.is_some()
             || self.operation_dialog.is_some()
             || self.customize.is_some()
+            || self.quick_look.is_some()
     }
 
     fn clear_selection(&mut self, _: &ClearSelection, window: &mut Window, cx: &mut Context<Self>) {
@@ -1526,7 +1553,7 @@ impl Workspace {
         else if self.trash_open { self.trash_table.selected.clear(); }
         else if self.pane().selected.is_empty() && self.pane().is_searching() { self.pane_mut().clear_search(); }
         else { self.pane_mut().clear_selection(); }
-        self.focus_handle.focus(window);
+        self.focus_handle.focus(window, cx);
         cx.notify();
     }
     pub(crate) fn toggle_split(
@@ -1576,7 +1603,7 @@ impl Workspace {
         {
             self.settings_panel.picker = crate::chooser::routing::enabled();
         }
-        self.settings_focus.focus(window);
+        self.settings_focus.focus(window, cx);
         cx.notify();
     }
 
@@ -1588,7 +1615,7 @@ impl Workspace {
     ) {
         self.settings_open = false;
         self.settings_panel.dialog = None;
-        self.focus_handle.focus(window);
+        self.focus_handle.focus(window, cx);
         cx.notify();
     }
 
@@ -1632,20 +1659,19 @@ fn preference_view(preferences: &Preferences) -> ViewMode {
 
 impl Render for Workspace {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        crate::profile::frame_started();
         self.file_icons.scale = window.scale_factor();
         self.file_icons.frame += 1;
         let _span = crate::profile::span("render");
         self.sync_search_fields(window, cx);
         if let Some(field) = self.pending_field_focus.take() {
-            self.settings_field(field).read(cx).focus(window);
+            gpui::Focusable::focus_handle(self.settings_field(field), cx).focus(window, cx);
         }
         if std::mem::take(&mut self.pending_credential_focus) {
             self.focus_credentials(window, cx);
         }
         self.close_moved_location_editor(window, cx);
         if std::mem::take(&mut self.pending_location_focus) {
-            self.location_field.read(cx).focus(window);
+            gpui::Focusable::focus_handle(&self.location_field, cx).focus(window, cx);
         }
         self.start_pending_rename(window, cx);
         self.apply_window_background(window);
@@ -1720,6 +1746,7 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::paste_clipboard))
             .on_action(cx.listener(Self::move_cursor))
             .on_action(cx.listener(Self::toggle_active))
+            .on_action(cx.listener(Self::toggle_quick_look))
             .on_action(cx.listener(Self::open_menu_key))
             .on_key_down(cx.listener(Self::type_ahead))
             .on_action(cx.listener(Self::open_active))
@@ -1776,7 +1803,6 @@ impl Render for Workspace {
             .when(self.operation_dialog.is_some(), |root| {
                 root.child(self.render_operation_dialog(window, cx))
             })
-            .children(crate::profile::frame_marker())
     }
 }
 

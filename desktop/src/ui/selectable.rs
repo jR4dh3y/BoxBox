@@ -23,7 +23,7 @@ impl Workspace {
                 let at = index_at(&pressed, &pressed_text, event.position);
                 this.text_selection = Some(TextSelection::start(pressed_id.clone(), pressed_text.clone(), at, event.click_count >= 2));
                 // So Ctrl+C reaches the workspace rather than a text field.
-                this.focus_handle.focus(window);
+                this.focus_handle.focus(window, cx);
                 cx.stop_propagation();
                 cx.notify();
             }))

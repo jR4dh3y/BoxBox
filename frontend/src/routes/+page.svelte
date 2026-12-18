@@ -4,7 +4,7 @@
 	 */
 	import { goto } from '$app/navigation';
 	import { onMount } from 'svelte';
-	import { Spinner } from '#lib/components/ui/index.js';
+	import Spinner from '#lib/components/ui/Spinner.svelte';
 
 	onMount(() => {
 		goto('/browse', { replace: true });

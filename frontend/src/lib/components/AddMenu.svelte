@@ -8,6 +8,7 @@
 		y,
 		canCreate,
 		canUpload,
+		canPaste,
 		onSelect,
 		onClose
 	}: {
@@ -15,11 +16,12 @@
 		y: number;
 		canCreate: boolean;
 		canUpload: boolean;
+		canPaste: boolean;
 		onSelect: (action: AddAction) => void;
 		onClose: () => void;
 	} = $props();
 
-	const items = $derived(addMenuItems(canCreate, canUpload));
+	const items = $derived(addMenuItems(canCreate, canUpload, canPaste));
 </script>
 
 <ContextMenu

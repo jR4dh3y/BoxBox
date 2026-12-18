@@ -1,5 +1,7 @@
-//! Dragging files out to other apps. GPUI 0.2 only receives external drops, so the source side
-//! talks to the platform directly: XDND on X11, `wl_data_device` on Wayland.
+//! Dragging files out to other apps. GPUI 0.3 starts such drags only on Wayland and macOS, and
+//! only with paths ready when the drag starts; a server's file is downloaded only once a target
+//! asks for it. So the source side talks to the platform directly: XDND on X11,
+//! `wl_data_device` on Wayland.
 
 #[cfg(target_os = "linux")]
 pub mod icon;

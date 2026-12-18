@@ -242,7 +242,7 @@ impl Workspace {
                         return true;
                     };
                     let offset = handle.offset();
-                    let lowest = -f32::from(handle.max_offset().height);
+                    let lowest = -f32::from(handle.max_offset().y);
                     let y = (f32::from(offset.y) - step).clamp(lowest, 0.);
                     if y != f32::from(offset.y) {
                         handle.set_offset(gpui::point(offset.x, gpui::px(y)));

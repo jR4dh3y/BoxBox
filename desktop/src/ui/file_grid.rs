@@ -27,7 +27,9 @@ impl Workspace {
                 .child(div().text_13().text_color(c(TEXT_MUTED)).child(message))
                 .into_any_element();
         }
-        let columns = metrics.columns(self.pane_width(target, window));
+        let width = self.pane_width(target, window);
+        let columns = metrics.columns(width);
+        let tile_width = metrics.filling(width).tile_width;
         let rows = pane.items.len().div_ceil(columns);
         div()
             .relative()
@@ -58,13 +60,13 @@ impl Workspace {
                                         this.request_folder_peek(target, &item, cx);
                                         this.request_thumbnail(target, item, cx);
                                         let image = this.request_and_item_icon(target, index, metrics.theme_icon(), cx);
-                                        this.render_tile(target, index, image, cx)
+                                        this.render_tile(target, index, image, tile_width, cx)
                                     }))
                             })
                             .collect::<Vec<_>>()
                     }),
                 )
-                .track_scroll(pane.grid_scroll.clone())
+                .track_scroll(&pane.grid_scroll)
                 .size_full(),
             )
             .child(self.pointer_layer(target, window, cx))
@@ -103,7 +105,7 @@ impl Workspace {
             .collect()
     }
 
-    fn render_tile(&self, target: PaneTarget, index: usize, image: EntryIcon, cx: &mut Context<Self>) -> Option<FileTile> {
+    fn render_tile(&self, target: PaneTarget, index: usize, image: EntryIcon, width: f32, cx: &mut Context<Self>) -> Option<FileTile> {
         let pane = self.pane_by_id(target.0)?;
         let item = pane.items.get(index)?.clone();
         let (path, is_dir) = (item.path.clone(), item.is_dir);
@@ -133,7 +135,8 @@ impl Workspace {
         .active(pane.active == Some(index))
         .cut(self.is_cut(pane, &item))
         .drop_target(self.drop_hover(cx) == Some(&folder))
-        .zoom(self.preferences.grid_zoom);
+        .zoom(self.preferences.grid_zoom)
+        .width(width);
         let tile = match self.renaming(target, &item.path) {
             true => tile.editor(crate::components::rename_box(self.rename_field.clone())),
             false => tile,

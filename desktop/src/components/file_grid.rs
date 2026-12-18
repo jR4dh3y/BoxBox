@@ -57,6 +57,15 @@ impl GridMetrics {
         let inner = width - self.padding * 2.;
         (((inner + self.gap) / (self.tile_width + self.gap)).floor() as usize).max(1)
     }
+
+    /// The step's metrics with the tiles widened to share a pane `width` wide,
+    /// as GTK's grid view and Finder spread theirs, so a width between two
+    /// column counts leaves no empty band at the right. Icons keep their size.
+    pub fn filling(self, width: f32) -> Self {
+        let columns = self.columns(width) as f32;
+        let shared = (width - self.padding * 2. - self.gap * (columns - 1.)) / columns;
+        Self { tile_width: shared.floor().max(self.tile_width), ..self }
+    }
 }
 
 /// An item drawn inside a folder's tile: a picture's thumbnail, or the item's
@@ -169,6 +178,8 @@ pub struct FileTile {
     cut: bool,
     drop_target: bool,
     metrics: GridMetrics,
+    /// The tile's width when tiles share the pane's; the step's otherwise.
+    width: Option<f32>,
     selection: Selection,
     checkbox: Option<CheckHandler>,
     decorate: Option<Decorate>,
@@ -194,6 +205,7 @@ impl FileTile {
             cut: false,
             drop_target: false,
             metrics: GridMetrics::new(1),
+            width: None,
             selection,
             checkbox: None,
             decorate: None,
@@ -272,6 +284,12 @@ impl FileTile {
         self
     }
 
+    /// Widens the tile to `width`, from `GridMetrics::filling`; its picture keeps the step's size.
+    pub fn width(mut self, width: f32) -> Self {
+        self.width = Some(width);
+        self
+    }
+
     /// Shows the selection checkbox on hover, and keeps it while selected.
     pub fn checkbox(mut self, on_check: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static) -> Self {
         self.checkbox = Some(Box::new(on_check));
@@ -289,13 +307,14 @@ impl RenderOnce for FileTile {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let Selection { background, accent } = self.selection;
         let metrics = self.metrics;
+        let tile_width = self.width.unwrap_or(metrics.tile_width).max(metrics.tile_width);
         let group = SharedString::from(format!("file-tile-{}", self.id));
         let tone = c(self.tint.unwrap_or(if self.is_dir { FOLDER } else { TEXT_SECONDARY }));
         // As tall as the zoom step says. A thumbnail sits in thumbnailClass's frame
         // (rounded border bg-surface-primary); an icon stands on its own, as in Thunar.
         let preview = div()
             .h(px(metrics.preview_height))
-            .w_full()
+            .w(px(metrics.tile_width - 18.))
             .flex_none()
             .flex()
             .items_center()
@@ -333,7 +352,7 @@ impl RenderOnce for FileTile {
                 None => {
                     let font = cx.try_global::<super::UiFont>().map_or_else(|| window.text_style().font(), |ui| gpui::font(ui.0.clone()));
                     // The tile's border and padding.
-                    let width = metrics.tile_width - 18.;
+                    let width = tile_width - 18.;
                     let (first, second) = super::tile_label::lines(&self.name, width, &font, 13., window);
                     label.child(
                         div()
@@ -373,11 +392,12 @@ impl RenderOnce for FileTile {
             .id(self.id)
             .group(group.clone())
             .relative()
-            .w(px(metrics.tile_width))
+            .w(px(tile_width))
             .h(px(metrics.tile_height()))
             .flex_none()
             .flex()
             .flex_col()
+            .items_center()
             .min_w_0()
             .rounded(px(ROUNDED))
             .border_1()
@@ -421,4 +441,22 @@ impl RenderOnce for FileTile {
 
 fn alpha_of(color: gpui::Rgba, a: f32) -> gpui::Rgba {
     gpui::Rgba { a: color.a * a, ..color }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::GridMetrics;
+
+    #[test]
+    fn tiles_widen_to_share_the_pane_and_never_shrink() {
+        let metrics = GridMetrics::new(2);
+        // Room for three 144 px tiles and most of a fourth.
+        let width = 12. * 2. + 144. * 3. + 12. * 2. + 140.;
+        assert_eq!(metrics.columns(width), 3);
+        let filled = metrics.filling(width);
+        assert_eq!(filled.tile_width, ((width - 24. - 24.) / 3.).floor());
+        assert!(filled.padding * 2. + filled.tile_width * 3. + filled.gap * 2. <= width);
+        // One tile in a narrow pane keeps its size.
+        assert_eq!(metrics.filling(100.).tile_width, 144.);
+    }
 }

@@ -19,6 +19,7 @@ mod instance;
 mod drag_out;
 mod file_icons;
 mod format;
+mod gestures;
 mod transfer;
 mod heap;
 #[cfg(target_os = "linux")]
@@ -45,6 +46,10 @@ mod progress;
 mod render_gpu;
 mod persist;
 mod profile;
+mod helper;
+mod library;
+mod quick_look;
+mod root;
 mod search;
 mod share_status;
 #[cfg_attr(windows, path = "windows/secrets.rs")]
@@ -60,7 +65,7 @@ mod settings_state;
 mod system_fonts;
 
 use gpui::{
-    point, px, size, App, AppContext, Application, Bounds, SharedString, TitlebarOptions,
+    point, px, size, App, AppContext, Bounds, SharedString, TitlebarOptions,
     WindowBounds, WindowDecorations, WindowOptions,
 };
 
@@ -68,6 +73,7 @@ use crate::api::Api;
 use crate::workspace::Workspace;
 
 fn main() {
+    helper::dispatch();
     #[cfg(windows)]
     local::thumbnails::dispatch_worker();
     let (initial_path, gallery) = match cli::parse(std::env::args_os().skip(1)) {
@@ -185,17 +191,17 @@ fn main() {
     #[cfg(target_os = "linux")]
     render_gpu::preload(vulkan_drivers);
     let platform_init = profile::span("GPUI platform init");
-    Application::new()
+    gpui_platform::application()
         .with_assets(assets::Assets)
         .run(move |cx: &mut App| {
             drop(platform_init);
-            let _span = profile::span("open window");
+            let span = profile::span("open window");
             let fonts = fonts.join().expect("font lookup panicked");
             workspace::bind_keys(cx);
             cx.set_global(components::UiFont(fonts.sans.clone()));
             components::text_field_bind_keys(cx);
             let bounds = Bounds::centered(None, size(px(1280.), px(800.)), cx);
-            cx.open_window(
+            let opening = cx.open_window(
                 WindowOptions {
                     window_bounds: Some(WindowBounds::Windowed(bounds)),
                     titlebar: Some(TitlebarOptions {
@@ -214,27 +220,43 @@ fn main() {
                     #[cfg(windows)]
                     windows::context_menu::warm();
                     drag_out::init(window, cx);
-                    cx.new(|cx| {
+                    let workspace = cx.new(|cx| {
                         let _span = profile::span("Workspace::new");
                         let mut workspace = Workspace::new(start, fonts, window, cx);
                         if let Some(launches) = launches {
                             workspace.receive_launches(launches, window, cx);
                         }
                         workspace
-                    })
+                    });
+                    cx.new(|_| root::Root::new(workspace))
                 },
-            )
-            .expect("failed to open the BoxBox window");
-            cx.activate(true);
+            );
+            show(opening, "BoxBox", Some(span), cx);
         });
+}
+
+/// Brings the window GPUI opens forward, or ends the app when it cannot open one.
+/// `span` ends once the window is open, since GPUI opens it later.
+fn show<V: 'static>(opening: gpui::Task<anyhow::Result<gpui::WindowHandle<V>>>, name: &'static str, span: Option<profile::Span>, cx: &mut App) {
+    cx.spawn(async move |cx| match opening.await {
+        Ok(_) => {
+            drop(span);
+            cx.update(|cx| cx.activate(true));
+        }
+        Err(error) => {
+            eprintln!("boxbox: could not open the {name} window: {error:#}");
+            std::process::exit(1);
+        }
+    })
+    .detach();
 }
 
 /// The component gallery, at the manifest's size, for comparison with the web app.
 fn run_gallery(font: SharedString) {
     let manifest = gallery::manifest();
-    Application::new().with_assets(assets::Assets).run(move |cx: &mut App| {
+    gpui_platform::application().with_assets(assets::Assets).run(move |cx: &mut App| {
         let bounds = Bounds::centered(None, size(px(manifest.width), px(manifest.height)), cx);
-        cx.open_window(
+        let opening = cx.open_window(
             WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
                 app_id: Some("boxbox-gallery".into()),
@@ -242,8 +264,7 @@ fn run_gallery(font: SharedString) {
                 ..Default::default()
             },
             |_, cx| cx.new(|_| gallery::Gallery::new(font)),
-        )
-        .expect("failed to open the gallery window");
-        cx.activate(true);
+        );
+        show(opening, "gallery", None, cx);
     });
 }

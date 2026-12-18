@@ -4,7 +4,7 @@
 
 use gpui::{
     canvas, prelude::*, px, quad, BorderStyle, ContentMask, Context, DispatchPhase, HitboxBehavior, MouseButton, MouseDownEvent,
-    MouseMoveEvent, MouseUpEvent, ScrollWheelEvent,
+    MouseMoveEvent, MouseUpEvent, ScrollEvent,
 };
 
 use crate::theme::*;
@@ -29,7 +29,7 @@ impl Workspace {
                 // Before the list scrolls: Ctrl+wheel zooms instead.
                 window.on_mouse_event({
                     let (workspace, hitbox) = (workspace.clone(), hitbox.clone());
-                    move |event: &ScrollWheelEvent, phase, window, cx| {
+                    move |event: &ScrollEvent, phase, window, cx| {
                         if phase == DispatchPhase::Capture && event.modifiers.control && hitbox.is_hovered(window) {
                             cx.stop_propagation();
                             workspace.update(cx, |this, cx| this.zoom_wheel(target, event.delta, window, cx)).ok();
