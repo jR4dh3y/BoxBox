@@ -120,7 +120,7 @@ fn native_thumbnail(path: &Path, width: u32, height: u32) -> Result<Vec<u8>> {
 
     let path_wide = crate::windows::shell_path(path);
     let name = HSTRING::from_wide(&path_wide[..path_wide.len() - 1]);
-    let file = StorageFile::GetFileFromPathAsync(&name)?.get()?;
+    let file = StorageFile::GetFileFromPathAsync(&name)?.join()?;
     let size = width.max(height);
     let bytes = if path
         .extension()
@@ -153,7 +153,7 @@ fn native_thumbnail(path: &Path, width: u32, height: u32) -> Result<Vec<u8>> {
 fn shell_thumbnail(file: &StorageFile, size: u32) -> Result<Vec<u8>> {
     let thumbnail = file
         .GetThumbnailAsync(ThumbnailMode::SingleItem, size, ThumbnailOptions::None)?
-        .get()?;
+        .join()?;
     ensure!(
         thumbnail.Type()? == ThumbnailType::Image,
         "the file has no thumbnail"
@@ -162,7 +162,7 @@ fn shell_thumbnail(file: &StorageFile, size: u32) -> Result<Vec<u8>> {
 }
 
 fn pdf_thumbnail(file: &StorageFile, size: u32) -> Result<Vec<u8>> {
-    let document = PdfDocument::LoadFromFileAsync(file)?.get()?;
+    let document = PdfDocument::LoadFromFileAsync(file)?.join()?;
     let page = document.GetPage(0)?;
     let bounds = page.Size()?;
     let options = PdfPageRenderOptions::new()?;
@@ -174,7 +174,7 @@ fn pdf_thumbnail(file: &StorageFile, size: u32) -> Result<Vec<u8>> {
     options.SetBitmapEncoderId(windows::Graphics::Imaging::BitmapEncoder::PngEncoderId()?)?;
     let stream = InMemoryRandomAccessStream::new()?;
     page.RenderWithOptionsToStreamAsync(&stream, &options)?
-        .get()?;
+        .join()?;
     page.Close()?;
     read_stream(stream.GetInputStreamAt(0)?, stream.Size()?)
 }
@@ -187,7 +187,7 @@ fn read_stream(stream: IInputStream, size: u64) -> Result<Vec<u8>> {
     let size = u32::try_from(size)?;
     let reader = DataReader::CreateDataReader(&stream)?;
     ensure!(
-        reader.LoadAsync(size)?.get()? == size,
+        reader.LoadAsync(size)?.join()? == size,
         "incomplete thumbnail"
     );
     let mut bytes = vec![0; size as usize];

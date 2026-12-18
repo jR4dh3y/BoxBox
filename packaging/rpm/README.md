@@ -3,8 +3,7 @@
 `boxbox.spec` builds the BoxBox desktop app from source, offline, from two
 tarballs that `make-srpm.sh` makes from a git checkout:
 
-- `boxbox-<version>.tar.gz`: `git archive` of the checkout, with the patched
-  crates in `desktop/vendor`;
+- `boxbox-<version>.tar.gz`: `git archive` of the checkout;
 - `boxbox-<version>-vendor.tar.xz`: every crate from `cargo vendor`, plus the
   `desktop/.cargo/config.toml` that points cargo at them.
 

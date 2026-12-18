@@ -476,7 +476,7 @@ pub struct Workspace {
 impl Workspace {
     pub fn new(start: startup::Startup, fonts: Fonts, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let focus_handle = cx.focus_handle();
-        window.focus(&focus_handle);
+        window.focus(&focus_handle, cx);
         let startup::Startup { api, preferences, folder_views, drive_names, path: initial_path, fallback, prefetch } = start;
         let last_location = Some(initial_path.clone());
         let mut initial_pane = Pane::with_api(
@@ -1442,7 +1442,7 @@ impl Workspace {
                 if let Some(pane) = self.pane_mut_by_id(pane_id) {
                     pane.clear_search();
                 }
-                window.focus(&self.focus_handle);
+                window.focus(&self.focus_handle, cx);
             }
         }
         cx.notify();
@@ -1455,7 +1455,7 @@ impl Workspace {
     fn focus_search(&mut self, _: &FocusSearch, window: &mut Window, cx: &mut Context<Self>) {
         if !self.pane().is_at_root() {
             if let Some(field) = self.search_field(self.active_pane.0) {
-                field.read(cx).focus(window);
+                gpui::Focusable::focus_handle(field, cx).focus(window, cx);
             }
             cx.notify();
         }
@@ -1486,7 +1486,7 @@ impl Workspace {
         self.location_editor = None;
         self.location_completion = None;
         if self.location_field.read(cx).is_focused(window) {
-            self.focus_handle.focus(window);
+            self.focus_handle.focus(window, cx);
         }
     }
 
@@ -1526,7 +1526,7 @@ impl Workspace {
         else if self.trash_open { self.trash_table.selected.clear(); }
         else if self.pane().selected.is_empty() && self.pane().is_searching() { self.pane_mut().clear_search(); }
         else { self.pane_mut().clear_selection(); }
-        self.focus_handle.focus(window);
+        self.focus_handle.focus(window, cx);
         cx.notify();
     }
     pub(crate) fn toggle_split(
@@ -1576,7 +1576,7 @@ impl Workspace {
         {
             self.settings_panel.picker = crate::chooser::routing::enabled();
         }
-        self.settings_focus.focus(window);
+        self.settings_focus.focus(window, cx);
         cx.notify();
     }
 
@@ -1588,7 +1588,7 @@ impl Workspace {
     ) {
         self.settings_open = false;
         self.settings_panel.dialog = None;
-        self.focus_handle.focus(window);
+        self.focus_handle.focus(window, cx);
         cx.notify();
     }
 
@@ -1638,14 +1638,14 @@ impl Render for Workspace {
         let _span = crate::profile::span("render");
         self.sync_search_fields(window, cx);
         if let Some(field) = self.pending_field_focus.take() {
-            self.settings_field(field).read(cx).focus(window);
+            gpui::Focusable::focus_handle(self.settings_field(field), cx).focus(window, cx);
         }
         if std::mem::take(&mut self.pending_credential_focus) {
             self.focus_credentials(window, cx);
         }
         self.close_moved_location_editor(window, cx);
         if std::mem::take(&mut self.pending_location_focus) {
-            self.location_field.read(cx).focus(window);
+            gpui::Focusable::focus_handle(&self.location_field, cx).focus(window, cx);
         }
         self.start_pending_rename(window, cx);
         self.apply_window_background(window);

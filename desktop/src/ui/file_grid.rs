@@ -64,7 +64,7 @@ impl Workspace {
                             .collect::<Vec<_>>()
                     }),
                 )
-                .track_scroll(pane.grid_scroll.clone())
+                .track_scroll(&pane.grid_scroll)
                 .size_full(),
             )
             .child(self.pointer_layer(target, window, cx))

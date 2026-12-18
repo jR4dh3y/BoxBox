@@ -43,21 +43,26 @@ pub(crate) struct TypeAhead {
 pub fn bind_keys(cx: &mut App) {
     // In a text field these keys edit the text.
     let context = Some("BrowseWorkspace && !TextField && !Dialog");
+    // Plain moves the selection, Shift extends it, Ctrl moves only the cursor.
+    // GPUI's bindings take static keystrokes.
+    macro_rules! step {
+        ($key:literal, $step:expr) => {
+            [(concat!($key), $step, Move::Select), (concat!("shift-", $key), $step, Move::Extend), (concat!("ctrl-", $key), $step, Move::Focus)]
+        };
+    }
     let steps = [
-        ("up", Step::Up),
-        ("down", Step::Down),
-        ("left", Step::Left),
-        ("right", Step::Right),
-        ("home", Step::Home),
-        ("end", Step::End),
-        ("pageup", Step::PageUp),
-        ("pagedown", Step::PageDown),
+        step!("up", Step::Up),
+        step!("down", Step::Down),
+        step!("left", Step::Left),
+        step!("right", Step::Right),
+        step!("home", Step::Home),
+        step!("end", Step::End),
+        step!("pageup", Step::PageUp),
+        step!("pagedown", Step::PageDown),
     ];
     let mut bindings = Vec::new();
-    for (key, step) in steps {
-        for (modifier, how) in [("", Move::Select), ("shift-", Move::Extend), ("ctrl-", Move::Focus)] {
-            bindings.push(KeyBinding::new(&format!("{modifier}{key}"), MoveCursor { step, how }, context));
-        }
+    for (keys, step, how) in steps.into_iter().flatten() {
+        bindings.push(KeyBinding::new(keys, MoveCursor { step, how }, context));
     }
     bindings.push(KeyBinding::new("ctrl-space", ToggleActive, context));
     bindings.push(KeyBinding::new("menu", OpenMenuKey, context));

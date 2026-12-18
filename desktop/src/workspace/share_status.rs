@@ -334,6 +334,8 @@ mod tests {
         let api = Api::local_with_root(folder).unwrap();
         cx.update(bind_keys);
         cx.update(crate::components::text_field_bind_keys);
+        // These run on the real filesystem and system services, whose threads wake the app.
+        cx.executor().allow_parking();
         let (view, cx) = cx.add_window_view(|window, cx| {
             Workspace::new(
                 startup::Startup::deferred(api, "home"),

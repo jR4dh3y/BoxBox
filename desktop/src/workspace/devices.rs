@@ -4,6 +4,7 @@
 
 use std::path::{Path, PathBuf};
 
+use gpui::Focusable as _;
 use gpui::{Context, Window};
 
 use super::confirm::Confirm;
@@ -256,7 +257,7 @@ impl Workspace {
         } else {
             CredentialField::Password
         };
-        self.credential_field(first).read(cx).focus(window);
+        self.credential_field(first).focus_handle(cx).focus(window, cx);
     }
 
     /// Enter and Escape in the dialog's fields.
@@ -280,7 +281,7 @@ impl Workspace {
                 let _ = reply.try_send(answer);
             }
         }
-        self.focus_handle.focus(window);
+        self.focus_handle.focus(window, cx);
         cx.notify();
     }
 
@@ -289,7 +290,7 @@ impl Workspace {
         if self.devices.prompt.take().is_some() {
             self.devices.cancelled = true;
             self.credential_field(CredentialField::Password).clone().update(cx, |field, cx| field.set_text("", 0..0, cx));
-            self.focus_handle.focus(window);
+            self.focus_handle.focus(window, cx);
             cx.notify();
         }
     }

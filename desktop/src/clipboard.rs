@@ -129,7 +129,7 @@ mod tests {
         let writer = cx.update(writer);
         let slow = cx.update(begin_file_write);
         let newer = cx.update(begin_file_write);
-        cx.executor().block_test(async {
+        cx.foreground_executor().block_test(async {
             assert_eq!(
                 writer.commit(newer, || "newer files").await,
                 Some("newer files")

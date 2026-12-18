@@ -1,14 +1,10 @@
-//! Picks the GPU the app draws with on Wayland: the one the compositor uses.
+//! Loads only the Vulkan driver of the GPU the compositor draws with, on Wayland.
 //!
-//! GPUI takes the first Vulkan device that can present, which on a laptop with
-//! two GPUs is often the discrete one while the compositor runs on the
-//! integrated one. Every frame then crosses GPUs, and on NVIDIA that shows as
-//! stale frames. The compositor names its GPU in the `linux-dmabuf` feedback;
-//! GPUI is pointed at it through `ZED_DEVICE_ID`, which it reads at start.
-//!
-//! The Vulkan loader also starts every installed driver, and starting NVIDIA's
-//! took 58 ms of a 134 ms launch on a laptop drawing with its AMD GPU, and can
-//! wake a sleeping discrete GPU. Only the drawing GPU's driver is loaded.
+//! GPUI picks the compositor's GPU itself, from the `linux-dmabuf` feedback,
+//! but the Vulkan loader still starts every installed driver to list them.
+//! Starting NVIDIA's took 58 ms of a 134 ms launch on a laptop drawing with its
+//! AMD GPU, and can wake a sleeping discrete GPU. This asks the compositor for
+//! its GPU first and has the loader start only that one's driver.
 //!
 //! GPUI loads the Vulkan libraries on the UI thread after building its font list.
 //! Loading them first on another thread, while that list is built, took 10 ms off
@@ -21,8 +17,8 @@ use wayland_client::{delegate_noop, Connection, Dispatch, Proxy, QueueHandle};
 use wayland_protocols::wp::linux_dmabuf::zv1::client::zwp_linux_dmabuf_feedback_v1::{self, ZwpLinuxDmabufFeedbackV1};
 use wayland_protocols::wp::linux_dmabuf::zv1::client::zwp_linux_dmabuf_v1::ZwpLinuxDmabufV1;
 
-/// GPUI's variable for the PCI device ID to draw with.
-const OVERRIDE: &str = "ZED_DEVICE_ID";
+/// GPUI's variable for the PCI device ID to draw with, which the user may set.
+const OVERRIDE: &str = "GPUI_DEVICE_ID";
 /// Feedback, and with it the main device, came with version 4.
 const FEEDBACK_VERSION: u32 = 4;
 
@@ -201,8 +197,7 @@ pub fn follow_compositor() -> Vec<std::path::PathBuf> {
     }).transpose());
     match found {
         Ok(Some((sysfs, id))) => {
-            log::info!("Drawing with the compositor's GPU, PCI device {id:04x}");
-            std::env::set_var(OVERRIDE, format!("{id:04x}"));
+            log::info!("The compositor draws with PCI device {id:04x}; loading only its Vulkan driver");
             load_only_drivers_for(&sysfs)
         }
         Ok(None) => {

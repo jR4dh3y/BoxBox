@@ -128,10 +128,6 @@ impl TextField {
         self.content.char_indices().nth(chars).map_or(self.content.len(), |(offset, _)| offset)
     }
 
-    pub fn focus(&self, window: &mut Window) {
-        window.focus(&self.focus_handle);
-    }
-
     pub fn is_focused(&self, window: &Window) -> bool {
         self.focus_handle.is_focused(window)
     }
@@ -555,14 +551,6 @@ struct PrepaintState {
     scroll_x: Pixels,
 }
 
-impl IntoElement for TextElement {
-    type Element = Self;
-
-    fn into_element(self) -> Self::Element {
-        self
-    }
-}
-
 impl Element for TextElement {
     type RequestLayoutState = ();
     type PrepaintState = PrepaintState;
@@ -722,7 +710,7 @@ impl Element for TextElement {
                 window.paint_quad(selection)
             }
             let origin = point(bounds.left() - scroll_x, bounds.top());
-            if let Err(error) = line.paint(origin, window.line_height(), window, cx) {
+            if let Err(error) = line.paint(origin, window.line_height(), gpui::TextAlign::Left, None, window, cx) {
                 log::warn!("Could not paint text field: {error}");
             }
             if focus_handle.is_focused(window) {
