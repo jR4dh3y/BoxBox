@@ -5,9 +5,6 @@ type PreviewComponent = Component<Record<string, unknown>>;
 type PreviewModule = { default: unknown };
 
 const loaders: Partial<Record<PreviewType, () => Promise<PreviewModule>>> = {
-	video: () => import('./VideoPreview.svelte'),
-	audio: () => import('./AudioPreview.svelte'),
-	image: () => import('./ImagePreview.svelte'),
 	pdf: () => import('./PdfPreview.svelte'),
 	office: () => import('./OfficePreview.svelte'),
 	notebook: () => import('./NotebookPreview.svelte'),

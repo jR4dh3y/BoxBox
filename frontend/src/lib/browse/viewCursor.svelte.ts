@@ -16,7 +16,12 @@ export interface ViewCursorProps {
 	items: readonly FileInfo[];
 	selectedPaths: ReadonlySet<string>;
 	onSelectionChange?: (paths: Set<string>) => void;
+	/** Given, Space opens Quick Look on the cursor's item through its `preview` action; without it, Space selects. */
+	onContextMenuAction?: (action: string, items: FileInfo[]) => void;
 }
+
+const IGNORED: KeyResult = { kind: 'ignored' };
+const USED: KeyResult = { kind: 'used' };
 
 /** How a click changed the selection; a plain click may also open the item. */
 export type ClickResult = 'replaced' | 'changed';
@@ -26,8 +31,8 @@ export type KeyResult = { kind: 'ignored' } | { kind: 'moved'; index: number } |
 
 /**
  * The keyboard cursor and the selection gestures the list and the grid share: arrows, page
- * keys and type-ahead move the cursor, clicks and Ctrl+Space pick items, and Shift ranges
- * start from the anchor the last plain pick left.
+ * keys and type-ahead move the cursor, Space opens Quick Look when the view has it, clicks and
+ * Ctrl+Space pick items, and Shift ranges start from the anchor the last plain pick left.
  */
 export class ViewCursor {
 	/** The item under the keyboard cursor. */
@@ -41,18 +46,26 @@ export class ViewCursor {
 		this.props = props;
 	}
 
+	/** A lone selected item takes the cursor and the anchor, as when Quick Look's arrows pick it. */
+	follow(selected: ReadonlySet<string>): void {
+		if (selected.size === 1) for (const path of selected) this.activePath = this.anchor = path;
+	}
+
 	get activeIndex(): number {
 		const path = this.activePath;
 		return path === null ? -1 : this.props().items.findIndex((item) => item.path === path);
 	}
 
 	private apply(next: Selection): void {
-		this.anchor = next.anchor === null ? null : (this.paths()[next.anchor] ?? null);
-		this.props().onSelectionChange?.(new SvelteSet(next.paths));
+		this.anchor = this.paths()[next.anchor ?? -1] ?? null;
+		// A move that keeps the selection publishes nothing, so `follow` leaves the cursor where it went.
+		const props = this.props();
+		if (next.paths !== props.selectedPaths) props.onSelectionChange?.(new SvelteSet(next.paths));
 	}
 
 	private selection(): Selection {
-		const index = this.anchor === null ? -1 : this.paths().indexOf(this.anchor);
+		// No path is empty, so a missing anchor finds nothing.
+		const index = this.paths().indexOf(this.anchor ?? '');
 		return { paths: this.props().selectedPaths, anchor: index < 0 ? null : index };
 	}
 
@@ -153,29 +166,34 @@ export class ViewCursor {
 		const { items } = this.props();
 		const paths = this.paths();
 		const active = this.activeIndex < 0 ? null : this.activeIndex;
-		if (event.altKey) return { kind: 'ignored' };
+		if (event.altKey) return IGNORED;
 		if (event.key === ' ' && !event.shiftKey) {
-			if (active === null) return { kind: 'ignored' };
+			if (active === null) return IGNORED;
+			const { onContextMenuAction } = this.props();
+			if (onContextMenuAction && !event.ctrlKey && !event.metaKey) {
+				onContextMenuAction('preview', [items[active]]);
+				return USED;
+			}
 			this.apply(toggleAt(paths, this.selection(), active));
 			return { kind: 'moved', index: active };
 		}
 		const delta = cursorDelta(event.key, layout);
 		if (delta !== null) {
 			const index = cursorStep(active, items.length, delta);
-			if (index === null) return { kind: 'ignored' };
+			if (index === null) return IGNORED;
 			this.apply(moveCursor(paths, this.selection(), active, index, cursorMoveFor(event)));
 			this.activePath = paths[index] ?? null;
 			return { kind: 'moved', index };
 		}
 		const typed = typedCharacter(event);
-		if (typed === null) return { kind: 'ignored' };
+		if (typed === null) return IGNORED;
 		const index = this.typing.type(
 			typed,
 			now,
 			items.map((item) => item.name),
 			active
 		);
-		if (index === null) return { kind: 'used' };
+		if (index === null) return USED;
 		this.apply(moveCursor(paths, this.selection(), active, index, 'select'));
 		this.activePath = paths[index] ?? null;
 		return { kind: 'moved', index };
