@@ -47,6 +47,7 @@ import {
 	normalizeBackgroundImageMode,
 	type BackgroundImageMode
 } from '#lib/utils/wallpaper.js';
+import { parseDateFormat, type DateFormat } from '#lib/utils/dateFormat.js';
 
 export interface UserSettings {
 	showHiddenFiles: boolean;
@@ -88,6 +89,12 @@ export interface UserSettings {
 	hoverDetails: boolean;
 	/** Rows show a checkbox on hover, so several items can be picked without modifier keys. */
 	selectionCheckboxes: boolean;
+	/** How every date in the app reads. */
+	dateFormat: DateFormat;
+	/** List cells show the time a file changed, not only the day. */
+	listShowTime: boolean;
+	/** Grid tiles show the day a file changed under its size. */
+	gridShowDate: boolean;
 	driveNameOverrides: Record<string, string>;
 	favoriteFolders: FavoriteFolder[];
 }
@@ -125,6 +132,9 @@ const defaultSettings: UserSettings = {
 	fileIconTints: true,
 	detailsPanel: false,
 	selectionCheckboxes: true,
+	dateFormat: 'default',
+	listShowTime: false,
+	gridShowDate: false,
 	driveNameOverrides: {},
 	favoriteFolders: []
 };
@@ -151,7 +161,10 @@ function loadSettings(username: string): UserSettings {
 		gridZoom: savedZoom(stored, 'gridZoom'),
 		fileColumns: parseColumnLayout(settings.fileColumns),
 		folderLooks: parseFolderLooks(settings.folderLooks),
-		backgroundImageMode: normalizeBackgroundImageMode(settings.backgroundImageMode)
+		backgroundImageMode: normalizeBackgroundImageMode(settings.backgroundImageMode),
+		dateFormat: parseDateFormat(stored?.dateFormat),
+		listShowTime: stored?.listShowTime === true,
+		gridShowDate: stored?.gridShowDate === true
 	};
 }
 

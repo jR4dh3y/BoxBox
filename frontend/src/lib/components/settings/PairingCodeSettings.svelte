@@ -4,6 +4,8 @@
 	import { onDestroy, onMount } from 'svelte';
 	import { Button } from '#lib/components/ui/index.js';
 	import { AccountPairing } from '#lib/settings/pairing.svelte.js';
+	import { settingsStore } from '#lib/stores/settings.svelte.js';
+	import { calendarDate, fullDate } from '#lib/utils/dateFormat.js';
 
 	const pairing = new AccountPairing();
 	onMount(() => pairing.start());
@@ -31,9 +33,10 @@
 								{client.clientName}
 							</div>
 							<p class="mt-1 text-xs text-text-secondary">
-								Paired {new Date(client.createdAt).toLocaleString()} · Expires {new Date(
-									client.expiresAt
-								).toLocaleDateString()}
+								Paired {fullDate(client.createdAt, settingsStore.current.dateFormat)} · Expires {calendarDate(
+									client.expiresAt,
+									settingsStore.current.dateFormat
+								)}
 							</p>
 						</div>
 						<Button

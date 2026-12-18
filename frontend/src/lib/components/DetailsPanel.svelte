@@ -5,9 +5,10 @@
 	 * then the details as label and value columns. Values can be selected and copied.
 	 */
 	import { getThumbnailUrl, type FileInfo } from '#lib/api/files.js';
-	import { detailsContent, fullFileDate, parentFolder } from '#lib/browse/details.js';
+	import { detailsContent, parentFolder } from '#lib/browse/details.js';
 	import type { FolderAppearance } from '#lib/browse/folderLooks.js';
 	import { formatFileSize } from '#lib/utils/format.js';
+	import { fullDate } from '#lib/utils/dateFormat.js';
 	import {
 		getFileIcon,
 		getFileTint,
@@ -44,7 +45,7 @@
 		];
 		if (!item.isDir) list.push(['Size', formatFileSize(item.size)]);
 		list.push(['Location', locationLabel(parentFolder(item.path))]);
-		list.push(['Modified', fullFileDate(item.modTime)]);
+		list.push(['Modified', fullDate(item.modTime, settingsStore.current.dateFormat)]);
 		return list;
 	}
 </script>

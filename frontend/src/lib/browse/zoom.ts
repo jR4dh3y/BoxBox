@@ -96,8 +96,13 @@ export function narrowListMetrics(metrics: ListMetrics): ListMetrics {
 	return { rowHeight: Math.max(metrics.rowHeight, 52), icon: Math.max(metrics.icon, 24) };
 }
 
-export function gridMetrics(step: number): GridMetrics {
-	return GRID_STEPS[clampStep(step, GRID_STEPS.length)] ?? GRID_DEFAULT;
+/** The tile's date line under the size: one `leading-3.5` line. */
+const GRID_DATE_LINE = 14;
+
+/** A tile that shows its date is one line taller at every step, so rows stay one fixed height. */
+export function gridMetrics(step: number, dateLine: boolean = false): GridMetrics {
+	const metrics = GRID_STEPS[clampStep(step, GRID_STEPS.length)] ?? GRID_DEFAULT;
+	return dateLine ? { ...metrics, rowHeight: metrics.rowHeight + GRID_DATE_LINE } : metrics;
 }
 
 /**

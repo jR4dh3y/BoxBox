@@ -17,7 +17,10 @@ const LABELS: Record<Column, string> = {
 	expiry: 'Expiry'
 };
 
-const DEFAULT_WIDTHS: Record<Column, number> = {
+/** Each column's width until it is sized by hand. */
+export type ColumnDefaults = Readonly<Record<Column, number>>;
+
+const DEFAULT_WIDTHS: ColumnDefaults = {
 	name: 320,
 	size: 96,
 	type: 160,
@@ -25,6 +28,16 @@ const DEFAULT_WIDTHS: Record<Column, number> = {
 	shared: 80,
 	expiry: 176
 };
+
+/** Room for a date with its time, such as `Nov 21, 2024, 11:12 PM`, in wider system fonts too. */
+const DATE_TIME_WIDTH = 200;
+
+/** The date columns widen while List view shows times. */
+export function columnDefaults(dateTimes: boolean): ColumnDefaults {
+	return dateTimes
+		? { ...DEFAULT_WIDTHS, modified: DATE_TIME_WIDTH, expiry: DATE_TIME_WIDTH }
+		: DEFAULT_WIDTHS;
+}
 
 export const MIN_COLUMN = 48;
 export const MIN_NAME = 120;
@@ -84,9 +97,9 @@ export function newLayout(): ColumnLayout {
 	return { shown: DEFAULT_COLUMNS, widths: {}, fitted: null };
 }
 
-function width(layout: ColumnLayout, column: Column): number {
+function width(layout: ColumnLayout, column: Column, defaults: ColumnDefaults): number {
 	const sized = layout.widths[column];
-	const value = sized !== undefined && Number.isFinite(sized) ? sized : DEFAULT_WIDTHS[column];
+	const value = sized !== undefined && Number.isFinite(sized) ? sized : defaults[column];
 	return Math.max(value, minWidth(column));
 }
 
@@ -104,12 +117,12 @@ export function layoutColumns(layout: ColumnLayout): Column[] {
 }
 
 /** How wide each column is drawn, Name first. */
-export function columnSpecs(layout: ColumnLayout): ColumnSpec[] {
+export function columnSpecs(layout: ColumnLayout, defaults: ColumnDefaults): ColumnSpec[] {
 	const columns = layoutColumns(layout);
 	const last = columns.length - 1;
 	const nameSized = layout.widths.name !== undefined;
 	return columns.map((column, index): ColumnSpec => {
-		const value = width(layout, column);
+		const value = width(layout, column, defaults);
 		if (column === 'name' && !nameSized) return { column, width: { kind: 'fill', min: MIN_NAME } };
 		// Only Name: it is the whole row.
 		if (column === 'name' && index === last) return { column, width: { kind: 'fill', min: value } };
@@ -122,11 +135,16 @@ export function columnSpecs(layout: ColumnLayout): ColumnSpec[] {
  * The layout as drawn in a pane `pane` pixels wide: a sized Name narrower by the width the
  * pane lost since it was sized, down to its minimum.
  */
-export function fitLayout(layout: ColumnLayout, pane: number): ColumnLayout {
+export function fitLayout(
+	layout: ColumnLayout,
+	pane: number,
+	defaults: ColumnDefaults
+): ColumnLayout {
 	const name = layout.widths.name;
 	if (name === undefined) return { ...layout, fitted: pane };
 	const fitted =
-		layout.fitted ?? layoutColumns(layout).reduce((sum, column) => sum + width(layout, column), 0);
+		layout.fitted ??
+		layoutColumns(layout).reduce((sum, column) => sum + width(layout, column, defaults), 0);
 	const lost = Math.max(fitted - pane, 0);
 	return {
 		...layout,
@@ -136,8 +154,8 @@ export function fitLayout(layout: ColumnLayout, pane: number): ColumnLayout {
 }
 
 /** The narrowest the table is drawn before it scrolls sideways. */
-export function layoutMinWidth(layout: ColumnLayout): number {
-	return columnSpecs(layout).reduce((sum, spec) => sum + drawn(spec), 0);
+export function layoutMinWidth(layout: ColumnLayout, defaults: ColumnDefaults): number {
+	return columnSpecs(layout, defaults).reduce((sum, spec) => sum + drawn(spec), 0);
 }
 
 function isColumn(value: unknown): value is Column {

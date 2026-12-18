@@ -1,6 +1,7 @@
 import { settingsStore } from '#lib/stores/settings.svelte.js';
 import { toastStore } from '#lib/stores/toast.svelte.js';
 import {
+	columnDefaults,
 	columnSpecs,
 	fitLayout,
 	layoutMinWidth,
@@ -8,6 +9,7 @@ import {
 	NARROW_PANE,
 	newLayout,
 	type Column,
+	type ColumnDefaults,
 	type ColumnLayout,
 	type ColumnSpec
 } from './columns.js';
@@ -43,6 +45,7 @@ export class ColumnTable {
 	private paneWidth = $state(0);
 	private dragging = $state.raw<ColumnLayout | null>(null);
 
+	readonly defaults: ColumnDefaults;
 	readonly layout: ColumnLayout;
 	/** Name only, with the details under it; the saved layout comes back in a wider pane. */
 	readonly narrow: boolean;
@@ -50,18 +53,19 @@ export class ColumnTable {
 	readonly minWidth: number;
 
 	constructor() {
+		this.defaults = $derived(columnDefaults(settingsStore.current.listShowTime));
 		this.layout = $derived.by(() => {
 			const layout = settingsStore.current.fileColumns ?? newLayout();
 			const shown = this.dragging ?? layout;
-			return this.paneWidth > 0 ? fitLayout(shown, this.paneWidth) : shown;
+			return this.paneWidth > 0 ? fitLayout(shown, this.paneWidth, this.defaults) : shown;
 		});
 		this.narrow = $derived(this.paneWidth > 0 && this.paneWidth < NARROW_PANE);
 		this.specs = $derived(
 			this.narrow
 				? [{ column: 'name', width: { kind: 'fill', min: MIN_NAME } }]
-				: columnSpecs(this.layout)
+				: columnSpecs(this.layout, this.defaults)
 		);
-		this.minWidth = $derived(this.narrow ? MIN_NAME : layoutMinWidth(this.layout));
+		this.minWidth = $derived(this.narrow ? MIN_NAME : layoutMinWidth(this.layout, this.defaults));
 	}
 
 	/** Svelte action for the scrolling element the table fills. */
@@ -88,13 +92,15 @@ export class ColumnTable {
 		const grip = event.currentTarget instanceof HTMLElement ? event.currentTarget : null;
 		grip?.setPointerCapture(event.pointerId);
 		const start = this.layout;
+		const defaults = this.defaults;
 		// The table widens as the column does; Name is pinned at its width when the drag began.
 		const startWidth = table.getBoundingClientRect().width;
 		let edit: ColumnEdit | null = null;
 		let x: number | null = null;
 		let ended = false;
 		const apply = () => {
-			if (edit && x !== null) this.dragging = edit.resizeColumn(start, column, x, startWidth);
+			if (edit && x !== null)
+				this.dragging = edit.resizeColumn(start, column, x, startWidth, defaults);
 		};
 		const finish = () => {
 			const done = this.dragging;

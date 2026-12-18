@@ -1,5 +1,6 @@
 import type { DesktopServer } from '#lib/api/desktopServers.js';
 import type { ServerStatus } from './servers.svelte';
+import { calendarDate, type DateFormat } from '#lib/utils/dateFormat.js';
 
 /** What one saved server row shows, and so which single repair action applies. */
 export type ConnectionView =
@@ -8,17 +9,10 @@ export type ConnectionView =
 	| { kind: 'needs-pairing'; summary: string }
 	| { kind: 'offline'; detail: string };
 
-function formatDate(value: string): string {
-	return new Date(value).toLocaleDateString(undefined, {
-		day: 'numeric',
-		month: 'short',
-		year: 'numeric'
-	});
-}
-
 export function connectionView(
 	server: DesktopServer,
 	status: ServerStatus | undefined,
+	format: DateFormat,
 	now: number = Date.now()
 ): ConnectionView {
 	// An expired pairing cannot recover by retrying, whatever the last probe said.
@@ -32,7 +26,7 @@ export function connectionView(
 			return {
 				kind: 'connected',
 				drives: status.paths.length,
-				expires: formatDate(server.expiresAt)
+				expires: calendarDate(server.expiresAt, format)
 			};
 		case 'failed':
 			return status.needsPairing

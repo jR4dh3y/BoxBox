@@ -11,7 +11,8 @@
 	} from '#lib/browse/fileDrag.js';
 	import type { FileInfo } from '#lib/api/files.js';
 	import { getThumbnailUrl } from '#lib/api/files.js';
-	import { formatFileSize, formatFileDate } from '#lib/utils/format.js';
+	import { formatFileSize } from '#lib/utils/format.js';
+	import { fileDate, fullDate } from '#lib/utils/dateFormat.js';
 	import {
 		getFileTypeDescription,
 		getFileIcon,
@@ -107,7 +108,9 @@
 
 	const showSpinner = createDelayedFlag(() => isLoading, CONFIG.ui.spinnerDelayMs);
 	let gridElement = $state<HTMLDivElement | null>(null);
-	const metrics = $derived(gridMetrics(zoom));
+	const showDate = $derived(settingsStore.current.gridShowDate);
+	const dateFormat = $derived(settingsStore.current.dateFormat);
+	const metrics = $derived(gridMetrics(zoom, showDate));
 	const showHidden = $derived(settingsStore.current.showHiddenFiles);
 	const peeks = $derived(
 		folderPreviews
@@ -464,7 +467,7 @@
 						{@const displayName = getDisplayName(item)}
 						{@const typeDescription = item.isDir ? 'Folder' : getFileTypeDescription(item.name)}
 						{@const sizeDescription = item.isDir ? '' : formatFileSize(item.size)}
-						{@const modifiedDescription = formatFileDate(item.modTime)}
+						{@const modifiedDescription = fullDate(item.modTime, dateFormat)}
 						{@const showThumbnail =
 							!item.isDir &&
 							getPreviewType(item.name) === 'image' &&
@@ -652,6 +655,16 @@
 								>
 									{detailText}
 								</div>
+								{#if showDate}
+									<div
+										class="truncate text-center text-[11px] leading-3.5 {isSelected(item.path)
+											? 'text-text-primary'
+											: 'text-text-muted'}"
+										title={`Modified ${modifiedDescription}`}
+									>
+										{fileDate(item.modTime, dateFormat, false)}
+									</div>
+								{/if}
 							</div>
 						</div>
 					{/each}
