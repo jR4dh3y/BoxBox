@@ -80,10 +80,10 @@ opt-level = 1
 opt-level = 3
 
 [profile.release]
-opt-level = "s"
+opt-level = "z"
 lto = "fat"
 codegen-units = 1
-strip = "symbols"
+strip = true
 panic = "abort"
 
 [dev-dependencies]
