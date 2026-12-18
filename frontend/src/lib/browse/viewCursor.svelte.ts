@@ -57,12 +57,15 @@ export class ViewCursor {
 	}
 
 	private apply(next: Selection): void {
-		this.anchor = next.anchor === null ? null : (this.paths()[next.anchor] ?? null);
-		this.props().onSelectionChange?.(new SvelteSet(next.paths));
+		this.anchor = this.paths()[next.anchor ?? -1] ?? null;
+		// A move that keeps the selection publishes nothing, so `follow` leaves the cursor where it went.
+		const props = this.props();
+		if (next.paths !== props.selectedPaths) props.onSelectionChange?.(new SvelteSet(next.paths));
 	}
 
 	private selection(): Selection {
-		const index = this.anchor === null ? -1 : this.paths().indexOf(this.anchor);
+		// No path is empty, so a missing anchor finds nothing.
+		const index = this.paths().indexOf(this.anchor ?? '');
 		return { paths: this.props().selectedPaths, anchor: index < 0 ? null : index };
 	}
 
