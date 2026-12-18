@@ -2,7 +2,6 @@
 	import {
 		AArrowDown,
 		AArrowUp,
-		Check,
 		Minus,
 		Pause,
 		Play,
@@ -92,10 +91,7 @@
 		<span class={divider}></span>
 	{/if}
 	{#if edit.status.kind === 'saved'}
-		<span class="flex h-[30px] items-center gap-1 px-1.5 text-white/60">
-			<Check size={14} />
-			Saved
-		</span>
+		<span class="flex h-[30px] items-center px-1.5 text-white/60">Saved</span>
 	{:else if edit.status.kind === 'saving'}
 		<GlassButton title="Saving" words disabled onclick={() => undefined}>Saving…</GlassButton>
 	{:else if edit.status.kind === 'dirty' || edit.status.kind === 'failed'}
