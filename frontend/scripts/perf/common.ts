@@ -39,6 +39,14 @@ const retiredBudgets: Readonly<Record<string, string>> = {
 	'ListDirectory/modTime.allocations': 'ListDirectory.allocations'
 };
 
+// Raises the maintainer approved, by file: a key may go from exactly the first value to exactly
+// the second. #350 made room for #345, #348 and #349; delete it with the PR that lowers it again.
+const approvedRaises: Readonly<
+	Record<string, Readonly<Record<string, readonly [number, number]>>>
+> = {
+	'frontend/perf-budget.json': { staticJsBytes: [288_768, 290_816] }
+};
+
 export async function withBaseline<T>(
 	ref: string,
 	action: (base: string, sha: string) => Promise<T>
@@ -61,7 +69,8 @@ export async function withBaseline<T>(
 			const violations = checkRatchets(
 				await oldFile.json(),
 				await Bun.file(join(repo, path)).json(),
-				retiredBudgets
+				retiredBudgets,
+				approvedRaises[path]
 			);
 			if (violations.length)
 				throw new Error(`${path}: budgets may only decrease: ${violations.join('; ')}`);
