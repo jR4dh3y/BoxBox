@@ -62,7 +62,9 @@
 				}));
 	});
 	let foldMenu = $state<{ x: number; y: number } | null>(null);
-	const folded = $derived(foldCrumbs(breadcrumbs));
+	let barWidth = $state(0);
+	// A phone's bar has room for the drive and the open folder; the rest fold into the menu.
+	const folded = $derived(foldCrumbs(breadcrumbs, barWidth > 0 && barWidth < 260 ? 2 : 4));
 	let editing = $state(false);
 	let pathBar = $state<HTMLDivElement>();
 
@@ -118,7 +120,8 @@
 {:else}
 	<div
 		bind:this={pathBar}
-		class="relative flex min-w-0 flex-1 cursor-text items-center gap-1.5 rounded border border-border-primary bg-surface-secondary px-2 py-1 focus-within:border-border-focus"
+		bind:clientWidth={barWidth}
+		class="relative flex min-w-0 flex-1 cursor-text items-center gap-1.5 rounded border border-border-primary bg-surface-secondary px-2 py-1 focus-within:border-border-focus pointer-coarse:min-h-9"
 		role="button"
 		tabindex="0"
 		aria-label="Edit location"
@@ -162,7 +165,7 @@
 						<span class="text-xs text-text-muted">/</span>
 					{/if}
 					{#if index === folded.shown.length - 1}
-						<span class="text-[13px] whitespace-nowrap text-text-primary">{segment.label}</span>
+						<span class="min-w-0 truncate text-[13px] text-text-primary">{segment.label}</span>
 					{:else}
 						<button
 							type="button"

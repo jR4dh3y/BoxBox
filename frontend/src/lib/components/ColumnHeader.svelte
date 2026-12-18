@@ -17,6 +17,7 @@
 		height,
 		sortedBy = null,
 		sortDir = 'asc',
+		sortable = [],
 		onSort
 	}: {
 		columns: ColumnTable;
@@ -25,6 +26,8 @@
 		height: number;
 		sortedBy?: Column | null;
 		sortDir?: SortDir;
+		/** The columns a list can sort by; the one-column list picks from them in a menu. */
+		sortable?: readonly Column[];
 		onSort?: (column: Column) => void;
 	} = $props();
 
@@ -52,59 +55,74 @@
 	{/each}
 </colgroup>
 <thead>
-	<tr
-		aria-rowindex="1"
-		style="height: {height}px"
-		onpointerenter={() => columns.prepare()}
-		oncontextmenu={(event) => {
-			event.preventDefault();
-			event.stopPropagation();
-			menu = { x: event.clientX, y: event.clientY };
-		}}
-	>
-		{#each columns.specs as spec, index (spec.column)}
-			{@const sorted = sortedBy === spec.column}
-			<th
-				class="{thClass} {rightAligned(spec.column) ? 'text-right' : ''} {sorted
-					? 'text-accent'
-					: ''} {onSort ? 'cursor-pointer hover:bg-surface-tertiary hover:text-text-primary' : ''}"
-				onclick={(event) => {
-					if (event.target instanceof Element && event.target.closest('[data-column-grip]')) return;
-					onSort?.(spec.column);
-				}}
-				onkeydown={(event) => event.key === 'Enter' && onSort?.(spec.column)}
-				tabindex={onSort ? 0 : -1}
-				role="columnheader"
-				data-file-header="true"
-				aria-sort={sorted ? (sortDir === 'asc' ? 'ascending' : 'descending') : 'none'}
-			>
-				<span
-					class="flex min-w-0 items-center gap-1 {rightAligned(spec.column) ? 'justify-end' : ''}"
+	{#if columns.narrow}
+		<!-- One column has no headers to tap, so sorting moves to a menu. Phones alone load it. -->
+		{#await import('./SortByRow.svelte') then { default: SortByRow }}
+			<SortByRow {height} {thClass} {sortedBy} {sortDir} {sortable} {onSort} />
+		{:catch}
+			<!-- Keep a header, so the list says why sorting is gone and how to get it back. -->
+			<tr>
+				<th class={thClass}><span role="alert">Sorting failed to load. Reload.</span></th>
+			</tr>
+		{/await}
+	{:else}
+		<tr
+			aria-rowindex="1"
+			style="height: {height}px"
+			onpointerenter={() => columns.prepare()}
+			oncontextmenu={(event) => {
+				event.preventDefault();
+				event.stopPropagation();
+				menu = { x: event.clientX, y: event.clientY };
+			}}
+		>
+			{#each columns.specs as spec, index (spec.column)}
+				{@const sorted = sortedBy === spec.column}
+				<th
+					class="{thClass} {rightAligned(spec.column) ? 'text-right' : ''} {sorted
+						? 'text-accent'
+						: ''} {onSort
+						? 'cursor-pointer hover:bg-surface-tertiary hover:text-text-primary'
+						: ''}"
+					onclick={(event) => {
+						if (event.target instanceof Element && event.target.closest('[data-column-grip]'))
+							return;
+						onSort?.(spec.column);
+					}}
+					onkeydown={(event) => event.key === 'Enter' && onSort?.(spec.column)}
+					tabindex={onSort ? 0 : -1}
+					role="columnheader"
+					data-file-header="true"
+					aria-sort={sorted ? (sortDir === 'asc' ? 'ascending' : 'descending') : 'none'}
 				>
-					<span class="truncate">{columnLabel(spec.column)}</span>
-					<span class="inline-flex w-3 shrink-0 justify-center">
-						{#if sorted}
-							{#if sortDir === 'asc'}<ChevronUp size={12} />{:else}<ChevronDown size={12} />{/if}
-						{/if}
-					</span>
-				</span>
-				{#if index < columns.specs.length - 1 && table}
-					{@const element = table}
-					<!-- A border drag, not a control: double-click puts the default width back. -->
-					<!-- svelte-ignore a11y_no_static_element_interactions -->
 					<span
-						class="absolute top-1 right-0 bottom-1 z-[6] w-[6px] cursor-col-resize after:absolute after:inset-y-0 after:right-0 after:w-px after:bg-border-primary hover:after:bg-accent"
-						data-column-grip
-						onpointerdown={(event) => columns.startResize(event, spec.column, element)}
-						ondblclick={(event) => {
-							event.stopPropagation();
-							columns.resetWidth(spec.column);
-						}}
-					></span>
-				{/if}
-			</th>
-		{/each}
-	</tr>
+						class="flex min-w-0 items-center gap-1 {rightAligned(spec.column) ? 'justify-end' : ''}"
+					>
+						<span class="truncate">{columnLabel(spec.column)}</span>
+						<span class="inline-flex w-3 shrink-0 justify-center">
+							{#if sorted}
+								{#if sortDir === 'asc'}<ChevronUp size={12} />{:else}<ChevronDown size={12} />{/if}
+							{/if}
+						</span>
+					</span>
+					{#if index < columns.specs.length - 1 && table}
+						{@const element = table}
+						<!-- A border drag, not a control: double-click puts the default width back. -->
+						<!-- svelte-ignore a11y_no_static_element_interactions -->
+						<span
+							class="absolute top-1 right-0 bottom-1 z-[6] w-[6px] cursor-col-resize after:absolute after:inset-y-0 after:right-0 after:w-px after:bg-border-primary hover:after:bg-accent"
+							data-column-grip
+							onpointerdown={(event) => columns.startResize(event, spec.column, element)}
+							ondblclick={(event) => {
+								event.stopPropagation();
+								columns.resetWidth(spec.column);
+							}}
+						></span>
+					{/if}
+				</th>
+			{/each}
+		</tr>
+	{/if}
 </thead>
 
 {#if menu}

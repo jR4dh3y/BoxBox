@@ -29,6 +29,12 @@ const DEFAULT_WIDTHS: Record<Column, number> = {
 export const MIN_COLUMN = 48;
 export const MIN_NAME = 120;
 
+/**
+ * A pane narrower than this, a phone held upright, lists one column as phone file managers do:
+ * the name, with its size and date under it, instead of a table that scrolls sideways.
+ */
+export const NARROW_PANE = 480;
+
 /** The columns that can follow Name, in Thunar's order, then the share columns. */
 export const AVAILABLE_COLUMNS: readonly Column[] = [
 	'size',
