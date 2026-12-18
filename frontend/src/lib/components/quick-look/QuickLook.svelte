@@ -16,6 +16,7 @@
 	import { MediaPlayback, sound } from '#lib/quickLook/media.svelte.js';
 	import { PictureView, type ZoomChange } from '#lib/quickLook/picture.svelte.js';
 	import { TextView } from '#lib/quickLook/text.svelte.js';
+	import { TextEdit } from '#lib/quickLook/textEdit.svelte.js';
 	import type { Rect } from '#lib/quickLook/zoom.js';
 	import { toastStore } from '#lib/stores/toast.svelte.js';
 	import { getFileIcon, getPreviewType } from '#lib/utils/fileTypes.js';
@@ -57,6 +58,7 @@
 
 	const chrome = new QuickLookChrome();
 	const text = new TextView();
+	const edit = new TextEdit();
 	onDestroy(() => chrome.dispose());
 
 	const kind = $derived(quickLookKind(file));
@@ -410,6 +412,7 @@
 								onSave={save}
 								fontSize={text.size}
 								wrap={text.wrap}
+								{edit}
 							/>
 						{:else if Preview && previewType === 'office'}
 							<Preview
@@ -463,6 +466,6 @@
 		onact={act}
 		{onclose}
 	>
-		<QuickLookControls {kind} {picture} {media} {text} onzoom={zoom} />
+		<QuickLookControls {kind} {picture} {media} {text} {edit} onzoom={zoom} />
 	</QuickLookBand>
 </div>

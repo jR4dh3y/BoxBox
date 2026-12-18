@@ -16,13 +16,13 @@ export type FileShortcut =
 	| 'properties'
 	| 'rename';
 
-/** Text fields keep their own keys; selection checkboxes do not. */
+/** Text fields keep their own keys; selection checkboxes do not. Monaco's editor is a textbox. */
 export function isTextEntryTarget(target: EventTarget | null): boolean {
 	if (!(target instanceof HTMLElement)) return false;
 	if (target instanceof HTMLInputElement && target.type === 'checkbox') return false;
 	return (
 		target.isContentEditable ||
-		target.closest('input, textarea, select, [contenteditable="true"]') !== null
+		target.closest('input, textarea, select, [contenteditable="true"], [role="textbox"]') !== null
 	);
 }
 

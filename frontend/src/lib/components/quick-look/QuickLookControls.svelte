@@ -24,6 +24,7 @@
 	} from '#lib/quickLook/media.svelte.js';
 	import type { PictureView, ZoomChange } from '#lib/quickLook/picture.svelte.js';
 	import type { TextView } from '#lib/quickLook/text.svelte.js';
+	import { SAVE_LABELS, type TextEdit } from '#lib/quickLook/textEdit.svelte.js';
 	import GlassButton from './GlassButton.svelte';
 	import GlassSlider from './GlassSlider.svelte';
 
@@ -32,12 +33,14 @@
 		picture,
 		media,
 		text,
+		edit,
 		onzoom
 	}: {
 		kind: QuickLookKind;
 		picture: PictureView;
 		media: MediaPlayback;
 		text: TextView;
+		edit: TextEdit;
 		onzoom: (change: ZoomChange) => void;
 	} = $props();
 
@@ -81,6 +84,17 @@
 	</button>
 	<GlassButton title="Larger text" disabled={!text.canGrow} onclick={() => onzoom('in')}>
 		<AArrowUp size={18} />
+	</GlassButton>
+	<span class={divider}></span>
+	{#if edit.status.kind === 'failed'}
+		<span class="max-w-60 truncate text-danger" title={edit.status.message}>
+			{edit.status.message}
+		</span>
+	{:else if edit.status.kind !== 'clean'}
+		<span class="text-white/60">{SAVE_LABELS[edit.status.kind]}</span>
+	{/if}
+	<GlassButton title="Save (Ctrl+S)" words disabled={!edit.canSave} onclick={() => edit.save()}>
+		Save
 	</GlassButton>
 {:else if (kind === 'video' || kind === 'audio') && !media.failure}
 	{@const icon = speaker()}
