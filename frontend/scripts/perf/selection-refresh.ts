@@ -25,14 +25,14 @@ export async function verifySelectionRefresh(
 			await grid.waitFor();
 			await page.getByText('kept.txt', { exact: true }).waitFor();
 			await grid.focus();
-			await page.keyboard.press('Space');
+			await page.keyboard.press('Control+Space');
 			await page.getByText(/^1 of 2 selected(?: · .+)?$/).waitFor();
 			assert.equal(await grid.evaluate((element) => element === document.activeElement), true);
 			assert.equal(
 				await grid.evaluate((element) => getComputedStyle(element).outlineStyle),
 				'solid'
 			);
-			await page.keyboard.press('Space');
+			await page.keyboard.press('Control+Space');
 			await page.getByText('2 items', { exact: true }).waitFor();
 			assert.equal(await grid.locator('[aria-selected="true"]').count(), 0);
 		}
