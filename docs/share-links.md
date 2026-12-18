@@ -6,7 +6,12 @@ For a step-by-step example, see [Share a NAS folder with an expiring link](share
 
 ## Creating a Share
 
-From the web UI, right-click a file or folder and choose **Share file…** or **Share folder…**. That opens a dialog where you pick the access level and optional expiry, then click **Create link** and **Copy link**. The link works until it expires or you revoke it.
+From the web UI, right-click a file or folder and choose **Share file…** or **Share folder…**:
+
+- **Files:** choose an optional expiry, then click **Create link** and **Copy link**. File links always use view and download permissions (there is no **Access** selector).
+- **Folders:** choose an **Access** level and optional expiry, then click **Create link** and **Copy link**.
+
+The link works until it expires or you revoke it.
 
 You can also create shares through the [Share Links API](api-shares.md).
 
@@ -29,7 +34,7 @@ Expired links are removed from the share list automatically, though the file or 
 
 ## Revoking a Share
 
-Revoke a link with **Revoke link** in the item's share dialog or under **Settings → Shared links**, which lists every link you created. You can also revoke through the API. Revoked links stop working immediately. Revoking never deletes the shared file, even if the link was set to delete on expiry.
+Revoke a link with **Revoke link** in the item's share dialog or under **Settings → Shared links**, which lists your active links (expired and revoked links are excluded). You can also revoke through the API. Revoked links stop working immediately. Revoking never deletes the shared file, even if the link was set to delete on expiry.
 
 ## Delete on Expiry
 

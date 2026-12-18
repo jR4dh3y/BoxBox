@@ -7,7 +7,7 @@ This guide shares an existing folder of vacation photos for 7 days with view-onl
 ## Before You Start
 
 - BoxBox is running. If not, follow the [quick start](quickstart.md).
-- BoxBox can see the photo folder through a [mount point](mounts.md). For example, bind the NAS dataset into the container read-only:
+- BoxBox can see the photo folder through a [mount point](mounts.md). For example, add the NAS dataset to the existing `volumes` list in your Compose file as a read-only bind mount (keep your existing entries):
 
   ```yaml
   services:
@@ -16,7 +16,7 @@ This guide shares an existing folder of vacation photos for 7 days with view-onl
         - /mnt/tank/photos:/srv/photos:ro
   ```
 
-  Then add it to `config.yaml` and restart BoxBox:
+  Then add it to the existing `mount_points` list in `config.yaml` (keeping your existing entries) and run `docker compose up -d boxbox` to recreate the container with the new mount (`docker compose restart` does not apply new volume bindings):
 
   ```yaml
   mount_points:
@@ -26,7 +26,7 @@ This guide shares an existing folder of vacation photos for 7 days with view-onl
   ```
 
   A read-only mount means nobody can change these files through BoxBox, including people who open a share link. The container user needs read access to the folder. See [Running Docker without root](docker-without-root.md#file-permissions-on-mounted-paths).
-- The recipient can reach your BoxBox address. For people outside your home network, put BoxBox behind a [reverse proxy with HTTPS](docker-options.md#reverse-proxy-or-traefik) and set `public_url` in the [configuration](configuration.md#server-options).
+- The recipient can reach your BoxBox address. For people outside your home network, put BoxBox behind a [reverse proxy with HTTPS](docker-options.md#reverse-proxy-or-traefik) and set `public_url` in the [configuration](configuration.md#server-options). Open BoxBox through that public address when copying an external link—**Copy link** uses your browser's current address, even when `public_url` is set.
 
 ## Share the Folder
 
@@ -66,7 +66,7 @@ Folder links offer four access levels:
 
 To stop a link before it expires:
 
-1. Open **Settings → Shared links** to see every link you created, or right-click the folder and choose **Share folder…** to see that folder's links.
+1. Open **Settings → Shared links** to see your active links (expired and revoked links are not shown), or right-click the folder and choose **Share folder…** to see that folder's active links.
 2. Click **Revoke link** next to the link.
 
 The link stops working right away. A revoked or expired link shows the same *This share is no longer available* page, so the recipient cannot tell which happened. Revoking never deletes the shared files, and a folder link never deletes anything when it expires.

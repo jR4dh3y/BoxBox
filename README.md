@@ -72,13 +72,13 @@ See the [desktop guide](docs/desktop.md) for manual installation and system requ
 
 ## Features
 
-- Browse multiple configured mount points from one web UI, with drives and folder shortcuts (places) listed separately.
-- Upload large files and whole folders with chunked, resumable uploads that keep nested paths intact.
-- Preview images, audio, video, PDF, and documents, and edit text and code in the built-in Monaco editor.
+- Browse multiple configured mount points from one responsive web UI (desktop and phones), with drives and folder shortcuts (places) listed separately, configurable date formats (including ISO), optional timestamps in List view, and dates in Grid tiles.
+- Upload large files and whole folders with chunked, resumable uploads (with preparation/hashing progress) that keep nested paths intact.
+- Preview images, audio, video, PDF, and documents with Quick Look (`Space`) in both the web app and desktop app, and edit text and code in the built-in Monaco editor.
 - Share files and folders with expiring, revocable links that recipients open without an account. Access levels are View only, Upload only, Upload + delete, and Full access. Recipients see your wallpaper. See [Share a NAS folder with an expiring link](docs/share-nas-folder.md).
 - Map each account to its own NAS user and groups, so files get the right owner. NAS mode shipped in [v0.4.0](https://github.com/jR4dh3y/BoxBox/releases/tag/v0.4.0) and is in the latest release. See [NAS users](docs/nas.md).
 - Download folders as ZIP archives from the browser or a public share page.
-- Copy, move, and delete files through background jobs with live WebSocket progress.
+- Copy, move, and delete files through background jobs with live WebSocket progress, and transfer files directly between the desktop app and paired servers.
 - Search directories by file or folder name.
 - Configure read-only mounts, users, rate limits, and allowed origins.
 - Sign in through any OpenID Connect provider, alongside or instead of passwords.
@@ -103,7 +103,7 @@ docker compose pull
 docker compose up -d
 ```
 
-Generate the bcrypt value requested by `.env`, then open `http://localhost:8080` and sign in as `admin` with the plaintext password you hashed. On images newer than `v0.4.0`, such as nightly or a source build, you can leave the hash unset and choose the username and password on the first visit, with the setup token from the server log. For reverse proxy examples, local source builds, and update workflows, see [docs/docker.md](docs/docker.md).
+Generate the bcrypt value requested by `.env`, then open `http://localhost:8080` and sign in as `admin` with the plaintext password you hashed. On `v0.4.1` and later (including `latest`), you can leave the hash unset and choose the username and password on the first visit, with the setup token from the server log. For reverse proxy examples, local source builds, and update workflows, see [docs/docker.md](docs/docker.md).
 
 ## Desktop App
 

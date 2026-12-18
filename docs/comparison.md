@@ -24,9 +24,10 @@ This page compares BoxBox with FileBrowser, Filestash, and Nextcloud. Each one f
 Pick BoxBox when you want a lightweight file manager for homelab or NAS use, and you value:
 
 - One container with no external database or Redis.
-- A native desktop app that pairs with your server.
+- A native desktop app that pairs with your server and transfers files directly between local and remote drives.
+- Quick Look previews (`Space`) for images, video, audio, text, and PDFs in both the web UI and desktop app.
 - Live progress for long file operations (copy, move, delete).
-- Running as non-root by default without extra setup. See [Running Docker without root](docker-without-root.md).
+- Running as non-root by default without extra setup, or per-user NAS UID/GID mapping ([NAS users](nas.md)). See [Running Docker without root](docker-without-root.md).
 
 BoxBox works well for browsing server files, uploading large media collections, and [sharing folders with expiring links](share-nas-folder.md) that need no account. It does not replace a full productivity suite.
 
@@ -52,7 +53,7 @@ If you only need file browsing and sharing from your homelab, Nextcloud is overk
 
 ## Notes
 
-This comparison covers BoxBox v0.4.0 and the desktop app in this repository, File Browser v2.63.22, Nextcloud 35, and the Filestash `latest` Docker setup documented in December 2026.
+This comparison covers BoxBox (`v0.4.2` and current `master`, including the desktop app), File Browser v2.63.22, Nextcloud 35, and the Filestash `latest` Docker setup documented in December 2026.
 
 - [BoxBox releases](https://github.com/jR4dh3y/BoxBox/releases)
 - [File Browser Docker installation](https://github.com/filebrowser/filebrowser/blob/v2.63.22/docs/installation.md#docker)

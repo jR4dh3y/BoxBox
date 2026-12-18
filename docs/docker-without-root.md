@@ -15,9 +15,9 @@ PUID=1000
 PGID=1000
 ```
 
-On both new and existing deployments, the runtime user also needs access to `/data` and `/tmp/boxbox`. For images through `v0.4.0`, use the [volume initialization command](docker.md#preferred-deployment) before starting with a custom identity. With an image that supports automatic ownership repair, set `BOXBOX_USER=0:0` in Compose so the entrypoint can prepare both volumes and then drop privileges.
+On both new and existing deployments, the runtime user also needs access to `/data` and `/tmp/boxbox`. For images through `v0.4.0`, use the [volume initialization command](docker.md#preferred-deployment) before starting with a custom identity. On `v0.4.1` and later (which include automatic ownership repair), set `BOXBOX_USER=0:0` in Compose so the entrypoint can prepare both volumes and then drop privileges.
 
-For standalone `docker run` deployments through `v0.4.0`, use `--user` to select a different identity and prepare both volumes yourself. For images with automatic ownership repair, see the [standalone Docker options](docker-options.md#simple-local-container).
+For standalone `docker run` deployments through `v0.4.0`, use `--user` to select a different identity and prepare both volumes yourself. On `v0.4.1` and later (which include automatic ownership repair), see the [standalone Docker options](docker-options.md#simple-local-container).
 
 ## File Permissions on Mounted Paths
 
