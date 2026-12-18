@@ -7,6 +7,7 @@ import { isNativePath, supportsServerTransfer } from '#lib/api/desktop.js';
 import type { ContextMenuItem } from '#lib/components/ui/ContextMenu.svelte';
 import type { FileInfo } from '#lib/api/files.js';
 import {
+	CircleCheck,
 	Copy,
 	Scissors,
 	ClipboardPaste,
@@ -23,6 +24,7 @@ import {
 } from 'lucide-svelte';
 
 export type FileContextAction =
+	| 'select'
 	| 'preview'
 	| 'open-with'
 	| 'open-terminal'
@@ -53,6 +55,8 @@ export interface FileContextMenuOptions {
 	readOnly?: boolean;
 	/** Whether creation actions should be included in this menu */
 	includeCreateActions?: boolean;
+	/** Starts touch selection with the items; a long press does the same, but is hard to find. */
+	selectable?: boolean;
 }
 
 /**
@@ -66,7 +70,8 @@ export function getFileContextMenuItems(options: FileContextMenuOptions): Contex
 		favoritePaths = new Set<string>(),
 		canCreate = false,
 		readOnly = false,
-		includeCreateActions = true
+		includeCreateActions = true,
+		selectable = false
 	} = options;
 	const hasSelection = items.length > 0;
 	const nativeSelection = hasSelection && items.every((item) => isNativePath(item.path));
@@ -103,6 +108,12 @@ export function getFileContextMenuItems(options: FileContextMenuOptions): Contex
 	}
 
 	return [
+		...(selectable
+			? [
+					{ id: 'select', label: 'Select', icon: CircleCheck },
+					{ id: 'separator-select', label: '', separator: true }
+				]
+			: []),
 		...createItems,
 		...(singleItem && isNativePath(items[0].path)
 			? singleFolder
