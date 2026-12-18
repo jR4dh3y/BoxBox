@@ -56,10 +56,11 @@
 />
 
 <!-- svelte-ignore a11y_no_static_element_interactions -->
-<!-- svelte-ignore a11y_click_events_have_key_events -->
+<!-- A menu inside a list or grid keeps its keys from the view's own handler; Escape still reaches the window to close it. -->
 <div
 	class={['fixed inset-0', aboveSidebar ? 'z-[65]' : 'z-50']}
 	onclick={handleBackdropClick}
+	onkeydown={(e) => e.key !== 'Escape' && e.stopPropagation()}
 	oncontextmenu={(e) => {
 		e.preventDefault();
 		onClose();
@@ -79,7 +80,7 @@
 			{:else}
 				<button
 					type="button"
-					class="flex w-full items-center gap-3 px-3 py-2 text-left text-[13px] transition-colors
+					class="flex w-full items-center gap-3 px-3 py-2 text-left text-[13px] transition-colors pointer-coarse:py-2.5
 						{item.disabled
 						? 'cursor-not-allowed text-text-disabled'
 						: 'cursor-pointer text-text-primary hover:bg-surface-secondary'}"
@@ -97,7 +98,7 @@
 					{/if}
 					<span class="flex-1">{item.label}</span>
 					{#if item.shortcut}
-						<span class="text-[11px] text-text-muted">{item.shortcut}</span>
+						<span class="text-[11px] text-text-muted pointer-coarse:hidden">{item.shortcut}</span>
 					{/if}
 				</button>
 			{/if}

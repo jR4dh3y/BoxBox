@@ -91,6 +91,11 @@ export function listMetrics(step: number): ListMetrics {
 	return LIST_STEPS[clampStep(step, LIST_STEPS.length)] ?? LIST_DEFAULT;
 }
 
+/** A row of the one-column phone list: the name over its details, tall enough for a thumb. */
+export function narrowListMetrics(metrics: ListMetrics): ListMetrics {
+	return { rowHeight: Math.max(metrics.rowHeight, 52), icon: Math.max(metrics.icon, 24) };
+}
+
 /** The tile's date line under the size: one `leading-3.5` line. */
 const GRID_DATE_LINE = 14;
 
