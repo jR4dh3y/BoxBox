@@ -29,7 +29,7 @@ pub struct MoveCursor {
     pub how: Move,
 }
 
-gpui::actions!(boxbox, [ToggleActive, OpenMenuKey]);
+gpui::actions!(boxbox, [ToggleActive, OpenMenuKey, ToggleQuickLook]);
 
 /// How long a pause ends a typed name.
 const TYPE_AHEAD_PAUSE: Duration = Duration::from_millis(1000);
@@ -65,6 +65,8 @@ pub fn bind_keys(cx: &mut App) {
         bindings.push(KeyBinding::new(keys, MoveCursor { step, how }, context));
     }
     bindings.push(KeyBinding::new("ctrl-space", ToggleActive, context));
+    // As in Nautilus and Finder: Space shows the item, and Space again closes it.
+    bindings.push(KeyBinding::new("space", ToggleQuickLook, context));
     bindings.push(KeyBinding::new("menu", OpenMenuKey, context));
     bindings.push(KeyBinding::new("shift-f10", OpenMenuKey, context));
     cx.bind_keys(bindings);
@@ -137,7 +139,7 @@ impl Workspace {
         let position = match cursor {
             Some(index) => {
                 let (row, column) = (index / columns, index % columns);
-                let tile = self.grid_metrics();
+                let tile = self.grid_metrics().filling(self.pane_width(target, window));
                 let x = if columns == 1 { 40. } else { tile.padding + column as f32 * (tile.tile_width + tile.gap) + tile.tile_width / 2. };
                 bounds.origin + offset + gpui::point(px(x), px((row as f32 + 0.75) * item_height))
             }

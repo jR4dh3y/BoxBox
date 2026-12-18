@@ -1185,7 +1185,7 @@ impl Chooser {
         )
     }
 
-    fn render_tile(&self, row: usize, cx: &mut Context<Self>) -> Option<FileTile> {
+    fn render_tile(&self, row: usize, width: f32, cx: &mut Context<Self>) -> Option<FileTile> {
         let (index, item, kind, tint) = self.entry(row)?;
         Some(
             FileTile::new(("chooser-tile", row), display_name(&item.name, item.is_dir, true), item.is_dir, self.selection())
@@ -1198,6 +1198,7 @@ impl Chooser {
                 .active(self.active == Some(row))
                 .cut(self.dimmed(item))
                 .zoom(self.grid_zoom)
+                .width(width)
                 .decorate(Self::clickable("chooser-tile", row, cx)),
         )
     }
@@ -1236,6 +1237,7 @@ impl Chooser {
     fn render_grid(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
         let metrics = GridMetrics::new(self.grid_zoom);
         let columns = self.grid_columns(window);
+        let tile_width = metrics.filling(f32::from(window.viewport_size().width) - SIDEBAR).tile_width;
         let rows = self.visible.len().div_ceil(columns);
         div().flex_1().min_h_0().map(|grid| match self.message() {
             Some((glyph, text)) => grid.child(placeholder(glyph, text)),
@@ -1258,7 +1260,7 @@ impl Chooser {
                                     .gap(px(metrics.gap))
                                     .children((start..(start + columns).min(count)).filter_map(|index| {
                                         this.request_thumbnail(index, cx);
-                                        this.render_tile(index, cx)
+                                        this.render_tile(index, tile_width, cx)
                                     }))
                             })
                             .collect::<Vec<_>>()

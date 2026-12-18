@@ -42,9 +42,11 @@ pub(super) fn open<'a>(cx: &'a mut TestAppContext, files: &[&str]) -> (Entity<Wo
     cx.update(crate::components::text_field_bind_keys);
     // These run on the real filesystem and system services, whose threads wake the app.
     cx.executor().allow_parking();
-    let (view, cx) = cx.add_window_view(|window, cx| {
-        Workspace::new(startup::Startup::deferred(api, "home"), Fonts { sans: "sans-serif".into(), mono: "monospace".into() }, window, cx)
+    let (window_root, cx) = cx.add_window_view(|window, cx| {
+        let workspace = cx.new(|cx| Workspace::new(startup::Startup::deferred(api, "home"), Fonts { sans: "sans-serif".into(), mono: "monospace".into() }, window, cx));
+        crate::root::Root::new(workspace)
     });
+    let view = window_root.read_with(cx, |window_root, _| window_root.workspace());
     cx.update(|_, app| {
         view.update(app, |workspace, cx| {
             workspace.preferences = Preferences { default_sort: crate::sort::SortField::Name, default_sort_direction: crate::sort::SortDir::Asc, ..Preferences::default() };
@@ -1390,6 +1392,53 @@ fn clicks_in_the_second_pane_select_there(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn the_details_preview_opens_the_first_panes_file_from_inside_the_second_pane(cx: &mut TestAppContext) {
+    let (view, cx, _fixture) = open(cx, &["a.txt", "b.txt"]);
+    view.update(cx, |workspace, cx| {
+        workspace.preferences.details_panel = true;
+        cx.notify();
+    });
+    cx.simulate_keystrokes("f3");
+    cx.run_until_parked();
+    let first = view.read_with(cx, |workspace, _| workspace.tabs[0].id);
+    click(cx, Box::leak(format!("row-{first}-1").into_boxed_str()));
+    settle(cx);
+    // Details sits in the second pane, and still describes the first.
+    click(cx, "details-preview-open");
+    cx.run_until_parked();
+    let look = view.read_with(cx, |workspace, _| workspace.quick_look.clone()).expect("the preview opens Quick Look");
+    assert_eq!(look.read_with(cx, |look, _| look.shown()), "text b.txt: b.txt");
+    view.read_with(cx, |workspace, _| assert_eq!(workspace.active_pane.0, first, "the first pane stays active"));
+}
+
+#[gpui::test]
+fn details_waits_behind_quick_look_and_loads_once_it_closes(cx: &mut TestAppContext) {
+    let (view, cx, _fixture) = open(cx, &["a.txt", "b.txt"]);
+    view.update(cx, |workspace, cx| {
+        workspace.preferences.details_panel = true;
+        cx.notify();
+    });
+    cx.simulate_keystrokes("down");
+    settle(cx);
+    let details = |cx: &mut VisualTestContext| {
+        view.read_with(cx, |workspace, cx| workspace.details_preview.read(cx).shown_path().map(str::to_string))
+    };
+    let first = details(cx).expect("Details shows the selected file");
+    assert!(first.ends_with("a.txt"), "{first}");
+    cx.simulate_keystrokes("space");
+    cx.run_until_parked();
+    let look = view.read_with(cx, |workspace, _| workspace.quick_look.clone()).expect("Space opens Quick Look");
+    cx.simulate_keystrokes("right");
+    settle(cx);
+    // Quick Look loads the next file; Details, hidden behind it, does not load it again.
+    assert_eq!(look.read_with(cx, |look, _| look.shown()), "text b.txt: b.txt");
+    assert_eq!(details(cx).as_deref(), Some(first.as_str()), "Details did not start a second load");
+    cx.simulate_keystrokes("escape");
+    settle(cx);
+    assert!(details(cx).is_some_and(|path| path.ends_with("b.txt")), "Details loads the file once Quick Look closes");
+}
+
+#[gpui::test]
 fn permission_clicks_are_all_written_after_properties_closes(cx: &mut TestAppContext) {
     use std::os::unix::fs::PermissionsExt as _;
     let (view, cx, fixture) = open(cx, &["a.txt"]);
@@ -1892,4 +1941,88 @@ fn a_customised_folder_shows_its_icon_and_colours_by_every_path(cx: &mut TestApp
     click(cx, "customize-reset");
     click(cx, "customize-done");
     assert_eq!(style(&view, cx, "home/Desktop/sub"), plain);
+}
+
+#[gpui::test]
+fn space_shows_the_item_in_quick_look_which_follows_the_cursor(cx: &mut TestAppContext) {
+    let (view, cx, fixture) = open(cx, &["a.txt", "b.txt", "photo.png", "folder/"]);
+    image::RgbaImage::from_pixel(3, 2, image::Rgba([0, 120, 255, 255])).save(fixture.root.join("photo.png")).unwrap();
+    cx.simulate_keystrokes("down space");
+    cx.run_until_parked();
+    let look = view.read_with(cx, |workspace, _| workspace.quick_look.clone()).expect("Space opens Quick Look");
+    let shown = |cx: &mut VisualTestContext| look.read_with(cx, |look, _| look.shown());
+    assert_eq!(shown(cx), "folder folder");
+    // It is drawn in the window, with a strip of the folder's items.
+    settle(cx);
+    assert!(cx.debug_bounds("quick-look-tile-3").is_some());
+
+    // Its arrow keys move the folder's cursor, and the preview follows it.
+    cx.simulate_keystrokes("right");
+    cx.run_until_parked();
+    assert_eq!(cursor(&view, cx), (Some(1), vec!["a.txt".into()]));
+    assert_eq!(shown(cx), "text a.txt: a.txt");
+    cx.simulate_keystrokes("down down");
+    cx.run_until_parked();
+    assert_eq!(shown(cx), "picture photo.png: 3x2");
+    cx.simulate_keystrokes("up");
+    cx.run_until_parked();
+    assert_eq!(shown(cx), "text b.txt: b.txt");
+    // A tile in the strip shows its item.
+    settle(cx);
+    click(cx, "quick-look-tile-0");
+    cx.run_until_parked();
+    assert_eq!(shown(cx), "folder folder");
+    // The folder's keys do not act behind it.
+    cx.simulate_keystrokes("delete");
+    cx.run_until_parked();
+    assert!(fixture.root.join("folder").exists());
+
+    // Space closes it and gives the keys back to the folder.
+    cx.simulate_keystrokes("space");
+    cx.run_until_parked();
+    assert!(view.read_with(cx, |workspace, _| workspace.quick_look.is_none()), "Space closes Quick Look");
+    cx.simulate_keystrokes("down");
+    assert_eq!(cursor(&view, cx), (Some(1), vec!["a.txt".into()]));
+    cx.simulate_keystrokes("space");
+    cx.run_until_parked();
+    assert!(view.read_with(cx, |workspace, _| workspace.quick_look.is_some()), "Space opens it again");
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+    assert!(view.read_with(cx, |workspace, _| workspace.quick_look.is_none()), "Escape closes it");
+}
+
+#[gpui::test]
+fn quick_look_text_reads_in_the_editor_and_gives_the_keyboard_back(cx: &mut TestAppContext) {
+    let (view, cx, fixture) = open(cx, &["notes.md", "z.txt"]);
+    std::fs::write(fixture.root.join("notes.md"), "# Box\nA box, a Box and BOX.\n").unwrap();
+    cx.simulate_keystrokes("down space");
+    cx.run_until_parked();
+    settle(cx);
+    let look = view.read_with(cx, |workspace, _| workspace.quick_look.clone()).expect("Space opens Quick Look");
+    let reading = |cx: &mut VisualTestContext| cx.update(|window, cx| look.read(cx).reading(window, cx)).expect("text is shown");
+    assert_eq!(reading(cx), (false, false), "Quick Look keeps the keyboard, so arrows still step");
+    // W wraps the lines and back.
+    cx.simulate_keystrokes("w");
+    settle(cx);
+    assert_eq!(reading(cx), (true, false));
+    cx.simulate_keystrokes("w");
+    settle(cx);
+    // Ctrl+F gives the editor the keyboard for its Find; Escape there closes Find,
+    // the next hands the keyboard back, and the one after closes Quick Look.
+    cx.simulate_keystrokes("ctrl-f");
+    settle(cx);
+    assert_eq!(reading(cx), (false, true));
+    cx.simulate_keystrokes("escape");
+    settle(cx);
+    if reading(cx).1 {
+        cx.simulate_keystrokes("escape");
+        settle(cx);
+    }
+    assert_eq!(reading(cx), (false, false));
+    cx.simulate_keystrokes("down");
+    cx.run_until_parked();
+    assert_eq!(look.read_with(cx, |look, _| look.shown()), "text z.txt: z.txt", "the arrows step through the folder again");
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+    assert!(view.read_with(cx, |workspace, _| workspace.quick_look.is_none()));
 }

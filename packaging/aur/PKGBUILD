@@ -15,7 +15,12 @@ optdepends=('udisks2: disks and removable drives in the sidebar'
             'gvfs-mtp: phones over MTP'
             'xclip: X11 file clipboard'
             'ffmpeg: video thumbnails'
-            'poppler: PDF thumbnails')
+            'poppler: PDF thumbnails'
+            'poppler-glib: PDF pages in Quick Look'
+            'gst-plugins-base: video and audio in Quick Look'
+            'gst-plugins-good: more video and audio formats in Quick Look'
+            'gst-libav: H.264, HEVC and other video formats in Quick Look'
+            'libarchive: Extract and Extract to… for archives')
 provides=('boxbox')
 conflicts=('boxbox')
 options=('!debug')

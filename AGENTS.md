@@ -44,7 +44,7 @@ Read the code that runs before you change it. Prefer the smallest complete chang
 
 - Build each feature the way a native file manager does: talk to the system directly (D-Bus services such as UDisks2 and GVfs, Wayland protocols, freedesktop specs, the kernel). Do not copy how the Go server or the Electrobun host did it, and do not shell out to a command-line tool where the system offers an API.
 - Follow Linux file manager behaviour (Thunar, Nautilus, Dolphin) when it differs from the web UI. The web UI sets the look, not the behaviour.
-- Hand files to their native apps instead of rebuilding web previews or editors.
+- Hand files to their native apps for editing. Quick Look (`desktop/src/quick_look/`) previews them with the system's own libraries; do not rebuild the web previews or editors.
 - Keep filesystem, D-Bus, process and sorting work off the UI thread.
 - `desktop/UI_MAP.md` lists what exists and what is left.
 

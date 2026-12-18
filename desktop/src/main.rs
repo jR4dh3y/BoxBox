@@ -19,6 +19,7 @@ mod instance;
 mod drag_out;
 mod file_icons;
 mod format;
+mod gestures;
 mod transfer;
 mod heap;
 #[cfg(target_os = "linux")]
@@ -45,6 +46,10 @@ mod progress;
 mod render_gpu;
 mod persist;
 mod profile;
+mod helper;
+mod library;
+mod quick_look;
+mod root;
 mod search;
 mod share_status;
 #[cfg_attr(windows, path = "windows/secrets.rs")]
@@ -68,6 +73,7 @@ use crate::api::Api;
 use crate::workspace::Workspace;
 
 fn main() {
+    helper::dispatch();
     #[cfg(windows)]
     local::thumbnails::dispatch_worker();
     let (initial_path, gallery) = match cli::parse(std::env::args_os().skip(1)) {
@@ -214,14 +220,15 @@ fn main() {
                     #[cfg(windows)]
                     windows::context_menu::warm();
                     drag_out::init(window, cx);
-                    cx.new(|cx| {
+                    let workspace = cx.new(|cx| {
                         let _span = profile::span("Workspace::new");
                         let mut workspace = Workspace::new(start, fonts, window, cx);
                         if let Some(launches) = launches {
                             workspace.receive_launches(launches, window, cx);
                         }
                         workspace
-                    })
+                    });
+                    cx.new(|_| root::Root::new(workspace))
                 },
             );
             show(opening, "BoxBox", Some(span), cx);

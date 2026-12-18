@@ -37,6 +37,16 @@ Search matches every word of the query against file names below the open folder,
 
 The sidebar lists disks from UDisks2, and phones and network shares from GVfs, both over D-Bus. A row shows how full a mounted volume is, a mark when it is read-only, and is dimmed while unmounted; an encrypted volume shows a lock and asks for its passphrase. Type `smb://server/share`, `sftp://user@host/path` or `ftp://host` in the location bar (Ctrl+L) to mount and open a network location. Network backends are GVfs packages: `gvfs-smb` for SMB, `gvfs-mtp` for phones.
 
+### Quick Look
+
+Press Space on a file to preview it over the folder, and Space or Escape to close it. The arrow keys, or the strip of the folder's items along the bottom, step through the folder, and Enter opens the file in its app. The controls fade away while the pointer rests. Pictures zoom with the wheel, `+`, `-` and a double click, move when dragged, and turn with `R` (`Shift+R` turns back). PDFs scroll through every page, zoom with Ctrl and the wheel, and turn with `R` too. A touchpad pinch zooms pictures, PDFs and text about its centre; on Wayland, turning two fingers past 40° also turns the picture or pages a quarter. Text opens in [GPUI Kit](https://gpui-kit.com)'s code editor, read-only and uncoloured: lines are numbered, `W` wraps them, Ctrl+F or `/` finds, and the mouse selects and Ctrl+C copies. Open in App gives a real editor's colours. Text sizes up with Ctrl and the wheel or `+`. Quick Look keeps the keyboard until the text is clicked or searched, so the arrow keys step through the folder; Escape gives it back. Video and audio play with seek, mute and a volume slider; the volume carries to the next file. Other types show their thumbnail.
+
+The Details panel (F11) shows the same preview of the selected file above its details, at its final size from the moment it is selected; a video shows its thumbnail until Play. Drag the panel's left edge to size it.
+
+PDFs, video, audio and archives are read in a helper process, the same program started again, so a broken or hostile file takes down only the helper. On Linux, playback uses GStreamer and PDF pages use Poppler's GLib library. Both are loaded when they are needed, so BoxBox starts without them. On Debian and Ubuntu, `sudo apt install gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-libav libpoppler-glib8t64` covers common formats. On Windows, playback uses Media Foundation's Media Engine and PDF pages Windows' own renderer; Windows N needs the Media Feature Pack for video.
+
+An archive's menu has Extract and Extract to…. They use libarchive: `libarchive13` on Linux, and on Windows the copy Explorer extracts with (`archiveint.dll`, Windows 10 1809 and later). They read ZIP, 7z, RAR, tar and its compressions, and ISO. A single item keeps its own name; several go into a folder named after the archive. Extraction stops before it would leave less than 1 GB (or a twentieth of a small drive) free.
+
 ## Screenshots
 
 | List | Grid |
@@ -123,6 +133,8 @@ BOXBOX_PARITY_SERVER=/absolute/path/to/server cargo test desktop_workflow
 ```
 
 The workflow uses a temporary filesystem and, in remote mode, its own loopback Go process. The GPUI test platform cannot open a native file chooser, so wallpaper installation is invoked directly and subsequent settings controls are clicked.
+
+On Linux, the preview and extraction tests use the real system libraries and make their samples with `ffmpeg`. Install them before `cargo test`; on Debian and Ubuntu, `sudo apt install ffmpeg gstreamer1.0-plugins-base libpoppler-glib8t64 libarchive13t64`. On Windows, the Media Engine tests skip on editions without Media Foundation; set `BOXBOX_TEST_VIDEO` to an H.264 MP4 to run the video test too.
 
 ## Regenerating icons
 

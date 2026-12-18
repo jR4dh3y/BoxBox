@@ -63,14 +63,19 @@ impl Workspace {
                     }
                 }, cx));
             }
+            if single_file {
+                entries.push(self.menu_item("context-quick-look", "Quick Look", "eye", |this, window, cx| this.context_quick_look(window, cx), cx).shortcut("Space"));
+            }
             #[cfg(target_os = "linux")]
             if single_file && local {
                 entries.extend(self.open_with_entries(&menu.extras, cx));
+                entries.extend(self.extract_entries(crate::workspace::operations::PaneTarget(pane.id), items, read_only, cx));
             }
             // The Shell's own `openas` row is left out of its commands for this one.
             #[cfg(windows)]
             if single_file && local {
                 entries.push(self.menu_item("context-open-with", "Open With…", "app-window", |this, window, cx| this.context_open_with(window, cx), cx));
+                entries.extend(self.extract_entries(crate::workspace::operations::PaneTarget(pane.id), items, read_only, cx));
             }
             let folders = items.iter().filter(|item| item.is_dir).count();
             if folders > 0 {

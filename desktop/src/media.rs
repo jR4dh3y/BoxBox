@@ -17,6 +17,12 @@ static STAGING_SEQUENCE: AtomicU64 = AtomicU64::new(0);
 
 /// Resolve a file to a local real path or stage a private remote copy for desktop use.
 pub fn prepare_file(api: &Api, item: &FileInfo) -> Result<PathBuf> {
+    prepare_file_at_most(api, item, None)
+}
+
+/// As `prepare_file`, but a server's file is copied only up to `limit` bytes,
+/// whatever its listing said; past that, the copy stops and is removed.
+pub fn prepare_file_at_most(api: &Api, item: &FileInfo, limit: Option<u64>) -> Result<PathBuf> {
     ensure_file(item)?;
     if let Some(path) = local_file(api, &item.path)? {
         return Ok(path);
@@ -31,7 +37,7 @@ pub fn prepare_file(api: &Api, item: &FileInfo) -> Result<PathBuf> {
             bail!("staging target already exists");
         }
         let downloaded = api
-            .download(&staged_item, &staging_dir)
+            .download_at_most(&staged_item, &staging_dir, limit)
             .with_context(|| format!("cannot stage remote file {}", item.path))?;
         if downloaded != target || !downloaded.is_file() {
             bail!("provider returned an unexpected staged file path");
