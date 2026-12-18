@@ -126,7 +126,7 @@
 	}
 
 	const headerBtnClass =
-		'w-7 h-7 flex items-center justify-center bg-transparent border-none rounded text-text-secondary cursor-pointer transition-all duration-100 hover:bg-surface-elevated hover:text-text-primary disabled:cursor-not-allowed disabled:opacity-40 disabled:hover:bg-transparent disabled:hover:text-text-secondary';
+		'w-7 h-7 pointer-coarse:w-9 pointer-coarse:h-9 flex items-center justify-center bg-transparent border-none rounded text-text-secondary cursor-pointer transition-all duration-100 hover:bg-surface-elevated hover:text-text-primary disabled:cursor-not-allowed disabled:opacity-40 disabled:hover:bg-transparent disabled:hover:text-text-secondary';
 </script>
 
 <svelte:window onkeydown={handleKeydown} />
@@ -135,7 +135,7 @@
 	<div
 		class="fixed inset-0 z-[1000] flex items-center justify-center bg-black/85 {isFullscreen
 			? 'p-0'
-			: 'p-10'}"
+			: 'p-0 sm:p-10'}"
 		onclick={handleBackdropClick}
 		onkeydown={handleKeydown}
 		role="dialog"
@@ -146,7 +146,7 @@
 		<div
 			class="flex h-full w-full flex-col overflow-hidden rounded-lg bg-surface-primary shadow-2xl {isFullscreen
 				? 'max-h-none max-w-none rounded-none'
-				: 'max-h-[90vh] max-w-[1200px]'}"
+				: 'max-w-[1200px] max-sm:rounded-none sm:max-h-[90vh]'}"
 		>
 			<!-- Header -->
 			<header
@@ -194,9 +194,10 @@
 							<Download size={16} />
 						</button>
 					{/if}
+					<!-- A phone's preview already fills the screen. -->
 					<button
 						type="button"
-						class={headerBtnClass}
+						class="{headerBtnClass} max-sm:hidden"
 						onclick={toggleFullscreen}
 						title={isFullscreen ? 'Exit fullscreen' : 'Fullscreen'}
 					>

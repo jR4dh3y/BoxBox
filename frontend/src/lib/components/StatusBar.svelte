@@ -33,7 +33,7 @@
 	});
 
 	const viewButtonClass =
-		'flex h-5.5 w-5.5 cursor-pointer items-center justify-center rounded-sm border-none bg-transparent text-text-muted transition-all duration-100 hover:text-text-secondary';
+		'flex h-5.5 w-5.5 pointer-coarse:h-8 pointer-coarse:w-8 cursor-pointer items-center justify-center rounded-sm border-none bg-transparent text-text-muted transition-all duration-100 hover:text-text-secondary';
 	const activeViewButtonClass = 'bg-surface-elevated text-text-primary';
 </script>
 

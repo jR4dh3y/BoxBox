@@ -4,6 +4,8 @@ import {
 	columnSpecs,
 	fitLayout,
 	layoutMinWidth,
+	MIN_NAME,
+	NARROW_PANE,
 	newLayout,
 	type Column,
 	type ColumnLayout,
@@ -42,6 +44,8 @@ export class ColumnTable {
 	private dragging = $state.raw<ColumnLayout | null>(null);
 
 	readonly layout: ColumnLayout;
+	/** Name only, with the details under it; the saved layout comes back in a wider pane. */
+	readonly narrow: boolean;
 	readonly specs: ColumnSpec[];
 	readonly minWidth: number;
 
@@ -51,8 +55,13 @@ export class ColumnTable {
 			const shown = this.dragging ?? layout;
 			return this.paneWidth > 0 ? fitLayout(shown, this.paneWidth) : shown;
 		});
-		this.specs = $derived(columnSpecs(this.layout));
-		this.minWidth = $derived(layoutMinWidth(this.layout));
+		this.narrow = $derived(this.paneWidth > 0 && this.paneWidth < NARROW_PANE);
+		this.specs = $derived(
+			this.narrow
+				? [{ column: 'name', width: { kind: 'fill', min: MIN_NAME } }]
+				: columnSpecs(this.layout)
+		);
+		this.minWidth = $derived(this.narrow ? MIN_NAME : layoutMinWidth(this.layout));
 	}
 
 	/** Svelte action for the scrolling element the table fills. */
