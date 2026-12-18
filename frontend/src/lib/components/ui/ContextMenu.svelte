@@ -56,10 +56,11 @@
 />
 
 <!-- svelte-ignore a11y_no_static_element_interactions -->
-<!-- svelte-ignore a11y_click_events_have_key_events -->
+<!-- A menu inside a list or grid keeps its keys from the view's own handler; Escape still reaches the window to close it. -->
 <div
 	class={['fixed inset-0', aboveSidebar ? 'z-[65]' : 'z-50']}
 	onclick={handleBackdropClick}
+	onkeydown={(e) => e.key !== 'Escape' && e.stopPropagation()}
 	oncontextmenu={(e) => {
 		e.preventDefault();
 		onClose();

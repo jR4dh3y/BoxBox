@@ -287,8 +287,9 @@
 
 	function openItemMenu(item: FileInfo, x: number, y: number) {
 		gridElement?.focus({ preventScroll: true });
-		if (touch) {
-			// Opening the menu leaves the selection, and selection mode, as they were.
+		// A mouse's right-click on a tablet picks the item, as it does on a desktop.
+		if (touchScreen.finger) {
+			// A finger's menu leaves the selection, and selection mode, as they were.
 			contextMenu = { x, y, items: cursor.menuTargets(item), selectable: !selecting };
 			return;
 		}

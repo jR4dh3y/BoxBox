@@ -207,6 +207,16 @@
 	const touch = $derived(touchScreen.current);
 	/** Touch selection: rows show round checks, and a tap picks instead of opening. */
 	const selecting = $derived(touch && cursor.selecting);
+	// The round checks load with the first selection. Until they do, or if they fail, rows keep
+	// their icons and the selected background still marks what is picked.
+	let RoundCheck = $state.raw<typeof import('./RoundCheck.svelte').default>();
+	$effect(() => {
+		if (selecting && !RoundCheck)
+			import('./RoundCheck.svelte').then(
+				(module) => (RoundCheck = module.default),
+				() => {}
+			);
+	});
 	// Fingers select by long press, so the setting's checkboxes are for a mouse.
 	const showCheckboxes = $derived(selectionCheckboxes && !touch);
 	// The keyboard cursor's mark means nothing to a finger.
@@ -330,8 +340,9 @@
 
 	function openItemMenu(item: FileInfo, x: number, y: number) {
 		focusTable();
-		if (touch) {
-			// Opening the menu leaves the selection, and selection mode, as they were.
+		// A mouse's right-click on a tablet picks the item, as it does on a desktop.
+		if (touchScreen.finger) {
+			// A finger's menu leaves the selection, and selection mode, as they were.
 			contextMenu = { x, y, items: cursor.menuTargets(item), selectable: !selecting };
 			return;
 		}
@@ -594,12 +605,9 @@
 												? 'text-folder'
 												: 'text-text-secondary'}"
 										>
-											{#if selecting}
+											{#if selecting && RoundCheck}
 												<!-- While touch selection lasts, each icon turns into its round check. -->
-												<!-- It loads with the first long press, so a mouse never downloads it. -->
-												{#await import('./RoundCheck.svelte') then { default: RoundCheck }}
-													<RoundCheck checked={isSelected(item.path)} size={metrics.icon} />
-												{/await}
+												<RoundCheck checked={isSelected(item.path)} size={metrics.icon} />
 											{:else}
 												<span
 													class="flex items-center justify-center {showCheckboxes
