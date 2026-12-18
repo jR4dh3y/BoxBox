@@ -1412,6 +1412,33 @@ fn the_details_preview_opens_the_first_panes_file_from_inside_the_second_pane(cx
 }
 
 #[gpui::test]
+fn details_waits_behind_quick_look_and_loads_once_it_closes(cx: &mut TestAppContext) {
+    let (view, cx, _fixture) = open(cx, &["a.txt", "b.txt"]);
+    view.update(cx, |workspace, cx| {
+        workspace.preferences.details_panel = true;
+        cx.notify();
+    });
+    cx.simulate_keystrokes("down");
+    settle(cx);
+    let details = |cx: &mut VisualTestContext| {
+        view.read_with(cx, |workspace, cx| workspace.details_preview.read(cx).shown_path().map(str::to_string))
+    };
+    let first = details(cx).expect("Details shows the selected file");
+    assert!(first.ends_with("a.txt"), "{first}");
+    cx.simulate_keystrokes("space");
+    cx.run_until_parked();
+    let look = view.read_with(cx, |workspace, _| workspace.quick_look.clone()).expect("Space opens Quick Look");
+    cx.simulate_keystrokes("right");
+    settle(cx);
+    // Quick Look loads the next file; Details, hidden behind it, does not load it again.
+    assert_eq!(look.read_with(cx, |look, _| look.shown()), "text b.txt: b.txt");
+    assert_eq!(details(cx).as_deref(), Some(first.as_str()), "Details did not start a second load");
+    cx.simulate_keystrokes("escape");
+    settle(cx);
+    assert!(details(cx).is_some_and(|path| path.ends_with("b.txt")), "Details loads the file once Quick Look closes");
+}
+
+#[gpui::test]
 fn permission_clicks_are_all_written_after_properties_closes(cx: &mut TestAppContext) {
     use std::os::unix::fs::PermissionsExt as _;
     let (view, cx, fixture) = open(cx, &["a.txt"]);
