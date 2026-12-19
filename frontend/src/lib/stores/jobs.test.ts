@@ -79,6 +79,19 @@ describe('jobsStore.onFinished', () => {
 		}
 		assert.equal(calls, 2);
 	});
+
+	test('a job that finishes before its creation reply still finishes', () => {
+		let calls = 0;
+		jobsStore.onFinished = () => calls++;
+		jobsStore.updateFromWebSocket({ jobId: 'job-1', state: 'running', progress: 50 });
+		jobsStore.updateFromWebSocket({ jobId: 'job-1', state: 'completed', progress: 100 });
+		assert.equal(jobsStore.jobs.size, 0);
+
+		jobsStore.upsertJob(job('pending'));
+		assert.equal(jobsStore.jobs.get('job-1')?.state, 'completed');
+		assert.equal(jobsStore.active.length, 0);
+		assert.equal(calls, 1);
+	});
 });
 
 describe('delayed job creation during a reconnect reload', () => {
@@ -147,7 +160,10 @@ describe('delayed job creation during a reconnect reload', () => {
 						releaseCreation();
 						await creation;
 					}
-					assert.deepEqual(jobsStore.jobs.get(pending.id), completed);
+					// The socket's completion may be kept over the listing's equal one.
+					const kept = jobsStore.jobs.get(pending.id);
+					assert.equal(kept?.state, 'completed');
+					assert.equal(kept?.progress, 100);
 					assert.equal(jobsStore.active.length, 0);
 					assert.equal(calls, 1);
 					jobsStore.upsertJob(pending);
