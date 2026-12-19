@@ -12,11 +12,15 @@ BoxBox is a self-hosted file manager for homelab and NAS servers, paired with a 
 | [Desktop app](desktop.md) | Download, install, pair, and update the desktop app on Windows and Linux. |
 | [Configuration](configuration.md) | Configure users, upload limits, origins, and ports. |
 | [Mount points](mounts.md) | Choose which folders BoxBox shows, and how they map into Docker. |
-| [NAS users](nas.md) | Read and write as each person's own NAS user, so files get the right owner. |
+| [Share links](share-links.md) | Share files or folders with expiring, revocable links that need no account. |
+| [Share a NAS folder](share-nas-folder.md) | Step by step: share a photo folder for 7 days, view only, then revoke the link. |
+| [Running Docker without root](docker-without-root.md) | BoxBox runs as UID `10001` by default. Pick another user with `PUID` and `PGID`. |
+| [NAS users](nas.md) | Read and write as each person's own NAS user, so files get the right owner. Available since `v0.4.0`. |
 | [Security](security.md) | Harden credentials, mounted paths, reverse proxy, and network exposure. |
 | [Troubleshooting](troubleshooting.md) | Diagnose startup and sign-in problems. |
 | [Files and sharing problems](troubleshooting-files.md) | Diagnose mount, upload, preview, share link, and WebSocket problems. |
 | [Release notes](release-notes.md) | See what changed in each release and how to upgrade. |
+| [Comparison](comparison.md) | Compare BoxBox with FileBrowser, Filestash, and Nextcloud. |
 | [API reference](api.md) | Use the REST, streaming, and WebSocket endpoints directly. |
 | [Architecture](architecture.md) | Understand the Go backend, Svelte frontend, and embedded static deployment. |
 | [Development](development.md) | Run the backend, frontend, desktop app, and website locally. |
@@ -29,7 +33,7 @@ The [desktop app guide](desktop.md) covers Windows and Linux downloads, runtime 
 
 ## Current Runtime Facts
 
-- The production image is a single container.
+- The production image is a single container. In standard mode the server runs as non-root UID and GID `10001` by default; see [Running Docker without root](docker-without-root.md).
 - The preferred deployment is Docker Compose pulling `ghcr.io/jr4dh3y/boxbox`.
 - The server listens on port `8080` by default (it was `80` before `v0.3.0`).
 - The frontend static build is embedded into the Go binary.
@@ -40,7 +44,7 @@ The [desktop app guide](desktop.md) covers Windows and Linux downloads, runtime 
 
 ## Required Credentials
 
-BoxBox refuses to start without a user, a bcrypt password hash, and a JWT secret of at least 32 bytes:
+BoxBox refuses to start without a user, a bcrypt password hash, and a JWT secret of at least 32 bytes (on `v0.4.1` and later, `BOXBOX_USERS_admin` is optional—you can create the first account in the browser using the setup token logged at startup):
 
 ```bash
 BOXBOX_JWT_SECRET="$(openssl rand -base64 32)"
@@ -51,4 +55,4 @@ Generate the hash with `htpasswd -bnBC 12 admin 'your-password' | cut -d: -f2`.
 
 ## Scope
 
-BoxBox is intentionally a focused file manager. Share links let you hand a file or folder to someone without an account, but BoxBox is not a multi-tenant cloud storage platform, media server, or identity provider. Keep deployments private, use a reverse proxy with TLS when exposed beyond localhost, and mount only the directories you actually need.
+BoxBox is intentionally a focused file manager. Share links let you hand a file or folder to someone without an account (see [Share a NAS folder with an expiring link](share-nas-folder.md)), but BoxBox is not a multi-tenant cloud storage platform, media server, or identity provider. Keep deployments private, use a reverse proxy with TLS when exposed beyond localhost, and mount only the directories you actually need.

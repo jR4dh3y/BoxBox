@@ -105,7 +105,7 @@ If `users` is empty and there is no single-sign-on account, BoxBox starts in set
 
 The setup page also asks for a setup token, so reaching the port is not enough to claim the server. BoxBox prints a new random token in the server log at each start while setup is waiting (`setup_token=...`). To choose the token yourself, set `BOXBOX_SETUP_TOKEN` to at least 16 characters, such as the output of `openssl rand -hex 16`; BoxBox then does not print it. A shorter value stops startup.
 
-First-run setup needs an image newer than `v0.4.0`. Published images through `v0.4.0` still refuse to start without a configured account.
+First-run setup needs `v0.4.1` or later (including `latest`). Published images through `v0.4.0` still refuse to start without a configured account.
 
 A hash in `users` or `BOXBOX_USERS_<name>` skips setup. That list is the account list: the saved file is not merged with it. To keep the setup account and add another, put every hash in the config. A damaged `admin-account.json` stops startup instead of opening setup again. `oidc.disable_password_login` with no usable account still stops startup, because there is no password to choose. NAS mode ignores the saved account. Each NAS identity account needs a password hash in `users`, or an entry in `oidc.users`.
 
