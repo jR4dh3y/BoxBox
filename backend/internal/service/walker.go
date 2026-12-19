@@ -32,6 +32,9 @@ type WalkOptions struct {
 	// UnreadableFolder, when set, hears of each folder that cannot be listed,
 	// and the walk goes on without the folder's items.
 	UnreadableFolder func(path string, err error)
+	// UnreadableEntry, when set, hears of each entry whose metadata cannot be
+	// read, and the walk goes on without the entry or its items.
+	UnreadableEntry func(path string, err error)
 }
 
 func (opts WalkOptions) skip() {
@@ -126,6 +129,10 @@ func (w *filesystemWalker) Walk(
 			if opts.LoadMetadata {
 				metadata, err = entry.Info()
 				if err != nil {
+					if opts.UnreadableEntry != nil {
+						opts.UnreadableEntry(path, err)
+						continue
+					}
 					if opts.SkipUnreadable {
 						opts.skip()
 						continue

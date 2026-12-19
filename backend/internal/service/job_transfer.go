@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"maps"
 	"os"
 	"path"
 	"path/filepath"
@@ -60,13 +61,15 @@ type askingTransfer struct {
 	// children lists each source folder's entries from one traversal; sizes
 	// holds the bytes of regular files below each source folder. A move reads
 	// them only when a rename cannot do the work. A folder that could not be
-	// listed is in unreadable, and fails when its turn comes.
+	// listed is in unreadable, and an entry whose metadata could not be read
+	// is in unstatted with no Metadata; each asks when its turn comes.
 	root       string
 	rootInfo   fs.FileInfo
 	treeLoaded bool
 	children   map[string][]WalkEntry
 	sizes      map[string]int64
 	unreadable map[string]error
+	unstatted  map[string]error
 	counter    *byteCounter
 	// spaceChecked is set once a move knows it crosses filesystems.
 	spaceChecked bool
@@ -91,6 +94,7 @@ func (s *jobService) executeAskingTransfer(ctx context.Context, job *model.Job, 
 		children:   map[string][]WalkEntry{},
 		sizes:      map[string]int64{},
 		unreadable: map[string]error{},
+		unstatted:  map[string]error{},
 		policy:     answerPolicy{conflicts: map[conflictKinds]model.JobAnswer{}},
 	}
 	var err error
@@ -143,23 +147,37 @@ func (t *askingTransfer) loadTree() error {
 }
 
 // read adds the tree below folder to the loaded tree and its bytes to the
-// job's size. A folder that cannot be listed goes to unreadable instead of
-// failing the job.
+// job's size. A folder that cannot be listed goes to unreadable, and an entry
+// whose metadata cannot be read to unstatted, instead of failing the job. A
+// failed read adds nothing, so a retry does not list entries twice.
 func (t *askingTransfer) read(folder string) error {
+	// A question may have waited long enough for the folder to become a link.
+	if err := t.confirmSourceFolder(folder); err != nil {
+		return err
+	}
+	children := map[string][]WalkEntry{}
+	sizes := map[string]int64{}
+	unreadable, unstatted := map[string]error{}, map[string]error{}
 	var bytes int64
+	// Links are entries; the walker never descends through them.
 	options := WalkOptions{
 		IncludeHidden: true, LoadMetadata: true, IncludeSymlinks: true,
-		UnreadableFolder: func(path string, err error) { t.unreadable[path] = err },
+		UnreadableFolder: func(path string, err error) { unreadable[path] = err },
+		UnreadableEntry: func(path string, err error) {
+			parent := filepath.Dir(path)
+			children[parent] = append(children[parent], WalkEntry{Path: path})
+			unstatted[path] = err
+		},
 	}
 	err := t.s.walker.Walk(t.ctx, folder, options, func(entry WalkEntry) error {
 		parent := filepath.Dir(entry.Path)
-		t.children[parent] = append(t.children[parent], entry)
+		children[parent] = append(children[parent], entry)
 		if !entry.Metadata.Mode().IsRegular() {
 			return nil
 		}
 		bytes += entry.Metadata.Size()
 		for dir := parent; ; dir = filepath.Dir(dir) {
-			t.sizes[dir] += entry.Metadata.Size()
+			sizes[dir] += entry.Metadata.Size()
 			if dir == t.root || dir == filepath.Dir(dir) {
 				break
 			}
@@ -169,12 +187,47 @@ func (t *askingTransfer) read(folder string) error {
 	if err != nil {
 		return err
 	}
+	for parent, entries := range children {
+		t.children[parent] = append(t.children[parent], entries...)
+	}
+	for dir, size := range sizes {
+		t.sizes[dir] += size
+	}
+	maps.Copy(t.unreadable, unreadable)
+	maps.Copy(t.unstatted, unstatted)
+	t.grow(bytes)
+	return nil
+}
+
+// grow adds bytes found after the job started to its size.
+func (t *askingTransfer) grow(bytes int64) {
 	t.counter.total += bytes
 	t.s.updateJobIf(t.job, func(job *model.Job) bool {
 		job.BytesTotal = t.counter.total
 		return true
 	})
-	return nil
+}
+
+// restat reads the metadata of an entry the walk could not, until it works
+// (true) or the user skips the entry (false with nil). A folder's tree is
+// read then.
+func (t *askingTransfer) restat(entry string) (fs.FileInfo, bool, error) {
+	var info fs.FileInfo
+	ok, err := t.attempt(entry, 0, func() error {
+		var err error
+		if info, err = t.s.fs.Lstat(entry); err != nil {
+			return err
+		}
+		switch {
+		case info.IsDir():
+			return t.read(entry)
+		case info.Mode().IsRegular():
+			t.grow(info.Size())
+		}
+		return nil
+	}, entry)
+	delete(t.unstatted, entry)
+	return info, ok, err
 }
 
 // size is the bytes an item brings: a file's size, or its folder's files.
@@ -328,14 +381,36 @@ func (t *askingTransfer) confirm(paths ...string) error {
 		if !pathWithinRoot(root, folder) {
 			root = t.sourceReal
 		}
-		resolved, err := resolveWritablePathWithinMount(t.s.fs, &model.MountPoint{Path: root}, folder)
-		if err != nil {
+		if err := t.resolvesToItself(root, folder); err != nil {
 			return err
 		}
-		if resolved != folder {
-			return errFolderChanged
-		}
 		t.confirmed[folder] = true
+	}
+	return nil
+}
+
+// confirmSourceFolder checks that folder itself, before it is listed, is
+// still a real folder inside the source mount rather than a link.
+func (t *askingTransfer) confirmSourceFolder(folder string) error {
+	info, err := t.s.fs.Lstat(folder)
+	if err != nil {
+		return err
+	}
+	if !info.IsDir() {
+		return errFolderChanged
+	}
+	return t.resolvesToItself(t.sourceReal, folder)
+}
+
+// resolvesToItself checks that no link on folder's path leads elsewhere, and
+// that folder is inside root.
+func (t *askingTransfer) resolvesToItself(root, folder string) error {
+	resolved, err := resolveWritablePathWithinMount(t.s.fs, &model.MountPoint{Path: root}, folder)
+	if err != nil {
+		return err
+	}
+	if resolved != folder {
+		return errFolderChanged
 	}
 	return nil
 }
@@ -605,19 +680,30 @@ func (t *askingTransfer) fill(source, target string) error {
 	}
 	if _, unreadable := t.unreadable[source]; unreadable {
 		ok, err := t.attempt(source, 0, func() error {
-			// Each try lists the folder again.
+			// Each try lists the folder again, and read first confirms it.
 			delete(t.unreadable, source)
 			if err := t.read(source); err != nil {
 				return err
 			}
 			return t.unreadable[source]
-		}, target)
+		}, source, target)
 		if !ok {
 			return err
 		}
 	}
 	for _, child := range t.children[source] {
-		if err := t.put(child.Path, child.Metadata, filepath.Join(target, filepath.Base(child.Path))); err != nil {
+		info := child.Metadata
+		if _, unstatted := t.unstatted[child.Path]; unstatted {
+			var ok bool
+			var err error
+			if info, ok, err = t.restat(child.Path); !ok {
+				if err != nil {
+					return err
+				}
+				continue
+			}
+		}
+		if err := t.put(child.Path, info, filepath.Join(target, filepath.Base(child.Path))); err != nil {
 			return err
 		}
 	}
@@ -628,6 +714,9 @@ func (t *askingTransfer) fill(source, target string) error {
 		return nil
 	}
 	_, err := t.attempt(source, 0, func() error {
+		if err := t.confirmSourceFolder(source); err != nil {
+			return err
+		}
 		left, _, err := t.s.fs.ReadDirLimit(source, 1)
 		if err != nil || len(left) > 0 {
 			return err

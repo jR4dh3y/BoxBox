@@ -735,6 +735,111 @@ func TestAnUnreadableFolderAsksWhenItsTurnComes(t *testing.T) {
 	}
 }
 
+func TestARetriedFolderThatBecameALinkIsNotFollowed(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root reads every folder")
+	}
+	jobs := newAskingJobs(t, nil)
+	jobs.write("a/dir/ok.txt", "ok")
+	jobs.write("a/dir/locked/x.txt", "x")
+	jobs.write("outside/secret.txt", "secret")
+	jobs.chmod("a/dir/locked", 0o300)
+	t.Cleanup(func() {
+		_ = os.Chmod(filepath.Join(jobs.root, "a/dir/locked-real"), 0o755)
+		_ = os.Chmod(filepath.Join(jobs.root, "b/dir/locked"), 0o755)
+	})
+	id := jobs.start(model.JobTypeCopy, "a/dir", "b/dir")
+	failure := jobs.question(id)
+	// While the question waits, the unreadable folder becomes a link out of the mount.
+	jobs.swapForLink("a/dir/locked", "outside")
+	jobs.answer(id, failure, model.AnswerRetry, false)
+	again := jobs.question(id)
+	if failed, ok := again.Body.(model.FailedQuestion); !ok || failed.Path != "a/dir/locked" || failed.Error != errFolderChanged.Error() {
+		t.Fatalf("question = %#v", again.Body)
+	}
+	jobs.answer(id, again, model.AnswerSkip, false)
+	if job := jobs.finished(id); job.State != model.JobStateCompleted || job.Skipped != 1 || job.BytesTotal != 2 {
+		t.Fatalf("job = %+v", job)
+	}
+	if jobs.read("b/dir/ok.txt") != "ok" || jobs.exists("b/dir/locked/secret.txt") {
+		t.Fatal("the copy is wrong")
+	}
+}
+
+// statFaultFS fails reading the metadata of the entries in fails, in a
+// folder listing or by Lstat, the given number of times.
+type statFaultFS struct {
+	filesystem.FS
+	mu    sync.Mutex
+	fails map[string]int
+}
+
+func (f *statFaultFS) fail(name string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.fails[name] == 0 {
+		return nil
+	}
+	f.fails[name]--
+	return &fs.PathError{Op: "lstat", Path: name, Err: syscall.EIO}
+}
+
+func (f *statFaultFS) Lstat(name string) (fs.FileInfo, error) {
+	if err := f.fail(name); err != nil {
+		return nil, err
+	}
+	return f.FS.Lstat(name)
+}
+
+func (f *statFaultFS) ReadDirLimit(name string, limit int) ([]fs.DirEntry, bool, error) {
+	entries, truncated, err := f.FS.ReadDirLimit(name, limit)
+	for index, entry := range entries {
+		entries[index] = faultyEntry{DirEntry: entry, fs: f, path: filepath.Join(name, entry.Name())}
+	}
+	return entries, truncated, err
+}
+
+type faultyEntry struct {
+	fs.DirEntry
+	fs   *statFaultFS
+	path string
+}
+
+func (e faultyEntry) Info() (fs.FileInfo, error) {
+	if err := e.fs.fail(e.path); err != nil {
+		return nil, err
+	}
+	return e.DirEntry.Info()
+}
+
+func TestAnEntryWithUnreadableMetadataAsksWhenItsTurnComes(t *testing.T) {
+	faults := &statFaultFS{FS: filesystem.NewOsFS()}
+	jobs := newAskingJobs(t, faults)
+	jobs.write("a/dir/ok.txt", "ok")
+	jobs.write("a/dir/bad/x.txt", "xyz")
+	// The walk and the first try fail; the retry reads the folder and its tree.
+	resolved, err := filepath.EvalSymlinks(jobs.root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	faults.mu.Lock()
+	faults.fails = map[string]int{filepath.Join(resolved, "a/dir/bad"): 2}
+	faults.mu.Unlock()
+	id := jobs.start(model.JobTypeCopy, "a/dir", "b/dir")
+	failure := jobs.question(id)
+	if failed, ok := failure.Body.(model.FailedQuestion); !ok || failed.Path != "a/dir/bad" || failed.Error != "input/output error" {
+		t.Fatalf("question = %#v", failure.Body)
+	}
+	jobs.answer(id, failure, model.AnswerRetry, false)
+	job := jobs.finished(id)
+	if job.State != model.JobStateCompleted || job.Skipped != 0 || job.BytesTotal != 5 || job.Progress != 100 {
+		t.Fatalf("job = %+v", job)
+	}
+	if jobs.read("b/dir/ok.txt") != "ok" || jobs.read("b/dir/bad/x.txt") != "xyz" {
+		t.Fatal("the items were not copied")
+	}
+}
+
 func TestAskingCopyOfAReadOnlyFolder(t *testing.T) {
 	jobs := newAskingJobs(t, nil)
 	jobs.write("a/ro/sub/x.txt", "x")
