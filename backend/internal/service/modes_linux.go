@@ -121,7 +121,7 @@ func changeMode(fsys filesystem.FS, mounts *mounts, who *Identity, fsPath string
 	case opened.Mode().Type() != info.Mode().Type():
 		return 0, ErrPathNotFound
 	}
-	if at, ok := openFilePath(file); ok && at != fsPath {
+	if at, _, ok := openFilePath(file); ok && at != fsPath {
 		return 0, ErrPermissionDenied
 	}
 	if err := mounts.requireWritablePath(fsPath, false); err != nil {

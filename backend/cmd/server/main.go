@@ -340,9 +340,11 @@ func initializeServer(cfg *model.ServerConfig, devMode, desktopMode bool, worker
 
 	var stacks fileStacks
 	thumbnailLimit := service.NewThumbnailLimit()
+	// Shares read as any account, so every stack records its jobs' archives in one set.
+	archiveTemps := service.NewArchiveTemps()
 	var userFiles func(account string) (filesystem.FS, error)
 	if workers == nil {
-		stacks.shared, err = newFileStack(fs, nil, mountPoints, hub, cfg, desktopMode, thumbnailLimit)
+		stacks.shared, err = newFileStack(fs, nil, archiveTemps, mountPoints, hub, cfg, desktopMode, thumbnailLimit)
 		if err != nil {
 			return nil, err
 		}
@@ -353,7 +355,7 @@ func initializeServer(cfg *model.ServerConfig, devMode, desktopMode bool, worker
 			// The supervisor starts the worker with exactly these ids.
 			ids := cfg.NAS.Identities[account]
 			identity := service.Identity{UID: ids.UID, GID: ids.GID, Groups: ids.Groups}
-			stacks.byAccount[account], err = newFileStack(accountFS, &identity, mountPoints, hub, cfg, desktopMode, thumbnailLimit)
+			stacks.byAccount[account], err = newFileStack(accountFS, &identity, archiveTemps, mountPoints, hub, cfg, desktopMode, thumbnailLimit)
 			if err != nil {
 				return nil, err
 			}
@@ -382,6 +384,7 @@ func initializeServer(cfg *model.ServerConfig, devMode, desktopMode bool, worker
 		MaxUploadBytes: int64(cfg.MaxUploadMB) * 1024 * 1024,
 		Mounts:         func() []model.MountPoint { return shareMountPoints },
 		Files:          userFiles,
+		ArchiveTemps:   archiveTemps,
 	})
 
 	// Create handlers

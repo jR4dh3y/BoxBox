@@ -5,12 +5,15 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/jR4dh3y/BoxBox/backend/internal/model"
+	"github.com/jR4dh3y/BoxBox/backend/internal/pkg/filesystem"
 	"github.com/jR4dh3y/BoxBox/backend/internal/service"
 )
 
@@ -136,5 +139,77 @@ func TestWaitingJobShowsItsQuestionAndTakesAnswers(t *testing.T) {
 	}
 	if answered != (model.JobAnswerParams{QuestionID: "q1", Answer: model.AnswerRename, ApplyToRest: true}) {
 		t.Fatalf("service got %+v", answered)
+	}
+}
+
+func TestCreateJobTakesSourcePathsOnlyForCompress(t *testing.T) {
+	home := t.TempDir()
+	for _, name := range []string{"a.txt", "b.txt"} {
+		if err := os.WriteFile(filepath.Join(home, name), nil, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	jobs := service.NewJobService(filesystem.NewOsFS(), nil, service.JobServiceConfig{
+		MountPoints: []model.MountPoint{{Name: "home", Path: home}},
+	})
+	router := chi.NewRouter()
+	router.Route("/api/v1/jobs", NewJobHandler(jobs).RegisterRoutes)
+	post := func(body string) *httptest.ResponseRecorder {
+		rec := httptest.NewRecorder()
+		router.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/v1/jobs", strings.NewReader(body)))
+		return rec
+	}
+	tooMany := `"home/a.txt"` + strings.Repeat(`,"home/a.txt"`, service.MaxPropertiesPaths)
+
+	for _, c := range []struct {
+		body string
+		want int
+	}{
+		{`{"type":"compress","sourcePath":"home/a.txt"}`, http.StatusBadRequest},
+		{`{"type":"compress","sourcePaths":[]}`, http.StatusBadRequest},
+		{`{"type":"compress","sourcePath":"home/a.txt","sourcePaths":["home/b.txt"]}`, http.StatusBadRequest},
+		{`{"type":"copy","sourcePaths":["home/a.txt"],"destPath":"home/c.txt"}`, http.StatusBadRequest},
+		{`{"type":"delete","sourcePath":"home/a.txt","sourcePaths":["home/b.txt"]}`, http.StatusBadRequest},
+		{`{"type":"compress","sourcePaths":[` + tooMany + `]}`, http.StatusBadRequest},
+		{`{"type":"compress","sourcePaths":["home/missing.txt"]}`, http.StatusNotFound},
+	} {
+		if rec := post(c.body); rec.Code != c.want {
+			t.Errorf("POST %.80s: status = %d, want %d: %s", c.body, rec.Code, c.want, rec.Body.String())
+		}
+	}
+
+	rec := post(`{"type":"compress","sourcePaths":["home/a.txt","home/b.txt"],"destPath":"home"}`)
+	if rec.Code != http.StatusAccepted {
+		t.Fatalf("compress: status = %d: %s", rec.Code, rec.Body.String())
+	}
+	var job struct {
+		SourcePath  string   `json:"sourcePath"`
+		SourcePaths []string `json:"sourcePaths"`
+		DestPath    string   `json:"destPath"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &job); err != nil {
+		t.Fatal(err)
+	}
+	if job.SourcePath != "home/a.txt" || len(job.SourcePaths) != 2 || job.DestPath != "home/Archive.zip" {
+		t.Fatalf("compress job = %+v", job)
+	}
+}
+
+// Each job type takes only its own parameters: ask for copy and move, mode for chmod, sourcePaths for compress.
+func TestCreateJobRefusesAnotherTypesParams(t *testing.T) {
+	router := chi.NewRouter()
+	router.Route("/api/v1/jobs", NewJobHandler(stubJobService{}).RegisterRoutes)
+	for _, body := range []string{
+		`{"type":"delete","sourcePath":"home/a.txt","ask":true}`,
+		`{"type":"chmod","sourcePath":"home","mode":420,"ask":true}`,
+		`{"type":"compress","sourcePaths":["home/a.txt"],"ask":true}`,
+		`{"type":"compress","sourcePaths":["home/a.txt"],"mode":420}`,
+		`{"type":"chmod","sourcePaths":["home"],"mode":420}`,
+	} {
+		rec := httptest.NewRecorder()
+		router.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/v1/jobs", strings.NewReader(body)))
+		if rec.Code != http.StatusBadRequest {
+			t.Errorf("POST %s: status = %d, want 400: %s", body, rec.Code, rec.Body.String())
+		}
 	}
 }

@@ -52,6 +52,8 @@ GET /api/v1/files/list/{path}
 
 The response holds every entry of the directory, hidden entries included, in no particular order. Clients reconstruct each entry path as `path + "/" + name`, then sort and filter it. Refresh replaces the listing rather than appending pages. A server rejects a directory with more than 10,000 entries with `413`; the desktop app has no limit.
 
+A symbolic link is listed as the link itself: `isDir` is `false`, and `size`, `modTime` and `permissions` (which start with `L`) are the link's own. A link whose target resolves inside its mount also carries `"link": {"isDir": true}` or `{"isDir": false}`, saying whether it points to a folder; clients can open such a link as a folder. A link that is broken or points outside its mount has no `link` field. Clients that do not know the field keep treating every link as a non-folder entry.
+
 BoxBox's file views default to folders first, then files, ordered by newest `modTime` within each group with natural filename ties. Saved preferences and explicit sorts override the default field and direction. The metadata exposes modification time, not creation time. Public shared-folder listings apply the default order on the server.
 
 Response:
@@ -178,6 +180,27 @@ Content-Type: application/json
   "name": "new-folder"
 }
 ```
+
+A file takes `"type": "file"` and an optional `content`. An item that already exists returns `409`.
+
+## Create a Link
+
+```http
+POST /api/v1/files/{folder}
+Content-Type: application/json
+
+{
+  "type": "symlink",
+  "name": "Link to report.pdf",
+  "target": "home/projects/report.pdf"
+}
+```
+
+`target` is a path on the same mount as `{folder}`. It may be a file, a folder or another link. The server stores the target relative to the folder, so a link it makes never holds a host path. A target on another mount returns `400`, and a target that is missing or leads outside its mount returns `404` or `403`. Only `symlink` takes a `target`.
+
+The server never replaces an entry. When `name` is taken it uses the first free `name 2`, `name 3`, and so on, with the number before the extension (`Link to report 2.pdf`). A folder or dotfile keeps its whole name (`Link to photos 2`). The `201` reply is the link as a directory listing shows it, with its `link` field, under the name it was given.
+
+Because the target is relative, moving a link changes what it points to. A rename or move job whose item is a link that would then point outside its mount is refused with `403`, and one that would then point to itself is refused with `400`; the link stays where it was. When such a move replaces an entry, the old entry is kept until the link passes the check in its new place, and comes back if it does not. A move job that asks checks each link it moves into a merged folder the same way and asks about a refused link as a failed item. Links inside a moved folder, and links a copy job recreates, keep their stored target without that check.
 
 ## Rename or Move
 

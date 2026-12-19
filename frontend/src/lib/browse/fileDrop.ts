@@ -15,6 +15,7 @@ import type { TransferSource } from './transfers';
 import type { useBrowsePaste } from './paste.svelte';
 import type { BrowseData } from './data.svelte';
 import { parseRemotePath } from '#lib/api/remotePaths.js';
+import { mountOf } from './mounts';
 
 /** A drop with Alt held asks what to do with the items, at the drop point. */
 export interface DropQuestion {
@@ -24,6 +25,8 @@ export interface DropQuestion {
 	destination: string;
 	/** Moving is offered only within one server. */
 	canMove: boolean;
+	/** Linking is offered only within one mount. */
+	linkRoots: BrowseData['roots'];
 }
 
 export function useFileDrop(
@@ -34,9 +37,7 @@ export function useFileDrop(
 	function allowed(destination: string) {
 		const source = parseRemotePath(destination);
 		if (!destination || (source.kind === 'remote' && !source.path)) return false;
-		const mount = [...data.roots]
-			.sort((a, b) => b.name.length - a.name.length)
-			.find((root) => destination === root.name || destination.startsWith(root.name + '/'));
+		const mount = mountOf(data.roots, destination);
 		return !!mount && !mount.readOnly;
 	}
 	return {
@@ -70,7 +71,8 @@ export function useFileDrop(
 				const canMove =
 					dropOperation(kind, { ctrlKey: false }, destination, items) === 'move' &&
 					canDropInto(items, destination, 'move');
-				ask({ x: event.clientX, y: event.clientY, items, destination, canMove });
+				const linkRoots = kind === 'files' ? data.roots : [];
+				ask({ x: event.clientX, y: event.clientY, items, destination, canMove, linkRoots });
 				return;
 			}
 			if (!canDropInto(items, destination, operation)) return;

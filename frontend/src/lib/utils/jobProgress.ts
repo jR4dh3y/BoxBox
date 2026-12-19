@@ -41,7 +41,8 @@ const VERBS: Record<Job['type'], string> = {
 	copy: 'Copying',
 	move: 'Moving',
 	delete: 'Deleting',
-	chmod: 'Applying permissions'
+	chmod: 'Applying permissions',
+	compress: 'Compressing'
 };
 
 export function jobProgressLabel(job: Job, progress: JobProgress = jobProgress(job)): string {
@@ -75,9 +76,10 @@ function baseName(path: string): string {
 	return reference.path.split('/').filter(Boolean).at(-1) ?? '';
 }
 
-/** The item's own name, without a server qualifier. */
+/** The item's own name, without a server qualifier; for a compress job, the archive's. */
 export function jobItemName(job: Job): string {
-	return baseName(job.sourcePath) || job.sourcePath;
+	const path = job.type === 'compress' ? job.destPath : job.sourcePath;
+	return baseName(path) || path;
 }
 
 /** The destination folder's name, or undefined for jobs without one. */

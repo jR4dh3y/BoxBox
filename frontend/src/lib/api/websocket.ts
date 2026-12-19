@@ -13,7 +13,7 @@ export type WSServerMessage =
 
 function parseJobUpdate(payload: unknown): JobUpdate | null {
 	if (!isRecord(payload)) return null;
-	const { jobId, state, progress, error } = payload;
+	const { jobId, state, progress, error, destPath } = payload;
 	if (
 		typeof jobId !== 'string' ||
 		!isJobState(state) ||
@@ -32,7 +32,8 @@ function parseJobUpdate(payload: unknown): JobUpdate | null {
 			progress,
 			...(revision ? { revision } : {}),
 			error: typeof error === 'string' ? error : undefined,
-			...(skipped ? { skipped } : {})
+			...(skipped ? { skipped } : {}),
+			...(typeof destPath === 'string' && destPath ? { destPath } : {})
 		};
 		return state === 'waiting'
 			? { ...fields, state, question: parseJobQuestion(payload.question) }

@@ -33,6 +33,7 @@
 	import { ViewCursor } from '#lib/browse/viewCursor.svelte.js';
 	import { RubberBand } from '#lib/browse/rubberBand.svelte.js';
 	import { isMiddleButton, openInNewTab } from '#lib/browse/newTab.js';
+	import { opensAsFolder } from '#lib/browse/links.js';
 	import { dragScrollStep } from '#lib/browse/springLoad.js';
 	import { DEFAULT_ZOOM, gridMetrics } from '#lib/browse/zoom.js';
 	import type { FolderAppearance } from '#lib/browse/folderLooks.js';
@@ -149,7 +150,8 @@
 			Math.max(
 				1,
 				Math.floor((width - metrics.padding * 2 + metrics.gap) / (metrics.tileWidth + metrics.gap))
-			)
+			),
+		revealKey: () => renameEditor?.path ?? null
 	});
 	const attachRowWindow = rowWindow.attach;
 	// Labels are laid out in the page's own font, once it has loaded.
@@ -195,7 +197,7 @@
 		}
 		if (cursor.click(item, event) !== 'replaced') return;
 		// A plain click opens a folder, or a file when Settings preview on one click.
-		if (item.isDir || previewOnSingleClick) onItemClick?.(item);
+		if (opensAsFolder(item) || previewOnSingleClick) onItemClick?.(item);
 	}
 
 	function handleCheck(item: FileInfo) {
@@ -206,7 +208,7 @@
 
 	function handleOpen(item: FileInfo) {
 		// A tap already opened it.
-		if (touchScreen.finger || (previewOnSingleClick && !item.isDir)) return;
+		if (touchScreen.finger || (previewOnSingleClick && !opensAsFolder(item))) return;
 		onItemClick?.(item);
 	}
 
@@ -463,7 +465,8 @@
 				>
 					{#each rowItems as item, columnOffset (item.path)}
 						{@const itemIndex = firstItemIndex + columnOffset}
-						{@const IconComponent = getFileIcon(item.name, item.isDir)}
+						{@const folder = opensAsFolder(item)}
+						{@const IconComponent = getFileIcon(item.name, folder)}
 						{@const displayName = getDisplayName(item)}
 						{@const typeDescription = item.isDir ? 'Folder' : getFileTypeDescription(item.name)}
 						{@const sizeDescription = item.isDir ? '' : formatFileSize(item.size)}
@@ -531,10 +534,10 @@
 							oncontextmenu={(e) => handleContextMenu(item, e)}
 							data-file-item="true"
 							onmousedown={(event) => {
-								if (isMiddleButton(event) && item.isDir) event.preventDefault();
+								if (isMiddleButton(event) && folder) event.preventDefault();
 							}}
 							onauxclick={(event) => {
-								if (isMiddleButton(event) && item.isDir) openInNewTab(item.path);
+								if (isMiddleButton(event) && folder) openInNewTab(item.path);
 							}}
 							data-file-path={item.path}
 						>
@@ -591,12 +594,12 @@
 									/>
 								{:else}
 									<span
-										style:color={fileIconTints ? getFileTint(item.name, item.isDir) : null}
-										class="flex h-full w-full items-center justify-center {item.isDir
+										style:color={fileIconTints ? getFileTint(item.name, folder) : null}
+										class="flex h-full w-full items-center justify-center {folder
 											? 'text-folder'
 											: 'text-text-secondary'}"
 									>
-										{#if item.isDir}
+										{#if folder}
 											{@const look = folderAppearance(item.path)}
 											{@const peek = look.emblem === null ? peeks?.get(item) : undefined}
 											<!-- A folder with an emblem keeps it instead of its contents. -->

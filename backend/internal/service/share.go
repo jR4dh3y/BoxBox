@@ -103,12 +103,15 @@ type ShareServiceConfig struct {
 	// their creator, so a link never grants more than the creator's identity.
 	// Nil means every account uses the store's filesystem.
 	Files func(account string) (filesystem.FS, error)
+	// ArchiveTemps are the compress jobs' unfinished archives, which folder downloads leave out.
+	ArchiveTemps *ArchiveTemps
 }
 
 type shareService struct {
 	// store holds the share list; it is never used for user files.
 	store          filesystem.FS
 	files          func(account string) (filesystem.FS, error)
+	archiveTemps   *ArchiveTemps
 	mountList      func() []model.MountPoint
 	filePath       string
 	maxUploadBytes int64
@@ -175,6 +178,7 @@ func NewShareService(fsys filesystem.FS, cfg ShareServiceConfig) ShareService {
 	shareSvc := &shareService{
 		store:          fsys,
 		files:          files,
+		archiveTemps:   cfg.ArchiveTemps,
 		mountList:      mountList,
 		filePath:       filepath.Join(dataDir, config.SharesFileName),
 		maxUploadBytes: maxUploadBytes,
@@ -490,7 +494,7 @@ func (s *shareService) OpenForRecipient(ctx context.Context, token string) (File
 	if err != nil {
 		return nil, nil, err
 	}
-	if err := verifyOpenFileWithinMount(creator.fs, mount, file); err != nil {
+	if err := errors.Join(verifyOpenFileWithinMount(creator.fs, mount, file), s.archiveTemps.refuseOpen(file, fsPath)); err != nil {
 		_ = file.Close()
 		return nil, nil, err
 	}
@@ -619,7 +623,7 @@ func (s *shareService) PrepareDirectoryArchive(ctx context.Context, token string
 	if err != nil {
 		return nil, err
 	}
-	return prepareDirectoryArchive(ctx, creator.fs, target, root)
+	return prepareDirectoryArchive(ctx, creator.fs, target, root, s.archiveTemps)
 }
 
 func (s *shareService) OpenForRecipientPath(ctx context.Context, token string, relativePath string) (File, *model.FileInfo, error) {
@@ -651,7 +655,7 @@ func (s *shareService) OpenForRecipientPath(ctx context.Context, token string, r
 		_ = file.Close()
 		return nil, nil, err
 	}
-	if err := verifyOpenFileWithinMount(creator.fs, mount, file); err != nil {
+	if err := errors.Join(verifyOpenFileWithinMount(creator.fs, mount, file), s.archiveTemps.refuseOpen(file, target)); err != nil {
 		_ = file.Close()
 		return nil, nil, err
 	}

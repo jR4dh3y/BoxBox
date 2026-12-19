@@ -86,6 +86,7 @@ type jobService struct {
 	// answerTimeout fails a job whose question nobody answers.
 	answerTimeout time.Duration
 	asking        *askingLimit
+	archiveTemps  *ArchiveTemps
 }
 
 // JobServiceConfig holds configuration for the job service
@@ -94,6 +95,8 @@ type JobServiceConfig struct {
 	MountPoints []model.MountPoint
 	// Identity is the NAS worker's, which files are reached as; nil means this process's.
 	Identity *Identity
+	// ArchiveTemps is where compress jobs record their unfinished archives; nil gives the service its own.
+	ArchiveTemps *ArchiveTemps
 }
 
 // NewJobService creates a new job service
@@ -101,6 +104,10 @@ func NewJobService(fsys filesystem.FS, hub *websocket.Hub, cfg JobServiceConfig)
 	workers := cfg.Workers
 	if workers <= 0 {
 		workers = config.DefaultJobWorkers
+	}
+	archiveTemps := cfg.ArchiveTemps
+	if archiveTemps == nil {
+		archiveTemps = NewArchiveTemps()
 	}
 
 	return &jobService{
@@ -115,6 +122,7 @@ func NewJobService(fsys filesystem.FS, hub *websocket.Hub, cfg JobServiceConfig)
 
 		answerTimeout: config.JobAnswerTimeout,
 		asking:        newAskingLimit(askingJobsPerOwner, askingJobsInAll),
+		archiveTemps:  archiveTemps,
 	}
 }
 
@@ -234,20 +242,9 @@ func (s *jobService) Create(ctx context.Context, params model.JobParams) (*model
 	if !params.Type.IsValid() {
 		return nil, ErrInvalidJobType
 	}
-
-	// Validate parameters
-	if params.SourcePath == "" {
-		return nil, ErrInvalidJobParams
-	}
-
-	// Copy and move require destination path
-	if (params.Type == model.JobTypeCopy || params.Type == model.JobTypeMove) && params.DestPath == "" {
-		return nil, ErrInvalidJobParams
-	}
 	if params.Ask && params.Type != model.JobTypeCopy && params.Type != model.JobTypeMove {
 		return nil, ErrInvalidJobParams
 	}
-
 	// Chmod alone takes a mode, and no destination.
 	chmod := params.Type == model.JobTypeChmod
 	if chmod != (params.Mode != nil) || chmod && (*params.Mode > 0o777 || params.DestPath != "") {
@@ -255,6 +252,19 @@ func (s *jobService) Create(ctx context.Context, params model.JobParams) (*model
 	}
 	if chmod && !modesEditable {
 		return nil, ErrModeUnsupported
+	}
+	if params.Type == model.JobTypeCompress {
+		return s.createCompress(ctx, params)
+	}
+
+	// Validate parameters
+	if params.SourcePath == "" || len(params.SourcePaths) > 0 {
+		return nil, ErrInvalidJobParams
+	}
+
+	// Copy and move require destination path
+	if (params.Type == model.JobTypeCopy || params.Type == model.JobTypeMove) && params.DestPath == "" {
+		return nil, ErrInvalidJobParams
 	}
 
 	sourceMount, sourceFsPath, err := s.resolveJobPath(params.SourcePath, jobSourceAccess(params.Type))
@@ -286,6 +296,12 @@ func (s *jobService) Create(ctx context.Context, params model.JobParams) (*model
 			return nil, err
 		}
 	}
+	if params.Type == model.JobTypeMove {
+		// The worker checks again once the link is in place.
+		if err := requireLinkWithinMountAt(s.fs, sourceFsPath, destRoot, destFsPath); err != nil {
+			return nil, err
+		}
+	}
 
 	// Create job
 	job := &model.Job{
@@ -302,12 +318,10 @@ func (s *jobService) Create(ctx context.Context, params model.JobParams) (*model
 		ResolvedSourceRoot: sourceMount.Path,
 		ResolvedDestRoot:   destRoot,
 		CreatedAt:          time.Now(),
-		Revision:           1,
 	}
 	if chmod {
 		job.Mode = *params.Mode
 	}
-
 	if job.Ask {
 		select {
 		case s.asking.pending <- struct{}{}:
@@ -316,6 +330,12 @@ func (s *jobService) Create(ctx context.Context, params model.JobParams) (*model
 		}
 	}
 
+	return s.enqueue(job), nil
+}
+
+// enqueue stores and announces a new job, then queues it for a worker.
+func (s *jobService) enqueue(job *model.Job) *model.Job {
+	job.Revision = 1
 	// Store and announce before a worker can advance its state.
 	s.allJobs.Store(job.ID, job)
 	s.events.Publish(*job)
@@ -335,19 +355,25 @@ func (s *jobService) Create(ctx context.Context, params model.JobParams) (*model
 			job.CompletedAt = time.Now()
 			return true
 		})
-		return snapshot, nil
+		return snapshot
 	}
 
-	return s.snapshotJob(job), nil
+	return s.snapshotJob(job)
 }
 
 // jobSourceAccess makes a move, delete or chmod act on a symlink itself, while a
-// copy copies what the link points to.
+// copy or compress reads what the link points to.
 func jobSourceAccess(jobType model.JobType) pathAccess {
-	if jobType == model.JobTypeCopy {
+	if jobType == model.JobTypeCopy || jobType == model.JobTypeCompress {
 		return readExisting
 	}
 	return writeEntry
+}
+
+// jobDestReplacesTree says whether a job's destination is a whole new item, so
+// a read-only mount below it is refused; compress only adds a file to a folder.
+func jobDestReplacesTree(jobType model.JobType) bool {
+	return jobType != model.JobTypeCompress
 }
 
 // jobWritesSourceTree reports whether a read-only mount below a job's source refuses the
@@ -493,6 +519,8 @@ func (s *jobService) execute(ctx context.Context, job *model.Job) {
 		err = s.executeDelete(jobCtx, job)
 	case started.Type == model.JobTypeChmod:
 		err = s.executeChmod(jobCtx, job)
+	case started.Type == model.JobTypeCompress:
+		err = s.executeCompress(jobCtx, job)
 	default:
 		err = ErrInvalidJobType
 	}
@@ -554,13 +582,21 @@ func (s *jobService) revalidateJobPaths(job *model.Job) error {
 		if err != nil {
 			return err
 		}
-		if err := s.mounts.requireWritablePath(destination, true); err != nil {
+		if err := s.mounts.requireWritablePath(destination, jobDestReplacesTree(job.Type)); err != nil {
 			return err
 		}
 	}
 
+	sources, err := s.revalidateCompressSources(job)
+	if err != nil {
+		return err
+	}
+
 	s.jobMu.Lock()
 	job.ResolvedSourcePath = source
+	if sources != nil {
+		job.ResolvedSources = sources
+	}
 	if destinationPath != "" {
 		job.ResolvedDestPath = destination
 	}
@@ -740,6 +776,9 @@ func (s *jobService) executeMove(ctx context.Context, job *model.Job) error {
 	// Try simple rename first (works if on same filesystem)
 	err := s.fs.RenameNoReplace(sourcePath, destPath)
 	if err == nil {
+		if err := requireLinkWithinMountAt(s.fs, destPath, job.ResolvedDestRoot, destPath); err != nil {
+			return errors.Join(err, s.fs.RenameNoReplace(destPath, sourcePath))
+		}
 		s.updateProgress(job, 100)
 		return nil
 	}

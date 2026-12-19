@@ -49,6 +49,8 @@ class JobsStore {
 	 * ask, before its creation reply arrives, and the server sends nothing more after that.
 	 */
 	private earlyUpdates = new Map<string, JobUpdate>();
+	/** Callers waiting for one job to end; nothing renders them. */
+	readonly waiters = new Map<string, Set<(job?: Job) => void>>();
 
 	/** Pending and running jobs, newest first */
 	active = $derived(Array.from(this.jobs.values()).filter(isJobActive).sort(newestFirst));
@@ -75,6 +77,7 @@ class JobsStore {
 			for (const [id, job] of liveUpdates)
 				this.jobs.set(id, mergeJob(job, this.jobs.get(id) ?? job));
 			for (const id of this.recent) if (!this.jobs.has(id)) this.recent.delete(id);
+			for (const id of this.waiters.keys()) if (!this.jobs.has(id)) this.settle(id);
 			// Mark every completion, then invalidate once for the batch.
 			if (wasActive.filter((job) => this.markFinished(this.jobs.get(job.id))).length)
 				this.onFinished?.();
@@ -95,6 +98,7 @@ class JobsStore {
 			if (owns?.(id) && !present.has(id)) {
 				this.jobs.delete(id);
 				this.recent.delete(id);
+				this.settle(id);
 				if (isJobActive(job)) finished = true;
 			}
 		for (const job of jobs) {
@@ -131,7 +135,14 @@ class JobsStore {
 		if (!job || !isJobTerminal(job) || this.notifiedFinished.has(job)) return false;
 		this.notifiedFinished.add(job);
 		this.recent.add(job.id);
+		this.settle(job.id, job);
 		return true;
+	}
+
+	private settle(id: string, job?: Job): void {
+		const waiters = this.waiters.get(id);
+		this.waiters.delete(id);
+		for (const notify of waiters ?? []) notify(job);
 	}
 
 	updateFromWebSocket(update: JobUpdate): void {
@@ -152,7 +163,9 @@ class JobsStore {
 			progress: update.progress,
 			error: update.error,
 			...(update.revision ? { revision: update.revision } : {}),
-			...(update.skipped ? { skipped: update.skipped } : {})
+			...(update.skipped ? { skipped: update.skipped } : {}),
+			// A compress job's completion names the archive it published.
+			...(update.destPath && existing.type === 'compress' ? { destPath: update.destPath } : {})
 		};
 		const incoming: Job =
 			update.state === 'waiting'
@@ -170,6 +183,7 @@ class JobsStore {
 		this.loadVersion++;
 		this.notifiedFinished = new WeakSet();
 		this.earlyUpdates.clear();
+		for (const id of Array.from(this.waiters.keys())) this.settle(id);
 		this.jobs.clear();
 		this.recent.clear();
 		this.isLoading = false;

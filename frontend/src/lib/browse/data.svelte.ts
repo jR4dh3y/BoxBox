@@ -6,6 +6,7 @@ import type { BrowseSelection } from './selection.svelte';
 import type { FileInfo } from '#lib/api/files.js';
 import { settingsStore } from '#lib/stores/settings.svelte.js';
 import { sortFiles } from './sortFiles';
+import { mountOf } from './mounts';
 import type { BrowseLocation } from './location.svelte';
 
 /**
@@ -115,13 +116,7 @@ export function useBrowseData(
 		});
 	});
 
-	const currentMount = $derived(
-		location.path
-			? [...roots]
-					.sort((a, b) => b.name.length - a.name.length)
-					.find((root) => location.path === root.name || location.path.startsWith(`${root.name}/`))
-			: null
-	);
+	const currentMount = $derived(location.path ? mountOf(roots, location.path) : undefined);
 	const isReadOnly = $derived(
 		isDeploymentRoot ||
 			(source.kind === 'remote' && !currentMount) ||

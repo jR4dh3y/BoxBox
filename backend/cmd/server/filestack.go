@@ -31,17 +31,19 @@ type fileStack struct {
 }
 
 // identity is the NAS worker's behind fsys, or nil when fsys is this process's.
-func newFileStack(fsys filesystem.FS, identity *service.Identity, mountPoints []model.MountPoint, hub *websocket.Hub, cfg *model.ServerConfig, desktopMode bool, thumbnailLimit *service.ThumbnailLimit) (*fileStack, error) {
-	fileConfig := service.FileServiceConfig{MountPoints: mountPoints, Identity: identity}
+// archiveTemps is shared by every stack and the share service.
+func newFileStack(fsys filesystem.FS, identity *service.Identity, archiveTemps *service.ArchiveTemps, mountPoints []model.MountPoint, hub *websocket.Hub, cfg *model.ServerConfig, desktopMode bool, thumbnailLimit *service.ThumbnailLimit) (*fileStack, error) {
+	fileConfig := service.FileServiceConfig{MountPoints: mountPoints, Identity: identity, ArchiveTemps: archiveTemps}
 	if desktopMode {
 		fileConfig.DirectoryEntryLimit = -1
 	}
 	fileService := service.NewFileService(fsys, fileConfig)
 	searchService := service.NewSearchService(fsys, service.SearchServiceConfig{MountPoints: mountPoints})
 	jobService := service.NewJobService(fsys, hub, service.JobServiceConfig{
-		Workers:     config.DefaultJobWorkers,
-		MountPoints: mountPoints,
-		Identity:    identity,
+		Workers:      config.DefaultJobWorkers,
+		MountPoints:  mountPoints,
+		Identity:     identity,
+		ArchiveTemps: archiveTemps,
 	})
 	thumbnails := service.NewThumbnailService(fileService, thumbnailLimit)
 	if desktopMode {

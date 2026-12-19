@@ -80,7 +80,7 @@ POST /api/v1/jobs
   -> JobHandler.Create
   -> JobService queue
   -> worker pool
-  -> filesystem copy/move/delete
+  -> filesystem copy/move/delete/compress
   -> WebSocket progress updates
 ```
 
