@@ -1,6 +1,8 @@
 package handler
 
 import (
+	"encoding/json"
+	"errors"
 	"io"
 	"io/fs"
 	"net/http"
@@ -149,11 +151,27 @@ type RenameRequest struct {
 	NewPath string `json:"newPath"`
 }
 
+// A missing field leaves value nil. An explicit null is invalid even when
+// the other field carries a valid write.
+type patchField[T string | uint32] struct {
+	value *T
+}
+
+func (f *patchField[T]) UnmarshalJSON(data []byte) error {
+	if err := json.Unmarshal(data, &f.value); err != nil {
+		return err
+	}
+	if f.value == nil {
+		return errors.New("patch field cannot be null")
+	}
+	return nil
+}
+
 // PatchFileRequest saves a file's content or changes an item's permission bits. The body
 // holds exactly one of the two, so a body without content never empties a file.
 type PatchFileRequest struct {
-	Content *string `json:"content"`
-	Mode    *uint32 `json:"mode"`
+	Content patchField[string] `json:"content"`
+	Mode    patchField[uint32] `json:"mode"`
 }
 
 // ModeResponse is an item's permission bits after a change.
@@ -313,16 +331,16 @@ func (h *FileHandler) PatchFile(w http.ResponseWriter, r *http.Request) {
 		writeError(w, "Invalid request body", model.ErrCodeValidationError, http.StatusBadRequest)
 		return
 	}
-	if (req.Content == nil) == (req.Mode == nil) {
+	if (req.Content.value == nil) == (req.Mode.value == nil) {
 		writeError(w, "Send either content or mode", model.ErrCodeValidationError, http.StatusBadRequest)
 		return
 	}
-	if req.Mode != nil {
-		h.setMode(w, r, path, *req.Mode)
+	if req.Mode.value != nil {
+		h.setMode(w, r, path, *req.Mode.value)
 		return
 	}
 
-	if err := h.fileService.WriteFile(r.Context(), path, []byte(*req.Content)); err != nil {
+	if err := h.fileService.WriteFile(r.Context(), path, []byte(*req.Content.value)); err != nil {
 		HandleServiceError(w, err)
 		return
 	}

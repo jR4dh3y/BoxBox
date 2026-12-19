@@ -271,7 +271,7 @@ func TestPatchChangesTheModeOrSavesContent(t *testing.T) {
 		t.Fatalf("save: %d %s", rec.Code, rec.Body.String())
 	}
 	// A body must hold exactly one of content and mode: none of these may empty the file.
-	for _, body := range []string{`{}`, `{"mode":null}`, `{"content":null}`, `{"mode":420,"content":"x"}`, `{"mode":512}`, `{"mode":-1}`} {
+	for _, body := range []string{`{}`, `{"mode":null}`, `{"content":null}`, `{"content":"","mode":null}`, `{"mode":0,"content":null}`, `{"mode":420,"content":"x"}`, `{"mode":512}`, `{"mode":-1}`} {
 		rec := patch(router, body)
 		var response model.ErrorResponse
 		if err := json.Unmarshal(rec.Body.Bytes(), &response); err != nil || rec.Code != http.StatusBadRequest || response.Code != model.ErrCodeValidationError {
