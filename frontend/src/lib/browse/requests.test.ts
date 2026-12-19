@@ -408,6 +408,44 @@ describe('workspace session and job boundaries', () => {
 		}
 	});
 
+	test('a second Apply to contents waits for the folder job still running', async () => {
+		const { applyModeInside } = await import('./mutations.js');
+		const { jobsStore } = await import('#lib/stores/jobs.svelte.js');
+		jobsStore.reset();
+		const sent: string[] = [];
+		Object.assign(globalThis, {
+			window: { location: { origin: 'http://localhost' }, dispatchEvent: () => true },
+			fetch: async (input: string) => {
+				sent.push(new URL(input).pathname);
+				return Response.json(
+					{
+						id: 'job-1',
+						type: 'chmod',
+						state: 'running',
+						progress: 10,
+						sourcePath: 'media/folder',
+						createdAt: '2026-01-01T00:00:00Z'
+					},
+					{ status: 202 }
+				);
+			}
+		});
+		owner.startSession();
+		await applyModeInside('media/folder', 0o755, owner.sessionSignal);
+		await assert.rejects(
+			applyModeInside('media/folder', 0o750, owner.sessionSignal),
+			/still being applied/
+		);
+		assert.deepEqual(
+			sent,
+			['/api/v1/jobs'],
+			'the newer choice is not sent while the older job runs'
+		);
+		await applyModeInside('media/other', 0o750, owner.sessionSignal);
+		assert.equal(sent.length, 2, 'another folder is not held back');
+		jobsStore.reset();
+	});
+
 	test('file actions retain a cancellation signal for the session that created them', () => {
 		const initial = owner.sessionSignal;
 		owner.startSession();

@@ -54,6 +54,11 @@ export async function applyModeInside(
 	mode: number,
 	session: AbortSignal
 ): Promise<void> {
+	// Two jobs on one folder run side by side, so an older one could undo a newer choice.
+	if (jobsStore.active.some((job) => job.type === 'chmod' && job.sourcePath === folder))
+		throw new Error(
+			'Permissions are still being applied inside this folder. Try again when that finishes.'
+		);
 	const job = await createChmodJob(folder, mode, session);
 	if (!session.aborted) jobsStore.upsertJob(job);
 }
