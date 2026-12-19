@@ -28,11 +28,12 @@ type fileStack struct {
 	stream           http.Handler
 	search           http.Handler
 	job              http.Handler
+	recent           http.Handler
 }
 
 // identity is the NAS worker's behind fsys, or nil when fsys is this process's.
 // archiveTemps is shared by every stack and the share service.
-func newFileStack(fsys filesystem.FS, identity *service.Identity, archiveTemps *service.ArchiveTemps, mountPoints []model.MountPoint, hub *websocket.Hub, cfg *model.ServerConfig, desktopMode bool, thumbnailLimit *service.ThumbnailLimit) (*fileStack, error) {
+func newFileStack(fsys filesystem.FS, identity *service.Identity, archiveTemps *service.ArchiveTemps, mountPoints []model.MountPoint, hub *websocket.Hub, cfg *model.ServerConfig, desktopMode bool, thumbnailLimit *service.ThumbnailLimit, recent *service.RecentStore) (*fileStack, error) {
 	fileConfig := service.FileServiceConfig{MountPoints: mountPoints, Identity: identity, ArchiveTemps: archiveTemps}
 	if desktopMode {
 		fileConfig.DirectoryEntryLimit = -1
@@ -74,6 +75,7 @@ func newFileStack(fsys filesystem.FS, identity *service.Identity, archiveTemps *
 		stream:           guarded(streamHandler.RegisterRoutes),
 		search:           plain(handler.NewSearchHandler(searchService).RegisterRoutes),
 		job:              plain(handler.NewJobHandler(jobService).RegisterRoutes),
+		recent:           plain(handler.NewRecentHandler(service.NewRecentFiles(recent, fsys, mountPoints)).RegisterRoutes),
 	}, nil
 }
 

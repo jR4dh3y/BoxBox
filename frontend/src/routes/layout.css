@@ -1,4 +1,5 @@
 @import 'tailwindcss';
+@import '../lib/components/ui/button.css';
 
 /* Tailwind v4 plugins are configured via vite.config.ts */
 /* The @tailwindcss/forms and @tailwindcss/typography plugins 

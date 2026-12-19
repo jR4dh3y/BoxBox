@@ -57,6 +57,7 @@
 		canPaste = false,
 		canCreate = false,
 		readOnly = false,
+		recent,
 		showFileExtensions = true,
 		previewOnSingleClick = false,
 		selectionCheckboxes = true,
@@ -77,7 +78,8 @@
 		folderPath: string;
 		/** Changes each time the server confirms the listing shown. */
 		listingRevision?: number;
-		sortBy?: SortField;
+		/** Null: the items keep the order they came in, as Recent's do until a sort is picked. */
+		sortBy?: SortField | null;
 		sortDir?: SortDir;
 		emptyMessage?: string;
 		selectedPaths?: Set<string>;
@@ -89,6 +91,8 @@
 		canPaste?: boolean;
 		canCreate?: boolean;
 		readOnly?: boolean;
+		/** The items are Recent's, which is no folder. */
+		recent?: boolean;
 		showFileExtensions?: boolean;
 		previewOnSingleClick?: boolean;
 		selectionCheckboxes?: boolean;
@@ -743,6 +747,7 @@
 			{favoritePaths}
 			{canCreate}
 			{readOnly}
+			{recent}
 			selectable={contextMenu.selectable}
 			x={contextMenu.x}
 			y={contextMenu.y}

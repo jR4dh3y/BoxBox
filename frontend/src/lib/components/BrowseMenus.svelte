@@ -81,9 +81,9 @@
 {#if historyMenu}
 	{@const menu = historyMenu}
 	<ContextMenu
-		items={menu.places.map((place) => ({
-			id: String(place.index),
-			label: placeLabel(place.path)
+		items={menu.places.map(({ index, place }) => ({
+			id: String(index),
+			label: place.kind === 'recent' ? 'Recent' : placeLabel(place.path)
 		}))}
 		x={menu.x}
 		y={menu.y}

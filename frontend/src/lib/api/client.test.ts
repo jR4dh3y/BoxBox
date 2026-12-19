@@ -57,6 +57,43 @@ describe('auth persistence in the API client', () => {
 		}
 	});
 
+	test('a request cancelled while its token refreshes is not sent again', async () => {
+		let releaseRefresh = () => {};
+		const refreshGate = new Promise<void>((resolve) => (releaseRefresh = resolve));
+		let deletes = 0;
+		let refreshing = false;
+		const server = Bun.serve({
+			port: 0,
+			async fetch(request) {
+				if (new URL(request.url).pathname === '/api/v1/auth/refresh') {
+					refreshing = true;
+					await refreshGate;
+					return Response.json({ accessToken: 'next-account', expiresAt: '2030-01-01T00:00:00Z' });
+				}
+				deletes += 1;
+				return Response.json({ error: 'Unauthorized', code: 'TOKEN_INVALID' }, { status: 401 });
+			}
+		});
+		const { previousWindow, previousLocalStorage } = installWindow(server.url.origin);
+		clearTokens();
+		setAccessToken('original-token');
+		const session = new AbortController();
+		try {
+			const clearing = apiRequest('/recent', { method: 'DELETE', signal: session.signal });
+			while (!refreshing) await new Promise((resolve) => setTimeout(resolve, 5));
+			// The sign-in ends, and the next one's token arrives, before the retry.
+			session.abort();
+			releaseRefresh();
+			await assert.rejects(clearing, { name: 'AbortError' });
+			assert.equal(deletes, 1);
+		} finally {
+			releaseRefresh();
+			clearTokens();
+			Object.assign(globalThis, { window: previousWindow, localStorage: previousLocalStorage });
+			server.stop(true);
+		}
+	});
+
 	test('automatic and explicit callers share one in-flight refresh', async () => {
 		let beginRefresh: () => void = () => {
 			throw new Error('Refresh request did not start');

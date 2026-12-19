@@ -1,0 +1,27 @@
+.app-button {
+	@apply inline-flex cursor-pointer items-center justify-center rounded font-medium transition-all duration-150 disabled:cursor-not-allowed disabled:opacity-50;
+}
+.app-button[data-variant='primary'] {
+	@apply bg-accent-solid text-white hover:enabled:bg-accent-solid-hover;
+}
+.app-button[data-variant='secondary'] {
+	@apply border border-border-primary bg-surface-secondary text-text-secondary hover:enabled:bg-surface-tertiary hover:enabled:text-text-primary;
+}
+.app-button[data-variant='ghost'] {
+	@apply bg-transparent text-text-secondary hover:enabled:bg-surface-secondary hover:enabled:text-text-primary;
+}
+.app-button[data-variant='danger'] {
+	@apply bg-danger text-white hover:enabled:bg-danger-hover;
+}
+.app-button[data-size='sm'] {
+	@apply h-7 gap-1 px-2.5 text-xs;
+}
+.app-button[data-size='md'] {
+	@apply h-8 gap-2 px-3 text-[13px];
+}
+.app-button[data-size='lg'] {
+	@apply h-9 gap-2 px-5 text-sm;
+}
+.app-button[data-size='icon'] {
+	@apply h-7 w-7 p-0;
+}

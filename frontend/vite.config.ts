@@ -1,3 +1,4 @@
+import { readFile } from 'node:fs/promises';
 import adapter from '@sveltejs/adapter-static';
 import { vitePreprocess } from '@sveltejs/vite-plugin-svelte';
 import tailwindcss from '@tailwindcss/vite';
@@ -10,6 +11,13 @@ const minifyClient: Plugin = {
 	apply: 'build',
 	applyToEnvironment: (environment) => environment.name === 'client',
 	enforce: 'post',
+	// The async shell script is copied as a static asset, outside the chunk pipeline.
+	async generateBundle() {
+		const { minify } = await import('@swc/core');
+		const source = await readFile(new URL('./static/early-fetch.js', import.meta.url), 'utf8');
+		const { code } = await minify(source, { module: false });
+		this.emitFile({ type: 'asset', fileName: 'early-fetch.js', source: code });
+	},
 	async renderChunk(code, _chunk, output) {
 		const { minify } = await import('@swc/core');
 		const result = await minify(code, {

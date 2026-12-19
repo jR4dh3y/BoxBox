@@ -8,6 +8,7 @@
 	import type { BrowseLocation, HistoryPlace } from '#lib/browse/location.svelte.js';
 	import type { Place, PlaceAction } from '#lib/browse/placeMenu.js';
 	import type { BrowseSelection } from '#lib/browse/selection.svelte.js';
+	import { holdRecentWhile } from '#lib/browse/recentHold.svelte.js';
 	import LoadError from './LoadError.svelte';
 
 	let {
@@ -73,6 +74,10 @@
 		settingsSection: 'general' | 'connections';
 		onCloseSettings: () => void;
 	} = $props();
+
+	holdRecentWhile(
+		() => actions?.previewFile != null && focused && location.place.kind === 'recent'
+	);
 
 	function closeMenus() {
 		onCloseDrop();

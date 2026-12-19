@@ -97,6 +97,8 @@ export interface UserSettings {
 	gridShowDate: boolean;
 	driveNameOverrides: Record<string, string>;
 	favoriteFolders: FavoriteFolder[];
+	/** The folder whose files New from Template copies, by browse path; null when none is set. */
+	templatesFolder: string | null;
 }
 
 export interface FavoriteFolder {
@@ -136,7 +138,8 @@ const defaultSettings: UserSettings = {
 	listShowTime: false,
 	gridShowDate: false,
 	driveNameOverrides: {},
-	favoriteFolders: []
+	favoriteFolders: [],
+	templatesFolder: null
 };
 
 function loadSettings(username: string): UserSettings {
@@ -161,11 +164,17 @@ function loadSettings(username: string): UserSettings {
 		gridZoom: savedZoom(stored, 'gridZoom'),
 		fileColumns: parseColumnLayout(settings.fileColumns),
 		folderLooks: parseFolderLooks(settings.folderLooks),
+		templatesFolder: parseTemplatesFolder(stored?.templatesFolder),
 		backgroundImageMode: normalizeBackgroundImageMode(settings.backgroundImageMode),
 		dateFormat: parseDateFormat(stored?.dateFormat),
 		listShowTime: stored?.listShowTime === true,
 		gridShowDate: stored?.gridShowDate === true
 	};
+}
+
+/** Saved preferences are external data; anything but a path means no folder. */
+export function parseTemplatesFolder(value: unknown): string | null {
+	return typeof value === 'string' && value !== '' ? value : null;
 }
 
 async function loadDriveNames(): Promise<Record<string, string>> {

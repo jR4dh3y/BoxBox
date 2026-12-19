@@ -280,8 +280,8 @@ describe('shared catalog lifecycle', () => {
 				return Response.json(input.endsWith('/stats') ? { drives: [] } : { roots: [] });
 			}
 		});
-		const a = owner.observeCatalog(true);
-		const b = owner.observeCatalog(true);
+		const a = owner.observeCatalog('drives');
+		const b = owner.observeCatalog('drives');
 		await Promise.all([owner.catalog().roots.load(), owner.catalog().stats.load()]);
 		assert.equal(requests.length, 2);
 		a();
@@ -296,6 +296,71 @@ describe('shared catalog lifecycle', () => {
 });
 
 describe('workspace session and job boundaries', () => {
+	test('a change under Quick Look over Recent reads Recent once the preview closes', async () => {
+		Object.assign(globalThis, {
+			fetch: async (input: string) => {
+				requests.push(input);
+				if (!input.includes('/recent')) return Response.json({ roots: [] });
+				return Response.json({
+					files: listing(...names).items.map((item) => ({ ...item, usedAt: '' }))
+				});
+			}
+		});
+		const recentReads = () => requests.filter((url) => url.includes('/recent')).length;
+		const catalog = owner.observeCatalog('recent');
+		await owner.catalog().recent.load();
+		assert.equal(recentReads(), 1);
+
+		const release = owner.holdRecent();
+		names = ['b.txt', 'a.txt'];
+		await owner.changed('media');
+		await settle();
+		assert.equal(recentReads(), 1, 'the order under the preview stays');
+		release();
+		await owner.catalog().recent.load();
+		assert.equal(recentReads(), 2);
+		assert.deepEqual(
+			owner.catalog().recent.value?.map((file) => file.name),
+			['b.txt', 'a.txt']
+		);
+
+		catalog();
+	});
+
+	test('a Recent read already in flight when Quick Look opens keeps the order it shows', async () => {
+		let gate = Promise.resolve();
+		Object.assign(globalThis, {
+			fetch: async (input: string) => {
+				requests.push(input);
+				if (!input.includes('/recent')) return Response.json({ roots: [] });
+				const order = [...names];
+				await gate;
+				return Response.json({
+					files: listing(...order).items.map((item) => ({ ...item, usedAt: '' }))
+				});
+			}
+		});
+		const order = () => owner.catalog().recent.value?.map((file) => file.name);
+		const catalog = owner.observeCatalog('recent');
+		await owner.catalog().recent.load();
+
+		let respond = () => {};
+		gate = new Promise((resolve) => (respond = resolve));
+		names = ['b.txt', 'a.txt'];
+		// As on window focus, just before a file is opened from the list.
+		const reading = owner.catalog().recent.invalidate();
+		await settle();
+		const release = owner.holdRecent();
+		respond();
+		await reading;
+		assert.deepEqual(order(), ['a.txt'], 'the read in flight does not reorder the preview');
+
+		release();
+		await owner.catalog().recent.load();
+		assert.deepEqual(order(), ['b.txt', 'a.txt']);
+		catalog();
+	});
+
 	test('cancelling a file action stops the rest of a delete batch', async () => {
 		const { deleteItems } = await import('./mutations.js');
 		const seen: string[] = [];
@@ -375,7 +440,7 @@ describe('workspace session and job boundaries', () => {
 			fetch: realFetch
 		});
 		const release = owner.observe('media');
-		const catalog = owner.observeCatalog(true);
+		const catalog = owner.observeCatalog('drives');
 		try {
 			await Promise.all([
 				owner.folder('media').load(),
@@ -476,7 +541,7 @@ test('offline native desktop confirms local folders, search, catalog and prefetc
 	const releases = [
 		owner.observe('media'),
 		owner.observeSearch('media', 'a'),
-		owner.observeCatalog(true)
+		owner.observeCatalog('drives')
 	];
 	const prefetch = owner.prefetch('media/child');
 	try {

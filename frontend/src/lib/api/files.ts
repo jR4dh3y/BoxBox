@@ -133,7 +133,7 @@ interface MessageResponse {
 	message: string;
 }
 
-function parseFile(value: unknown, source: PathReference): FileInfo {
+export function parseFile(value: unknown, source: PathReference): FileInfo {
 	const file = record(value, 'file');
 	const link = parseLinkTarget(file.link);
 	return {
@@ -335,10 +335,14 @@ export async function rename(
  * Save file content
  * PATCH /api/v1/files/*path
  */
-export async function saveFileContent(path: string, content: string): Promise<FileInfo> {
+export async function saveFileContent(
+	path: string,
+	content: string,
+	signal: AbortSignal
+): Promise<FileInfo> {
 	const body: SaveFileRequest = { content };
 	return parseFile(
-		await api.patch<unknown>(pathEndpoint(path, '/files'), body),
+		await api.patch<unknown>(pathEndpoint(path, '/files'), body, signal),
 		parseRemotePath(path)
 	);
 }
