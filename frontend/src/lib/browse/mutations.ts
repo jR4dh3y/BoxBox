@@ -1,6 +1,6 @@
 import { isNativePath } from '#lib/api/desktop.js';
 import { createDirectory, createFile, deleteFile, rename, type FileInfo } from '#lib/api/files.js';
-import { createDeleteJob } from '#lib/api/jobs.js';
+import { createChmodJob, createDeleteJob } from '#lib/api/jobs.js';
 import { jobsStore } from '#lib/stores/jobs.svelte.js';
 
 export function createItem(
@@ -43,4 +43,9 @@ export async function deleteItems(items: readonly FileInfo[], signal: AbortSigna
 			await deleteFile(item.path, false, signal);
 		}
 	}
+}
+
+/** Starts the job that gives everything inside `folder` its permission bits `mode`. */
+export async function applyModeInside(folder: string, mode: number): Promise<void> {
+	jobsStore.upsertJob(await createChmodJob(folder, mode));
 }

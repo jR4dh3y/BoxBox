@@ -2,6 +2,7 @@ package handler
 
 import (
 	"io"
+	"io/fs"
 	"net/http"
 	"strings"
 
@@ -36,7 +37,7 @@ func (h *FileHandler) RegisterRoutes(r chi.Router) {
 	r.Get("/*", h.GetPath)
 	r.Post("/*", h.CreateItem)
 	r.Put("/*", h.Rename)
-	r.Patch("/*", h.SaveFileContent)
+	r.Patch("/*", h.PatchFile)
 	r.Delete("/*", h.Delete)
 }
 
@@ -148,9 +149,16 @@ type RenameRequest struct {
 	NewPath string `json:"newPath"`
 }
 
-// SaveFileRequest represents the file content save request body
-type SaveFileRequest struct {
-	Content string `json:"content"`
+// PatchFileRequest saves a file's content or changes an item's permission bits. The body
+// holds exactly one of the two, so a body without content never empties a file.
+type PatchFileRequest struct {
+	Content *string `json:"content"`
+	Mode    *uint32 `json:"mode"`
+}
+
+// ModeResponse is an item's permission bits after a change.
+type ModeResponse struct {
+	Mode uint32 `json:"mode"`
 }
 
 // ListRoots returns all configured mount points
@@ -291,22 +299,30 @@ func (h *FileHandler) CreateItem(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, info, http.StatusCreated)
 }
 
-// SaveFileContent overwrites an existing file's content
+// PatchFile overwrites an existing file's content or changes an item's mode
 // PATCH /api/v1/files/*path
-func (h *FileHandler) SaveFileContent(w http.ResponseWriter, r *http.Request) {
+func (h *FileHandler) PatchFile(w http.ResponseWriter, r *http.Request) {
 	path := chi.URLParam(r, "*")
 	if path == "" {
 		writeError(w, "Path is required", model.ErrCodeValidationError, http.StatusBadRequest)
 		return
 	}
 
-	var req SaveFileRequest
+	var req PatchFileRequest
 	if err := decodeJSONBody(w, r, &req); err != nil {
 		writeError(w, "Invalid request body", model.ErrCodeValidationError, http.StatusBadRequest)
 		return
 	}
+	if (req.Content == nil) == (req.Mode == nil) {
+		writeError(w, "Send either content or mode", model.ErrCodeValidationError, http.StatusBadRequest)
+		return
+	}
+	if req.Mode != nil {
+		h.setMode(w, r, path, *req.Mode)
+		return
+	}
 
-	if err := h.fileService.WriteFile(r.Context(), path, []byte(req.Content)); err != nil {
+	if err := h.fileService.WriteFile(r.Context(), path, []byte(*req.Content)); err != nil {
 		HandleServiceError(w, err)
 		return
 	}
@@ -318,6 +334,20 @@ func (h *FileHandler) SaveFileContent(w http.ResponseWriter, r *http.Request) {
 	}
 
 	writeJSON(w, info, http.StatusOK)
+}
+
+// setMode accepts the permission bits alone: set-id and sticky bits stay as the item has them.
+func (h *FileHandler) setMode(w http.ResponseWriter, r *http.Request, path string, mode uint32) {
+	if mode > 0o777 {
+		writeError(w, "Mode must be between 0 and 0o777 (511)", model.ErrCodeValidationError, http.StatusBadRequest)
+		return
+	}
+	changed, err := h.fileService.SetMode(r.Context(), path, fs.FileMode(mode))
+	if err != nil {
+		HandleServiceError(w, err)
+		return
+	}
+	writeJSON(w, ModeResponse{Mode: uint32(changed)}, http.StatusOK)
 }
 
 // Rename renames/moves a file or directory

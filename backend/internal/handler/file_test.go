@@ -2,13 +2,18 @@ package handler
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
+	"io/fs"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
+	"strings"
+	"syscall"
 	"testing"
 
 	"github.com/go-chi/chi/v5"
@@ -224,5 +229,75 @@ func TestRemoveEmptyDirectoryOnlyRemovesEmptyFolders(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(home, "empty")); !os.IsNotExist(err) {
 		t.Fatalf("empty directory remains: %v", err)
+	}
+}
+
+// refusingModeService answers every mode change with err.
+type refusingModeService struct {
+	service.FileManager
+	err error
+}
+
+func (s refusingModeService) SetMode(context.Context, string, fs.FileMode) (fs.FileMode, error) {
+	return 0, s.err
+}
+
+func TestPatchChangesTheModeOrSavesContent(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("permission changes are offered on Linux only")
+	}
+	home := t.TempDir()
+	notes := filepath.Join(home, "notes.txt")
+	if err := os.WriteFile(notes, []byte("old"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	fileSvc := service.NewFileService(filesystem.NewOsFS(), service.FileServiceConfig{
+		MountPoints: []model.MountPoint{{Name: "home", Path: home}},
+	})
+	router := createFileTestRouter(NewFileHandler(fileSvc))
+	patch := func(router http.Handler, body string) *httptest.ResponseRecorder {
+		rec := httptest.NewRecorder()
+		router.ServeHTTP(rec, httptest.NewRequest(http.MethodPatch, "/api/v1/files/home/notes.txt", strings.NewReader(body)))
+		return rec
+	}
+
+	if rec := patch(router, `{"mode":420}`); rec.Code != http.StatusOK || strings.TrimSpace(rec.Body.String()) != `{"mode":420}` {
+		t.Fatalf("mode change: %d %s", rec.Code, rec.Body.String())
+	}
+	if info, err := os.Stat(notes); err != nil || info.Mode().Perm() != 0o644 {
+		t.Fatalf("mode on disk = %v, %v", info.Mode(), err)
+	}
+	if rec := patch(router, `{"content":"new"}`); rec.Code != http.StatusOK {
+		t.Fatalf("save: %d %s", rec.Code, rec.Body.String())
+	}
+	// A body must hold exactly one of content and mode: none of these may empty the file.
+	for _, body := range []string{`{}`, `{"mode":null}`, `{"content":null}`, `{"mode":420,"content":"x"}`, `{"mode":512}`, `{"mode":-1}`} {
+		rec := patch(router, body)
+		var response model.ErrorResponse
+		if err := json.Unmarshal(rec.Body.Bytes(), &response); err != nil || rec.Code != http.StatusBadRequest || response.Code != model.ErrCodeValidationError {
+			t.Errorf("%s: %d %s, want 400 VALIDATION_ERROR", body, rec.Code, rec.Body.String())
+		}
+	}
+	if content, err := os.ReadFile(notes); err != nil || string(content) != "new" {
+		t.Fatalf("saved content = %q, %v", content, err)
+	}
+	if info, err := os.Stat(notes); err != nil || info.Mode().Perm() != 0o644 {
+		t.Fatalf("a refused body changed the mode to %v, %v", info.Mode(), err)
+	}
+
+	for _, refusal := range []struct {
+		err    error
+		status int
+		code   string
+	}{
+		{fmt.Errorf("%w: %w", service.ErrModeRefused, syscall.EPERM), http.StatusForbidden, model.ErrCodePermissionDenied},
+		{fmt.Errorf("%w: %w", service.ErrReadOnlyFilesystem, syscall.EROFS), http.StatusForbidden, model.ErrCodeReadOnly},
+		{service.ErrModeUnsupported, http.StatusNotImplemented, model.ErrCodeValidationError},
+	} {
+		rec := patch(createFileTestRouter(NewFileHandler(refusingModeService{fileSvc, refusal.err})), `{"mode":420}`)
+		var response model.ErrorResponse
+		if err := json.Unmarshal(rec.Body.Bytes(), &response); err != nil || rec.Code != refusal.status || response.Code != refusal.code {
+			t.Errorf("%v: %d %s, want %d %s", refusal.err, rec.Code, rec.Body.String(), refusal.status, refusal.code)
+		}
 	}
 }

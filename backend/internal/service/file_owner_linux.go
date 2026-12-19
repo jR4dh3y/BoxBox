@@ -4,6 +4,7 @@ package service
 
 import (
 	"io/fs"
+	"os"
 	"os/user"
 	"strconv"
 	"sync"
@@ -11,6 +12,7 @@ import (
 	"time"
 
 	"github.com/jR4dh3y/BoxBox/backend/internal/model"
+	"github.com/jR4dh3y/BoxBox/backend/internal/pkg/filesystem"
 )
 
 var (
@@ -32,27 +34,47 @@ func lookupName(cache *sync.Map, id uint32, lookup func(string) (string, error))
 	return name
 }
 
-// ownership fills the owner, group and the access and change times from a local stat.
+// owners reads the owner and group from a local stat or from a NAS worker's reply.
+func owners(info fs.FileInfo) (filesystem.Owner, bool) {
+	switch sys := info.Sys().(type) {
+	case *syscall.Stat_t:
+		return filesystem.Owner{UID: sys.Uid, GID: sys.Gid}, true
+	case filesystem.WorkerSys:
+		if sys.Owner != nil {
+			return *sys.Owner, true
+		}
+	}
+	return filesystem.Owner{}, false
+}
+
+// processUID is the uid the kernel checks this process's own file access against.
+func processUID() (uint32, bool) {
+	return uint32(os.Geteuid()), true
+}
+
+// ownership fills the owner and group, and the access and change times a local stat has.
 func ownership(info fs.FileInfo, props *model.ItemProperties) {
-	stat, ok := info.Sys().(*syscall.Stat_t)
+	owner, ok := owners(info)
 	if !ok {
 		return
 	}
-	props.Owner = lookupName(&userNames, stat.Uid, func(id string) (string, error) {
+	props.Owner = lookupName(&userNames, owner.UID, func(id string) (string, error) {
 		account, err := user.LookupId(id)
 		if err != nil {
 			return "", err
 		}
 		return account.Username, nil
 	})
-	props.Group = lookupName(&groupNames, stat.Gid, func(id string) (string, error) {
+	props.Group = lookupName(&groupNames, owner.GID, func(id string) (string, error) {
 		group, err := user.LookupGroupId(id)
 		if err != nil {
 			return "", err
 		}
 		return group.Name, nil
 	})
-	accessed := time.Unix(int64(stat.Atim.Sec), int64(stat.Atim.Nsec)).UTC()
-	changed := time.Unix(int64(stat.Ctim.Sec), int64(stat.Ctim.Nsec)).UTC()
-	props.Accessed, props.Changed = &accessed, &changed
+	if stat, ok := info.Sys().(*syscall.Stat_t); ok {
+		accessed := time.Unix(int64(stat.Atim.Sec), int64(stat.Atim.Nsec)).UTC()
+		changed := time.Unix(int64(stat.Ctim.Sec), int64(stat.Ctim.Nsec)).UTC()
+		props.Accessed, props.Changed = &accessed, &changed
+	}
 }

@@ -17,6 +17,8 @@ import (
 	"testing"
 	"time"
 
+	"golang.org/x/sys/unix"
+
 	"github.com/jR4dh3y/BoxBox/backend/internal/pkg/fdconn"
 	"github.com/jR4dh3y/BoxBox/backend/internal/pkg/filesystem"
 )
@@ -74,6 +76,24 @@ func TestClientRoundTripsFilesystemCalls(t *testing.T) {
 	}
 	if info.Name() != "a.txt" || info.Size() != 5 || info.Mode().Perm() != 0o640&^currentUmask() || info.IsDir() {
 		t.Fatalf("Stat = %s %d %v", info.Name(), info.Size(), info.Mode())
+	}
+	// Properties decides who may change the mode from the owner a worker reports.
+	if sys, ok := info.Sys().(filesystem.WorkerSys); !ok || sys.Owner == nil || sys.Owner.UID != uint32(os.Geteuid()) || sys.Owner.GID != uint32(os.Getegid()) {
+		t.Fatalf("Stat owner = %#v", info.Sys())
+	}
+	// Permission changes send the worker an O_PATH descriptor, which needs no read access
+	// and which fchmod refuses.
+	if err := os.Chmod(path, 0); err != nil {
+		t.Fatal(err)
+	}
+	entry, err := client.OpenFile(path, unix.O_PATH|unix.O_NOFOLLOW, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = client.ChmodFile(entry, 0o640)
+	_ = entry.Close()
+	if info, statErr := os.Stat(path); err != nil || statErr != nil || info.Mode().Perm() != 0o640 {
+		t.Fatalf("ChmodFile on an O_PATH descriptor = %v; mode %v, %v", err, info.Mode(), statErr)
 	}
 	if err := client.MkdirAllWithin(root, "x/y", 0o755); err != nil {
 		t.Fatal(err)

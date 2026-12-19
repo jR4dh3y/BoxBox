@@ -126,9 +126,14 @@ func TestFileEntryInfoDescribesSymlink(t *testing.T) {
 
 func runJob(t *testing.T, mountList []model.MountPoint, params model.JobParams) *model.Job {
 	t.Helper()
+	return runJobOn(t, filesystem.NewOsFS(), mountList, params)
+}
+
+func runJobOn(t *testing.T, fsys filesystem.FS, mountList []model.MountPoint, params model.JobParams) *model.Job {
+	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
-	svc := NewJobService(filesystem.NewOsFS(), nil, JobServiceConfig{MountPoints: mountList})
+	svc := NewJobService(fsys, nil, JobServiceConfig{MountPoints: mountList})
 	svc.Start(ctx)
 	job, err := svc.Create(ctx, params)
 	if err != nil {

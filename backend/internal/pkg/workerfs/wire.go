@@ -87,8 +87,10 @@ type response struct {
 	Free      uint64     `json:"free,omitempty"`
 }
 
-// wireInfo carries what the services read from fs.FileInfo. Of Sys() it
-// carries only the file's device and inode, for filesystem.SameFile.
+// wireInfo carries what the services read from fs.FileInfo. Sys() is not
+// carried whole: every info carries the file's device and inode, for
+// filesystem.SameFile, and Stat and Lstat replies also carry the owner. Sys()
+// returns both as a filesystem.WorkerSys.
 type wireInfo struct {
 	Name rawString   `json:"name"`
 	Size int64       `json:"size"`
@@ -97,8 +99,9 @@ type wireInfo struct {
 	ModSec  int64 `json:"modSec"`
 	ModNsec int   `json:"modNsec"`
 	// Device and Inode are the worker host's; an inode of 0 means unknown.
-	Device uint64 `json:"dev,omitempty"`
-	Inode  uint64 `json:"ino,omitempty"`
+	Device uint64            `json:"dev,omitempty"`
+	Inode  uint64            `json:"ino,omitempty"`
+	Owner  *filesystem.Owner `json:"owner,omitempty"`
 	// Err is a directory entry's failed Info. Name and Mode's type bits stay
 	// valid, as they do for an os.ReadDir entry.
 	Err *wireError `json:"err,omitempty"`
@@ -120,12 +123,17 @@ func (i fileInfo) Mode() fs.FileMode  { return i.wire.Mode }
 func (i fileInfo) ModTime() time.Time { return time.Unix(i.wire.ModSec, int64(i.wire.ModNsec)) }
 func (i fileInfo) IsDir() bool        { return i.wire.Mode.IsDir() }
 
-// Sys is the filesystem.FileID when the worker reported one.
+// Sys is the filesystem.WorkerSys when the worker reported an ID or an owner.
 func (i fileInfo) Sys() any {
-	if i.wire.Inode == 0 {
+	if i.wire.Inode == 0 && i.wire.Owner == nil {
 		return nil
 	}
-	return filesystem.FileID{Device: i.wire.Device, Inode: i.wire.Inode}
+	sys := filesystem.WorkerSys{ID: filesystem.FileID{Device: i.wire.Device, Inode: i.wire.Inode}}
+	if i.wire.Owner != nil {
+		owner := *i.wire.Owner
+		sys.Owner = &owner
+	}
+	return sys
 }
 
 type dirEntry struct{ info fileInfo }

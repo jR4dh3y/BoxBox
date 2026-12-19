@@ -1,0 +1,292 @@
+//go:build linux
+
+package service
+
+import (
+	"context"
+	"errors"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"syscall"
+	"testing"
+
+	"github.com/spf13/afero"
+
+	"github.com/jR4dh3y/BoxBox/backend/internal/model"
+	"github.com/jR4dh3y/BoxBox/backend/internal/pkg/filesystem"
+)
+
+// place writes path with mode exactly, whatever the umask.
+func place(t *testing.T, path, content string, mode os.FileMode) {
+	t.Helper()
+	if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(path, mode); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func folder(t *testing.T, path string, mode os.FileMode) {
+	t.Helper()
+	if err := os.Mkdir(path, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(path, mode); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// modeOf is the permission, set-id and sticky bits as stat shows them.
+func modeOf(t *testing.T, path string) uint32 {
+	t.Helper()
+	var stat syscall.Stat_t
+	if err := syscall.Lstat(path, &stat); err != nil {
+		t.Fatal(err)
+	}
+	return stat.Mode & 0o7777
+}
+
+// refusingChmodFS answers a mode change of one path as the kernel does for an item
+// someone else owns.
+type refusingChmodFS struct {
+	filesystem.FS
+	refused string
+}
+
+func (f *refusingChmodFS) ChmodFile(file afero.File, mode os.FileMode) error {
+	if file.Name() == f.refused {
+		return &fs.PathError{Op: "chmod", Path: file.Name(), Err: syscall.EPERM}
+	}
+	return f.FS.ChmodFile(file, mode)
+}
+
+func TestSetModeChangesOnlyThePermissionBits(t *testing.T) {
+	root := t.TempDir()
+	tool := filepath.Join(root, "tool")
+	place(t, tool, "#!/bin/sh\n", 0o755|os.ModeSetuid)
+	shared := filepath.Join(root, "shared")
+	folder(t, shared, 0o777|os.ModeSticky)
+	// Neither needs opening to change: the owner restores access to an unreadable file,
+	// and a FIFO is never opened, so nothing waits for a writer.
+	locked := filepath.Join(root, "locked")
+	place(t, locked, "locked", 0)
+	pipe := filepath.Join(root, "pipe")
+	if err := syscall.Mkfifo(pipe, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	svc := NewFileService(filesystem.NewOsFS(), FileServiceConfig{MountPoints: []model.MountPoint{{Name: "home", Path: root}}})
+	ctx := context.Background()
+
+	if mode, err := svc.SetMode(ctx, "home/tool", 0o700); err != nil || mode != 0o700 {
+		t.Fatalf("SetMode(tool) = %o, %v", mode, err)
+	}
+	if got := modeOf(t, tool); got != 0o4700 {
+		t.Fatalf("tool mode = %o, want 4700: set-user-ID kept", got)
+	}
+	if mode, err := svc.SetMode(ctx, "home/shared", 0o755); err != nil || mode != 0o755 {
+		t.Fatalf("SetMode(shared) = %o, %v", mode, err)
+	}
+	if got := modeOf(t, shared); got != 0o1755 {
+		t.Fatalf("shared mode = %o, want 1755: sticky kept", got)
+	}
+	for path, want := range map[string]fs.FileMode{"home/locked": 0o600, "home/pipe": 0o640} {
+		if mode, err := svc.SetMode(ctx, path, want); err != nil || mode != want {
+			t.Errorf("SetMode(%s) = %o, %v, want %o", path, mode, err, want)
+		}
+	}
+	if _, err := svc.SetMode(ctx, "home/tool", 0o6755); !errors.Is(err, ErrInvalidOperation) {
+		t.Fatalf("SetMode with set-id bits = %v, want ErrInvalidOperation", err)
+	}
+	if got := modeOf(t, tool); got != 0o4700 {
+		t.Fatalf("a refused mode changed tool to %o", got)
+	}
+}
+
+// A link swapped in after the Lstat, to an outside file, folder or FIFO, is never followed.
+func TestChangeModeRefusesALinkSwappedInAfterTheLstat(t *testing.T) {
+	home := t.TempDir()
+	outside := t.TempDir()
+	secret := filepath.Join(outside, "secret")
+	place(t, secret, "secret", 0o600)
+	mount := &model.MountPoint{Name: "home", Path: home}
+	fsys := filesystem.NewOsFS()
+	for name, create := range map[string]func(string) error{
+		"file":   func(path string) error { return os.WriteFile(path, nil, 0o600) },
+		"folder": func(path string) error { return os.Mkdir(path, 0o700) },
+		"pipe":   func(path string) error { return syscall.Mkfifo(path, 0o600) },
+	} {
+		path := filepath.Join(home, name)
+		if err := create(path); err != nil {
+			t.Fatal(err)
+		}
+		info, err := os.Lstat(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.RemoveAll(path); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(secret, path); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := changeMode(fsys, mount, path, info, 0o666); err == nil {
+			t.Errorf("%s swapped for a link: changeMode succeeded", name)
+		}
+		if got := modeOf(t, secret); got != 0o600 {
+			t.Fatalf("%s swapped for a link: the outside file became %o", name, got)
+		}
+	}
+}
+
+func TestSetModeRefusesLinksReadOnlyMountsAndOthersItems(t *testing.T) {
+	home, photos, mountList := symlinkFixture(t)
+	if err := os.Chmod(photos, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	archive := t.TempDir()
+	kept := filepath.Join(archive, "kept.txt")
+	place(t, kept, "kept", 0o644)
+	theirs := filepath.Join(home, "theirs.txt")
+	place(t, theirs, "theirs", 0o644)
+	mountList = append(mountList, model.MountPoint{Name: "archive", Path: archive, ReadOnly: true})
+	svc := NewFileService(&refusingChmodFS{FS: filesystem.NewOsFS(), refused: theirs}, FileServiceConfig{MountPoints: mountList})
+	ctx := context.Background()
+
+	if _, err := svc.SetMode(ctx, "home/shortcut", 0o700); !errors.Is(err, ErrLinkMode) {
+		t.Fatalf("SetMode(link) = %v, want ErrLinkMode", err)
+	}
+	if got := modeOf(t, photos); got != 0o755 {
+		t.Fatalf("the link's target changed to %o", got)
+	}
+	if _, err := svc.SetMode(ctx, "archive/kept.txt", 0o600); !errors.Is(err, ErrPermissionDenied) {
+		t.Fatalf("SetMode on a read-only mount = %v, want ErrPermissionDenied", err)
+	}
+	if got := modeOf(t, kept); got != 0o644 {
+		t.Fatalf("read-only item changed to %o", got)
+	}
+	if _, err := svc.SetMode(ctx, "home/theirs.txt", 0o600); !errors.Is(err, ErrModeRefused) {
+		t.Fatalf("SetMode refused by the kernel = %v, want ErrModeRefused", err)
+	}
+}
+
+func TestPropertiesTellsWhetherPermissionsCanChange(t *testing.T) {
+	home, photos, mountList := symlinkFixture(t)
+	if err := os.Chmod(photos, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	place(t, filepath.Join(home, "script"), "#!/bin/sh\necho hi\n", 0o644)
+	place(t, filepath.Join(home, "notes.txt"), "notes", 0o640)
+	archive := t.TempDir()
+	place(t, filepath.Join(archive, "kept.txt"), "kept", 0o644)
+	mountList = append(mountList, model.MountPoint{Name: "archive", Path: archive, ReadOnly: true})
+	ctx := context.Background()
+	permissions := func(svc FileService, path string) model.ItemPermissions {
+		t.Helper()
+		props, err := svc.Properties(ctx, []string{path})
+		if err != nil || props.Items[0].Permissions == nil {
+			t.Fatalf("Properties(%s) = %+v, %v", path, props, err)
+		}
+		return *props.Items[0].Permissions
+	}
+
+	svc := NewFileService(filesystem.NewOsFS(), FileServiceConfig{MountPoints: mountList})
+	for path, want := range map[string]model.ItemPermissions{
+		"home/script":      {Mode: 0o644, Runnable: true, Editable: true},
+		"home/notes.txt":   {Mode: 0o640, Editable: true},
+		"home/photos":      {Mode: 0o755, Runnable: true, Editable: true},
+		"home/shortcut":    {Mode: 0o777, Locked: model.PermissionLockSymlink},
+		"archive/kept.txt": {Mode: 0o644, Locked: model.PermissionLockReadOnly},
+	} {
+		if got := permissions(svc, path); got != want {
+			t.Errorf("%s: permissions = %+v, want %+v", path, got, want)
+		}
+	}
+
+	// A NAS worker runs as the account's identity, which need not own the item.
+	other := uint32(os.Geteuid()) + 1
+	theirs := NewFileService(filesystem.NewOsFS(), FileServiceConfig{MountPoints: mountList, WorkerUID: &other})
+	want := model.ItemPermissions{Mode: 0o640, Locked: model.PermissionLockNotOwner}
+	if got := permissions(theirs, "home/notes.txt"); got != want {
+		t.Errorf("another identity's permissions = %+v, want %+v", got, want)
+	}
+
+	props, err := svc.Properties(ctx, []string{"home/notes.txt", "home/script"})
+	if err != nil || props.Items[0].Permissions != nil || props.Items[1].Permissions != nil {
+		t.Fatalf("a selection of two described permissions: %+v, %v", props, err)
+	}
+}
+
+func TestChmodJobAppliesTheFolderModeToItsContents(t *testing.T) {
+	home := t.TempDir()
+	project := filepath.Join(home, "project")
+	folder(t, project, 0o755)
+	sub := filepath.Join(project, "sub")
+	folder(t, sub, 0o700)
+	notes := filepath.Join(sub, "notes.txt")
+	place(t, notes, "notes", 0o664)
+	build := filepath.Join(sub, "build.sh")
+	place(t, build, "#!/bin/sh\n", 0o744)
+	// Group execute alone does not make a program: only the owner's bit counts.
+	groupRun := filepath.Join(sub, "group-run")
+	place(t, groupRun, "x", 0o654)
+	theirs := filepath.Join(project, "theirs.txt")
+	place(t, theirs, "theirs", 0o600)
+	outside := filepath.Join(home, "outside.txt")
+	place(t, outside, "outside", 0o600)
+	if err := os.Symlink(outside, filepath.Join(project, "link")); err != nil {
+		t.Fatal(err)
+	}
+	pipe := filepath.Join(project, "pipe")
+	if err := syscall.Mkfifo(pipe, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(pipe, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	mountList := []model.MountPoint{{Name: "home", Path: home}}
+	fsys := &refusingChmodFS{FS: filesystem.NewOsFS(), refused: theirs}
+	mode := uint32(0o750)
+
+	job := runJobOn(t, fsys, mountList, model.JobParams{Type: model.JobTypeChmod, SourcePath: "home/project", Mode: &mode})
+	if job.State != model.JobStateCompleted || job.Progress != 100 || job.Skipped != 1 {
+		t.Fatalf("job = %s %d%% skipped %d (%s), want completed 100%% with theirs.txt skipped", job.State, job.Progress, job.Skipped, job.Error)
+	}
+	for path, want := range map[string]uint32{
+		project:  0o755, // only its contents change
+		sub:      0o750,
+		notes:    0o640,
+		build:    0o750,
+		groupRun: 0o640,
+		theirs:   0o600,
+		outside:  0o600, // the link is not followed
+		pipe:     0o644,
+	} {
+		if got := modeOf(t, path); got != want {
+			t.Errorf("%s: mode %o, want %o", filepath.Base(path), got, want)
+		}
+	}
+}
+
+func TestChmodJobNeedsAModeAndAWritableFolder(t *testing.T) {
+	home := t.TempDir()
+	folder(t, filepath.Join(home, "project"), 0o755)
+	archive := t.TempDir()
+	mountList := []model.MountPoint{{Name: "home", Path: home}, {Name: "archive", Path: archive, ReadOnly: true}}
+	svc := NewJobService(filesystem.NewOsFS(), nil, JobServiceConfig{MountPoints: mountList})
+	ctx := context.Background()
+	tooWide, valid := uint32(0o4755), uint32(0o755)
+	for _, params := range []model.JobParams{
+		{Type: model.JobTypeChmod, SourcePath: "home/project"},
+		{Type: model.JobTypeChmod, SourcePath: "home/project", Mode: &tooWide},
+		{Type: model.JobTypeDelete, SourcePath: "home/project", Mode: &valid},
+	} {
+		if _, err := svc.Create(ctx, params); !errors.Is(err, ErrInvalidJobParams) {
+			t.Errorf("Create(%+v) = %v, want ErrInvalidJobParams", params, err)
+		}
+	}
+	if _, err := svc.Create(ctx, model.JobParams{Type: model.JobTypeChmod, SourcePath: "archive", Mode: &valid}); !errors.Is(err, ErrPermissionDenied) {
+		t.Errorf("chmod on a read-only mount = %v, want ErrPermissionDenied", err)
+	}
+}

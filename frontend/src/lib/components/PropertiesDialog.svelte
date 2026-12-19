@@ -2,6 +2,7 @@
 	/**
 	 * Properties of one item or several: what they are and where, how much they hold with their
 	 * folders walked, and the owner, group and dates the server keeps. Values can be selected.
+	 * One item's permissions can be changed where the server offers it.
 	 */
 	import { onMount } from 'svelte';
 	import type { FileInfo } from '#lib/api/files.js';
@@ -12,6 +13,7 @@
 	import { settingsStore } from '#lib/stores/settings.svelte.js';
 	import { getFileTypeDescription } from '#lib/utils/fileTypes.js';
 	import { Modal } from '#lib/components/ui/index.js';
+	import PermissionRows from './PermissionRows.svelte';
 
 	let {
 		items,
@@ -51,6 +53,9 @@
 	const counted = (count: number, noun: string) => `${count} ${noun}${count === 1 ? '' : 's'}`;
 	const only = $derived(items.length === 1 ? items[0] : undefined);
 	const parents = $derived(new Set(items.map((item) => parentFolder(item.path))));
+	const described = $derived(only && totals.kind === 'ready' ? totals.value.items[0] : undefined);
+	/** Replaces the Owner, Group and Permissions rows once the server describes them. */
+	const permissions = $derived(described?.permissions ?? null);
 	/** One value when every item shares it, else none. */
 	function shared(pick: (index: number) => string | null): string | null {
 		if (totals.kind !== 'ready') return null;
@@ -102,6 +107,7 @@
 		const group = shared((index) =>
 			totals.kind === 'ready' ? (totals.value.items[index]?.group ?? null) : null
 		);
+		if (permissions) return list;
 		if (owner) list.push(['Owner', owner]);
 		if (group) list.push(['Group', group]);
 		if (only) list.push(['Permissions', only.permissions]);
@@ -121,5 +127,14 @@
 				{value}
 			</dd>
 		{/each}
+		{#if only && described && permissions}
+			<PermissionRows
+				path={only.path}
+				isDir={only.isDir}
+				{permissions}
+				owner={described.owner}
+				group={described.group}
+			/>
+		{/if}
 	</dl>
 </Modal>

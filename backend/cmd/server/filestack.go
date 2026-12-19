@@ -30,8 +30,9 @@ type fileStack struct {
 	job              http.Handler
 }
 
-func newFileStack(fsys filesystem.FS, mountPoints []model.MountPoint, hub *websocket.Hub, cfg *model.ServerConfig, desktopMode bool, thumbnailLimit *service.ThumbnailLimit) (*fileStack, error) {
-	fileConfig := service.FileServiceConfig{MountPoints: mountPoints}
+// workerUID is the NAS worker's identity behind fsys, or nil when fsys is this process's.
+func newFileStack(fsys filesystem.FS, workerUID *uint32, mountPoints []model.MountPoint, hub *websocket.Hub, cfg *model.ServerConfig, desktopMode bool, thumbnailLimit *service.ThumbnailLimit) (*fileStack, error) {
+	fileConfig := service.FileServiceConfig{MountPoints: mountPoints, WorkerUID: workerUID}
 	if desktopMode {
 		fileConfig.DirectoryEntryLimit = -1
 	}

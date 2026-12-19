@@ -29,6 +29,15 @@ var (
 	ErrMountPointNotFound = errors.New("mount point not found")
 	ErrDirectoryNotEmpty  = errors.New("directory is not empty")
 	ErrDirectoryTooLarge  = errors.New("directory exceeds entry limit")
+	// ErrModeRefused is the kernel refusing a mode change: the item is someone else's, or
+	// immutable or append-only.
+	ErrModeRefused = errors.New("the system refused to change the permissions")
+	// ErrLinkMode refuses a mode change on a link, which has no permissions of its own.
+	ErrLinkMode = errors.New("a link has no permissions of its own")
+	// ErrModeUnsupported refuses a mode change on a server that does not offer them.
+	ErrModeUnsupported = errors.New("permission changes are not supported on this server")
+	// ErrReadOnlyFilesystem is a write to a file system the kernel holds read-only.
+	ErrReadOnlyFilesystem = errors.New("the file system is read-only")
 )
 
 const defaultDirectoryEntryLimit = 10_000
@@ -72,6 +81,8 @@ type FileCommander interface {
 	Delete(ctx context.Context, path string) error
 	RemoveEmptyDirectory(ctx context.Context, path string) error
 	CreateFile(ctx context.Context, path string) (WriteFile, error)
+	// SetMode gives an item the permission bits perm and returns the bits it now has.
+	SetMode(ctx context.Context, path string, perm fs.FileMode) (fs.FileMode, error)
 }
 
 // FileStreamer contains streaming-oriented filesystem operations.
@@ -100,6 +111,8 @@ type fileService struct {
 	fs                  filesystem.FS
 	mounts              *mounts
 	directoryEntryLimit int
+	// actingUID is whom the kernel checks file access against; nil where unknown.
+	actingUID *uint32
 }
 
 // FileServiceConfig holds configuration for the file service
@@ -107,6 +120,8 @@ type FileServiceConfig struct {
 	MountPoints []model.MountPoint
 	// DirectoryEntryLimit uses the default 10,000-entry cap when zero; negative disables the cap.
 	DirectoryEntryLimit int
+	// WorkerUID is the NAS worker's uid, which files are reached as; nil means this process's.
+	WorkerUID *uint32
 }
 
 // NewFileService creates a new file service
@@ -115,11 +130,16 @@ func NewFileService(fsys filesystem.FS, cfg FileServiceConfig) FileService {
 	if directoryEntryLimit == 0 {
 		directoryEntryLimit = defaultDirectoryEntryLimit
 	}
+	actingUID := cfg.WorkerUID
+	if uid, ok := processUID(); actingUID == nil && ok {
+		actingUID = &uid
+	}
 
 	return &fileService{
 		fs:                  fsys,
 		mounts:              newMounts(fsys, fixedMounts(cfg.MountPoints)),
 		directoryEntryLimit: directoryEntryLimit,
+		actingUID:           actingUID,
 	}
 }
 
@@ -288,7 +308,8 @@ const (
 )
 
 // Properties returns each item's owner, group and dates, where the platform tells them, and
-// the files, folders and bytes the items hold, every folder walked, links not followed.
+// the files, folders and bytes the items hold, every folder walked, links not followed. A
+// single item also gets its permissions.
 func (s *fileService) Properties(ctx context.Context, paths []string) (*model.PropertiesResponse, error) {
 	if len(paths) == 0 || len(paths) > MaxPropertiesPaths {
 		return nil, ErrInvalidOperation
@@ -299,7 +320,7 @@ func (s *fileService) Properties(ctx context.Context, paths []string) (*model.Pr
 	exhausted := false
 	for _, path := range paths {
 		// The item itself, so a selected link is described, not its target.
-		_, fsPath, err := s.mounts.resolve(path, readEntry)
+		mount, fsPath, err := s.mounts.resolve(path, readEntry)
 		if err != nil {
 			return nil, err
 		}
@@ -312,6 +333,9 @@ func (s *fileService) Properties(ctx context.Context, paths []string) (*model.Pr
 		}
 		props := model.ItemProperties{Path: path}
 		ownership(info, &props)
+		if len(paths) == 1 {
+			props.Permissions = s.permissions(mount, path, fsPath, info)
+		}
 		response.Items = append(response.Items, props)
 		if !info.IsDir() {
 			response.Files++

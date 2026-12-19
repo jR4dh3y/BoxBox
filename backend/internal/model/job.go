@@ -9,6 +9,8 @@ const (
 	JobTypeCopy   JobType = "copy"
 	JobTypeMove   JobType = "move"
 	JobTypeDelete JobType = "delete"
+	// JobTypeChmod gives everything inside a folder that folder's permissions.
+	JobTypeChmod JobType = "chmod"
 )
 
 // JobState represents the current state of a job
@@ -40,18 +42,22 @@ type Job struct {
 	Ask bool `json:"-"`
 	// Question is set exactly while State is waiting. It is never mutated.
 	Question *JobQuestion `json:"question,omitempty"`
-	// Skipped counts the items an answer left out.
-	Skipped            int       `json:"skipped,omitzero"`
-	SourcePath         string    `json:"sourcePath"`
-	DestPath           string    `json:"destPath,omitempty"`
-	ResolvedSourcePath string    `json:"-"`
-	ResolvedDestPath   string    `json:"-"`
-	ResolvedSourceRoot string    `json:"-"`
-	ResolvedDestRoot   string    `json:"-"`
-	Error              string    `json:"error,omitempty"`
-	CreatedAt          time.Time `json:"createdAt"`
-	StartedAt          time.Time `json:"startedAt,omitzero"`
-	CompletedAt        time.Time `json:"completedAt,omitzero"`
+	// Skipped counts the items left as they were: those an answer left out of
+	// a copy or move, and those a chmod could not change (not the user's, or
+	// unreadable).
+	Skipped            int    `json:"skipped,omitzero"`
+	SourcePath         string `json:"sourcePath"`
+	DestPath           string `json:"destPath,omitempty"`
+	ResolvedSourcePath string `json:"-"`
+	ResolvedDestPath   string `json:"-"`
+	ResolvedSourceRoot string `json:"-"`
+	ResolvedDestRoot   string `json:"-"`
+	Error              string `json:"error,omitempty"`
+	// Mode is the permission bits a chmod job applies, 0 to 0o777.
+	Mode        uint32    `json:"-"`
+	CreatedAt   time.Time `json:"createdAt"`
+	StartedAt   time.Time `json:"startedAt,omitzero"`
+	CompletedAt time.Time `json:"completedAt,omitzero"`
 }
 
 // JobUpdate represents a progress update for a job sent via WebSocket
@@ -77,6 +83,8 @@ type JobParams struct {
 	SourcePath string  `json:"sourcePath"`
 	DestPath   string  `json:"destPath,omitempty"`
 	Ask        bool    `json:"ask,omitempty"`
+	// Mode is required for chmod and refused for every other type.
+	Mode *uint32 `json:"mode,omitempty"`
 }
 
 // IsTerminal returns true if the job state is a terminal state
@@ -86,5 +94,5 @@ func (s JobState) IsTerminal() bool {
 
 // IsValid returns true if the job type is valid
 func (t JobType) IsValid() bool {
-	return t == JobTypeCopy || t == JobTypeMove || t == JobTypeDelete
+	return t == JobTypeCopy || t == JobTypeMove || t == JobTypeDelete || t == JobTypeChmod
 }

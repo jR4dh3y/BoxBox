@@ -239,8 +239,17 @@ func (s *jobService) Create(ctx context.Context, params model.JobParams) (*model
 	if (params.Type == model.JobTypeCopy || params.Type == model.JobTypeMove) && params.DestPath == "" {
 		return nil, ErrInvalidJobParams
 	}
-	if params.Ask && params.Type == model.JobTypeDelete {
+	if params.Ask && params.Type != model.JobTypeCopy && params.Type != model.JobTypeMove {
 		return nil, ErrInvalidJobParams
+	}
+
+	// Chmod alone takes a mode, and no destination.
+	chmod := params.Type == model.JobTypeChmod
+	if chmod != (params.Mode != nil) || chmod && (*params.Mode > 0o777 || params.DestPath != "") {
+		return nil, ErrInvalidJobParams
+	}
+	if chmod && !modesEditable {
+		return nil, ErrModeUnsupported
 	}
 
 	sourceMount, sourceFsPath, err := s.resolveJobPath(params.SourcePath, jobSourceAccess(params.Type))
@@ -290,6 +299,9 @@ func (s *jobService) Create(ctx context.Context, params model.JobParams) (*model
 		CreatedAt:          time.Now(),
 		Revision:           1,
 	}
+	if chmod {
+		job.Mode = *params.Mode
+	}
 
 	if job.Ask {
 		select {
@@ -324,8 +336,8 @@ func (s *jobService) Create(ctx context.Context, params model.JobParams) (*model
 	return s.snapshotJob(job), nil
 }
 
-// jobSourceAccess makes a move or delete act on a symlink itself, while a copy
-// copies what the link points to.
+// jobSourceAccess makes a move, delete or chmod act on a symlink itself, while a
+// copy copies what the link points to.
 func jobSourceAccess(jobType model.JobType) pathAccess {
 	if jobType == model.JobTypeCopy {
 		return readExisting
@@ -468,6 +480,8 @@ func (s *jobService) execute(ctx context.Context, job *model.Job) {
 		err = s.executeMove(jobCtx, job)
 	case started.Type == model.JobTypeDelete:
 		err = s.executeDelete(jobCtx, job)
+	case started.Type == model.JobTypeChmod:
+		err = s.executeChmod(jobCtx, job)
 	default:
 		err = ErrInvalidJobType
 	}

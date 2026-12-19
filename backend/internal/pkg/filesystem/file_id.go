@@ -9,7 +9,7 @@ import (
 
 // FileID names a file on its host: the device and inode behind every path,
 // link or mount that reaches it. A FileInfo from a filesystem that reads files
-// elsewhere, such as the file worker, carries it as Sys().
+// elsewhere, such as the file worker, carries it in a WorkerSys.
 type FileID struct {
 	Device uint64
 	Inode  uint64
@@ -17,8 +17,8 @@ type FileID struct {
 
 // IDOf returns the file info's FileID, if its filesystem reports one.
 func IDOf(info fs.FileInfo) (FileID, bool) {
-	if id, ok := info.Sys().(FileID); ok {
-		return id, true
+	if sys, ok := info.Sys().(WorkerSys); ok {
+		return sys.ID, sys.ID.Inode != 0
 	}
 	return osFileID(info)
 }

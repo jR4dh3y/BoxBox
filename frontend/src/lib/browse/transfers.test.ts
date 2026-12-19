@@ -14,7 +14,7 @@ function job(id: string, request: CreateJobRequest): Exclude<Job, WaitingJob> {
 		state: 'pending',
 		progress: 0,
 		sourcePath: request.sourcePath,
-		destPath: request.destPath,
+		...('destPath' in request ? { destPath: request.destPath } : {}),
 		createdAt: '2026-10-21T00:00:00.000Z'
 	};
 }

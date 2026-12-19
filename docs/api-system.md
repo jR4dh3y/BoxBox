@@ -4,7 +4,7 @@ Background jobs, server settings and the live event stream. All routes need an a
 
 ## Jobs
 
-Background jobs handle copy, move, and delete operations.
+Background jobs handle copy, move, delete and chmod operations.
 
 ```http
 GET /api/v1/jobs
@@ -25,7 +25,15 @@ Content-Type: application/json
 }
 ```
 
-Valid job types are `copy`, `move`, and `delete`. Copy and move require `destPath`.
+Valid job types are `copy`, `move`, `delete` and `chmod`. Copy and move require `destPath`.
+
+A `chmod` job gives everything inside a folder the folder's permission bits, as the Properties dialog's Apply to contents does. It takes `mode`, `0` to `0o777`, and no `destPath`; every other type refuses `mode`:
+
+```json
+{ "type": "chmod", "sourcePath": "home/projects", "mode": 488 }
+```
+
+Folders inside get `mode` exactly. A file keeps the execute bits only if its owner could already run it; otherwise it gets `mode` without them. The folder itself, links, special files and the set-id and sticky bits stay as they are, and links are never followed. Progress counts items. An item the kernel will not change for this account, or a folder that cannot be read, does not fail the job: the completed job reports how many such items it left in `skipped`, which is omitted when zero. A file system the kernel holds read-only fails the job. A server that does not run on Linux refuses a `chmod` job with `501`.
 
 Create response uses `202 Accepted`:
 
@@ -45,7 +53,7 @@ A job's `state` is `pending`, `running`, `waiting`, `completed`, `failed` or `ca
 
 ### Jobs that ask
 
-By default a copy or move fails on the first problem, such as a name already taken at `destPath`. Add `"ask": true` to a copy or move and the job asks instead, as a desktop file manager does. Delete jobs cannot ask (`400`).
+By default a copy or move fails on the first problem, such as a name already taken at `destPath`. Add `"ask": true` to a copy or move and the job asks instead, as a desktop file manager does. Only copy and move jobs can ask; any other type with `ask` returns `400`.
 
 An asking job stops in state `waiting` with a `question`, and continues when the question is answered:
 
@@ -213,7 +221,7 @@ Server messages:
 }
 ```
 
-Terminal jobs use `job_complete`. Errors use `error`; ping replies use `pong`. A waiting job's update carries its `question`, and a completed job that left items out carries `skipped`, as in the job itself. Updates carry the job's `revision`. The server drops updates for a client that cannot keep up, so the web app's file browser re-reads `GET /api/v1/jobs` every 15 seconds while one of its jobs is active.
+Terminal jobs use `job_complete`. Errors use `error`; ping replies use `pong`. A waiting job's update carries its `question`, and a completed copy, move or `chmod` job that left items as they were carries `skipped`, as in the job itself. Updates carry the job's `revision`. The server drops updates for a client that cannot keep up, so the web app's file browser re-reads `GET /api/v1/jobs` every 15 seconds while one of its jobs is active.
 
 WebSocket authentication is checked at handshake. Logout does not close a connection that was already established.
 
