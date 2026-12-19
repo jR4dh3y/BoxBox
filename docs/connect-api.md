@@ -25,7 +25,7 @@ The server stores only SHA-256 credential digests in `<data_dir>/connect/clients
 
 ## Access boundary
 
-Paired credentials can use the supported methods on `/files`, `/stream`, `/search`, `/jobs`, `/shares`, and `GET /system/upload`. Paired identity is bound to the account that enabled pairing. It cannot enable pairing, administer clients, sign in, refresh account tokens, edit settings, access desktop endpoints, or open a WebSocket. Use the job event stream when available; older servers can fall back to per-job status requests. Stream/media requests also require the header; paired credentials are rejected in query parameters.
+Paired credentials can use the supported methods on `/files`, `/stream`, `/search`, `/jobs`, `/shares`, `GET /system/upload` and `GET /system/info`. Paired identity is bound to the account that enabled pairing. It cannot enable pairing, administer clients, sign in, refresh account tokens, edit settings, access desktop endpoints, or open a WebSocket. Use the job event stream when available; older servers can fall back to per-job status requests. Stream/media requests also require the header; paired credentials are rejected in query parameters.
 
 The account login and refresh protocol is unchanged. Development mode cannot authorize paired devices or accept their credentials. Pairing responses, including authentication failures, use `Cache-Control: no-store`. Errors retain the existing `{error,code}` API envelope. Invalid credentials return 401, unauthorized credential kinds return 403, unavailable pairing codes return 404, conflicting pairing ownership returns 409 and rate limiting returns 429.
 

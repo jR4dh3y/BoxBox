@@ -1,6 +1,8 @@
 <script lang="ts">
-	/** Settings → About: what BoxBox is, and the project on GitHub, as the desktop app shows it. */
+	/** Settings → About: what BoxBox is, the server's build, and the project, as the desktop shows it. */
 	import { Bug, Heart, Star } from 'lucide-svelte';
+	import { fetchServerInfo } from '#lib/api/system.js';
+	import { versionLabel } from '#lib/settings/versionLabel.js';
 
 	const REPOSITORY = 'https://github.com/jR4dh3y/BoxBox';
 	const SPONSOR = 'https://github.com/sponsors/jR4dh3y';
@@ -8,6 +10,9 @@
 
 	const linkClass =
 		'inline-flex items-center gap-1.5 rounded border px-3 py-1.5 text-[13px] no-underline transition-colors';
+
+	// Asked each time About opens, so an upgraded server is never shown stale.
+	const serverInfo = fetchServerInfo();
 </script>
 
 <div class="flex min-h-full flex-col gap-6 py-4">
@@ -16,6 +21,14 @@
 		<div class="flex min-w-0 flex-col gap-1">
 			<h3 class="m-0 text-lg font-semibold text-text-primary">BoxBox</h3>
 			<p class="m-0 text-[13px] text-text-secondary">A self-hosted file manager</p>
+			<!-- The line keeps its height while loading so the header does not shift. -->
+			<p class="m-0 min-h-[18px] text-xs text-text-secondary">
+				{#await serverInfo then info}
+					Server {versionLabel(info.version)}
+				{:catch}
+					Server version unavailable
+				{/await}
+			</p>
 		</div>
 	</div>
 

@@ -133,6 +133,7 @@ jobs:
           push: true
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
+          build-args: BOXBOX_VERSION=${{ github.ref_name }}
           cache-from: |
             type=gha,scope=nightly
             type=gha,scope=docker-amd64

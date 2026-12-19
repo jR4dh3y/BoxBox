@@ -43,6 +43,20 @@ Create response uses `202 Accepted`:
 
 ## System and Settings
 
+Server build:
+
+```http
+GET /api/v1/system/info
+```
+
+```json
+{
+  "version": "v0.4.2-5-g7d06b2df"
+}
+```
+
+`version` is `git describe --tags --dirty` from the build: a tag such as `v0.4.2` for a release, `<tag>-<commits>-g<commit>` past a tag, with `-dirty` for uncommitted changes. A checkout without tags reports `v` plus the `VERSION` file, and an unstamped build (`go build`, `bun run dev`) reports `dev`. Settings → About shows it. Like every route here it needs an access token, so anonymous clients cannot read the build; paired clients can.
+
 System drives:
 
 ```http
