@@ -78,8 +78,10 @@ Cloning the repository is supported, but it is not the preferred deployment meth
 ```bash
 git clone https://github.com/jR4dh3y/BoxBox.git
 cd BoxBox
-docker build -t boxbox:local .
+docker build --build-arg BOXBOX_VERSION="$(sh scripts/server-version.sh)" -t boxbox:local .
 ```
+
+The build argument stamps the version Settings → About shows; without it the server reports `dev`.
 
 For Compose, set `BOXBOX_IMAGE=boxbox:local` and `BOXBOX_USER=0:0` in `.env`, then run `docker compose up -d`. The entrypoint starts as root to repair ownership and runs the standard server as `PUID` and `PGID`.
 

@@ -3,7 +3,26 @@
  */
 
 import { api } from './client';
+import { nonEmptyString, record } from './parse';
 import { parseRemotePath, sourceEndpoint } from './remotePaths';
+
+/** The build of the server that served this app. */
+export interface ServerInfo {
+	/** `git describe --tags --dirty` output, or `dev` for an unstamped build. */
+	version: string;
+}
+
+export function parseServerInfo(value: unknown): ServerInfo {
+	return { version: nonEmptyString(record(value, 'server info').version, 'server version') };
+}
+
+/**
+ * Get the local server's build
+ * GET /api/v1/system/info
+ */
+export async function fetchServerInfo(): Promise<ServerInfo> {
+	return parseServerInfo(await api.get<unknown>('/system/info'));
+}
 
 /**
  * System drive information (from df command)

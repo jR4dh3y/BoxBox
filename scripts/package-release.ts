@@ -40,6 +40,14 @@ const dirty = git(["status", "--porcelain"]).length > 0;
 if (expectedTag && dirty)
   throw new Error("Official releases require a clean checkout");
 const epoch = git(["show", "-s", "--format=%ct", "HEAD"]);
+// The server's About version: the tag for a release, else what a source build reports.
+const serverVersion = expectedTag
+  ? `v${version}`
+  : new TextDecoder()
+      .decode(Bun.spawnSync(["sh", "scripts/server-version.sh"], { cwd: root }).stdout)
+      .trim();
+if (!serverVersion) throw new Error("Cannot read the server version");
+const serverLdflags = `-s -w -X github.com/jR4dh3y/BoxBox/backend/internal/buildinfo.Version=${serverVersion}`;
 const assets: string[] = [];
 async function archive(name: string): Promise<void> {
   const file = `${name}.tar.gz`;
@@ -80,7 +88,10 @@ try {
   );
   await archive(desktopName);
   // Stages the current frontend into the server's go:embed directory.
-  await run(["bash", "scripts/build-single.sh"]);
+  await run(["bash", "scripts/build-single.sh"], root, {
+    ...process.env,
+    BOXBOX_VERSION: serverVersion,
+  });
   for (const arch of ["amd64", "arm64"]) {
     const name = `boxbox-v${version}-linux-${arch}`;
     const directory = join(stage, name);
@@ -90,7 +101,7 @@ try {
         "go",
         "build",
         "-trimpath",
-        "-ldflags=-s -w",
+        `-ldflags=${serverLdflags}`,
         "-o",
         join(directory, "boxbox"),
         "./cmd/server",
