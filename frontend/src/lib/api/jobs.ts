@@ -246,8 +246,12 @@ export async function createDeleteJob(sourcePath: string, signal?: AbortSignal):
 /**
  * Give everything inside a folder the folder's permission bits
  */
-export async function createChmodJob(folder: string, mode: number): Promise<Job> {
-	return createJob({ type: 'chmod', sourcePath: folder, mode });
+export async function createChmodJob(
+	folder: string,
+	mode: number,
+	signal?: AbortSignal
+): Promise<Job> {
+	return createJob({ type: 'chmod', sourcePath: folder, mode }, signal);
 }
 
 /**

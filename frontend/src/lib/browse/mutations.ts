@@ -45,7 +45,15 @@ export async function deleteItems(items: readonly FileInfo[], signal: AbortSigna
 	}
 }
 
-/** Starts the job that gives everything inside `folder` its permission bits `mode`. */
-export async function applyModeInside(folder: string, mode: number): Promise<void> {
-	jobsStore.upsertJob(await createChmodJob(folder, mode));
+/**
+ * Starts the job that gives everything inside `folder` its permission bits `mode`. `session`
+ * is the sign-in the click belongs to; once it ends the job is neither sent nor resent.
+ */
+export async function applyModeInside(
+	folder: string,
+	mode: number,
+	session: AbortSignal
+): Promise<void> {
+	const job = await createChmodJob(folder, mode, session);
+	if (!session.aborted) jobsStore.upsertJob(job);
 }

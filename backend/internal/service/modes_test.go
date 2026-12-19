@@ -104,6 +104,35 @@ func TestSetModeChangesOnlyThePermissionBits(t *testing.T) {
 	}
 }
 
+// The kernel marks a removed file's path with " (deleted)", which a live name can end with too.
+func TestSetModeChangesItemsNamedLikeARemovedFile(t *testing.T) {
+	home := t.TempDir()
+	notes := filepath.Join(home, "notes (deleted)")
+	place(t, notes, "notes", 0o644)
+	folder(t, filepath.Join(home, "old (deleted)"), 0o755)
+	svc := NewFileService(filesystem.NewOsFS(), FileServiceConfig{MountPoints: []model.MountPoint{{Name: "home", Path: home}}})
+
+	for path, want := range map[string]fs.FileMode{"home/notes (deleted)": 0o600, "home/old (deleted)": 0o700} {
+		if mode, err := svc.SetMode(context.Background(), path, want); err != nil || mode != want {
+			t.Errorf("SetMode(%s) = %o, %v, want %o", path, mode, err, want)
+		}
+	}
+
+	removed := filepath.Join(home, "removed")
+	place(t, removed, "gone", 0o644)
+	file, err := os.Open(removed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer file.Close()
+	if err := os.Remove(removed); err != nil {
+		t.Fatal(err)
+	}
+	if got, ok := openFilePath(file); !ok || got != removed {
+		t.Fatalf("openFilePath(removed) = %q, %v, want %q", got, ok, removed)
+	}
+}
+
 // A link swapped in after the Lstat, to an outside file, folder or FIFO, is never followed.
 func TestChangeModeRefusesALinkSwappedInAfterTheLstat(t *testing.T) {
 	home := t.TempDir()
@@ -404,9 +433,23 @@ func TestClearsSetgidOnlyForACallerOutsideTheGroup(t *testing.T) {
 	}
 }
 
-// outsideGroup is this process's uid without the group of the files it creates.
-func outsideGroup() *Identity {
-	return &Identity{UID: uint32(os.Geteuid()), GID: uint32(os.Getegid()) + 1}
+// unprivilegedUID is the owner a run as root gives its items: nobody.
+const unprivilegedUID = 65534
+
+// outsideGroup is an identity that owns paths, which this process created, without their
+// group. Root is exempt from the group check, so as root the paths go to an unprivileged uid.
+func outsideGroup(t *testing.T, paths ...string) *Identity {
+	t.Helper()
+	uid := os.Geteuid()
+	if uid == 0 {
+		uid = unprivilegedUID
+		for _, path := range paths {
+			if err := os.Lchown(path, uid, -1); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	return &Identity{UID: uint32(uid), GID: uint32(os.Getegid()) + 1}
 }
 
 func TestSetModeRefusesToClearASharedGroupBit(t *testing.T) {
@@ -414,7 +457,7 @@ func TestSetModeRefusesToClearASharedGroupBit(t *testing.T) {
 	shared := filepath.Join(home, "shared")
 	folder(t, shared, 0o775|os.ModeSetgid)
 	mountList := []model.MountPoint{{Name: "home", Path: home}}
-	svc := NewFileService(filesystem.NewOsFS(), FileServiceConfig{MountPoints: mountList, Identity: outsideGroup()})
+	svc := NewFileService(filesystem.NewOsFS(), FileServiceConfig{MountPoints: mountList, Identity: outsideGroup(t, shared)})
 	ctx := context.Background()
 
 	props, err := svc.Properties(ctx, []string{"home/shared"})
@@ -442,7 +485,7 @@ func TestChmodJobSkipsAnItemWhoseSharedGroupBitWouldClear(t *testing.T) {
 	notes := filepath.Join(shared, "notes.txt")
 	place(t, notes, "notes", 0o664)
 	mountList := []model.MountPoint{{Name: "home", Path: home}}
-	svc := NewJobService(filesystem.NewOsFS(), nil, JobServiceConfig{MountPoints: mountList, Identity: outsideGroup()})
+	svc := NewJobService(filesystem.NewOsFS(), nil, JobServiceConfig{MountPoints: mountList, Identity: outsideGroup(t, project, shared, notes)})
 	mode := uint32(0o750)
 
 	job := runJobWith(t, svc, model.JobParams{Type: model.JobTypeChmod, SourcePath: "home/project", Mode: &mode})

@@ -34,12 +34,13 @@
 
 	// The server's first answer seeds the writes, which own the mode from then on. Writes a
 	// closed dialog left running carry on here instead.
+	const session = browseRequests.sessionSignal;
 	const writes = PermissionWrites.open(
 		untrack(() => path),
 		untrack(() => permissions.mode),
 		(mode, signal) => setMode(path, mode, signal),
 		(message) => toastStore.error(message),
-		browseRequests.sessionSignal
+		session
 	);
 	onDestroy(() => writes.close());
 	const editable = $derived(permissions.lock === null);
@@ -53,8 +54,9 @@
 		if (applying) return;
 		applying = true;
 		try {
-			await applyModeInside(path, writes.shown);
+			await applyModeInside(path, writes.shown, session);
 		} catch (error) {
+			if (session.aborted) return;
 			toastStore.error(error instanceof Error ? error.message : 'Could not apply the permissions');
 		} finally {
 			applying = false;

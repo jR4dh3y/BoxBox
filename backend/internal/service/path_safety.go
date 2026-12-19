@@ -143,7 +143,10 @@ func openFilePath(opened any) (string, bool) {
 	if runtime.GOOS != "linux" {
 		return "", false
 	}
-	descriptor, ok := opened.(interface{ Fd() uintptr })
+	descriptor, ok := opened.(interface {
+		Fd() uintptr
+		Stat() (fs.FileInfo, error)
+	})
 	if !ok {
 		return "", false
 	}
@@ -151,5 +154,20 @@ func openFilePath(opened any) (string, bool) {
 	if err != nil {
 		return "", false
 	}
-	return strings.TrimSuffix(actual, " (deleted)"), true
+	trimmed, marked := strings.CutSuffix(actual, " (deleted)")
+	if marked && !namesOpenFile(descriptor, actual) {
+		return trimmed, true
+	}
+	return actual, true
+}
+
+// namesOpenFile reports whether path is the open file itself. The kernel marks a removed
+// file by adding " (deleted)" to its path, which a live name can also end with.
+func namesOpenFile(opened interface{ Stat() (fs.FileInfo, error) }, path string) bool {
+	openInfo, err := opened.Stat()
+	if err != nil {
+		return false
+	}
+	named, err := os.Lstat(path)
+	return err == nil && os.SameFile(openInfo, named)
 }
