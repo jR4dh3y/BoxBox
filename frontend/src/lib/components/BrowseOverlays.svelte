@@ -8,6 +8,7 @@
 	import type { BrowseLocation, HistoryPlace } from '#lib/browse/location.svelte.js';
 	import type { Place, PlaceAction } from '#lib/browse/placeMenu.js';
 	import type { BrowseSelection } from '#lib/browse/selection.svelte.js';
+	import { holdRecentWhile } from '#lib/browse/recentHold.svelte.js';
 	import LoadError from './LoadError.svelte';
 
 	let {
@@ -74,6 +75,10 @@
 		onCloseSettings: () => void;
 	} = $props();
 
+	holdRecentWhile(
+		() => actions?.previewFile != null && focused && location.place.kind === 'recent'
+	);
+
 	function closeMenus() {
 		onCloseDrop();
 		onClosePlace();
@@ -112,17 +117,6 @@
 	{/await}
 {/if}
 
-{#if files.paste.plan}
-	{#await import('#lib/components/desktop/TransferConflictDialog.svelte') then { default: TransferConflictDialog }}
-		<TransferConflictDialog
-			plan={files.paste.plan}
-			open
-			onapply={files.paste.apply}
-			oncancelbatch={() => void files.paste.cancel()}
-		/>
-	{/await}
-{/if}
-
 {#if actions?.openWithFile}
 	{#await import('./desktop/OpenWithDialog.svelte') then { default: OpenWithDialog }}<OpenWithDialog
 			open
@@ -151,6 +145,7 @@
 			{placeLabel}
 			onTransfer={(action, items, destination) =>
 				void files.paste.transfer(action, items, destination)}
+			onLink={(items, destination) => void files.linkHere(items, destination)}
 			onPlaceAction={(place, action) => void runPlaceAction(place, action)}
 			onTravel={location.travelTo}
 			{onCloseDrop}

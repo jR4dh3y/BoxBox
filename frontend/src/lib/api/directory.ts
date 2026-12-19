@@ -1,7 +1,18 @@
-import type { FileInfo, FileList } from './files';
+import type { FileInfo, FileList, LinkTarget } from './files';
 import { array, isRecord, nonEmptyString, record } from './parse';
 
 type DirectoryEntry = Omit<FileInfo, 'path'>;
+
+function isLinkTarget(value: unknown): value is LinkTarget {
+	return isRecord(value) && typeof value.isDir === 'boolean';
+}
+
+/** A symlink's `link`; servers before links were described omit it. */
+export function parseLinkTarget(value: unknown): LinkTarget | undefined {
+	if (value === undefined) return undefined;
+	if (!isLinkTarget(value)) throw new Error('Invalid link target');
+	return { isDir: value.isDir };
+}
 
 function isDirectoryEntry(value: unknown): value is DirectoryEntry {
 	return (
@@ -17,7 +28,8 @@ function isDirectoryEntry(value: unknown): value is DirectoryEntry {
 		typeof value.isDir === 'boolean' &&
 		typeof value.modTime === 'string' &&
 		typeof value.permissions === 'string' &&
-		(value.mimeType === undefined || typeof value.mimeType === 'string')
+		(value.mimeType === undefined || typeof value.mimeType === 'string') &&
+		(value.link === undefined || isLinkTarget(value.link))
 	);
 }
 
@@ -27,7 +39,7 @@ export function parseDirectory(value: unknown): FileList {
 	const path = nonEmptyString(response.path, 'directory path');
 	const items = array(response.items, 'directory entries').map((item): FileInfo => {
 		if (!isDirectoryEntry(item)) throw new Error('Invalid directory entry');
-		return {
+		const file: FileInfo = {
 			name: item.name,
 			path: `${path}/${item.name}`,
 			size: item.size,
@@ -36,6 +48,8 @@ export function parseDirectory(value: unknown): FileList {
 			permissions: item.permissions,
 			mimeType: item.mimeType
 		};
+		if (item.link) file.link = { isDir: item.link.isDir };
+		return file;
 	});
 	return { path, items };
 }

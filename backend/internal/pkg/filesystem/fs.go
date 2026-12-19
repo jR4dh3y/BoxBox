@@ -90,7 +90,8 @@ type FS interface {
 	Chmod(name string, mode os.FileMode) error
 
 	// ChmodFile changes the mode bits of an open file. It acts on the open
-	// file, so a path replaced by a symlink after the open is not followed.
+	// file, so a path replaced by a symlink after the open is not followed. On
+	// Linux the file may be an O_PATH descriptor.
 	ChmodFile(file afero.File, mode os.FileMode) error
 
 	// Exists checks if a file or directory exists at the given path.
@@ -107,6 +108,24 @@ type FS interface {
 
 	// ReadFile reads the entire contents of a file.
 	ReadFile(name string) ([]byte, error)
+
+	// FreeSpace returns the bytes an unprivileged writer can still use on the
+	// filesystem holding path. Any error means the space is unknown.
+	FreeSpace(path string) (uint64, error)
+}
+
+// WorkerSys is what FileInfo.Sys holds where a raw stat cannot cross a process
+// boundary, as from a NAS worker. An ID with Inode 0 is unknown; only single
+// item stats carry an Owner.
+type WorkerSys struct {
+	ID    FileID
+	Owner *Owner
+}
+
+// Owner is a file's owning user and group IDs.
+type Owner struct {
+	UID uint32 `json:"uid"`
+	GID uint32 `json:"gid"`
 }
 
 // AferoFS implements FS using afero.Fs
@@ -296,7 +315,7 @@ func (a *AferoFS) Symlink(oldname, newname string) error {
 
 func (a *AferoFS) ChmodFile(file afero.File, mode os.FileMode) error {
 	if osFile, ok := file.(*os.File); ok {
-		return osFile.Chmod(mode)
+		return chmodOSFile(osFile, mode)
 	}
 	if memFile, ok := file.(*mem.File); ok {
 		info := memFile.Info()
@@ -443,6 +462,17 @@ func renameNoReplaceWithLink(oldpath, newpath string, link func(string, string) 
 		return err
 	}
 	return nil
+}
+
+// FreeSpace is unknown for in-memory filesystems.
+func (a *AferoFS) FreeSpace(path string) (uint64, error) {
+	if err := validateFilesystemPath(path); err != nil {
+		return 0, err
+	}
+	if _, ok := a.fs.(*afero.OsFs); !ok {
+		return 0, errors.ErrUnsupported
+	}
+	return freeSpaceOS(filepath.Clean("/" + path))
 }
 
 // MkdirAllWithin keeps directory creation beneath root at the filesystem boundary.

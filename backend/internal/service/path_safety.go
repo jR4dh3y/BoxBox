@@ -86,6 +86,23 @@ func resolveWritablePathWithinMount(fsys boxfs.FS, mount *model.MountPoint, path
 	}
 }
 
+// resolveWritableEntryWithinMount is resolveWritablePathWithinMount for the
+// entry itself: symlinks in the parent are resolved, a final one is not.
+func resolveWritableEntryWithinMount(fsys boxfs.FS, mount *model.MountPoint, path string) (string, error) {
+	root, err := fsys.EvalSymlinks(mount.Path)
+	if err != nil {
+		return "", err
+	}
+	if clean := filepath.Clean(path); clean == filepath.Clean(mount.Path) || clean == root {
+		return root, nil
+	}
+	parent, err := resolveWritablePathWithinMount(fsys, mount, filepath.Dir(path))
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(parent, filepath.Base(path)), nil
+}
+
 func pathWithinRoot(root, candidate string) bool {
 	relative, err := filepath.Rel(filepath.Clean(root), filepath.Clean(candidate))
 	return err == nil && relative != ".." &&
@@ -106,19 +123,11 @@ func verifyOpenFileWithinMount(fsys boxfs.FS, mount *model.MountPoint, opened an
 }
 
 func verifyOpenFileWithinRoot(fsys boxfs.FS, root string, opened any) error {
-	if runtime.GOOS != "linux" {
-		return nil
-	}
-	descriptor, ok := opened.(interface{ Fd() uintptr })
+	actual, _, ok := openFilePath(opened)
 	if !ok {
 		return nil
 	}
-	actual, err := os.Readlink("/proc/self/fd/" + strconv.FormatUint(uint64(descriptor.Fd()), 10))
-	if err != nil {
-		return nil
-	}
-	actual = strings.TrimSuffix(actual, " (deleted)")
-	root, err = fsys.EvalSymlinks(root)
+	root, err := fsys.EvalSymlinks(root)
 	if err != nil {
 		return err
 	}
@@ -126,4 +135,41 @@ func verifyOpenFileWithinRoot(fsys boxfs.FS, root string, opened any) error {
 		return ErrPermissionDenied
 	}
 	return nil
+}
+
+// openFilePath is the real path of an open file, which the kernel tracks on Linux and
+// which follows renames of the folders above it. Once the file is removed, deleted is
+// true and path is where it was. ok is false elsewhere and for a file without a
+// descriptor path, such as an in-memory one or one a NAS worker holds.
+func openFilePath(opened any) (path string, deleted bool, ok bool) {
+	if runtime.GOOS != "linux" {
+		return "", false, false
+	}
+	descriptor, ok := opened.(interface {
+		Fd() uintptr
+		Stat() (fs.FileInfo, error)
+	})
+	if !ok {
+		return "", false, false
+	}
+	actual, err := os.Readlink("/proc/self/fd/" + strconv.FormatUint(uint64(descriptor.Fd()), 10))
+	if err != nil || !filepath.IsAbs(actual) {
+		return "", false, false
+	}
+	trimmed, marked := strings.CutSuffix(actual, " (deleted)")
+	if marked && !namesOpenFile(descriptor, actual) {
+		return trimmed, true, true
+	}
+	return actual, false, true
+}
+
+// namesOpenFile reports whether path is the open file itself. The kernel marks a removed
+// file by adding " (deleted)" to its path, which a live name can also end with.
+func namesOpenFile(opened interface{ Stat() (fs.FileInfo, error) }, path string) bool {
+	openInfo, err := opened.Stat()
+	if err != nil {
+		return false
+	}
+	named, err := os.Lstat(path)
+	return err == nil && os.SameFile(openInfo, named)
 }

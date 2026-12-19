@@ -90,7 +90,7 @@ For local source builds:
 
 ```bash
 git pull
-docker build --no-cache -t boxbox:local .
+docker build --no-cache --build-arg BOXBOX_VERSION="$(sh scripts/server-version.sh)" -t boxbox:local .
 docker compose up -d
 ```
 

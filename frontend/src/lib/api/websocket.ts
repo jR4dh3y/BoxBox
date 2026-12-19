@@ -2,8 +2,9 @@
  * WebSocket messages sent by the server, parsed from raw frames
  */
 
+import { parseJobQuestion } from './jobQuestions';
 import { isJobState, type JobUpdate } from './jobs';
-import { isRecord } from './parse';
+import { isRecord, optionalByteCount } from './parse';
 
 export type WSServerMessage =
 	| { type: 'job_update' | 'job_complete'; payload: JobUpdate }
@@ -12,7 +13,7 @@ export type WSServerMessage =
 
 function parseJobUpdate(payload: unknown): JobUpdate | null {
 	if (!isRecord(payload)) return null;
-	const { jobId, state, progress, error } = payload;
+	const { jobId, state, progress, error, destPath } = payload;
 	if (
 		typeof jobId !== 'string' ||
 		!isJobState(state) ||
@@ -23,7 +24,23 @@ function parseJobUpdate(payload: unknown): JobUpdate | null {
 	) {
 		return null;
 	}
-	return { jobId, state, progress, error: typeof error === 'string' ? error : undefined };
+	try {
+		const skipped = optionalByteCount(payload.skipped, 'skipped count');
+		const revision = optionalByteCount(payload.revision, 'job revision');
+		const fields = {
+			jobId,
+			progress,
+			...(revision ? { revision } : {}),
+			error: typeof error === 'string' ? error : undefined,
+			...(skipped ? { skipped } : {}),
+			...(typeof destPath === 'string' && destPath ? { destPath } : {})
+		};
+		return state === 'waiting'
+			? { ...fields, state, question: parseJobQuestion(payload.question) }
+			: { ...fields, state };
+	} catch {
+		return null;
+	}
 }
 
 /** Returns null for malformed JSON, an unknown type, or a payload of the wrong shape. */

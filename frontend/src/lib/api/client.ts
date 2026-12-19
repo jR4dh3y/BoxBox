@@ -340,8 +340,8 @@ export const api = {
 	put: <T>(endpoint: string, body?: unknown, signal?: AbortSignal) =>
 		apiRequest<T>(endpoint, { method: 'PUT', body, signal }),
 
-	patch: <T>(endpoint: string, body?: unknown) =>
-		apiRequest<T>(endpoint, { method: 'PATCH', body }),
+	patch: <T>(endpoint: string, body?: unknown, signal?: AbortSignal) =>
+		apiRequest<T>(endpoint, { method: 'PATCH', body, signal }),
 
 	delete: <T>(
 		endpoint: string,

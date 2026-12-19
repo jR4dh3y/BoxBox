@@ -3,6 +3,7 @@ import { settingsStore } from '#lib/stores/settings.svelte.js';
 import type { SortDir, SortField, ViewMode } from '#lib/types/files.js';
 import { parseRemotePath } from '#lib/api/remotePaths.js';
 import type { HistoryPlace } from './location.svelte.js';
+import type { BrowsePlace } from './browsePlace.js';
 function remotePath(path: string) {
 	const source = parseRemotePath(path);
 	return source.kind === 'remote' ? { id: source.serverId, path: source.path } : null;
@@ -112,6 +113,8 @@ export function usePaneLocation(options: BrowseLocationOptions = {}) {
 
 	const snapshot = $derived(history[historyIndex] ?? initial);
 	const path = $derived(snapshot.path);
+	// Recent is the web app's; a pane's own pages are the desktop app's.
+	const place = $derived<BrowsePlace>({ kind: 'folder', path });
 	const segments = $derived(path ? path.split('/') : []);
 	const trimmedSearchQuery = $derived(snapshot.searchQuery.trim());
 	const isSearchActive = $derived(trimmedSearchQuery.length >= 2);
@@ -174,6 +177,9 @@ export function usePaneLocation(options: BrowseLocationOptions = {}) {
 		get page() {
 			return snapshot.page;
 		},
+		get place() {
+			return place;
+		},
 		get path() {
 			return path;
 		},
@@ -194,6 +200,9 @@ export function usePaneLocation(options: BrowseLocationOptions = {}) {
 		},
 		get sortDir() {
 			return snapshot.sortDir;
+		},
+		get listSort() {
+			return { by: snapshot.sortBy, dir: snapshot.sortDir };
 		},
 		get viewMode() {
 			return snapshot.viewMode;
@@ -233,7 +242,9 @@ export function usePaneLocation(options: BrowseLocationOptions = {}) {
 					);
 			return indexes.flatMap((index) => {
 				const entry = history[index];
-				return entry && entry.page === 'files' ? [{ index, path: entry.path }] : [];
+				return entry && entry.page === 'files'
+					? [{ index, place: { kind: 'folder', path: entry.path } }]
+					: [];
 			});
 		},
 		travelTo(index: number) {

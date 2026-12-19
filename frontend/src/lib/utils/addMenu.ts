@@ -3,9 +3,12 @@
  */
 
 import type { ContextMenuItem } from '#lib/components/ui/ContextMenu.svelte';
+import { isTemplateAction, type Template, type TemplateAction } from '#lib/browse/templates.js';
 import { ClipboardPaste, FilePlus, FolderPlus, FolderUp, Upload } from 'lucide-svelte';
+import { templateMenuItems } from './fileContextMenu';
 
-export type AddAction = 'new-folder' | 'new-file' | 'paste' | 'upload-files' | 'upload-folder';
+export type AddAction =
+	'new-folder' | 'new-file' | 'paste' | 'upload-files' | 'upload-folder' | TemplateAction;
 
 const ADD_ACTIONS: readonly AddAction[] = [
 	'new-folder',
@@ -19,11 +22,13 @@ const ADD_ACTIONS: readonly AddAction[] = [
 export function addMenuItems(
 	canCreate: boolean,
 	canUpload: boolean,
-	canPaste: boolean
+	canPaste: boolean,
+	templates: readonly Template[] = []
 ): ContextMenuItem[] {
 	return [
 		{ id: 'new-folder', label: 'New folder', icon: FolderPlus, disabled: !canCreate },
 		{ id: 'new-file', label: 'New file', icon: FilePlus, disabled: !canCreate },
+		...templateMenuItems(templates, !canCreate),
 		{ id: 'paste', label: 'Paste', icon: ClipboardPaste, disabled: !canCreate || !canPaste },
 		{ id: 'separator', label: '', separator: true },
 		{ id: 'upload-files', label: 'Upload files', icon: Upload, disabled: !canUpload },
@@ -32,5 +37,6 @@ export function addMenuItems(
 }
 
 export function toAddAction(id: string): AddAction | undefined {
+	if (isTemplateAction(id)) return id;
 	return ADD_ACTIONS.find((action) => action === id);
 }

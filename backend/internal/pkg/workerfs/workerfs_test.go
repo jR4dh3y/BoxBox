@@ -17,6 +17,8 @@ import (
 	"testing"
 	"time"
 
+	"golang.org/x/sys/unix"
+
 	"github.com/jR4dh3y/BoxBox/backend/internal/pkg/fdconn"
 	"github.com/jR4dh3y/BoxBox/backend/internal/pkg/filesystem"
 )
@@ -75,6 +77,24 @@ func TestClientRoundTripsFilesystemCalls(t *testing.T) {
 	if info.Name() != "a.txt" || info.Size() != 5 || info.Mode().Perm() != 0o640&^currentUmask() || info.IsDir() {
 		t.Fatalf("Stat = %s %d %v", info.Name(), info.Size(), info.Mode())
 	}
+	// Properties decides who may change the mode from the owner a worker reports.
+	if sys, ok := info.Sys().(filesystem.WorkerSys); !ok || sys.Owner == nil || sys.Owner.UID != uint32(os.Geteuid()) || sys.Owner.GID != uint32(os.Getegid()) {
+		t.Fatalf("Stat owner = %#v", info.Sys())
+	}
+	// Permission changes send the worker an O_PATH descriptor, which needs no read access
+	// and which fchmod refuses.
+	if err := os.Chmod(path, 0); err != nil {
+		t.Fatal(err)
+	}
+	entry, err := client.OpenFile(path, unix.O_PATH|unix.O_NOFOLLOW, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = client.ChmodFile(entry, 0o640)
+	_ = entry.Close()
+	if info, statErr := os.Stat(path); err != nil || statErr != nil || info.Mode().Perm() != 0o640 {
+		t.Fatalf("ChmodFile on an O_PATH descriptor = %v; mode %v, %v", err, info.Mode(), statErr)
+	}
 	if err := client.MkdirAllWithin(root, "x/y", 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -117,6 +137,9 @@ func TestClientRoundTripsFilesystemCalls(t *testing.T) {
 	}
 	if ok, err := client.Exists(filepath.Join(root, "missing")); err != nil || ok {
 		t.Fatalf("Exists = %v, %v", ok, err)
+	}
+	if free, err := client.FreeSpace(root); err != nil || free == 0 {
+		t.Fatalf("FreeSpace = %d, %v", free, err)
 	}
 	if err := client.Chmod(path, 0o600); err != nil {
 		t.Fatal(err)
@@ -504,5 +527,47 @@ func TestClientKeepsModTimesOutsideTheNanosecondRange(t *testing.T) {
 	}
 	if !remote.ModTime().Equal(local.ModTime()) {
 		t.Fatalf("ModTime = %v, want %v", remote.ModTime(), local.ModTime())
+	}
+}
+
+// A replace must know the file it would delete is the item itself, even when
+// the worker reached it by another path.
+func TestClientInfosIdentifyTheSameFile(t *testing.T) {
+	client, _ := startWorker(t)
+	root := t.TempDir()
+	original, alias, other := filepath.Join(root, "a"), filepath.Join(root, "b"), filepath.Join(root, "c")
+	for _, path := range []string{original, other} {
+		if err := os.WriteFile(path, []byte("x"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Link(original, alias); err != nil {
+		t.Fatal(err)
+	}
+	stat := func(path string) fs.FileInfo {
+		t.Helper()
+		info, err := client.Lstat(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return info
+	}
+	entries, err := client.ReadDir(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	listed, err := entries[0].Info()
+	if err != nil {
+		t.Fatal(err)
+	}
+	local, err := os.Lstat(alias)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !filesystem.SameFile(stat(original), stat(alias)) || !filesystem.SameFile(listed, stat(alias)) || !filesystem.SameFile(stat(original), local) {
+		t.Fatal("one file by two paths is not the same file")
+	}
+	if filesystem.SameFile(stat(original), stat(other)) {
+		t.Fatal("two files are the same file")
 	}
 }

@@ -70,6 +70,10 @@ const (
 
 	// JobCleanupInterval is how often to run job cleanup
 	JobCleanupInterval = 1 * time.Hour
+
+	// JobAnswerTimeout fails a job whose question waits this long, so an
+	// abandoned question does not keep its job open.
+	JobAnswerTimeout = 1 * time.Hour
 )
 
 // ============================================================================
@@ -158,6 +162,12 @@ const (
 
 	// MaxWallpaperBytes caps a stored wallpaper image.
 	MaxWallpaperBytes = 20 * 1024 * 1024
+
+	// RecentDirName is the data subdirectory holding each account's recently used files.
+	RecentDirName = "recent"
+
+	// RecentFilesLimit caps the files kept per account, as the desktop app's Recent does.
+	RecentFilesLimit = 200
 )
 
 // ============================================================================

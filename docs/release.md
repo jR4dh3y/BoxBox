@@ -8,7 +8,7 @@ What changed in each version, and how to upgrade, is in [Release notes](release-
 
 Each release ships the desktop app for Linux x86_64 and Windows x64 alongside the Linux amd64/arm64 server packages. v0.3.2 shipped the Electrobun app; later releases ship the native GPUI app from `desktop/`. See [Desktop app](desktop.md) for dependencies and pairing.
 
-`VERSION` is the release source of truth; the desktop app's About page reads it when the checkout has no tags. Build the full distribution locally with:
+`VERSION` is the release source of truth; the desktop app's About page reads it when the checkout has no tags. The server's About version comes from `scripts/server-version.sh` (`git describe --tags --dirty`, else `v` plus `VERSION`); a tagged release stamps the server with that tag, and the nightly and branch images fetch full history so the version names the commit. Build the full distribution locally with:
 
 ```bash
 bun scripts/package-release.ts

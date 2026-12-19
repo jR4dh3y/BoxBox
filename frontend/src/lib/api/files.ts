@@ -16,7 +16,7 @@ import {
 	type RemoteServer,
 	type PathReference
 } from './remotePaths';
-import { parseDirectory } from './directory';
+import { parseDirectory, parseLinkTarget } from './directory';
 import { tokenStorage } from '#lib/utils/storage.js';
 
 /**
@@ -30,6 +30,13 @@ export interface FileInfo {
 	modTime: string;
 	permissions: string;
 	mimeType?: string;
+	/** Set on a symlink whose target is inside its mount; the other fields describe the link. */
+	link?: LinkTarget;
+}
+
+/** What a symlink points to. */
+export interface LinkTarget {
+	isDir: boolean;
 }
 
 /** Every entry of one directory, hidden ones included, in no particular order. */
@@ -97,13 +104,13 @@ export interface SearchResponse {
 }
 
 /**
- * Create file/directory request
+ * Create file, directory or symlink request
  */
-interface CreateItemRequest {
-	name: string;
-	type?: 'file' | 'directory';
-	content?: string;
-}
+type CreateItemRequest =
+	| { name: string; type: 'file'; content: string }
+	| { name: string; type: 'directory' }
+	/** `target` is a path on the folder's own mount. */
+	| { name: string; type: 'symlink'; target: string };
 
 /**
  * Rename request
@@ -126,8 +133,9 @@ interface MessageResponse {
 	message: string;
 }
 
-function parseFile(value: unknown, source: PathReference): FileInfo {
+export function parseFile(value: unknown, source: PathReference): FileInfo {
 	const file = record(value, 'file');
+	const link = parseLinkTarget(file.link);
 	return {
 		name: string(file.name, 'file name'),
 		path: qualifyPath(source, string(file.path, 'file path')),
@@ -135,7 +143,8 @@ function parseFile(value: unknown, source: PathReference): FileInfo {
 		isDir: boolean(file.isDir, 'directory flag'),
 		modTime: string(file.modTime, 'modified time'),
 		permissions: string(file.permissions, 'permissions'),
-		mimeType: optionalString(file.mimeType, 'MIME type')
+		mimeType: optionalString(file.mimeType, 'MIME type'),
+		...(link ? { link } : {})
 	};
 }
 
@@ -289,6 +298,24 @@ export async function createFile(
 }
 
 /**
+ * Create a symlink in `basePath` to `target`, on the same mount. When `name` is taken the server
+ * numbers it, so the reply names the link it made.
+ * POST /api/v1/files/*path
+ */
+export async function createLink(
+	basePath: string,
+	name: string,
+	target: string,
+	signal?: AbortSignal
+): Promise<FileInfo> {
+	const source = parseRemotePath(basePath);
+	const reference = parseRemotePath(target);
+	if (!sameSource(source, reference)) throw new Error('A link must point to the same server.');
+	const body: CreateItemRequest = { name, type: 'symlink', target: reference.path };
+	return parseFile(await api.post<unknown>(pathEndpoint(basePath, '/files'), body, signal), source);
+}
+
+/**
  * Rename or move a file/directory
  * PUT /api/v1/files/*path
  */
@@ -308,10 +335,14 @@ export async function rename(
  * Save file content
  * PATCH /api/v1/files/*path
  */
-export async function saveFileContent(path: string, content: string): Promise<FileInfo> {
+export async function saveFileContent(
+	path: string,
+	content: string,
+	signal: AbortSignal
+): Promise<FileInfo> {
 	const body: SaveFileRequest = { content };
 	return parseFile(
-		await api.patch<unknown>(pathEndpoint(path, '/files'), body),
+		await api.patch<unknown>(pathEndpoint(path, '/files'), body, signal),
 		parseRemotePath(path)
 	);
 }

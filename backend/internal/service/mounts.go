@@ -30,6 +30,9 @@ const (
 	// writeEntry is readEntry on a writable mount, so a rename, move or delete
 	// changes a symlink instead of its target.
 	writeEntry
+	// writeMaybeMissingEntry is writeMaybeMissing for the entry itself: a
+	// final symlink is not followed, so a replace replaces the link.
+	writeMaybeMissingEntry
 )
 
 func (a pathAccess) writes() bool {
@@ -68,6 +71,8 @@ func (m *mounts) resolve(path string, access pathAccess) (*model.MountPoint, str
 	switch access {
 	case writeMaybeMissing:
 		fsPath, err = resolveWritablePathWithinMount(m.fs, mount, fsPath)
+	case writeMaybeMissingEntry:
+		fsPath, err = resolveWritableEntryWithinMount(m.fs, mount, fsPath)
 	case readEntry, writeEntry:
 		// The target must still exist inside the mount, as when it is followed.
 		if _, err = resolveExistingPathWithinMount(m.fs, mount, fsPath); err == nil {

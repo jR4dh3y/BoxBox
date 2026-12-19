@@ -11,6 +11,8 @@ import type { BrowseLocation } from './location.svelte';
 import { useBrowsePaste } from './paste.svelte';
 import { browseRequests } from './requests.svelte';
 import type { BrowseSelection } from './selection.svelte';
+import type { TransferSource } from './transfers';
+import { opensAsFolder } from './links';
 
 /** Keep folder navigation and row decoration available before the first file command. */
 export function useFileActions(
@@ -69,11 +71,15 @@ export function useFileActions(
 			return clipboardStore.hasItems || (isNativePath(location.path) && data.canCreate);
 		},
 		openFile(file: FileInfo) {
-			if (file.isDir) location.navigate(file.path);
+			if (opensAsFolder(file)) location.navigate(file.path);
 			else void run((actions) => actions.openFile(file));
 		},
 		handleContextMenuAction(action: string, items: FileInfo[]) {
 			return run((actions) => actions.handleContextMenuAction(action, items));
+		},
+		/** Links named after the items, made in `destination`; the server numbers a taken name. */
+		linkHere(items: readonly TransferSource[], destination: string) {
+			return run((actions) => actions.createLinks(items, destination, (item) => item.name));
 		}
 	};
 }

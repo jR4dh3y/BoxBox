@@ -27,6 +27,7 @@
 	import { ViewCursor } from '#lib/browse/viewCursor.svelte.js';
 	import { RubberBand } from '#lib/browse/rubberBand.svelte.js';
 	import { isMiddleButton, openInNewTab } from '#lib/browse/newTab.js';
+	import { opensAsFolder } from '#lib/browse/links.js';
 	import { dragScrollStep } from '#lib/browse/springLoad.js';
 	import { DEFAULT_ZOOM, listMetrics, narrowListMetrics } from '#lib/browse/zoom.js';
 	import type { FolderAppearance } from '#lib/browse/folderLooks.js';
@@ -56,6 +57,7 @@
 		canPaste = false,
 		canCreate = false,
 		readOnly = false,
+		recent,
 		showFileExtensions = true,
 		previewOnSingleClick = false,
 		selectionCheckboxes = true,
@@ -76,7 +78,8 @@
 		folderPath: string;
 		/** Changes each time the server confirms the listing shown. */
 		listingRevision?: number;
-		sortBy?: SortField;
+		/** Null: the items keep the order they came in, as Recent's do until a sort is picked. */
+		sortBy?: SortField | null;
 		sortDir?: SortDir;
 		emptyMessage?: string;
 		selectedPaths?: Set<string>;
@@ -88,6 +91,8 @@
 		canPaste?: boolean;
 		canCreate?: boolean;
 		readOnly?: boolean;
+		/** The items are Recent's, which is no folder. */
+		recent?: boolean;
 		showFileExtensions?: boolean;
 		previewOnSingleClick?: boolean;
 		selectionCheckboxes?: boolean;
@@ -148,7 +153,8 @@
 		isReady: () => !isLoading,
 		rowHeight: () => metrics.rowHeight,
 		itemOffset: () => LIST_HEADER_HEIGHT,
-		viewportOffset: () => LIST_HEADER_HEIGHT
+		viewportOffset: () => LIST_HEADER_HEIGHT,
+		revealKey: () => renameEditor?.path ?? null
 	});
 	const attachRowWindow = rowWindow.attach;
 	type ShareStatusModule = typeof import('#lib/stores/shareStatus.svelte.js');
@@ -250,7 +256,7 @@
 		}
 		if (cursor.click(item, event) !== 'replaced') return;
 		// A plain click opens a folder, or a file when Settings preview on one click.
-		if (item.isDir || previewOnSingleClick) onItemClick?.(item);
+		if (opensAsFolder(item) || previewOnSingleClick) onItemClick?.(item);
 	}
 
 	function handleCheck(item: FileInfo) {
@@ -261,7 +267,7 @@
 
 	function handleDoubleClick(item: FileInfo) {
 		// A tap already opened it.
-		if (touchScreen.finger || (previewOnSingleClick && !item.isDir)) return;
+		if (touchScreen.finger || (previewOnSingleClick && !opensAsFolder(item))) return;
 		onItemClick?.(item);
 	}
 
@@ -538,7 +544,8 @@
 				{/if}
 				{#each items.slice(rowWindow.itemStart, rowWindow.itemEnd) as item, visibleOffset (item.path)}
 					{@const itemIndex = rowWindow.itemStart + visibleOffset}
-					{@const IconComponent = getFileIcon(item.name, item.isDir)}
+					{@const folder = opensAsFolder(item)}
+					{@const IconComponent = getFileIcon(item.name, folder)}
 					{@const displayName = getDisplayName(item)}
 					{@const secondaryText = isSelected(item.path)
 						? 'text-text-primary'
@@ -598,10 +605,10 @@
 						aria-selected={isSelected(item.path)}
 						data-file-row="true"
 						onmousedown={(event) => {
-							if (isMiddleButton(event) && item.isDir) event.preventDefault();
+							if (isMiddleButton(event) && folder) event.preventDefault();
 						}}
 						onauxclick={(event) => {
-							if (isMiddleButton(event) && item.isDir) openInNewTab(item.path);
+							if (isMiddleButton(event) && folder) openInNewTab(item.path);
 						}}
 						data-file-path={item.path}
 					>
@@ -612,8 +619,8 @@
 										<span
 											style:width="{metrics.icon + 4}px"
 											style:height="{metrics.icon + 4}px"
-											style:color={fileIconTints ? getFileTint(item.name, item.isDir) : null}
-											class="group/icon relative flex shrink-0 items-center justify-center {item.isDir
+											style:color={fileIconTints ? getFileTint(item.name, folder) : null}
+											class="group/icon relative flex shrink-0 items-center justify-center {folder
 												? 'text-folder'
 												: 'text-text-secondary'}"
 										>
@@ -628,7 +635,7 @@
 															: 'group-hover/icon:invisible'
 														: ''}"
 												>
-													{#if item.isDir}
+													{#if folder}
 														<FolderGlyph size={metrics.icon} {...folderAppearance(item.path)} />
 													{:else}
 														<IconComponent size={metrics.icon} />
@@ -740,6 +747,7 @@
 			{favoritePaths}
 			{canCreate}
 			{readOnly}
+			{recent}
 			selectable={contextMenu.selectable}
 			x={contextMenu.x}
 			y={contextMenu.y}

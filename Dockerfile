@@ -49,9 +49,11 @@ COPY backend/ ./
 COPY --from=frontend-builder /app/build ./internal/static/dist/
 
 # Build the binary with embedded static files
-# CGO_ENABLED=0 for static binary, ldflags for smaller size
+# CGO_ENABLED=0 for static binary, ldflags for smaller size and the About version.
+# Declared here so a new version does not invalidate the layers above.
+ARG BOXBOX_VERSION=dev
 RUN CGO_ENABLED=0 GOOS=linux GOARCH=${TARGETARCH} go build \
-    -ldflags="-w -s" \
+    -ldflags="-w -s -X github.com/jR4dh3y/BoxBox/backend/internal/buildinfo.Version=${BOXBOX_VERSION}" \
     -o /out/ \
     ./cmd/server ./cmd/docker-storage
 

@@ -23,6 +23,13 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # Full history and tags, so git describe can name the commit for About.
+          fetch-depth: 0
+
+      - name: Read server version
+        id: version
+        run: echo "value=$(sh scripts/server-version.sh)" >> "$GITHUB_OUTPUT"
 
       - name: Set up QEMU
         uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4
@@ -61,4 +68,5 @@ jobs:
           push: true
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
+          build-args: BOXBOX_VERSION=${{ steps.version.outputs.value }}
           cache-from: type=gha,scope=nightly

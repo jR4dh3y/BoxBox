@@ -4,6 +4,7 @@ import (
 	"net/http"
 
 	"github.com/go-chi/chi/v5"
+	"github.com/jR4dh3y/BoxBox/backend/internal/buildinfo"
 	"github.com/jR4dh3y/BoxBox/backend/internal/config"
 	"github.com/jR4dh3y/BoxBox/backend/internal/model"
 	"github.com/jR4dh3y/BoxBox/backend/internal/service"
@@ -32,10 +33,23 @@ func NewSystemHandler(systemService service.SystemService, chunkSizeMB int) *Sys
 	}
 }
 
+// ServerInfoResponse describes the running server build.
+type ServerInfoResponse struct {
+	Version string `json:"version"`
+}
+
 // RegisterRoutes registers system routes on the given router
 func (h *SystemHandler) RegisterRoutes(r chi.Router) {
 	r.Get("/drives", h.GetDrives)
+	r.Get("/info", h.GetInfo)
 	r.Get("/upload", h.GetUploadConfig)
+}
+
+// GetInfo returns the server build version. It sits behind auth so anonymous
+// clients cannot fingerprint the build.
+// GET /api/v1/system/info
+func (h *SystemHandler) GetInfo(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, ServerInfoResponse{Version: buildinfo.Version}, http.StatusOK)
 }
 
 // GetUploadConfig returns the chunk size browsers should upload with
