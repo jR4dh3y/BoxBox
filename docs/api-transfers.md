@@ -41,7 +41,7 @@ X-Checksum: sha256:abc123...
 [binary chunk body]
 ```
 
-`X-Checksum` is optional and normally sent on the final chunk.
+`X-Checksum` is required on the final chunk.
 
 Response:
 
@@ -74,3 +74,4 @@ Final response:
 GET /api/v1/stream/upload/status/?uploadId=upload_123
 ```
 
+Each response checks up to 65,536 consecutive chunk indices. `missingChunks` lists the missing indices in that page. If `nextChunk` is present, request the next page with `&startChunk=<nextChunk>`, even if the current list is empty. The counts and `complete` apply to the entire upload.

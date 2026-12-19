@@ -455,13 +455,23 @@ func streamContentDisposition(disposition, filename string) string {
 // GET /api/v1/stream/upload/status/*path
 func (h *StreamHandler) UploadStatus(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("X-Create-Only", "true")
-	uploadID := r.URL.Query().Get("uploadId")
+	query := r.URL.Query()
+	uploadID := query.Get("uploadId")
 	if uploadID == "" {
 		writeError(w, "uploadId query parameter is required", model.ErrCodeValidationError, http.StatusBadRequest)
 		return
 	}
 
-	status, err := h.uploadService.Status(authcontext.Username(r.Context()), uploadID)
+	start := 0
+	if query.Has("startChunk") {
+		var err error
+		start, err = strconv.Atoi(query.Get("startChunk"))
+		if err != nil || start < 0 {
+			writeError(w, "startChunk must be a non-negative integer", model.ErrCodeValidationError, http.StatusBadRequest)
+			return
+		}
+	}
+	status, err := h.uploadService.Status(authcontext.Username(r.Context()), uploadID, start)
 	if errors.Is(err, service.ErrUploadNotFound) {
 		writeError(w, "Upload session not found", model.ErrCodeNotFound, http.StatusNotFound)
 		return

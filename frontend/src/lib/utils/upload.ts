@@ -72,6 +72,7 @@ interface UploadStatusResponse {
 	totalChunks: number;
 	receivedChunks: number;
 	missingChunks: number[];
+	nextChunk?: number;
 	complete: boolean;
 	createdAt: string;
 	lastActivity: string;
@@ -90,12 +91,22 @@ function parseUploadResponse(value: unknown, path: string): UploadResponse {
 	};
 }
 
-function parseUploadStatus(value: unknown, path: string): UploadStatusResponse {
+function parseUploadStatus(value: unknown, path: string, startChunk: number): UploadStatusResponse {
 	const response = record(value, 'upload status');
+	const totalChunks = number(response.totalChunks, 'total chunks');
+	const nextChunk =
+		response.nextChunk === undefined ? undefined : number(response.nextChunk, 'next chunk');
+	if (
+		nextChunk !== undefined &&
+		(!Number.isSafeInteger(nextChunk) || nextChunk <= startChunk || nextChunk >= totalChunks)
+	) {
+		throw new Error('Invalid upload status page');
+	}
 	return {
 		uploadId: string(response.uploadId, 'upload ID'),
 		path: qualifyPath(parseRemotePath(path), string(response.path, 'upload path')),
-		totalChunks: number(response.totalChunks, 'total chunks'),
+		totalChunks,
+		nextChunk,
 		receivedChunks: number(response.receivedChunks, 'received chunks'),
 		missingChunks: array(response.missingChunks, 'missing chunks').map((chunk) =>
 			number(chunk, 'chunk index')
@@ -293,7 +304,8 @@ async function uploadChunk(
  */
 export async function getUploadStatus(
 	uploadId: string,
-	destinationPath = ''
+	destinationPath = '',
+	startChunk = 0
 ): Promise<UploadStatusResponse | null> {
 	const token = getAccessToken();
 	const headers: Record<string, string> = {};
@@ -303,8 +315,10 @@ export async function getUploadStatus(
 	}
 
 	try {
+		const query = new URLSearchParams({ uploadId });
+		if (startChunk) query.set('startChunk', String(startChunk));
 		const response = await fetch(
-			`/api/v1${sourceEndpoint(parseRemotePath(destinationPath), '/stream/upload/status/')}?uploadId=${encodeURIComponent(uploadId)}`,
+			`/api/v1${sourceEndpoint(parseRemotePath(destinationPath), '/stream/upload/status/')}?${query}`,
 			{
 				method: 'GET',
 				headers
@@ -319,7 +333,7 @@ export async function getUploadStatus(
 			throw new Error('Failed to get upload status');
 		}
 
-		return parseUploadStatus(await response.json(), destinationPath);
+		return parseUploadStatus(await response.json(), destinationPath, startChunk);
 	} catch {
 		return null;
 	}
@@ -446,7 +460,9 @@ export async function resumeUpload(
 	}
 
 	const totalChunks = getChunkCount(file.size, chunkSize);
-	const missingChunks = new Set(status.missingChunks);
+	let missingChunks = new Set(status.missingChunks);
+	let nextChunk = status.nextChunk;
+	let uploadedChunks = status.receivedChunks;
 
 	// Initialize progress
 	const uploadedSize = calculateUploadedSize(status.receivedChunks, file.size, chunkSize);
@@ -473,6 +489,15 @@ export async function resumeUpload(
 
 		// Upload only missing chunks
 		for (const chunk of splitFileIntoChunks(file, chunkSize)) {
+			if (chunk.index === nextChunk) {
+				const page = await getUploadStatus(uploadId, destinationPath, nextChunk);
+				if (!page || page.totalChunks !== totalChunks || page.uploadId !== uploadId) {
+					throw new Error('Could not resume upload');
+				}
+				missingChunks = new Set(page.missingChunks);
+				nextChunk = page.nextChunk;
+				uploadedChunks = page.receivedChunks;
+			}
 			// Skip already uploaded chunks
 			if (!missingChunks.has(chunk.index)) {
 				continue;
@@ -500,12 +525,7 @@ export async function resumeUpload(
 				chunk.isLast ? checksum : undefined,
 				signal,
 				(loaded) => {
-					const uploadedChunksBeforeCurrent = totalChunks - missingChunks.size;
-					const baseUploadedSize = calculateUploadedSize(
-						uploadedChunksBeforeCurrent,
-						file.size,
-						chunkSize
-					);
+					const baseUploadedSize = calculateUploadedSize(uploadedChunks, file.size, chunkSize);
 					progress.uploadedSize = Math.min(baseUploadedSize + loaded, file.size);
 					progress.percentage =
 						file.size === 0 ? 100 : Math.round((progress.uploadedSize / file.size) * 100);
@@ -514,8 +534,7 @@ export async function resumeUpload(
 			);
 
 			// Update progress
-			missingChunks.delete(chunk.index);
-			const uploadedChunks = totalChunks - missingChunks.size;
+			uploadedChunks = response.receivedChunks;
 			progress.uploadedSize = calculateUploadedSize(uploadedChunks, file.size, chunkSize);
 			progress.percentage =
 				file.size === 0 ? 100 : Math.round((progress.uploadedSize / file.size) * 100);

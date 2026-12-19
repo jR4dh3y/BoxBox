@@ -7,6 +7,7 @@ import (
 	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"mime"
 	"net/http"
 	"net/http/httptest"
@@ -14,6 +15,7 @@ import (
 	"testing"
 
 	"github.com/go-chi/chi/v5"
+	"github.com/jR4dh3y/BoxBox/backend/internal/config"
 	"github.com/jR4dh3y/BoxBox/backend/internal/model"
 	"github.com/jR4dh3y/BoxBox/backend/internal/pkg/filesystem"
 	"github.com/jR4dh3y/BoxBox/backend/internal/service"
@@ -219,6 +221,50 @@ func TestUploadRejectsTotalSizeAboveConfiguredMax(t *testing.T) {
 
 	if rec.Code != http.StatusRequestEntityTooLarge {
 		t.Fatalf("expected status %d, got %d: %s", http.StatusRequestEntityTooLarge, rec.Code, rec.Body.String())
+	}
+}
+
+func TestUploadStatusPagesBeyond64GiB(t *testing.T) {
+	handler, _, files := setupTestStreamHandler()
+	handler.uploadService = service.NewUploadService(files, t.TempDir())
+	handler.maxUploadBytes = 65 << 30
+	router := createStreamTestRouter(handler)
+	const chunkSize = 1 << 20
+	const chunks = 65_537
+	req := newChunkUploadRequest("media/file.bin", make([]byte, chunkSize), "large", 0, chunks, chunkSize, 0)
+	req.Header.Set("X-Total-Size", strconv.FormatInt(64<<30+1, 10))
+	rec := httptest.NewRecorder()
+	router.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("upload returned %d: %s", rec.Code, rec.Body.String())
+	}
+
+	const path = "/api/v1/upload/status/media/file.bin?uploadId=large"
+	readPage := func(query string, want int) service.UploadStatus {
+		t.Helper()
+		rec := httptest.NewRecorder()
+		router.ServeHTTP(rec, httptest.NewRequest("GET", path+query, nil))
+		if rec.Code != want {
+			t.Fatalf("status %q returned %d, want %d", query, rec.Code, want)
+		}
+		var status service.UploadStatus
+		if want == http.StatusOK {
+			if err := json.Unmarshal(rec.Body.Bytes(), &status); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return status
+	}
+	first := readPage("", http.StatusOK)
+	if first.NextChunk != config.UploadStatusPageSize || len(first.MissingChunks) != first.NextChunk-1 || first.MissingChunks[0] != 1 {
+		t.Fatalf("first page: next=%d missing=%d", first.NextChunk, len(first.MissingChunks))
+	}
+	last := readPage("&startChunk="+strconv.Itoa(first.NextChunk), http.StatusOK)
+	if last.NextChunk != 0 || len(last.MissingChunks) != 1 || last.MissingChunks[0] != chunks-1 || last.ReceivedChunks != 1 || last.TotalChunks != chunks {
+		t.Fatalf("unexpected final page: %+v", last)
+	}
+	for _, invalid := range []string{"-1", "abc", strconv.Itoa(chunks), "999999999999999999999"} {
+		readPage("&startChunk="+invalid, http.StatusBadRequest)
 	}
 }
 

@@ -35,6 +35,7 @@ var serviceErrorMappings = []ErrorMapping{
 	{service.ErrInvalidOperation, "Invalid operation", model.ErrCodeValidationError, http.StatusBadRequest},
 	{service.ErrDirectoryNotEmpty, "Directory is not empty", model.ErrCodeConflict, http.StatusConflict},
 	{service.ErrDirectoryTooLarge, "Directory exceeds server entry limit", model.ErrCodeValidationError, http.StatusRequestEntityTooLarge},
+	{service.ErrUploadChunkRange, "startChunk is outside the upload", model.ErrCodeValidationError, http.StatusBadRequest},
 	{service.ErrThumbnailTooLarge, "Image exceeds thumbnail limits", model.ErrCodeValidationError, http.StatusRequestEntityTooLarge},
 	{service.ErrThumbnailUnsupported, "No preview available for this file", model.ErrCodeValidationError, http.StatusUnsupportedMediaType},
 	{service.ErrThumbnailUnavailable, "Preview renderer unavailable", model.ErrCodeInternalError, http.StatusServiceUnavailable},

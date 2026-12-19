@@ -20,6 +20,7 @@ import (
 var (
 	ErrUploadConflict      = errors.New("upload session metadata conflict")
 	ErrUploadNotFound      = errors.New("upload session not found")
+	ErrUploadChunkRange    = errors.New("upload status start chunk out of range")
 	ErrChunkSizeMismatch   = errors.New("chunk body size mismatch")
 	ErrChecksumMismatch    = errors.New("checksum mismatch")
 	ErrFinalChecksumNeeded = errors.New("final chunk checksum required")
@@ -57,6 +58,7 @@ type UploadStatus struct {
 	TotalChunks    int       `json:"totalChunks"`
 	ReceivedChunks int       `json:"receivedChunks"`
 	MissingChunks  []int     `json:"missingChunks"`
+	NextChunk      int       `json:"nextChunk,omitempty"`
 	Complete       bool      `json:"complete"`
 	CreatedAt      time.Time `json:"createdAt"`
 	LastActivity   time.Time `json:"lastActivity"`
@@ -68,7 +70,7 @@ type UploadService interface {
 	// Sessions belong to the account that sent the first chunk. Another account
 	// using the same upload ID gets its own session and never sees this one.
 	AcceptChunk(ctx context.Context, owner, path string, chunk UploadChunk, body io.Reader) (*UploadResult, error)
-	Status(owner, id string) (*UploadStatus, error)
+	Status(owner, id string, startChunk int) (*UploadStatus, error)
 	Discard(owner, id string)
 }
 
@@ -253,14 +255,14 @@ func (s *uploadService) Discard(owner, id string) {
 	}
 }
 
-func (s *uploadService) Status(owner, id string) (*UploadStatus, error) {
+func (s *uploadService) Status(owner, id string, startChunk int) (*UploadStatus, error) {
 	s.mu.RLock()
 	session := s.sessions[uploadKey{owner: owner, id: id}]
 	s.mu.RUnlock()
 	if session == nil {
 		return nil, ErrUploadNotFound
 	}
-	return session.status(), nil
+	return session.status(startChunk)
 }
 
 func (s *uploadService) getOrCreate(owner, path string, chunk UploadChunk) (*uploadSession, error) {
@@ -516,16 +518,22 @@ func (s *uploadSession) result(chunkIndex int, path string) *UploadResult {
 	}
 }
 
-func (s *uploadSession) status() *UploadStatus {
+func (s *uploadSession) status(start int) (*UploadStatus, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	missing := make([]int, 0, s.totalChunks-len(s.receivedChunks))
-	for index := 0; index < s.totalChunks; index++ {
+	if start < 0 || start >= s.totalChunks {
+		return nil, ErrUploadChunkRange
+	}
+	// Bound the scan even if every index in this page has already arrived.
+	count := min(config.UploadStatusPageSize, s.totalChunks-start)
+	end := start + count
+	missing := make([]int, 0, min(count, s.totalChunks-len(s.receivedChunks)))
+	for index := start; index < end; index++ {
 		if !s.receivedChunks[index] {
 			missing = append(missing, index)
 		}
 	}
-	return &UploadStatus{
+	status := &UploadStatus{
 		UploadID:       s.id,
 		Path:           s.path,
 		TotalChunks:    s.totalChunks,
@@ -535,6 +543,10 @@ func (s *uploadSession) status() *UploadStatus {
 		CreatedAt:      s.createdAt,
 		LastActivity:   s.lastActivity,
 	}
+	if end < s.totalChunks {
+		status.NextChunk = end
+	}
+	return status, nil
 }
 
 // CreateUploadDirectory atomically claims a new directory for a copy operation.
