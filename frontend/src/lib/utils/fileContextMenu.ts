@@ -6,6 +6,7 @@
 import { isNativePath, supportsServerTransfer } from '#lib/api/desktop.js';
 import type { ContextMenuItem } from '#lib/components/ui/ContextMenu.svelte';
 import type { FileInfo } from '#lib/api/files.js';
+import { templateAction, type Template } from '#lib/browse/templates.js';
 import {
 	CircleCheck,
 	Copy,
@@ -22,7 +23,12 @@ import {
 	Share2,
 	Palette,
 	FileArchive,
-	Link
+	Link,
+	File as FileIcon,
+	Folder,
+	FolderOpen,
+	LayoutTemplate,
+	History
 } from 'lucide-svelte';
 
 export type FileContextAction =
@@ -44,7 +50,10 @@ export type FileContextAction =
 	| 'properties'
 	| 'customize'
 	| 'compress'
-	| 'create-link';
+	| 'create-link'
+	| 'open-location'
+	| 'use-as-templates'
+	| 'clear-recent';
 
 export interface FileContextMenuOptions {
 	/** Selected items for the context menu */
@@ -61,6 +70,31 @@ export interface FileContextMenuOptions {
 	includeCreateActions?: boolean;
 	/** Starts touch selection with the items; a long press does the same, but is hard to find. */
 	selectable?: boolean;
+	/** The New from Template submenu's entries; it is left out when there are none. */
+	templates?: readonly Template[];
+	/** The items are listed in Recent, which is no folder: nothing is made there. */
+	recent?: boolean;
+}
+
+/** The New from Template submenu, or nothing when there are no templates. */
+export function templateMenuItems(
+	templates: readonly Template[],
+	disabled: boolean
+): ContextMenuItem[] {
+	if (templates.length === 0) return [];
+	return [
+		{
+			id: 'new-from-template',
+			label: 'New from Template',
+			icon: LayoutTemplate,
+			disabled,
+			submenu: templates.map((template) => ({
+				id: templateAction(template),
+				label: template.label,
+				icon: template.isDir ? Folder : FileIcon
+			}))
+		}
+	];
 }
 
 /**
@@ -75,7 +109,9 @@ export function getFileContextMenuItems(options: FileContextMenuOptions): Contex
 		canCreate = false,
 		readOnly = false,
 		includeCreateActions = true,
-		selectable = false
+		selectable = false,
+		templates = [],
+		recent = false
 	} = options;
 	const hasSelection = items.length > 0;
 	const nativeSelection = hasSelection && items.every((item) => isNativePath(item.path));
@@ -85,19 +121,23 @@ export function getFileContextMenuItems(options: FileContextMenuOptions): Contex
 	const singleItem = items.length === 1;
 	const singleFolder = !hasMultiple && items[0]?.isDir ? items[0] : null;
 	const isFavorite = singleFolder ? favoritePaths.has(singleFolder.path) : false;
-	const createItems: ContextMenuItem[] = includeCreateActions
-		? [
-				{ id: 'new-file', label: 'New File', icon: FilePlus, disabled: readOnly || !canCreate },
-				{
-					id: 'new-folder',
-					label: 'New Folder',
-					icon: FolderPlus,
-					disabled: readOnly || !canCreate
-				},
-				{ id: 'separator-create', label: '', separator: true }
-			]
-		: [];
+	const createItems: ContextMenuItem[] =
+		includeCreateActions && !recent
+			? [
+					{ id: 'new-file', label: 'New File', icon: FilePlus, disabled: readOnly || !canCreate },
+					{
+						id: 'new-folder',
+						label: 'New Folder',
+						icon: FolderPlus,
+						disabled: readOnly || !canCreate
+					},
+					...templateMenuItems(templates, readOnly || !canCreate),
+					{ id: 'separator-create', label: '', separator: true }
+				]
+			: [];
 
+	if (!hasSelection && recent)
+		return [{ id: 'clear-recent', label: 'Clear Recent', icon: History }];
 	if (!hasSelection) {
 		return [
 			...createItems,
@@ -119,6 +159,9 @@ export function getFileContextMenuItems(options: FileContextMenuOptions): Contex
 				]
 			: []),
 		...createItems,
+		...(recent && singleItem
+			? [{ id: 'open-location', label: 'Open Containing Folder', icon: FolderOpen }]
+			: []),
 		...(singleItem && isNativePath(items[0].path)
 			? singleFolder
 				? [{ id: 'open-terminal', label: 'Open in Terminal', icon: Info }]
@@ -143,7 +186,8 @@ export function getFileContextMenuItems(options: FileContextMenuOptions): Contex
 						label: isFavorite ? 'Unpin from Favorites' : 'Pin to Favorites',
 						icon: isFavorite ? PinOff : Pin
 					},
-					{ id: 'customize', label: 'Customize Folder…', icon: Palette }
+					{ id: 'customize', label: 'Customize Folder…', icon: Palette },
+					{ id: 'use-as-templates', label: 'Use as Templates Folder', icon: LayoutTemplate }
 				]
 			: []),
 		// Both write into the current folder, on the items' server.

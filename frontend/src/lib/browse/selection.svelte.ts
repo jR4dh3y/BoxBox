@@ -25,15 +25,19 @@ export function useBrowseSelection() {
 		set(next: Set<string>) {
 			paths = next;
 		},
-		/** Prune missing children only in the confirmed folder, including hidden files. */
-		retain(items: readonly { path: string }[], folder: string) {
+		/**
+		 * Prune missing children only in the confirmed folder, including hidden files. Without a
+		 * folder, as for Recent, every selected path must be listed.
+		 */
+		retain(items: readonly { path: string }[], folder?: string) {
 			untrack(() => {
 				if (paths.size === 0) return;
 				// eslint-disable-next-line svelte/prefer-svelte-reactivity -- This index lives only during reconciliation.
 				const existing = new Set(items.map((item) => item.path));
 				const next = [...paths].filter(
 					(path) =>
-						existing.has(path) || path.slice(0, Math.max(0, path.lastIndexOf('/'))) !== folder
+						existing.has(path) ||
+						(folder !== undefined && path.slice(0, Math.max(0, path.lastIndexOf('/'))) !== folder)
 				);
 				if (next.length !== paths.size) paths = new SvelteSet(next);
 			});

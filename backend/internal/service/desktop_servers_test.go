@@ -333,6 +333,22 @@ func TestDesktopServerPersistenceFailures(t *testing.T) {
 	}
 }
 
+func TestDesktopGatewayUploadStatusPage(t *testing.T) {
+	servers, server, _ := gatewayFixture(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Query().Get("startChunk") != "65536" || r.URL.Query().Get("uploadId") != "large" {
+			t.Errorf("lost upload page: %s", r.URL)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		io.WriteString(w, "{}")
+	})
+	query := url.Values{"uploadId": {"large"}, "startChunk": {"65536"}}
+	response, err := servers.Forward(t.Context(), server.ID, http.MethodGet, "/stream/upload/status/", query, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	response.Body.Close()
+}
+
 func TestDesktopGatewayThumbnailVersion(t *testing.T) {
 	servers, server, _ := gatewayFixture(t, func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/box/api/v1/stream/thumbnail/media/photo.png" || r.URL.Query().Get("v") != "mtime-size" {

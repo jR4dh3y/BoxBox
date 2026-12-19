@@ -10,6 +10,8 @@ import { uploadChunkSize } from '#lib/utils/uploadConfig.js';
 import { CONFIG } from '#lib/config.js';
 import type { UploadEntry } from '#lib/utils/uploadEntries.js';
 import { uploadQueue } from './uploadQueue.svelte';
+import { rememberUse } from '#lib/browse/recentUse.js';
+import { browseRequests } from '#lib/browse/requests.svelte.js';
 
 export type { UploadProgress };
 
@@ -22,6 +24,8 @@ interface QueueItem {
 	uploadId: string;
 	/** Name shown in progress: the path below the destination. */
 	displayName: string;
+	/** The sign-in that queued it, whose Recent list it joins. */
+	session: AbortSignal;
 }
 
 /**
@@ -66,12 +70,13 @@ class UploadStore {
 	 * @param destPath Destination directory path (virtual path like "media/movies")
 	 */
 	addFiles(entries: UploadEntry[], destPath: string): void {
+		const session = browseRequests.sessionSignal;
 		for (const { file, relativePath } of entries) {
 			const uploadId = generateUploadId();
 			const filePath = destPath ? `${destPath}/${relativePath}` : relativePath;
 
 			// Add to queue
-			this.queue.push({ file, destPath: filePath, uploadId, displayName: relativePath });
+			this.queue.push({ file, destPath: filePath, uploadId, displayName: relativePath, session });
 
 			// Add initial progress entry
 			const progress: UploadProgress = {
@@ -148,6 +153,8 @@ class UploadStore {
 					status: 'complete'
 				});
 				this.refreshPending = true;
+				// A folder upload should not displace every file opened by hand.
+				if (!item.displayName.includes('/')) rememberUse([item.destPath], item.session);
 				uploadQueue.onComplete?.(item.displayName, true);
 			} else {
 				this.markFailed(item, result.error || 'Upload failed');

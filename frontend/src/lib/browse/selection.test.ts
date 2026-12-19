@@ -31,3 +31,10 @@ test('root listing prunes only direct children', () => {
 	selection.retain([], '');
 	assert.deepEqual([...selection.paths], ['media/kept.txt']);
 });
+
+test('a confirmed Recent list drops selected files it no longer lists, from any folder', () => {
+	const selection = useBrowseSelection();
+	selection.set(new Set(['media/kept.txt', 'media/gone.txt', 'other/deep/gone.txt']));
+	selection.retain(entries('media/kept.txt', 'media/new.txt'));
+	assert.deepEqual([...selection.paths], ['media/kept.txt']);
+});

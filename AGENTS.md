@@ -64,6 +64,13 @@ Read the code that runs before you change it. Prefer the smallest complete chang
 - Test the changed behaviour at the nearest real boundary. A build does not prove runtime behaviour.
 - State each check that passed and each flow you did not test.
 
+## Code review
+
+- Classify findings with contrived preconditions and no credible real-world impact as "just for the sake of it bugs", and ask the user to review them before acting on them.
+- List those items separately as nonblocking notes, each with a short reason and a direct question, so actionable issues keep moving.
+- Judge findings by realistic reachability, cost and actual user consequences, not by rarity or whether an AI raised them.
+- Odd behaviour in a deliberately unsafe test mode may qualify, while a cheap denial of service via normal authenticated inputs is actionable.
+
 ## Pull requests
 
 - Explain the user problem first. Then explain the solution.

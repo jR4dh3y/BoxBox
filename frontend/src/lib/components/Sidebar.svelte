@@ -4,6 +4,8 @@
 	 */
 	import {
 		ChevronDown,
+		Clock,
+		LayoutTemplate,
 		Download,
 		FileText,
 		Folder,
@@ -27,6 +29,8 @@
 
 	interface Props {
 		currentPath?: string;
+		recentActive?: boolean;
+		onRecent?: () => void;
 		devices?: Snippet<[itemClass: string, navigate: (path: string) => void]>;
 		roots?: MountPoint[];
 		onNavigate?: (path: string) => void;
@@ -48,6 +52,8 @@
 
 	let {
 		currentPath = '',
+		recentActive = false,
+		onRecent,
 		devices,
 		roots = [],
 		onNavigate,
@@ -104,15 +110,22 @@
 				icon: HardDrive
 			}))
 	]);
-	const places = $derived(
-		roots
-			.filter((root) => root.kind === 'place')
-			.map((root) => ({
-				name: root.label ?? root.name,
-				path: root.name,
-				icon: PLACE_ICONS[root.name.toLowerCase()] ?? Folder
-			}))
-	);
+	const templatesFolder = $derived(settingsStore.current.templatesFolder);
+	// Recent is no folder, so it takes no drops and has no place menu.
+	const places = $derived.by(() => {
+		const list: { name: string; path: string; icon: typeof Folder }[] = [];
+		for (const root of roots)
+			if (root.kind === 'place')
+				list.push({
+					name: root.label ?? root.name,
+					path: root.name,
+					icon: PLACE_ICONS[root.name.toLowerCase()] ?? Folder
+				});
+		// A place's own folder is listed once, under its own name.
+		if (templatesFolder && !roots.some((root) => root.name === templatesFolder))
+			list.push({ name: 'Templates', path: templatesFolder, icon: LayoutTemplate });
+		return list;
+	});
 
 	/** Overview's row is the drives page, which shows every card already. */
 	function restOnDrive(drive: { path: string; name: string }, event: PointerEvent) {
@@ -120,6 +133,7 @@
 	}
 
 	function isActive(path: string): boolean {
+		if (recentActive) return false;
 		if (path === '') return currentPath === '';
 		// "media" owns "media/movies" but not "media2".
 		return currentPath === path || currentPath.startsWith(`${path}/`);
@@ -245,12 +259,24 @@
 		{/if}
 	</div>
 
-	{#if places.length > 0}
+	{#if onRecent || places.length > 0}
 		<!-- Places Section -->
 		<div class="border-b border-border-secondary">
 			{@render heading('Places', placesCollapsed, () => (placesCollapsed = !placesCollapsed))}
 			{#if !placesCollapsed}
 				<div class="pb-2">
+					{#if onRecent}
+						<button
+							type="button"
+							class="{navItemClass} {recentActive ? navItemActiveClass : ''}"
+							onclick={() => {
+								onRecent?.();
+								onClose?.();
+							}}
+						>
+							<Clock size={16} class="shrink-0 opacity-80" />Recent
+						</button>
+					{/if}
 					{#each places as place (place.path)}
 						{@render folderRow('place', place, place.icon)}
 					{/each}

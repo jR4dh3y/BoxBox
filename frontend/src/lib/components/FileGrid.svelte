@@ -60,6 +60,7 @@
 		canPaste = false,
 		canCreate = false,
 		readOnly = false,
+		recent,
 		showFileExtensions = true,
 		previewOnSingleClick = false,
 		selectionCheckboxes = true,
@@ -86,6 +87,8 @@
 		canPaste?: boolean;
 		canCreate?: boolean;
 		readOnly?: boolean;
+		/** The items are Recent's, which is no folder. */
+		recent?: boolean;
 		showFileExtensions?: boolean;
 		previewOnSingleClick?: boolean;
 		selectionCheckboxes?: boolean;
@@ -693,6 +696,7 @@
 			{favoritePaths}
 			{canCreate}
 			{readOnly}
+			{recent}
 			selectable={contextMenu.selectable}
 			x={contextMenu.x}
 			y={contextMenu.y}

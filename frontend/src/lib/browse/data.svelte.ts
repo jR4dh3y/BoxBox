@@ -10,7 +10,8 @@ import { mountOf } from './mounts';
 import type { BrowseLocation } from './location.svelte';
 
 /**
- * What the browser shows for the current location: drives, a folder listing or search results.
+ * What the browser shows for the current location: drives, a folder listing, search results or
+ * Recent.
  * Call during component setup so request leases follow the component lifecycle.
  */
 export function useBrowseData(
@@ -19,6 +20,7 @@ export function useBrowseData(
 	catalog: () => RemoteCatalogSnapshot | undefined = () => undefined
 ) {
 	const settings = $derived(settingsStore.current);
+	const inRecent = $derived(location.place.kind === 'recent');
 	const source = $derived(parseRemotePath(location.path));
 	const isDeploymentRoot = $derived(source.kind === 'remote' && source.path === '');
 	const deploymentState = $derived.by((): RemoteCatalogState | null => {
@@ -41,6 +43,10 @@ export function useBrowseData(
 	const localCatalog = $derived(browseRequests.catalog());
 	const folder = $derived(browseRequests.folder(location.path));
 	const matches = $derived(browseRequests.matches(location.path, location.trimmedSearchQuery));
+	/** The request behind the file list: Recent, the search or the folder. */
+	const shown = $derived(
+		inRecent ? localCatalog.recent : location.isSearchActive ? matches : folder
+	);
 	let acquiredRevision = $state(0);
 	$effect(() => {
 		const current = folder;
@@ -52,8 +58,8 @@ export function useBrowseData(
 	});
 	$effect(() => {
 		void localCatalog;
-		const atRoot = location.path === '';
-		return untrack(() => browseRequests.observeCatalog(atRoot));
+		const view = inRecent ? 'recent' : location.path === '' ? 'drives' : 'folder';
+		return untrack(() => browseRequests.observeCatalog(view));
 	});
 	$effect(() => {
 		void matches;
@@ -63,7 +69,7 @@ export function useBrowseData(
 		return untrack(() => browseRequests.observeSearch(path, query));
 	});
 
-	const isAtRoot = $derived(location.path === '' || isDeploymentRoot);
+	const isAtRoot = $derived((location.path === '' && !inRecent) || isDeploymentRoot);
 	const combinedRoots = $derived([
 		...(localCatalog.roots.value?.roots ?? []),
 		...(catalog()?.roots ?? [])
@@ -87,13 +93,19 @@ export function useBrowseData(
 	const searchResults = $derived(matches.value?.results ?? []);
 
 	const displayItems = $derived.by(() => {
-		if (source.kind === 'remote' && (location.isSearchActive ? matches.error : folder.error))
-			return [];
-		const items: FileInfo[] = location.isSearchActive ? searchResults : directoryItems;
-		const visible = settings.showHiddenFiles
-			? items
-			: items.filter((item) => !item.name.startsWith('.'));
-		return sortFiles(visible, location.sortBy, location.sortDir);
+		if (source.kind === 'remote' && shown.error) return [];
+		const items: FileInfo[] = inRecent
+			? (localCatalog.recent.value ?? [])
+			: location.isSearchActive
+				? searchResults
+				: directoryItems;
+		// Recent's were each opened by hand, hidden or not.
+		const visible =
+			settings.showHiddenFiles || inRecent
+				? items
+				: items.filter((item) => !item.name.startsWith('.'));
+		const sort = location.listSort;
+		return sort ? sortFiles(visible, sort.by, sort.dir) : visible;
 	});
 
 	let confirmed: { path: string; timestamp: number; items: readonly FileInfo[] } | undefined;
@@ -116,18 +128,26 @@ export function useBrowseData(
 		});
 	});
 
+	$effect(() => {
+		// Opening Recent reads it again, so a list that is not pending is one the server confirmed.
+		const recent = localCatalog.recent;
+		if (inRecent && !recent.pending && !recent.error && recent.value)
+			selection.retain(recent.value);
+	});
+
 	const currentMount = $derived(location.path ? mountOf(roots, location.path) : undefined);
+	// Recent is no folder: nothing is made, pasted or moved in it.
 	const isReadOnly = $derived(
-		isDeploymentRoot ||
+		inRecent ||
+			isDeploymentRoot ||
 			(source.kind === 'remote' && !currentMount) ||
 			(currentMount?.readOnly ?? false)
 	);
-	const fileListError = $derived.by(() => {
-		if (isAtRoot)
-			return localCatalog.roots.error?.message ?? localCatalog.stats.error?.message ?? null;
-		if (location.isSearchActive) return matches.error?.message ?? null;
-		return folder.error?.message ?? null;
-	});
+	const fileListError = $derived(
+		isAtRoot
+			? (localCatalog.roots.error?.message ?? localCatalog.stats.error?.message ?? null)
+			: (shown.error?.message ?? null)
+	);
 
 	return {
 		get isDeploymentRoot() {
@@ -158,9 +178,7 @@ export function useBrowseData(
 			return location.isSearchActive && matches.pending && !matches.value;
 		},
 		get isFileListLoading() {
-			return location.isSearchActive
-				? matches.pending && !matches.value
-				: folder.pending && !folder.value;
+			return shown.pending && !shown.value;
 		},
 		get fileListError() {
 			return fileListError;
@@ -168,9 +186,9 @@ export function useBrowseData(
 		get displayItems() {
 			return displayItems;
 		},
-		/** Changes each time the server confirms the folder or search results shown. */
+		/** Changes each time the server confirms the listing shown. */
 		get listingRevision() {
-			return location.isSearchActive ? matches.confirmed : folder.confirmed;
+			return shown.confirmed;
 		},
 		/**
 		 * Every name in the folder at `path`, hidden ones too, when that is the listing held;
@@ -181,6 +199,7 @@ export function useBrowseData(
 			return listing && listing.path === path ? listing.items.map((item) => item.name) : null;
 		},
 		get emptyListMessage() {
+			if (inRecent) return 'No recent files';
 			return location.isSearchActive
 				? `No matches for "${location.trimmedSearchQuery}" in this folder`
 				: 'This folder is empty';
@@ -202,6 +221,7 @@ export function useBrowseData(
 		prefetchDirectory(path: string) {
 			void browseRequests.prefetch(path);
 		},
+		/** In Recent, path is '', and any change reads Recent again. */
 		refresh() {
 			void browseRequests.changed(location.path);
 		},

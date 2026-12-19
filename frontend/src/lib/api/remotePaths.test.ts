@@ -134,6 +134,34 @@ describe('live HTTP boundaries', () => {
 					return Response.json(malformed ? { ...file, size: 'wrong' } : file);
 				if (endpoint === '/shares')
 					return Response.json(request.method === 'POST' ? share : { shares: [share] });
+				if (endpoint === '/stream/upload/status/' && url.searchParams.get('uploadId') === 'paged') {
+					const first = !url.searchParams.has('startChunk');
+					return Response.json({
+						uploadId: 'paged',
+						path: 'media/a.txt',
+						totalChunks: 3,
+						receivedChunks: 1,
+						missingChunks: first ? [] : [1, 2],
+						nextChunk: first ? 1 : undefined,
+						complete: false,
+						createdAt: '2026-01-01',
+						lastActivity: '2026-01-01'
+					});
+				}
+				if (
+					endpoint.startsWith('/stream/upload/') &&
+					request.headers.get('X-Upload-ID') === 'paged'
+				) {
+					const index = Number(request.headers.get('X-Chunk-Index'));
+					return Response.json({
+						uploadId: 'paged',
+						chunkIndex: index,
+						receivedChunks: index + 1,
+						totalChunks: 3,
+						complete: index === 2,
+						path: 'media/a.txt'
+					});
+				}
 				if (endpoint === '/stream/upload/status/')
 					return Response.json({
 						uploadId: 'upload-1',
@@ -217,6 +245,20 @@ describe('live HTTP boundaries', () => {
 			expiresInSeconds: 3600,
 			deleteOnExpiry: true
 		});
+	});
+
+	test('resumes past a fully received page and sends only missing chunks', async () => {
+		const before = requests.length;
+		const result = await resumeUpload(new File(['abc'], 'a.txt'), 'media/a.txt', 'paged', {
+			chunkSize: 1
+		});
+		assert.equal(result.success, true);
+		const sent = requests.slice(before);
+		assert.equal(sent[1].query.get('startChunk'), '1');
+		assert.deepEqual(
+			sent.filter((r) => r.method === 'POST').map((r) => r.body),
+			['b', 'c']
+		);
 	});
 
 	test('uploads an empty file as one checksum-verified chunk and resumes pending uploads', async () => {

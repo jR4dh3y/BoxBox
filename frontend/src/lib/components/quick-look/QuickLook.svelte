@@ -9,6 +9,8 @@
 	import { getDownloadUrl, getPreviewUrl, saveFileContent } from '#lib/api/files.js';
 	import { isNativePath, openDesktopFile } from '#lib/api/desktop.js';
 	import { isTextEntryTarget } from '#lib/browse/fileShortcuts.js';
+	import { browseRequests } from '#lib/browse/requests.svelte.js';
+	import { rememberUse } from '#lib/browse/recentUse.js';
 	import { Spinner } from '#lib/components/ui/index.js';
 	import { loadPreviewComponent } from '#lib/components/preview/registry.js';
 	import { QuickLookChrome } from '#lib/quickLook/chrome.svelte.js';
@@ -36,7 +38,7 @@
 		items: FileInfo[];
 		onselect: (item: FileInfo) => void;
 		onopenfolder: (item: FileInfo) => void;
-		onfilesaved: (item: FileInfo) => void;
+		onfilesaved: (item: FileInfo, session: AbortSignal) => void;
 		onclose: () => void;
 	} = $props();
 
@@ -131,6 +133,7 @@
 				);
 				break;
 			case 'download':
+				rememberUse([file.path]);
 				window.open(getDownloadUrl(file.path), '_blank');
 				break;
 		}
@@ -272,7 +275,9 @@
 	const Icon = $derived(getFileIcon(file.name, file.isDir));
 
 	async function save(content: string) {
-		onfilesaved(await saveFileContent(file.path, content));
+		const session = browseRequests.sessionSignal;
+		const saved = await saveFileContent(file.path, content, session);
+		if (!session.aborted) onfilesaved(saved, session);
 	}
 </script>
 

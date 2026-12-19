@@ -88,6 +88,9 @@ const (
 	// DefaultChunkSizeMB is the default chunk size for uploads in megabytes
 	DefaultChunkSizeMB = 10
 
+	// UploadStatusPageSize limits the missing-index slice to 512 KiB on 64-bit systems.
+	UploadStatusPageSize = 65_536
+
 	// SessionTimeout is how long before an upload session expires due to inactivity
 	SessionTimeout = 24 * time.Hour
 
@@ -159,6 +162,12 @@ const (
 
 	// MaxWallpaperBytes caps a stored wallpaper image.
 	MaxWallpaperBytes = 20 * 1024 * 1024
+
+	// RecentDirName is the data subdirectory holding each account's recently used files.
+	RecentDirName = "recent"
+
+	// RecentFilesLimit caps the files kept per account, as the desktop app's Recent does.
+	RecentFilesLimit = 200
 )
 
 // ============================================================================

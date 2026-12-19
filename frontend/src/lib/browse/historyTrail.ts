@@ -1,12 +1,13 @@
 /**
  * What the browser's history holds for the browse page, which the page cannot read back: each
- * entry's folder, and the selection left there, so Back and Forward return to the selection
+ * entry's place, and the selection left there, so Back and Forward return to the selection
  * and their menus can name the places. Kept per browser tab, so a reload keeps it.
  */
 import { isRecord } from '#lib/api/parse.js';
+import { samePlace, type BrowsePlace } from './browsePlace.js';
 
 export interface TrailEntry {
-	path: string;
+	place: BrowsePlace;
 	/** What was selected when the page left the entry. */
 	selected: readonly string[];
 }
@@ -20,13 +21,22 @@ const KEY = 'boxbox_history_trail';
 /** Older entries are forgotten; Back still works, its menu shows fewer places. */
 const LIMIT = 200;
 
+function parsePlace(value: unknown): BrowsePlace | null {
+	if (!isRecord(value)) return null;
+	if (value.kind === 'recent') return { kind: 'recent' };
+	return typeof value.path === 'string' ? { kind: 'folder', path: value.path } : null;
+}
+
 function parseEntry(value: unknown): TrailEntry | null {
-	if (!isRecord(value) || typeof value.path !== 'string' || !Array.isArray(value.selected))
-		return null;
-	return {
-		path: value.path,
-		selected: value.selected.filter((path): path is string => typeof path === 'string')
-	};
+	if (!isRecord(value) || !Array.isArray(value.selected)) return null;
+	// Existing tabs stored folder paths directly on the entry.
+	const place = parsePlace('place' in value ? value.place : value);
+	return (
+		place && {
+			place,
+			selected: value.selected.filter((path): path is string => typeof path === 'string')
+		}
+	);
 }
 
 export class HistoryTrail {
@@ -52,10 +62,10 @@ export class HistoryTrail {
 	}
 
 	/** The page arrived at `index`; a new entry replaces what was forward of it. */
-	arrive(index: number, path: string, fresh: boolean): void {
+	arrive(index: number, place: BrowsePlace, fresh: boolean): void {
 		if (fresh) this.entries = this.entries.slice(0, index);
 		const known = this.entries[index];
-		this.entries[index] = known && known.path === path ? known : { path, selected: [] };
+		this.entries[index] = known && samePlace(known.place, place) ? known : { place, selected: [] };
 		// Positions are history indexes, so old entries are dropped in place.
 		for (let old = 0; old < this.entries.length - LIMIT; old++) this.entries[old] = null;
 		this.save();

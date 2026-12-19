@@ -46,6 +46,7 @@ var serviceErrorMappings = []ErrorMapping{
 	{service.ErrLinkLeavesMount, "The link would point outside its mount from there", model.ErrCodePermissionDenied, http.StatusForbidden},
 	{service.ErrLinkNamesItself, "The link would point to itself from there", model.ErrCodeValidationError, http.StatusBadRequest},
 	{service.ErrDirectoryTooLarge, "Directory exceeds server entry limit", model.ErrCodeValidationError, http.StatusRequestEntityTooLarge},
+	{service.ErrUploadChunkRange, "startChunk is outside the upload", model.ErrCodeValidationError, http.StatusBadRequest},
 	{service.ErrThumbnailTooLarge, "Image exceeds thumbnail limits", model.ErrCodeValidationError, http.StatusRequestEntityTooLarge},
 	{service.ErrThumbnailUnsupported, "No preview available for this file", model.ErrCodeValidationError, http.StatusUnsupportedMediaType},
 	{service.ErrThumbnailUnavailable, "Preview renderer unavailable", model.ErrCodeInternalError, http.StatusServiceUnavailable},
@@ -68,6 +69,9 @@ var serviceErrorMappings = []ErrorMapping{
 	{service.ErrInvalidJobParams, "Invalid job parameters", model.ErrCodeValidationError, http.StatusBadRequest},
 	{service.ErrNoSuchQuestion, "The job is not asking this question. It may have been answered, cancelled or timed out.", model.ErrCodeConflict, http.StatusConflict},
 	{service.ErrInvalidJobAnswer, "This answer does not fit the question", model.ErrCodeValidationError, http.StatusBadRequest},
+
+	// Recent files errors
+	{service.ErrInvalidRecentFiles, "Give 1 to 200 paths", model.ErrCodeValidationError, http.StatusBadRequest},
 
 	// Search service errors
 	{service.ErrEmptyQuery, "Search query cannot be empty", model.ErrCodeValidationError, http.StatusBadRequest},
