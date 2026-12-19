@@ -69,6 +69,9 @@ var serviceErrorMappings = []ErrorMapping{
 	{service.ErrNoSuchQuestion, "The job is not asking this question. It may have been answered, cancelled or timed out.", model.ErrCodeConflict, http.StatusConflict},
 	{service.ErrInvalidJobAnswer, "This answer does not fit the question", model.ErrCodeValidationError, http.StatusBadRequest},
 
+	// Recent files errors
+	{service.ErrInvalidRecentFiles, "Give 1 to 200 paths", model.ErrCodeValidationError, http.StatusBadRequest},
+
 	// Search service errors
 	{service.ErrEmptyQuery, "Search query cannot be empty", model.ErrCodeValidationError, http.StatusBadRequest},
 

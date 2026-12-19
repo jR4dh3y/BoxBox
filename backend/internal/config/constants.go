@@ -159,6 +159,12 @@ const (
 
 	// MaxWallpaperBytes caps a stored wallpaper image.
 	MaxWallpaperBytes = 20 * 1024 * 1024
+
+	// RecentDirName is the data subdirectory holding each account's recently used files.
+	RecentDirName = "recent"
+
+	// RecentFilesLimit caps the files kept per account, as the desktop app's Recent does.
+	RecentFilesLimit = 200
 )
 
 // ============================================================================

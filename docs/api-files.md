@@ -243,3 +243,46 @@ GET /api/v1/search?path=home&q=invoice
 
 Both `path` and `q` are required.
 
+
+## Recent Files
+
+Each account has a list of the files it last opened, saved or uploaded, which the web app's **Recent** place shows. The server keeps it in the data directory (`recent/`), up to 200 files per account. When it starts, it removes the lists of names that are in neither `users` nor `oidc.users`. A list file that cannot be parsed counts as empty, and the next change replaces it. The routes sit under `/api/v1/recent`, not `/api/v1/files/recent`, because a mount may be called `recent`.
+
+```http
+GET /api/v1/recent
+```
+
+```json
+{
+  "files": [
+    {
+      "name": "report.odt",
+      "path": "home/Documents/report.odt",
+      "size": 18342,
+      "isDir": false,
+      "modTime": "2026-12-18T09:12:44Z",
+      "permissions": "-rw-r--r--",
+      "mimeType": "application/vnd.oasis.opendocument.text",
+      "usedAt": "2026-12-18T16:40:02Z"
+    }
+  ]
+}
+```
+
+Files come newest first, each path once. An entry shows only while its path resolves through the mounts to a regular file the account can open for reading. An entry whose file was deleted is dropped from the response and from storage: its file is missing, and the nearest folder above it that still exists is on the device its folder was on when it was last used. Any other entry that does not show is hidden but kept, so it shows again when the cause passes: a mount that is missing now, a drive unmounted from a mount point that stays behind (empty or not), or a file the account cannot read. Where the server cannot read device numbers, as on Windows, it cannot tell a deleted file from a cut-off one, so the entry is hidden but kept until the account uses 200 newer files or clears the list. In NAS mode each account's entries are checked with that account's identity.
+
+```http
+POST /api/v1/recent
+```
+
+```json
+{ "paths": ["home/Documents/report.odt", "home/Pictures/a.jpg"] }
+```
+
+Records 1 to 200 files as used now; the last path is the newest. A file used before moves to the front. Folders, special files and files the account cannot read are skipped. Every path must resolve to an existing entry, or nothing is recorded: a path outside the mounts returns `403 ACCESS_DENIED`, a missing one `404 NOT_FOUND`, an empty or longer list `400 VALIDATION_ERROR`. Success returns `204`.
+
+```http
+DELETE /api/v1/recent
+```
+
+Clears the account's list and returns `204`.

@@ -21,6 +21,7 @@
 		canPaste,
 		canCreate,
 		readOnly,
+		recent,
 		favoritePaths,
 		onSelectAll,
 		onClear,
@@ -33,6 +34,7 @@
 		canPaste: boolean;
 		canCreate: boolean;
 		readOnly: boolean;
+		recent?: boolean;
 		favoritePaths: Set<string>;
 		onSelectAll: () => void;
 		onClear: () => void;
@@ -119,6 +121,7 @@
 			{favoritePaths}
 			{canCreate}
 			{readOnly}
+			{recent}
 			x={menu.x}
 			y={menu.y}
 			onSelect={(action) => void onAction(action, selected)}

@@ -31,13 +31,6 @@
 	// Public routes that don't require authentication. /dev/ holds development-only pages.
 	const publicRoutes = dev ? ['/login', '/s/', '/dev/'] : ['/login', '/s/'];
 	const isPublicRoute = $derived(publicRoutes.some((route) => page.url.pathname.startsWith(route)));
-	// Full-bleed pages render without the standard page chrome
-	const isFullBleedPage = $derived(
-		page.url.pathname.startsWith('/browse') ||
-			page.url.pathname.startsWith('/chooser') ||
-			page.url.pathname.startsWith('/s/') ||
-			(dev && page.url.pathname.startsWith('/dev/'))
-	);
 	const isLoginPage = $derived(page.url.pathname.startsWith('/login'));
 	// Share pages show the share owner's wallpaper, never the visitor's own.
 	const isSharePage = $derived(page.url.pathname.startsWith('/s/'));
@@ -173,10 +166,6 @@
 			}
 		}
 	}
-
-	async function handleLogout() {
-		if (await authStore.logout()) goto(resolve('login'));
-	}
 </script>
 
 <div
@@ -208,35 +197,10 @@
 			<div class="flex min-h-screen items-center justify-center bg-surface-primary">
 				<Spinner size="lg" />
 			</div>
-		{:else if isFullBleedPage}
-			{@render children()}
+		{:else if isLoginPage}
+			<main>{@render children()}</main>
 		{:else}
-			<div class="flex min-h-screen flex-col bg-surface-primary">
-				{#if authStore.isAuthenticated && !authStore.isDevelopment && !isLoginPage}
-					<header
-						class="sticky top-0 z-50 border-b border-border-secondary bg-surface-primary px-4"
-					>
-						<div class="mx-auto flex h-14 max-w-[1400px] items-center justify-between">
-							<a
-								href={resolve('browse')}
-								class="flex items-center gap-2 text-lg font-semibold text-text-primary no-underline hover:text-accent"
-							>
-								<img src="/logo-boxbox-3d.svg" alt="BoxBox" class="h-9 w-auto" />
-							</a>
-							<nav class="flex items-center gap-4">
-								<Button variant="secondary" size="sm" onclick={handleLogout}>Logout</Button>
-							</nav>
-						</div>
-					</header>
-				{/if}
-				<main
-					class="flex flex-1 flex-col {authStore.isAuthenticated && !isLoginPage
-						? 'mx-auto w-full max-w-[1400px] p-6'
-						: ''}"
-				>
-					{@render children()}
-				</main>
-			</div>
+			{@render children()}
 		{/if}
 		{#if authStore.authAlert}
 			<div

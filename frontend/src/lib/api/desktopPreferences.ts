@@ -1,7 +1,7 @@
 import { toastStore } from '#lib/stores/toast.svelte.js';
 import { api, apiRequest } from './client';
 import { array, boolean, isRecord, record, string } from './parse';
-import type { UserSettings } from '#lib/stores/settings.svelte.js';
+import { parseTemplatesFolder, type UserSettings } from '#lib/stores/settings.svelte.js';
 import { parseColumnLayout } from '#lib/browse/columns.js';
 import { parseFolderLooks } from '#lib/browse/folderLooks.js';
 import { normalizeBackgroundImageMode } from '#lib/utils/wallpaper.js';
@@ -70,6 +70,7 @@ export function parseDesktopPreferences(value: unknown, defaults: UserSettings):
 					])
 				)
 			: {},
+		templatesFolder: parseTemplatesFolder(saved.templatesFolder),
 		favoriteFolders:
 			saved.favoriteFolders === undefined
 				? []

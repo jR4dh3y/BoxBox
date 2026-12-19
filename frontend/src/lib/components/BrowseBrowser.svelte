@@ -82,6 +82,7 @@
 		}
 	);
 	const settings = $derived(settingsStore.current);
+	const inRecent = $derived(location.place.kind === 'recent');
 	let settingsOpen = $state(false);
 	let settingsSection = $state<'general' | 'connections'>('general');
 	let sidebarOpen = $state(false);
@@ -100,7 +101,7 @@
 		folderAppearance(path, places, settingsStore.current.folderLooks);
 	const hover = new HoverCards({
 		enabled: () => settingsStore.current.hoverDetails,
-		location: (item) => (location.isSearchActive ? parentFolder(item.path) : null),
+		location: (item) => (location.isSearchActive || inRecent ? parentFolder(item.path) : null),
 		async listFolder(path) {
 			await browseRequests.prefetch(path);
 			const listing = browseRequests.folder(path).value;
@@ -178,6 +179,7 @@
 		canPaste: files.canPaste,
 		canCreate: data.canCreate,
 		readOnly: data.isReadOnly,
+		recent: inRecent,
 		showFileExtensions: settings.showFileExtensions,
 		previewOnSingleClick: settings.previewOnSingleClick,
 		selectionCheckboxes: settings.selectionCheckboxes,
@@ -300,7 +302,7 @@
 		)
 			return;
 		const shortcut = getFileShortcut(event);
-		if (shortcut === null) return;
+		if (shortcut === null || (shortcut === 'search' && inRecent)) return;
 		const editable = isTextEntryTarget(event.target);
 		// Fields keep their own Ctrl+A, Ctrl+V and Escape; the location and search keys work anywhere.
 		if (
@@ -384,7 +386,7 @@
 	extraActions?: Snippet,
 	refresh: () => void = () => void refreshAll(),
 	refreshDisabled = false,
-	pageTitle: string | null = null
+	pageTitle: string | null = inRecent ? 'Recent' : null
 )}
 	<Toolbar
 		bind:this={toolbar}
@@ -434,6 +436,7 @@
 			canPaste={files.canPaste}
 			canCreate={data.canCreate}
 			readOnly={data.isReadOnly}
+			recent={inRecent}
 			favoritePaths={files.favoritePaths}
 			onSelectAll={() => selection.set(new Set(data.displayItems.map((item) => item.path)))}
 			onClear={selection.clear}
@@ -472,6 +475,8 @@
 	<!-- Sidebar -->
 	{#if !paneState}<Sidebar
 			currentPath={location.path}
+			recentActive={inRecent}
+			onRecent={'openRecent' in location ? location.openRecent : undefined}
 			roots={data.roots}
 			onNavigate={location.navigate}
 			{onFolderHover}
@@ -583,8 +588,8 @@
 						{...listingProps}
 						folderPath={location.path}
 						listingRevision={data.listingRevision}
-						sortBy={location.sortBy}
-						sortDir={location.sortDir}
+						sortBy={location.listSort?.by ?? null}
+						sortDir={location.listSort?.dir}
 						zoom={settings.listZoom}
 						onSortChange={location.setSort}
 					/>
@@ -597,7 +602,9 @@
 						<DetailsPanel
 							selected={selectedItems}
 							folderCount={data.itemCount}
-							folderName={locationLabel(location.path).split('/').at(-1) ?? ''}
+							folderName={inRecent
+								? 'Recent'
+								: (locationLabel(location.path).split('/').at(-1) ?? '')}
 							{appearance}
 							{locationLabel}
 						/>

@@ -176,3 +176,13 @@ mount_points:
 		t.Fatalf("initReport() changed the data directory: stat error = %v", err)
 	}
 }
+
+func TestConfiguredNameCountsSSOOnlyUsersWithoutCheckingOIDC(t *testing.T) {
+	cfg := &model.ServerConfig{Users: map[string]string{"admin": "hash"}}
+	cfg.OIDC.Users = []string{"sso"}
+	for name, want := range map[string]bool{"admin": true, "sso": true, "gone": false} {
+		if got := configuredName(cfg, name); got != want {
+			t.Errorf("configuredName(%q) = %v, want %v", name, got, want)
+		}
+	}
+}
