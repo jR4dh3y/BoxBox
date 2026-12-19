@@ -109,3 +109,39 @@ func TestAskingBacklogIsBounded(t *testing.T) {
 		t.Fatalf("unexpected retained jobs: %d, %v", len(jobs), err)
 	}
 }
+
+func TestReplaceCancellationPreservesNewOccupant(t *testing.T) {
+	j := newAskingJobs(t, &flakyFS{FS: filesystem.NewOsFS(), fails: map[string]int{"child": -1}})
+	j.write("a/in/child", "data")
+	j.write("b/out/old", "original")
+	id := j.start(model.JobTypeCopy, "a/in", "b/out")
+	j.answer(id, j.question(id), model.AnswerReplace, false)
+	j.question(id)
+	if err := os.Rename(filepath.Join(j.root, "b/out"), filepath.Join(j.root, "b/partial")); err != nil {
+		t.Fatal(err)
+	}
+	j.write("b/out/new", "other")
+	if err := j.svc.Cancel(context.Background(), id); err != nil {
+		t.Fatal(err)
+	}
+	j.finished(id)
+	j.stop() // Cancel reports completion before the worker rolls back.
+	if j.read("b/out/new") != "other" || j.read("b/out (old 1)/old") != "original" {
+		t.Fatal("rollback lost the new occupant or the saved original")
+	}
+}
+
+func TestGeneratedTransferNamesRespectMissingReadOnlyMounts(t *testing.T) {
+	j := newAskingJobs(t, nil)
+	for _, label := range []string{"copy", "old"} {
+		target := filepath.Join(j.root, "b/foo")
+		j.svc.mounts.list = fixedMounts([]model.MountPoint{
+			{Name: "b", Path: filepath.Dir(target)},
+			{Name: "protected", Path: target + " (" + label + " 1)", ReadOnly: true},
+		})
+		transfer := askingTransfer{s: j.svc}
+		if _, err := transfer.freeName(target, label); !errors.Is(err, ErrPermissionDenied) {
+			t.Fatalf("%s: %v", label, err)
+		}
+	}
+}

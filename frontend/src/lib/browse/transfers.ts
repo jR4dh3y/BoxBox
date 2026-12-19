@@ -1,3 +1,4 @@
+import { listDirectory } from '#lib/api/files.js';
 import { parseRemotePath, sameSource } from '#lib/api/remotePaths.js';
 import { createJob, type Job } from '#lib/api/jobs.js';
 
@@ -30,12 +31,32 @@ function validateSource(source: TransferSource): void {
 	}
 }
 
+function makeKeepBothName(name: string, occupiedNames: ReadonlySet<string>): string {
+	const extensionIndex = name.lastIndexOf('.');
+	const hasExtension = extensionIndex > 0 && extensionIndex < name.length - 1;
+	const stem = hasExtension ? name.slice(0, extensionIndex) : name;
+	const extension = hasExtension ? name.slice(extensionIndex) : '';
+
+	for (let copyNumber = 1; copyNumber <= Number.MAX_SAFE_INTEGER; copyNumber++) {
+		const candidate = `${stem} (copy ${copyNumber})${extension}`;
+		if (!occupiedNames.has(candidate)) return candidate;
+	}
+
+	throw new TransferPlanningError(`Could not generate a unique name for “${name}”.`);
+}
+
+async function destinationNames(directory: string) {
+	return (await listDirectory(directory)).items.map((item) => item.name);
+}
+
 export interface SubmitTransfersOptions {
 	/** Each job as the server accepts it; this module invents no progress. */
 	onJobCreated?: (job: Job) => void;
 	/** Checked before each request; a cancelled batch sends no more. */
 	stopped?: () => boolean;
 	createJob?: typeof createJob;
+	destinationNames?: typeof destinationNames;
+	chooseConflict?: typeof import('./pairedConflict').chooseConflict;
 }
 
 /** `submitted` means every request was sent; each Job still reports background progress. */
@@ -64,17 +85,44 @@ export async function submitTransfers(
 		);
 	for (const source of sources) validateSource(source);
 
+	// Paired and cross-server jobs cannot answer questions. Reserve names
+	// across the batch because a queued copy may not appear in a listing yet.
+	const paired =
+		destination.kind === 'remote' ||
+		sources.some((source) => parseRemotePath(source.path).kind === 'remote');
+	const occupied = new Set(
+		paired ? await (options.destinationNames ?? destinationNames)(destinationDirectory) : []
+	);
 	const create = options.createJob ?? createJob;
 	const jobs: Job[] = [];
 	for (const source of sources) {
 		if (options.stopped?.()) return { state: 'stopped', jobs };
 		let job: Job;
 		try {
+			let name = source.name;
+			const ask = destination.kind === 'local' && parseRemotePath(source.path).kind === 'local';
+			if (!ask) {
+				const self = source.path === joinVirtualPath(destinationDirectory, name);
+				if (self && operation === 'move') continue;
+				if (self || occupied.has(name)) {
+					const copy = makeKeepBothName(name, occupied);
+					if (!self) {
+						const choose =
+							options.chooseConflict ?? (await import('./pairedConflict')).chooseConflict;
+						const choice = await choose(name, copy);
+						if (choice === 'cancel') return { state: 'stopped', jobs };
+						if (choice === 'skip') continue;
+					}
+					name = copy;
+				}
+			}
+			if (options.stopped?.()) return { state: 'stopped', jobs };
+			occupied.add(name);
 			job = await create({
 				type: operation,
 				sourcePath: source.path,
-				destPath: joinVirtualPath(destinationDirectory, source.name),
-				ask: true
+				destPath: joinVirtualPath(destinationDirectory, name),
+				ask
 			});
 		} catch (error) {
 			return { state: 'failed', jobs, error };

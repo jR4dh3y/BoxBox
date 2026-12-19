@@ -106,3 +106,27 @@ test('rejects invalid names and moves between servers before sending anything', 
 		/Moving between servers is unavailable/
 	);
 });
+
+test('paired copies reserve sibling names, keep both or skip without asking the server', async () => {
+	const dir = '@remote/2f1d7a4e-8f6b-4e0c-9a51-3c2d1e0f9b8a/media';
+	const requests: CreateJobRequest[] = [];
+	const result = await submitTransfers(
+		'copy',
+		[source('a.txt', dir + '/a.txt'), source('a.txt'), source('skip')],
+		dir,
+		{
+			destinationNames: async () => ['a.txt', 'a (copy 1).txt', 'skip'],
+			chooseConflict: async (name) => (name === 'skip' ? 'skip' : 'keep'),
+			createJob: async (request) => {
+				requests.push(request);
+				return job(String(requests.length), request);
+			}
+		}
+	);
+	assert.equal(result.jobs.length, 2);
+	assert.deepEqual(
+		requests.map((r) => r.destPath),
+		[dir + '/a (copy 2).txt', dir + '/a (copy 3).txt']
+	);
+	assert.ok(requests.every((r) => !r.ask));
+});

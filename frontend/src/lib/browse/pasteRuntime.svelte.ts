@@ -127,6 +127,7 @@ export function useBrowsePaste(location: BrowseLocation, data: BrowseData) {
 			if (
 				result.state === 'submitted' &&
 				result.jobs.length &&
+				result.jobs.length === items.length &&
 				operation === 'move' &&
 				(clipboard !== null || selectionId !== null)
 			)

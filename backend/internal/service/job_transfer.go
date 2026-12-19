@@ -273,7 +273,9 @@ func (t *askingTransfer) put(source string, info fs.FileInfo, target string) err
 			answer, err = t.conflict(source, info, target, existing)
 		}
 		if err == nil && answer == model.AnswerRename {
-			if target, err = t.freeName(target, "copy"); err == nil {
+			var candidate string
+			if candidate, err = t.freeName(target, "copy"); err == nil {
+				target = candidate
 				continue
 			}
 		}
@@ -416,6 +418,9 @@ func (t *askingTransfer) freeName(target, label string) (string, error) {
 	for number := 1; number <= 10_000; number++ {
 		candidate := filepath.Join(filepath.Dir(target), fmt.Sprintf("%s (%s %d)%s", stem, label, number, extension))
 		if _, err := t.s.fs.Lstat(candidate); errors.Is(err, fs.ErrNotExist) {
+			if err := t.s.mounts.requireWritablePath(candidate, true); err != nil {
+				return "", err
+			}
 			return candidate, nil
 		} else if err != nil {
 			return "", err
@@ -505,7 +510,7 @@ func (t *askingTransfer) replaceAside(source string, info fs.FileInfo, target st
 	}
 	removed := t.sourcesRemoved
 	placed, err := t.place(source, info, target)
-	if placed && (err == nil || t.sourcesRemoved != removed) {
+	if placed != nil && (err == nil || t.sourcesRemoved != removed) {
 		// Items a stopped move already took from the source live only at
 		// target now, so the move keeps them and the replace completes.
 		_, removeErr := t.attempt(source, 0, func() error { return fsys.RemoveAll(aside) }, aside)
@@ -514,11 +519,16 @@ func (t *askingTransfer) replaceAside(source string, info fs.FileInfo, target st
 		}
 		return removeErr
 	}
-	if placed {
+	if placed != nil {
 		// A stopped copy made its partial item with exclusive creates.
 		removeErr := t.confirm(target)
 		if removeErr == nil {
-			removeErr = fsys.RemoveAll(target)
+			current, statErr := fsys.Lstat(target)
+			if statErr == nil && filesystem.SameFile(placed, current) {
+				removeErr = fsys.RemoveAll(target)
+			} else if !errors.Is(statErr, fs.ErrNotExist) {
+				removeErr = statErr
+			}
 		}
 		if removeErr != nil {
 			return fmt.Errorf("the replaced item is kept as %s: %w", t.virtualDest(aside), errors.Join(err, removeErr))
@@ -564,13 +574,16 @@ const (
 	renameCrosses
 )
 
-// place puts source at target, which was free, and reports whether the item
-// is there. It returns errTaken when another writer takes target first.
-func (t *askingTransfer) place(source string, info fs.FileInfo, target string) (bool, error) {
+// place puts source at target, which was free, and returns its identity.
+// It returns errTaken when another writer takes target first.
+func (t *askingTransfer) place(source string, info fs.FileInfo, target string) (fs.FileInfo, error) {
 	if t.move {
 		outcome, err := t.renameMove(source, info, target, func() error { return t.s.fs.RenameNoReplace(source, target) })
 		if outcome != renameCrosses {
-			return outcome == renameDone, err
+			if outcome == renameDone {
+				return info, err
+			}
+			return nil, err
 		}
 	}
 	return t.write(source, info, target)
@@ -608,19 +621,23 @@ func (t *askingTransfer) renameMove(source string, info fs.FileInfo, target stri
 	return renameCrosses, nil
 }
 
-// write copies source to target, which was free, and reports whether the
-// item is there; a move then removes source.
-func (t *askingTransfer) write(source string, info fs.FileInfo, target string) (bool, error) {
+// write copies source to target, which was free, and returns its identity.
+// A move then removes source.
+func (t *askingTransfer) write(source string, info fs.FileInfo, target string) (fs.FileInfo, error) {
 	fsys := t.s.fs
 	if info.IsDir() {
 		// The folder takes its items while the owner can write to it, and
 		// gets the source's mode after them, so a read-only folder copies.
 		ok, err := t.attempt(source, t.size(source, info), func() error { return fsys.Mkdir(target, info.Mode().Perm()|0o700) }, target)
 		if !ok {
-			return false, err
+			return nil, err
+		}
+		created, err := fsys.Lstat(target)
+		if err != nil {
+			return nil, err
 		}
 		if err := t.fill(source, target); err != nil {
-			return true, err
+			return created, err
 		}
 		_, err = t.attempt(source, 0, func() error {
 			if err := t.resolvesToItself(t.destReal, target); err != nil {
@@ -634,15 +651,26 @@ func (t *askingTransfer) write(source string, info fs.FileInfo, target string) (
 			if err := verifyOpenFileWithinRoot(fsys, t.destReal, dir); err != nil {
 				return err
 			}
+			current, err := dir.Stat()
+			if err != nil {
+				return err
+			}
+			if !filesystem.SameFile(created, current) {
+				return errFolderChanged
+			}
 			return fsys.ChmodFile(dir, info.Mode().Perm())
 		}, target)
-		return true, err
+		return created, err
 	}
 	ok, err := t.attempt(source, t.size(source, info), t.entryStep(source, info, target), target)
-	if !ok || !t.move {
-		return ok, err
+	if !ok {
+		return nil, err
 	}
-	return true, t.removeSource(source, info)
+	created, err := fsys.Lstat(target)
+	if err != nil || !t.move {
+		return created, err
+	}
+	return created, t.removeSource(source, info)
 }
 
 // entryStep writes the file or link source at target, which must be free.
