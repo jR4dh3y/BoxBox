@@ -23,7 +23,7 @@ func TestDirectoryArchiveSanitizesWindowsVolumeSyntax(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	archive, err := prepareDirectoryArchive(context.Background(), fsys, "/data/media/C:", "/data/media")
+	archive, err := prepareDirectoryArchive(context.Background(), fsys, "/data/media/C:", "/data/media", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -74,7 +74,7 @@ func TestDirectoryArchiveEscapesDistinctNamesWithoutCollisions(t *testing.T) {
 		}
 	}
 
-	archive, err := prepareDirectoryArchive(context.Background(), fsys, "/data/media/folder", "/data/media")
+	archive, err := prepareDirectoryArchive(context.Background(), fsys, "/data/media/folder", "/data/media", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -145,7 +145,7 @@ func TestDirectoryArchivePreservesNamesThatCollideOnWindows(t *testing.T) {
 		}
 	}
 
-	archive, err := prepareDirectoryArchive(context.Background(), fsys, "/data/media/folder", "/data/media")
+	archive, err := prepareDirectoryArchive(context.Background(), fsys, "/data/media/folder", "/data/media", nil)
 	if err != nil {
 		t.Fatal(err)
 	}

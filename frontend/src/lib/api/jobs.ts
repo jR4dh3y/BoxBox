@@ -21,7 +21,7 @@ import {
 /**
  * Job types for background operations
  */
-const JOB_TYPES = ['copy', 'move', 'delete', 'chmod'] as const;
+const JOB_TYPES = ['copy', 'move', 'delete', 'chmod', 'compress'] as const;
 export type JobType = (typeof JOB_TYPES)[number];
 
 /**
@@ -49,18 +49,18 @@ export type JobUpdate = {
 	revision?: number;
 	error?: string;
 	skipped?: number;
+	/** A compress job's archive: the name it was published at once the job completes. */
+	destPath?: string;
 } & JobStatus;
 
 interface JobFields {
 	id: string;
-	type: JobType;
 	progress: number;
 	/** Grows with every change on the server; older servers and desktop transfers omit it. */
 	revision?: number;
 	/** Bytes the job copies, once known; servers before byte progress omit it. */
 	bytesTotal?: number;
 	sourcePath: string;
-	destPath?: string;
 	error?: string;
 	/** Items left as they were: those an answer left out of a copy or move, and those a chmod could not change. */
 	skipped?: number;
@@ -69,10 +69,19 @@ interface JobFields {
 	completedAt?: string;
 }
 
+/** What the job works on: a compress job archives several items into one new file. */
+type JobKind =
+	| { type: Exclude<JobType, 'compress'>; destPath?: string }
+	/**
+	 * `sourcePath` is the first of `sourcePaths`. `destPath` is the archive: the name that was free
+	 * when the job started, and the one it was published at once the job completes.
+	 */
+	| { type: 'compress'; sourcePaths: string[]; destPath: string };
+
 /**
  * Job information
  */
-export type Job = JobFields & JobStatus;
+export type Job = JobFields & JobKind & JobStatus;
 
 export type WaitingJob = Extract<Job, { state: 'waiting' }>;
 
@@ -118,13 +127,11 @@ export function parseJob(value: unknown, source: PathReference): Job {
 	const revision = optionalByteCount(job.revision, 'job revision');
 	const fields: JobFields = {
 		id: qualifyPath(source, string(job.id, 'job ID')),
-		type,
 		progress: number(job.progress, 'job progress'),
 		...(revision ? { revision } : {}),
 		...(job.bytesTotal != null ? { bytesTotal: number(job.bytesTotal, 'job size') } : {}),
 		...(skipped ? { skipped } : {}),
 		sourcePath: qualifyPath(source, string(job.sourcePath, 'job source')),
-		...(destination ? { destPath: qualifyPath(source, destination) } : {}),
 		...(job.error != null ? { error: optionalString(job.error, 'job error') } : {}),
 		createdAt: string(job.createdAt, 'created time'),
 		...(job.startedAt != null ? { startedAt: optionalString(job.startedAt, 'start time') } : {}),
@@ -132,9 +139,19 @@ export function parseJob(value: unknown, source: PathReference): Job {
 			? { completedAt: optionalString(job.completedAt, 'completion time') }
 			: {})
 	};
+	let kind: JobKind;
+	if (type === 'compress') {
+		if (!destination) throw new Error('Invalid compress destination');
+		const sourcePaths = array(job.sourcePaths, 'job sources').map((path) =>
+			qualifyPath(source, string(path, 'job source'))
+		);
+		kind = { type, sourcePaths, destPath: qualifyPath(source, destination) };
+	} else {
+		kind = { type, ...(destination ? { destPath: qualifyPath(source, destination) } : {}) };
+	}
 	const status: JobStatus =
 		state === 'waiting' ? { state, question: parseJobQuestion(job.question) } : { state };
-	return { ...fields, ...status };
+	return { ...fields, ...kind, ...status };
 }
 
 export function parseJobs(value: unknown, source: PathReference): Job[] {
@@ -252,6 +269,33 @@ export async function createChmodJob(
 	signal?: AbortSignal
 ): Promise<Job> {
 	return createJob({ type: 'chmod', sourcePath: folder, mode }, signal);
+}
+
+/**
+ * Archive items into one new ZIP in `folder`, on the items' own server. The server names the
+ * archive; the job's `destPath` says where it went.
+ */
+export async function createCompressJob(
+	sourcePaths: readonly string[],
+	folder: string,
+	signal?: AbortSignal
+): Promise<Job> {
+	const destination = parseRemotePath(folder);
+	const sources = sourcePaths.map(parseRemotePath);
+	if (!sources.length || sources.some((source) => !sameSource(source, destination)))
+		throw new Error('Compress items into a folder on their own server.');
+	return parseJob(
+		await api.post<unknown>(
+			sourceEndpoint(destination, '/jobs'),
+			{
+				type: 'compress',
+				sourcePaths: sources.map((source) => source.path),
+				destPath: destination.path
+			},
+			signal
+		),
+		destination
+	);
 }
 
 /**

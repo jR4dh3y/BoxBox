@@ -4,7 +4,7 @@ Background jobs, server settings and the live event stream. All routes need an a
 
 ## Jobs
 
-Background jobs handle copy, move, delete and chmod operations.
+Background jobs handle copy, move, delete, chmod and compress operations.
 
 ```http
 GET /api/v1/jobs
@@ -25,7 +25,7 @@ Content-Type: application/json
 }
 ```
 
-Valid job types are `copy`, `move`, `delete` and `chmod`. Copy and move require `destPath`.
+Valid job types are `copy`, `move`, `delete`, `chmod` and `compress`. Copy and move require `destPath`.
 
 A `chmod` job gives everything inside a folder the folder's permission bits, as the Properties dialog's Apply to contents does. It takes `mode`, `0` to `0o777`, and no `destPath`; every other type refuses `mode`:
 
@@ -34,6 +34,27 @@ A `chmod` job gives everything inside a folder the folder's permission bits, as 
 ```
 
 Folders inside get `mode` exactly. A file keeps the execute bits only if its owner could already run it; otherwise it gets `mode` without them. The folder itself, links, special files and the set-id and sticky bits stay as they are, and links are never followed. Progress counts items. An item the kernel will not change for this account, an item with setgid whose group this account is not in (the change would clear setgid), or a folder that cannot be read, does not fail the job: the completed job reports how many such items it left in `skipped`, which is omitted when zero. An item reached through a link swapped in during the job, or on a read-only mount, counts as skipped and is not changed. A read-only mount inside the folder does not refuse the job: its folder counts as one skipped item, and the job does not go inside it. A file system the kernel holds read-only fails the job, and so does an item whose setgid bit the kernel cleared though the server did not foresee it; the job stops there, with that item's old permission bits put back. A server that does not run on Linux refuses a `chmod` job with `501`.
+
+### Compress to ZIP
+
+```http
+POST /api/v1/jobs
+Content-Type: application/json
+
+{
+  "type": "compress",
+  "sourcePaths": ["home/projects/report.pdf", "home/projects/photos"],
+  "destPath": "home/projects"
+}
+```
+
+A compress job writes its sources into one new ZIP archive in the folder `destPath`. Without `destPath`, the archive goes in the first source's folder. It takes `sourcePaths`, between 1 and 1000 paths on any mounts, and no `sourcePath`; other job types refuse `sourcePaths`. The folder must exist on a writable mount; a read-only mount nested inside it does not matter, because the job only adds one file.
+
+Each source sits at the top of the archive under its own name. A folder brings everything below it, hidden entries included, up to 100,000 entries in total. Symbolic links below a folder are left out, never followed. A selected link is archived as what it points to, within its mount.
+
+The server names the archive. One item takes its name without the extension and adds `.zip` (`report.zip`); a folder or dotfile keeps its whole name (`photos.zip`, `.bashrc.zip`). Several items make `Archive.zip`. If the name is taken, the first free `Archive 2.zip`, `Archive 3.zip`, and so on is used. The archive is written under a hidden `.boxbox-archive-<id>` name in the folder and appears under its real name only when complete, without replacing anything. Other compress jobs, folder downloads and share folder downloads leave that unfinished file out, and downloading, streaming or opening it through a share returns `409` until the job ends; a user's own file with such a name is archived like any other. A failed or cancelled job removes the unfinished file. A job cancelled while it publishes the archive takes the archive back if it is still the file the job wrote, and ends cancelled. If the folder is renamed or replaced while the archive is written, the job fails and removes the file where it went. One left behind by a server crash stays until someone deletes it.
+
+The job reports `sourcePath` as the first source and `sourcePaths` as all of them. `destPath` is the archive. It is the name that was free when the job was created, and once the job completes it is the name the archive was published at, which differs only if another writer took that name first. Progress counts the bytes read from the sources. WebSocket updates carry `destPath`, including the published name when the job completes.
 
 Create response uses `202 Accepted`:
 
@@ -221,7 +242,7 @@ Server messages:
 }
 ```
 
-Terminal jobs use `job_complete`. Errors use `error`; ping replies use `pong`. A waiting job's update carries its `question`, and a completed copy, move or `chmod` job that left items as they were carries `skipped`, as in the job itself. Updates carry the job's `revision`. The server drops updates for a client that cannot keep up, so the web app's file browser re-reads `GET /api/v1/jobs` every 15 seconds while one of its jobs is active.
+Terminal jobs use `job_complete`. Errors use `error`; ping replies use `pong`. A waiting job's update carries its `question`, and a completed copy, move or `chmod` job that left items as they were carries `skipped`, as in the job itself. A compress job's updates carry its `destPath`, and its completion carries the name the archive was published at. Updates carry the job's `revision`. The server drops updates for a client that cannot keep up, so the web app's file browser re-reads `GET /api/v1/jobs` every 15 seconds while one of its jobs is active.
 
 WebSocket authentication is checked at handshake. Logout does not close a connection that was already established.
 

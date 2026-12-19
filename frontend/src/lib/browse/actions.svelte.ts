@@ -11,7 +11,16 @@ import {
 	publishBrowseClipboardInOrder
 } from './clipboardPublication';
 import { SvelteSet } from 'svelte/reactivity';
-import { getDirectoryArchiveUrl, getDownloadUrl, type FileInfo } from '#lib/api/files.js';
+import {
+	createLink,
+	getDirectoryArchiveUrl,
+	getDownloadUrl,
+	getFileInfo,
+	type FileInfo
+} from '#lib/api/files.js';
+import { createCompressJob, type Job } from '#lib/api/jobs.js';
+import { JobLostError, waitForJob } from '#lib/stores/waitForJob.js';
+import { jobsStore } from '#lib/stores/jobs.svelte.js';
 import { clipboardStore } from '#lib/stores/clipboard.svelte.js';
 import { settingsStore } from '#lib/stores/settings.svelte.js';
 import { toastStore } from '#lib/stores/toast.svelte.js';
@@ -120,6 +129,79 @@ export function useBrowseActions(
 			data.refresh();
 		} catch (error) {
 			if (!signal.aborted) toastStore.error(errorMessage(error, 'Create failed'));
+		}
+	}
+
+	function startRename(file: FileInfo) {
+		renaming = { kind: 'renaming', file, name: file.name, problem: null };
+	}
+
+	/**
+	 * Shows items just made in `folder` selected and, for one, edits its name in place, as the
+	 * desktop app does after Compress. The field appears once the refreshed listing draws it.
+	 */
+	async function reveal(folder: string, created: readonly FileInfo[], rename: boolean) {
+		const [only] = created.length === 1 ? created : [];
+		if (rename && only && location.path === folder && renaming.kind === 'idle') {
+			// Search results may leave the new item out, and the field is drawn in its row.
+			if (location.isSearchActive) location.clearSearch();
+			startRename(only);
+		}
+		await browseRequests.changed(folder);
+		// Selected after the listing that holds them, which would otherwise prune them.
+		if (location.path === folder) selection.set(new SvelteSet(created.map((file) => file.path)));
+	}
+
+	/** One link in `folder` per item; the server takes the first free name. */
+	async function createLinks(
+		items: readonly { path: string; name: string }[],
+		folder: string,
+		nameOf: (item: { name: string }) => string,
+		rename = false
+	) {
+		const signal = browseRequests.sessionSignal;
+		const created: FileInfo[] = [];
+		try {
+			for (const item of items) {
+				signal.throwIfAborted();
+				created.push(await createLink(folder, nameOf(item), item.path, signal));
+			}
+		} catch (error) {
+			if (signal.aborted) return;
+			toastStore.error(errorMessage(error, 'Could not create the link'));
+		}
+		if (!signal.aborted && created.length) await reveal(folder, created, rename);
+	}
+
+	/** Archives the items into the current folder as a job, then shows the archive for renaming. */
+	async function compress(items: readonly FileInfo[]) {
+		const folder = location.path;
+		const signal = browseRequests.sessionSignal;
+		let job: Job;
+		try {
+			job = await createCompressJob(
+				items.map((item) => item.path),
+				folder,
+				signal
+			);
+		} catch (error) {
+			if (!signal.aborted) toastStore.error(errorMessage(error, 'Compress failed'));
+			return;
+		}
+		jobsStore.upsertJob(job);
+		try {
+			const done = await waitForJob(job.id, signal);
+			// A failed or cancelled job explains itself in the transfer panel.
+			if (done.state !== 'completed' || done.type !== 'compress' || signal.aborted) return;
+			await reveal(folder, [await getFileInfo(done.destPath)], true);
+		} catch (error) {
+			if (signal.aborted) return;
+			if (error instanceof JobLostError) {
+				toastStore.error("The archive's job was lost, for example after a server restart");
+				return;
+			}
+			// The archive exists; the finished job already refreshed the listing that shows it.
+			toastStore.error(errorMessage(error, 'Could not select the archive'));
 		}
 	}
 
@@ -241,6 +323,7 @@ export function useBrowseActions(
 			};
 		},
 		closeCreate,
+		createLinks,
 		cancelRename() {
 			renaming = { kind: 'idle' };
 		},
@@ -293,7 +376,16 @@ export function useBrowseActions(
 		async handleContextMenuAction(action: string, items: FileInfo[]) {
 			if (
 				data.isReadOnly &&
-				['new-file', 'new-folder', 'cut', 'paste', 'rename', 'delete'].includes(action)
+				[
+					'new-file',
+					'new-folder',
+					'cut',
+					'paste',
+					'rename',
+					'delete',
+					'compress',
+					'create-link'
+				].includes(action)
 			) {
 				toastStore.error('This location is read-only or unavailable');
 				return;
@@ -343,7 +435,15 @@ export function useBrowseActions(
 					}
 					break;
 				case 'rename':
-					if (only) renaming = { kind: 'renaming', file: only, name: only.name, problem: null };
+					if (only) startRename(only);
+					break;
+				case 'compress':
+					// The job may run for minutes; the menu does not wait for it.
+					if (supportsServerTransfer(items)) void compress(items);
+					break;
+				case 'create-link':
+					if (supportsServerTransfer(items))
+						await createLinks(items, location.path, (item) => `Link to ${item.name}`, true);
 					break;
 				case 'delete':
 					if (settingsStore.current.confirmDelete) {

@@ -1,16 +1,69 @@
 package model
 
-import "time"
+import (
+	"encoding/json"
+	"fmt"
+	"time"
+)
 
 // FileInfo represents metadata for a file or directory
 type FileInfo struct {
-	Name        string    `json:"name"`
-	Path        string    `json:"path"`
-	Size        int64     `json:"size"`
-	IsDir       bool      `json:"isDir"`
-	ModTime     time.Time `json:"modTime"`
-	Permissions string    `json:"permissions"`
-	MimeType    string    `json:"mimeType,omitempty"`
+	Name  string `json:"name"`
+	Path  string `json:"path"`
+	Size  int64  `json:"size"`
+	IsDir bool   `json:"isDir"`
+	// Link is set on a symlink whose target resolves inside its mount. The
+	// other fields still describe the link itself. It sits in IsDir's padding,
+	// so a listing of plain files costs no more for it.
+	Link        LinkTarget `json:"link,omitempty"`
+	ModTime     time.Time  `json:"modTime"`
+	Permissions string     `json:"permissions"`
+	MimeType    string     `json:"mimeType,omitempty"`
+}
+
+// LinkTarget says what a symlink points to. On the wire it is {"isDir": bool},
+// left out for NoLinkTarget.
+type LinkTarget uint8
+
+const (
+	// NoLinkTarget is an entry that is not a link, or a link that dangles or
+	// leaves its mount.
+	NoLinkTarget LinkTarget = iota
+	LinkToFile
+	LinkToFolder
+)
+
+type linkTargetJSON struct {
+	IsDir bool `json:"isDir"`
+}
+
+func (t LinkTarget) MarshalJSON() ([]byte, error) {
+	switch t {
+	case NoLinkTarget:
+		return []byte("null"), nil
+	case LinkToFile:
+		return []byte(`{"isDir":false}`), nil
+	case LinkToFolder:
+		return []byte(`{"isDir":true}`), nil
+	}
+	return nil, fmt.Errorf("invalid link target %d", t)
+}
+
+// UnmarshalJSON reads a listing from another server, as desktop transfers do.
+func (t *LinkTarget) UnmarshalJSON(data []byte) error {
+	var target *linkTargetJSON
+	if err := json.Unmarshal(data, &target); err != nil {
+		return err
+	}
+	switch {
+	case target == nil:
+		*t = NoLinkTarget
+	case target.IsDir:
+		*t = LinkToFolder
+	default:
+		*t = LinkToFile
+	}
+	return nil
 }
 
 // FileList is every entry of one directory, unsorted

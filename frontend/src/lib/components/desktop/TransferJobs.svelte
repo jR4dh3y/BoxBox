@@ -1,6 +1,6 @@
 <script lang="ts">
 	import { SvelteSet } from 'svelte/reactivity';
-	import { Copy, FolderInput, ShieldCheck, Trash2, X } from 'lucide-svelte';
+	import { Copy, FileArchive, FolderInput, ShieldCheck, Trash2, X } from 'lucide-svelte';
 	import { cancelJob, getJob, isJobActive, type Job } from '#lib/api/jobs.js';
 	import { jobsStore } from '#lib/stores/jobs.svelte.js';
 	import { reconcileJobs } from '#lib/stores/jobReconcile.js';
@@ -28,7 +28,13 @@
 	$effect(() => {
 		if (active) return reconcileJobs();
 	});
-	const icons = { copy: Copy, move: FolderInput, delete: Trash2, chmod: ShieldCheck };
+	const icons = {
+		copy: Copy,
+		move: FolderInput,
+		delete: Trash2,
+		chmod: ShieldCheck,
+		compress: FileArchive
+	};
 
 	async function cancel(job: Job) {
 		cancelling.add(job.id);

@@ -30,11 +30,13 @@ func (h *JobHandler) RegisterRoutes(r chi.Router) {
 	r.Post("/{id}/answer", h.Answer)
 }
 
-// CreateJobRequest represents the create job request body
+// CreateJobRequest represents the create job request body. A compress job
+// takes sourcePaths instead of sourcePath, and destPath is the archive's folder.
 type CreateJobRequest struct {
-	Type       string `json:"type"`
-	SourcePath string `json:"sourcePath"`
-	DestPath   string `json:"destPath,omitempty"`
+	Type        string   `json:"type"`
+	SourcePath  string   `json:"sourcePath"`
+	SourcePaths []string `json:"sourcePaths,omitempty"`
+	DestPath    string   `json:"destPath,omitempty"`
 	// Ask makes a copy or move wait for answers instead of failing.
 	Ask bool `json:"ask,omitempty"`
 	// Mode is the permission bits a chmod job applies, 0 to 0o777.
@@ -100,14 +102,24 @@ func (h *JobHandler) Create(w http.ResponseWriter, r *http.Request) {
 	// Validate job type
 	jobType := model.JobType(req.Type)
 	if !jobType.IsValid() {
-		writeError(w, "Invalid job type. Must be 'copy', 'move', 'delete' or 'chmod'", model.ErrCodeValidationError, http.StatusBadRequest)
+		writeError(w, "Invalid job type. Must be 'copy', 'move', 'delete', 'chmod' or 'compress'", model.ErrCodeValidationError, http.StatusBadRequest)
 		return
 	}
 
-	// Validate source path
-	if req.SourcePath == "" {
-		writeError(w, "Source path is required", model.ErrCodeValidationError, http.StatusBadRequest)
-		return
+	if jobType == model.JobTypeCompress {
+		if len(req.SourcePaths) == 0 || req.SourcePath != "" {
+			writeError(w, "Compress takes sourcePaths instead of sourcePath", model.ErrCodeValidationError, http.StatusBadRequest)
+			return
+		}
+	} else {
+		if len(req.SourcePaths) > 0 {
+			writeError(w, "Only compress takes sourcePaths", model.ErrCodeValidationError, http.StatusBadRequest)
+			return
+		}
+		if req.SourcePath == "" {
+			writeError(w, "Source path is required", model.ErrCodeValidationError, http.StatusBadRequest)
+			return
+		}
 	}
 
 	// Validate destination path for copy and move
@@ -131,11 +143,12 @@ func (h *JobHandler) Create(w http.ResponseWriter, r *http.Request) {
 
 	// Create job params
 	params := model.JobParams{
-		Type:       jobType,
-		SourcePath: req.SourcePath,
-		DestPath:   req.DestPath,
-		Ask:        req.Ask,
-		Mode:       req.Mode,
+		Type:        jobType,
+		SourcePath:  req.SourcePath,
+		SourcePaths: req.SourcePaths,
+		DestPath:    req.DestPath,
+		Ask:         req.Ask,
+		Mode:        req.Mode,
 	}
 
 	// Create job

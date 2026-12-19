@@ -10,6 +10,22 @@ export function useBrowsePaste(location: BrowseLocation, data: BrowseData) {
 	let controller = $state.raw<ReturnType<typeof createBrowsePaste> | null>(null);
 	let loading = $state(false);
 
+	async function run(action: (runtime: ReturnType<typeof createBrowsePaste>) => Promise<unknown>) {
+		if (loading) return;
+		loading = true;
+		try {
+			if (!controller) {
+				const module = await import('./pasteRuntime.svelte');
+				controller = module.useBrowsePaste(location, data);
+			}
+			await action(controller);
+		} catch (error) {
+			toastStore.error(error instanceof Error ? error.message : 'Unable to load transfers');
+		} finally {
+			loading = false;
+		}
+	}
+
 	return {
 		get busy() {
 			return loading || (controller?.busy ?? false);
@@ -19,42 +35,21 @@ export function useBrowsePaste(location: BrowseLocation, data: BrowseData) {
 			const here = into === undefined || into === location.path;
 			const destination = into ?? location.path;
 			// From Drives the open path is empty, but a drive or place chosen to paste into is not.
-			if (loading || !destination || (here && !data.canCreate)) return;
+			if (!destination || (here && !data.canCreate)) return;
 			const opened = location.path;
 			const revision = getBrowseClipboardPublication().revision;
-			loading = true;
-			try {
-				if (!controller) {
-					const module = await import('./pasteRuntime.svelte');
-					controller = module.useBrowsePaste(location, data);
-				}
+			return run(async (runtime) => {
 				if (opened !== location.path || revision !== getBrowseClipboardPublication().revision) {
 					toastStore.info(
 						'The folder or clipboard changed. Paste again to use the current selection.'
 					);
 					return;
 				}
-				await controller.paste(destination);
-			} catch (error) {
-				toastStore.error(error instanceof Error ? error.message : 'Unable to load paste');
-			} finally {
-				loading = false;
-			}
+				await runtime.paste(destination);
+			});
 		},
-		async transfer(operation: TransferOperation, items: TransferSource[], destination: string) {
-			if (loading) return;
-			loading = true;
-			try {
-				if (!controller) {
-					const module = await import('./pasteRuntime.svelte');
-					controller = module.useBrowsePaste(location, data);
-				}
-				await controller.transfer(operation, items, destination);
-			} catch (error) {
-				toastStore.error(error instanceof Error ? error.message : 'Unable to load transfers');
-			} finally {
-				loading = false;
-			}
+		transfer(operation: TransferOperation, items: TransferSource[], destination: string) {
+			return run((runtime) => runtime.transfer(operation, items, destination));
 		}
 	};
 }

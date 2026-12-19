@@ -139,11 +139,13 @@ type RootsResponse struct {
 	Roots []MountPointResponse `json:"roots"`
 }
 
-// CreateItemRequest represents the create file/directory request body
+// CreateItemRequest represents the create file/directory/symlink request body.
+// Target is the virtual path a symlink points to.
 type CreateItemRequest struct {
 	Name    string `json:"name"`
 	Type    string `json:"type,omitempty"`
 	Content string `json:"content,omitempty"`
+	Target  string `json:"target,omitempty"`
 }
 
 // RenameRequest represents the rename request body
@@ -239,7 +241,7 @@ func (h *FileHandler) GetPath(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// CreateItem creates a new directory or file
+// CreateItem creates a new directory, file or symlink
 // POST /api/v1/files/*path
 func (h *FileHandler) CreateItem(w http.ResponseWriter, r *http.Request) {
 	basePath := chi.URLParam(r, "*")
@@ -273,7 +275,21 @@ func (h *FileHandler) CreateItem(w http.ResponseWriter, r *http.Request) {
 		fullPath = req.Name
 	}
 
+	if (itemType == "symlink") != (req.Target != "") {
+		writeError(w, "A symlink needs a target, and only a symlink takes one", model.ErrCodeValidationError, http.StatusBadRequest)
+		return
+	}
+
 	switch itemType {
+	case "symlink":
+		// The server may number the name, so the reply names the link it made.
+		info, err := h.fileService.CreateLink(r.Context(), basePath, req.Name, req.Target)
+		if err != nil {
+			HandleServiceError(w, err)
+			return
+		}
+		writeJSON(w, info, http.StatusCreated)
+		return
 	case "directory", "folder":
 		// Create directory
 		if err := h.fileService.CreateDir(r.Context(), fullPath); err != nil {
@@ -303,7 +319,7 @@ func (h *FileHandler) CreateItem(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	default:
-		writeError(w, "Type must be file or directory", model.ErrCodeValidationError, http.StatusBadRequest)
+		writeError(w, "Type must be file, directory or symlink", model.ErrCodeValidationError, http.StatusBadRequest)
 		return
 	}
 

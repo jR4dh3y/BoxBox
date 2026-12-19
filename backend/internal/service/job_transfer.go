@@ -452,8 +452,12 @@ func (t *askingTransfer) replace(source string, info fs.FileInfo, target string,
 			return errIntoItself
 		}
 		changed = current.IsDir() != existing.IsDir()
+		if t.move && !changed {
+			// Refused before the old entry is set aside.
+			return requireLinkWithinMountAt(t.s.fs, source, t.destRoot, target)
+		}
 		return nil
-	}, target)
+	}, source, target)
 	if !ok {
 		return err
 	}
@@ -461,14 +465,16 @@ func (t *askingTransfer) replace(source string, info fs.FileInfo, target string,
 		// put looks again and asks about what is there now.
 		return errTaken
 	}
-	if info.IsDir() || existing.IsDir() {
+	// A moved link is checked again in place, which can fail after a rename
+	// over the old entry, so the old entry waits aside until the check passes.
+	if info.IsDir() || existing.IsDir() || t.move && info.Mode()&fs.ModeSymlink != 0 {
 		return t.replaceAside(source, info, target)
 	}
 	return t.replaceOver(source, info, target)
 }
 
 // replaceOver puts a file or link over the file or link at target with one
-// rename: a move renames the item itself, a copy a hidden sibling it wrote.
+// rename: a move renames the file itself, a copy a hidden sibling it wrote.
 func (t *askingTransfer) replaceOver(source string, info fs.FileInfo, target string) error {
 	fsys := t.s.fs
 	if t.move {
@@ -593,13 +599,25 @@ func (t *askingTransfer) place(source string, info fs.FileInfo, target string) (
 // cross filesystems, it checks space first and leaves the copy to the caller.
 func (t *askingTransfer) renameMove(source string, info fs.FileInfo, target string, rename func() error) (renameOutcome, error) {
 	crosses := false
+	fsys := t.s.fs
 	ok, err := t.attempt(source, t.size(source, info), func() error {
+		// Checked before as well as after, so a refused link never replaces anything.
+		if err := requireLinkWithinMountAt(fsys, source, t.destRoot, target); err != nil {
+			return err
+		}
 		err := rename()
 		if errors.Is(err, syscall.EXDEV) {
 			crosses = true
 			return nil
 		}
-		return err
+		if err != nil {
+			return err
+		}
+		// A relative link means something else at its new place.
+		if err := requireLinkWithinMountAt(fsys, target, t.destRoot, target); err != nil {
+			return errors.Join(err, fsys.RenameNoReplace(target, source))
+		}
+		return nil
 	}, source, target)
 	if !ok {
 		return renameLeft, err

@@ -9,12 +9,14 @@ import (
 
 // Directory entries share their parent path instead of repeating it on the wire.
 type directoryEntry struct {
-	Name        string    `json:"name"`
-	Size        int64     `json:"size"`
-	IsDir       bool      `json:"isDir"`
-	ModTime     time.Time `json:"modTime"`
-	Permissions string    `json:"permissions"`
-	MimeType    string    `json:"mimeType,omitempty"`
+	Name  string `json:"name"`
+	Size  int64  `json:"size"`
+	IsDir bool   `json:"isDir"`
+	// In IsDir's padding, so plain entries cost no more for it.
+	Link        model.LinkTarget `json:"link,omitempty"`
+	ModTime     time.Time        `json:"modTime"`
+	Permissions string           `json:"permissions"`
+	MimeType    string           `json:"mimeType,omitempty"`
 }
 
 type directoryResponse struct {
@@ -25,7 +27,7 @@ type directoryResponse struct {
 func directoryListing(list *model.FileList) directoryResponse {
 	items := make([]directoryEntry, len(list.Items))
 	for i, item := range list.Items {
-		items[i] = directoryEntry{Name: item.Name, Size: item.Size, IsDir: item.IsDir, ModTime: item.ModTime, Permissions: item.Permissions, MimeType: item.MimeType}
+		items[i] = directoryEntry{Name: item.Name, Size: item.Size, IsDir: item.IsDir, Link: item.Link, ModTime: item.ModTime, Permissions: item.Permissions, MimeType: item.MimeType}
 	}
 	return directoryResponse{Path: path.Clean(list.Path), Items: items}
 }

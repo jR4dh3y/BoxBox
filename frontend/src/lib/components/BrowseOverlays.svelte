@@ -140,6 +140,7 @@
 			{placeLabel}
 			onTransfer={(action, items, destination) =>
 				void files.paste.transfer(action, items, destination)}
+			onLink={(items, destination) => void files.linkHere(items, destination)}
 			onPlaceAction={(place, action) => void runPlaceAction(place, action)}
 			onTravel={location.travelTo}
 			{onCloseDrop}

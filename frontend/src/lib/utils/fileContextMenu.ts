@@ -20,7 +20,9 @@ import {
 	Pin,
 	PinOff,
 	Share2,
-	Palette
+	Palette,
+	FileArchive,
+	Link
 } from 'lucide-svelte';
 
 export type FileContextAction =
@@ -40,7 +42,9 @@ export type FileContextAction =
 	| 'download'
 	| 'share'
 	| 'properties'
-	| 'customize';
+	| 'customize'
+	| 'compress'
+	| 'create-link';
 
 export interface FileContextMenuOptions {
 	/** Selected items for the context menu */
@@ -140,6 +144,14 @@ export function getFileContextMenuItems(options: FileContextMenuOptions): Contex
 						icon: isFavorite ? PinOff : Pin
 					},
 					{ id: 'customize', label: 'Customize Folder…', icon: Palette }
+				]
+			: []),
+		// Both write into the current folder, on the items' server.
+		...(supportsServerTransfer(items)
+			? [
+					{ id: 'separator-make', label: '', separator: true },
+					{ id: 'compress', label: 'Compress to ZIP', icon: FileArchive, disabled: readOnly },
+					{ id: 'create-link', label: 'Create Link', icon: Link, disabled: readOnly }
 				]
 			: []),
 		{ id: 'separator-1', label: '', separator: true },

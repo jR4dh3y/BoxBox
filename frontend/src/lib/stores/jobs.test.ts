@@ -9,6 +9,7 @@ import {
 	type WaitingJob
 } from '#lib/api/jobs.js';
 import type { JobQuestion } from '#lib/api/jobQuestions.js';
+import { JobLostError, waitForJob } from '#lib/stores/waitForJob.js';
 import { jobsStore, mergeJob } from './jobs.svelte';
 
 function job(state: Exclude<JobState, 'waiting'>): Exclude<Job, WaitingJob> {
@@ -92,6 +93,96 @@ describe('jobsStore.onFinished', () => {
 		jobsStore.upsertJob(job('pending'));
 		assert.equal(jobsStore.jobs.get('job-1')?.state, 'completed');
 		assert.equal(jobsStore.active.length, 0);
+		assert.equal(calls, 1);
+	});
+});
+
+describe('jobsStore.finished', () => {
+	test('settles when the job ends, or at once when it already has', async () => {
+		jobsStore.upsertJob(job('running'));
+		const signal = new AbortController().signal;
+		const finished = waitForJob('job-1', signal);
+		jobsStore.updateFromWebSocket({ jobId: 'job-1', state: 'completed', progress: 100 });
+		assert.equal((await finished).state, 'completed');
+		assert.equal((await waitForJob('job-1', signal)).state, 'completed');
+	});
+
+	test('settles from an end pushed before the job was known, without asking the server', async () => {
+		let requests = 0;
+		Object.assign(globalThis, {
+			fetch: async () => {
+				requests++;
+				return Response.json(job('running'));
+			}
+		});
+		jobsStore.updateFromWebSocket({ jobId: 'job-1', state: 'failed', progress: 10, error: 'x' });
+		jobsStore.upsertJob(job('pending'));
+		const ended = await waitForJob('job-1', new AbortController().signal);
+		assert.equal(ended.state, 'failed');
+		assert.equal(requests, 0);
+	});
+
+	test('settles when a reload sees the end', async () => {
+		jobsStore.upsertJob(job('running'));
+		const finished = waitForJob('job-1', new AbortController().signal);
+		serveJobs(job('completed'));
+		await jobsStore.loadJobs();
+		assert.equal((await finished).state, 'completed');
+	});
+
+	test('rejects when the caller stops waiting', async () => {
+		jobsStore.upsertJob(job('running'));
+		const controller = new AbortController();
+		const finished = waitForJob('job-1', controller.signal);
+		controller.abort(new Error('left'));
+		await assert.rejects(finished, /left/);
+		// A later end has no waiter left to call.
+		jobsStore.updateFromWebSocket({ jobId: 'job-1', state: 'completed', progress: 100 });
+	});
+
+	test('rejects when the job is lost by a reload, a reconnect or a reset', async () => {
+		const signal = new AbortController().signal;
+		jobsStore.upsertJob(job('running'));
+		const reloaded = waitForJob('job-1', signal);
+		// A restarted server no longer lists the job.
+		serveJobs();
+		await jobsStore.loadJobs();
+		await assert.rejects(reloaded, JobLostError);
+		await assert.rejects(waitForJob('job-1', signal), JobLostError);
+
+		jobsStore.upsertJob(job('running'));
+		const reconnected = waitForJob('job-1', signal);
+		jobsStore.reconcileJobs([], () => true);
+		await assert.rejects(reconnected, JobLostError);
+
+		jobsStore.upsertJob(job('running'));
+		const reset = waitForJob('job-1', signal);
+		jobsStore.reset();
+		await assert.rejects(reset, JobLostError);
+	});
+});
+
+describe('compress completion over the socket', () => {
+	test('takes the name the archive was published at', async () => {
+		let calls = 0;
+		jobsStore.onFinished = () => calls++;
+		jobsStore.upsertJob({
+			...job('running'),
+			type: 'compress',
+			sourcePaths: ['media/old'],
+			destPath: 'media/old.zip',
+			revision: 3
+		});
+		const finished = waitForJob('job-1', new AbortController().signal);
+		jobsStore.updateFromWebSocket({
+			jobId: 'job-1',
+			state: 'completed',
+			progress: 100,
+			revision: 4,
+			destPath: 'media/old 2.zip'
+		});
+		assert.equal((await finished).destPath, 'media/old 2.zip');
+		assert.equal(jobsStore.jobs.get('job-1')?.destPath, 'media/old 2.zip');
 		assert.equal(calls, 1);
 	});
 });

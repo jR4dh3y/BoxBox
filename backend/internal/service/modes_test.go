@@ -128,8 +128,8 @@ func TestSetModeChangesItemsNamedLikeARemovedFile(t *testing.T) {
 	if err := os.Remove(removed); err != nil {
 		t.Fatal(err)
 	}
-	if got, ok := openFilePath(file); !ok || got != removed {
-		t.Fatalf("openFilePath(removed) = %q, %v, want %q", got, ok, removed)
+	if got, deleted, ok := openFilePath(file); !ok || !deleted || got != removed {
+		t.Fatalf("openFilePath(removed) = %q, %v, %v, want %q, deleted", got, deleted, ok, removed)
 	}
 }
 

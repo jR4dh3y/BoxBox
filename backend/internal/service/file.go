@@ -89,6 +89,8 @@ type FileCommander interface {
 	CreateFile(ctx context.Context, path string) (WriteFile, error)
 	// SetMode gives an item the permission bits perm and returns the bits it now has.
 	SetMode(ctx context.Context, path string, perm fs.FileMode) (fs.FileMode, error)
+	// CreateLink makes a symlink in folder to target, at name or the first free numbered name
+	CreateLink(ctx context.Context, folder, name, target string) (*model.FileInfo, error)
 }
 
 // FileStreamer contains streaming-oriented filesystem operations.
@@ -118,7 +120,8 @@ type fileService struct {
 	mounts              *mounts
 	directoryEntryLimit int
 	// identity is whom the kernel checks file access against; nil where unknown.
-	identity *Identity
+	identity     *Identity
+	archiveTemps *ArchiveTemps
 }
 
 // FileServiceConfig holds configuration for the file service
@@ -128,6 +131,8 @@ type FileServiceConfig struct {
 	DirectoryEntryLimit int
 	// Identity is the NAS worker's, which files are reached as; nil means this process's.
 	Identity *Identity
+	// ArchiveTemps are the compress jobs' unfinished archives, which folder downloads leave out.
+	ArchiveTemps *ArchiveTemps
 }
 
 // NewFileService creates a new file service
@@ -141,6 +146,7 @@ func NewFileService(fsys filesystem.FS, cfg FileServiceConfig) FileService {
 		mounts:              newMounts(fsys, fixedMounts(cfg.MountPoints)),
 		directoryEntryLimit: directoryEntryLimit,
 		identity:            actingIdentity(cfg.Identity),
+		archiveTemps:        cfg.ArchiveTemps,
 	}
 }
 
@@ -208,7 +214,7 @@ func (s *fileService) List(ctx context.Context, path string) (*model.FileList, e
 	}
 
 	// Resolve the path to filesystem path
-	_, fsPath, err := s.mounts.resolve(path, readExisting)
+	mount, fsPath, err := s.mounts.resolve(path, readExisting)
 	if err != nil {
 		return nil, err
 	}
@@ -242,6 +248,7 @@ func (s *fileService) List(ctx context.Context, path string) (*model.FileList, e
 	items := make([]model.FileInfo, 0, len(entries))
 	modeStrings := make(map[fs.FileMode]string)
 	parentPath := filepath.Clean(path)
+	links := linkResolver{fs: s.fs, mount: mount}
 	for _, entry := range entries {
 		if err := ctx.Err(); err != nil {
 			return nil, err
@@ -252,12 +259,16 @@ func (s *fileService) List(ctx context.Context, path string) (*model.FileList, e
 			permissions = mode.String()
 			modeStrings[mode] = permissions
 		}
-		items = append(items, fileutil.ToFileInfoWithPermissions(
+		item := fileutil.ToFileInfoWithPermissions(
 			entry.Name(),
 			joinListingPath(parentPath, entry.Name()),
 			entry,
 			permissions,
-		))
+		)
+		if mode&fs.ModeSymlink != 0 {
+			item.Link = links.target(joinListingPath(fsPath, entry.Name()))
+		}
+		items = append(items, item)
 	}
 
 	return &model.FileList{
@@ -448,7 +459,7 @@ func (s *fileService) Rename(ctx context.Context, oldPath, newPath string) error
 	}
 
 	// Resolve new path
-	_, newFsPath, err := s.mounts.resolve(newPath, writeMaybeMissing)
+	newMount, newFsPath, err := s.mounts.resolve(newPath, writeMaybeMissing)
 	if err != nil {
 		return err
 	}
@@ -476,7 +487,18 @@ func (s *fileService) Rename(ctx context.Context, oldPath, newPath string) error
 	}
 
 	// Perform rename
-	return s.fs.Rename(oldFsPath, newFsPath)
+	if err := requireLinkWithinMountAt(s.fs, oldFsPath, newMount.Path, newFsPath); err != nil {
+		return err
+	}
+	if err := s.fs.Rename(oldFsPath, newFsPath); err != nil {
+		return err
+	}
+	// Checked again in place, in case the entry changed. Links inside a renamed
+	// folder are not checked; see docs/api-files.md.
+	if err := requireLinkWithinMountAt(s.fs, newFsPath, newMount.Path, newFsPath); err != nil {
+		return errors.Join(err, s.fs.RenameNoReplace(newFsPath, oldFsPath))
+	}
+	return nil
 }
 
 // Delete removes a file or directory
@@ -559,7 +581,7 @@ func (s *fileService) OpenFile(ctx context.Context, path string) (File, *model.F
 	if err != nil {
 		return nil, nil, err
 	}
-	if err := verifyOpenFileWithinMount(s.fs, mount, file); err != nil {
+	if err := errors.Join(verifyOpenFileWithinMount(s.fs, mount, file), s.archiveTemps.refuseOpen(file, fsPath)); err != nil {
 		_ = file.Close()
 		return nil, nil, err
 	}
@@ -576,7 +598,7 @@ func (s *fileService) PrepareDirectoryArchive(ctx context.Context, path string) 
 	if err != nil {
 		return nil, err
 	}
-	return prepareDirectoryArchive(ctx, s.fs, fsPath, mount.Path)
+	return prepareDirectoryArchive(ctx, s.fs, fsPath, mount.Path, s.archiveTemps)
 }
 
 // CreateFile creates a new file for writing using the filesystem abstraction

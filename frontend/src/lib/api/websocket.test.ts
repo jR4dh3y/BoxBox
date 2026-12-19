@@ -42,6 +42,14 @@ describe('parseServerMessage', () => {
 		);
 	});
 
+	test("a compress completion carries the archive's published name", () => {
+		const payload = { jobId: 'a', state: 'completed', progress: 100, destPath: 'media/a 2.zip' };
+		assert.deepEqual(parseServerMessage(jobUpdate(payload)), {
+			type: 'job_update',
+			payload: { ...payload, error: undefined }
+		});
+	});
+
 	test('accepts error and pong messages', () => {
 		assert.deepEqual(parseServerMessage('{"type":"error","payload":{"message":"nope"}}'), {
 			type: 'error',

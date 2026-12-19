@@ -11,6 +11,8 @@ interface FixedRowWindowOptions<T> {
 	viewportOffset?: () => number;
 	contentEndPadding?: () => number;
 	columnsForWidth?: (width: number) => number;
+	/** An item to scroll into view once it is listed, such as one being renamed in place. */
+	revealKey?: () => string | null;
 }
 
 interface RowGeometry {
@@ -217,6 +219,22 @@ export function createFixedRowWindow<T>(options: FixedRowWindowOptions<T>) {
 			lastItems = items;
 			lastGeometry = metrics;
 			savePosition(viewKey, items, metrics);
+		});
+	});
+
+	// Once per key, after the position above is restored, so later scrolling stays the user's.
+	let revealedKey: string | null = null;
+	$effect(() => {
+		const key = options.revealKey?.() ?? null;
+		const items = options.items();
+		const ready = options.isReady() && attached;
+		untrack(() => {
+			if (key === null) revealedKey = null;
+			if (key === null || key === revealedKey || !ready) return;
+			const index = items.findIndex((item) => options.itemKey(item) === key);
+			if (index < 0) return;
+			revealedKey = key;
+			scrollToItem(index);
 		});
 	});
 
