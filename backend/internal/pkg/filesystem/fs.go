@@ -107,6 +107,10 @@ type FS interface {
 
 	// ReadFile reads the entire contents of a file.
 	ReadFile(name string) ([]byte, error)
+
+	// FreeSpace returns the bytes an unprivileged writer can still use on the
+	// filesystem holding path. Any error means the space is unknown.
+	FreeSpace(path string) (uint64, error)
 }
 
 // AferoFS implements FS using afero.Fs
@@ -443,6 +447,17 @@ func renameNoReplaceWithLink(oldpath, newpath string, link func(string, string) 
 		return err
 	}
 	return nil
+}
+
+// FreeSpace is unknown for in-memory filesystems.
+func (a *AferoFS) FreeSpace(path string) (uint64, error) {
+	if err := validateFilesystemPath(path); err != nil {
+		return 0, err
+	}
+	if _, ok := a.fs.(*afero.OsFs); !ok {
+		return 0, errors.ErrUnsupported
+	}
+	return freeSpaceOS(filepath.Clean("/" + path))
 }
 
 // MkdirAllWithin keeps directory creation beneath root at the filesystem boundary.

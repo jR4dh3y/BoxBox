@@ -62,6 +62,7 @@ const (
 	opIsDir                operation = "isDir"
 	opWriteFile            operation = "writeFile"
 	opReadFile             operation = "readFile"
+	opFreeSpace            operation = "freeSpace"
 )
 
 type request struct {
@@ -83,10 +84,11 @@ type response struct {
 	OK        bool       `json:"ok,omitempty"`
 	Truncated bool       `json:"truncated,omitempty"`
 	Data      []byte     `json:"data,omitempty"`
+	Free      uint64     `json:"free,omitempty"`
 }
 
-// wireInfo carries what the services read from fs.FileInfo. Sys() is not
-// carried; nothing outside the desktop app reads it.
+// wireInfo carries what the services read from fs.FileInfo. Of Sys() it
+// carries only the file's device and inode, for filesystem.SameFile.
 type wireInfo struct {
 	Name rawString   `json:"name"`
 	Size int64       `json:"size"`
@@ -94,13 +96,20 @@ type wireInfo struct {
 	// Seconds and nanoseconds: UnixNano only covers the years 1678 to 2262.
 	ModSec  int64 `json:"modSec"`
 	ModNsec int   `json:"modNsec"`
+	// Device and Inode are the worker host's; an inode of 0 means unknown.
+	Device uint64 `json:"dev,omitempty"`
+	Inode  uint64 `json:"ino,omitempty"`
 	// Err is a directory entry's failed Info. Name and Mode's type bits stay
 	// valid, as they do for an os.ReadDir entry.
 	Err *wireError `json:"err,omitempty"`
 }
 
 func toWireInfo(info fs.FileInfo) wireInfo {
-	return wireInfo{Name: rawString(info.Name()), Size: info.Size(), Mode: info.Mode(), ModSec: info.ModTime().Unix(), ModNsec: info.ModTime().Nanosecond()}
+	wire := wireInfo{Name: rawString(info.Name()), Size: info.Size(), Mode: info.Mode(), ModSec: info.ModTime().Unix(), ModNsec: info.ModTime().Nanosecond()}
+	if id, ok := filesystem.IDOf(info); ok {
+		wire.Device, wire.Inode = id.Device, id.Inode
+	}
+	return wire
 }
 
 type fileInfo struct{ wire wireInfo }
@@ -110,7 +119,14 @@ func (i fileInfo) Size() int64        { return i.wire.Size }
 func (i fileInfo) Mode() fs.FileMode  { return i.wire.Mode }
 func (i fileInfo) ModTime() time.Time { return time.Unix(i.wire.ModSec, int64(i.wire.ModNsec)) }
 func (i fileInfo) IsDir() bool        { return i.wire.Mode.IsDir() }
-func (i fileInfo) Sys() any           { return nil }
+
+// Sys is the filesystem.FileID when the worker reported one.
+func (i fileInfo) Sys() any {
+	if i.wire.Inode == 0 {
+		return nil
+	}
+	return filesystem.FileID{Device: i.wire.Device, Inode: i.wire.Inode}
+}
 
 type dirEntry struct{ info fileInfo }
 

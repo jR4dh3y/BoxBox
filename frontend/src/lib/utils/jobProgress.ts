@@ -10,7 +10,10 @@ export type JobProgress =
 	| { kind: 'measured'; percent: number; totalBytes?: number }
 	/** Every byte is written; the job is still verifying, deleting a moved source, or renaming. */
 	| { kind: 'finishing' }
-	| { kind: 'completed' }
+	/** Paused until the user answers its question. */
+	| { kind: 'waiting'; percent: number }
+	/** `skipped` counts items an answer left out. */
+	| { kind: 'completed'; skipped: number }
 	| { kind: 'failed'; message: string }
 	| { kind: 'cancelled' };
 
@@ -23,8 +26,10 @@ export function jobProgress(job: Job): JobProgress {
 			// Zero with a known size is a real 0%; zero without one is not a measurement.
 			if (job.progress <= 0 && !job.bytesTotal) return { kind: 'working' };
 			return { kind: 'measured', percent: job.progress, totalBytes: job.bytesTotal };
+		case 'waiting':
+			return { kind: 'waiting', percent: job.progress };
 		case 'completed':
-			return { kind: 'completed' };
+			return { kind: 'completed', skipped: job.skipped ?? 0 };
 		case 'failed':
 			return { kind: 'failed', message: job.error ?? 'Failed' };
 		case 'cancelled':
@@ -50,8 +55,10 @@ export function jobProgressLabel(job: Job, progress: JobProgress = jobProgress(j
 				: `${Math.floor(progress.percent)}%`;
 		case 'finishing':
 			return 'Finishing…';
+		case 'waiting':
+			return 'Waiting for you';
 		case 'completed':
-			return 'Done';
+			return progress.skipped ? `Done, ${progress.skipped} skipped` : 'Done';
 		case 'failed':
 			return progress.message;
 		case 'cancelled':
@@ -109,6 +116,7 @@ export function jobBarValue(progress: JobProgress): number | undefined | null {
 		case 'working':
 			return undefined;
 		case 'measured':
+		case 'waiting':
 			return progress.percent;
 		case 'finishing':
 		case 'completed':

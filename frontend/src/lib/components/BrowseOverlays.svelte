@@ -112,17 +112,6 @@
 	{/await}
 {/if}
 
-{#if files.paste.plan}
-	{#await import('#lib/components/desktop/TransferConflictDialog.svelte') then { default: TransferConflictDialog }}
-		<TransferConflictDialog
-			plan={files.paste.plan}
-			open
-			onapply={files.paste.apply}
-			oncancelbatch={() => void files.paste.cancel()}
-		/>
-	{/await}
-{/if}
-
 {#if actions?.openWithFile}
 	{#await import('./desktop/OpenWithDialog.svelte') then { default: OpenWithDialog }}<OpenWithDialog
 			open

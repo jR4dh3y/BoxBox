@@ -15,27 +15,12 @@ import {
 } from './clipboardPublication';
 import { jobsStore } from '#lib/stores/jobs.svelte.js';
 import { toastStore } from '#lib/stores/toast.svelte.js';
-import type {
-	TransferPlan,
-	TransferQueue,
-	TransferConflictDecision,
-	TransferOperation,
-	TransferSource
-} from './transfers';
+import { submitTransfers, type TransferOperation, type TransferSource } from './transfers';
+import { transferQuestions } from './transferQuestions.svelte';
 import type { BrowseData } from './data.svelte';
 import type { BrowseLocation } from './location.svelte';
 
-type PasteState =
-	| { kind: 'idle' }
-	| { kind: 'planning' }
-	| {
-			kind: 'conflict';
-			plan: TransferPlan;
-			clipboard: DesktopClipboardContents | null;
-			selectionId: number | null;
-	  }
-	| { kind: 'submitting'; queue: TransferQueue };
-
+/** A pasted cut clears its clipboard once every move completed without leaving an item behind. */
 async function finishCut(
 	jobs: readonly Job[],
 	clipboard: DesktopClipboardContents | null,
@@ -46,9 +31,9 @@ async function finishCut(
 	try {
 		while (pending.size) {
 			for (const id of pending) {
+				// The store follows live updates; a polled snapshot may be older.
 				const job = await getJob(id);
-				jobsStore.upsertJob(job);
-				if (job.state === 'failed' || job.state === 'cancelled') return;
+				if (job.state === 'failed' || job.state === 'cancelled' || job.skipped) return;
 				if (job.state === 'completed') pending.delete(id);
 			}
 			if (pending.size) await new Promise((resolve) => setTimeout(resolve, 1500));
@@ -117,112 +102,86 @@ async function readPasteSource(destination: string): Promise<PasteSource> {
 }
 
 export function useBrowsePaste(location: BrowseLocation, data: BrowseData) {
-	let state = $state.raw<PasteState>({ kind: 'idle' });
+	let busy = $state(false);
+
+	/** Starts one asking job per item; taken names are asked about as each job reaches them. */
 	async function submit(
-		plan: TransferPlan,
-		decisions: TransferConflictDecision[],
-		clipboard: DesktopClipboardContents | null,
-		selectionId: number | null
-	) {
-		state = { kind: 'planning' };
-		try {
-			const { resolveTransferPlan, createTransferQueue } = await import('./transfers');
-			const resolved = resolveTransferPlan(plan, decisions);
-			const queue = createTransferQueue(resolved, {
-				onJobCreated: (job) => jobsStore.upsertJob(job)
-			});
-			state = { kind: 'submitting', queue };
-			const result = await queue.start();
-			if (result.state === 'failed') throw result.failure.error;
-			// The transfer panel shows submitted jobs, so success needs no toast.
-			if (result.state === 'submitted' && result.jobs.length) {
-				// Only a pasted cut has a clipboard to clear once the moves finish.
-				if (
-					plan.operation === 'move' &&
-					result.skipped.length === 0 &&
-					(clipboard !== null || selectionId !== null)
-				)
-					void finishCut(
-						result.jobs,
-						clipboard,
-						plan.entries.map((entry) => entry.source.path),
-						selectionId
-					);
-			}
-			data.refreshAll();
-		} catch (error) {
-			toastStore.error(error instanceof Error ? error.message : 'Paste failed');
-		} finally {
-			state = { kind: 'idle' };
-		}
-	}
-	async function planAndSubmit(
 		operation: TransferOperation,
 		items: TransferSource[],
 		destination: string,
 		clipboard: DesktopClipboardContents | null,
 		selectionId: number | null
 	) {
-		const { planTransfers } = await import('./transfers');
-		const plan = await planTransfers(operation, items, destination);
-		if (plan.entries.some((entry) => entry.kind === 'conflict')) {
-			state = { kind: 'conflict', plan, clipboard, selectionId };
-			return;
+		const batch = transferQuestions.startBatch();
+		try {
+			const result = await submitTransfers(operation, items, destination, {
+				stopped: () => batch.cancelled,
+				onJobCreated: (job) => {
+					jobsStore.upsertJob(job);
+					transferQuestions.track(batch, job);
+				}
+			});
+			if (result.state === 'failed') throw result.error;
+			// The transfer panel shows submitted jobs, so success needs no toast.
+			// Only a pasted cut has a clipboard to clear once the moves finish.
+			if (
+				result.state === 'submitted' &&
+				result.jobs.length &&
+				operation === 'move' &&
+				(clipboard !== null || selectionId !== null)
+			)
+				void finishCut(
+					result.jobs,
+					clipboard,
+					items.map((item) => item.path),
+					selectionId
+				);
+		} finally {
+			batch.finish();
+			data.refreshAll();
 		}
-		await submit(plan, [], clipboard, selectionId);
 	}
+
+	async function run(fallback: string, start: () => Promise<void>) {
+		if (busy) return;
+		busy = true;
+		try {
+			await start();
+		} catch (error) {
+			toastStore.error(error instanceof Error ? error.message : fallback);
+		} finally {
+			busy = false;
+		}
+	}
+
 	return {
-		get plan() {
-			return state.kind === 'conflict' ? state.plan : null;
-		},
 		get busy() {
-			return state.kind === 'planning' || state.kind === 'submitting';
+			return busy;
 		},
 		async paste(destination: string = location.path) {
 			const here = destination === location.path;
-			if (state.kind !== 'idle' || !destination || (here && !data.canCreate)) return;
-			state = { kind: 'planning' };
-			try {
+			if (!destination || (here && !data.canCreate)) return;
+			await run('Paste failed', async () => {
 				const { clipboard, selectionId, items, operation } = await readPasteSource(destination);
 				if (!items.length || !operation) {
 					toastStore.info('The clipboard has no files to paste');
-					state = { kind: 'idle' };
 					return;
 				}
-				await planAndSubmit(
+				await submit(
 					operation === 'cut' ? 'move' : 'copy',
 					items,
 					destination,
 					clipboard,
 					selectionId
 				);
-			} catch (error) {
-				state = { kind: 'idle' };
-				toastStore.error(error instanceof Error ? error.message : 'Paste failed');
-			}
+			});
 		},
-		/** Copies or moves dropped items; conflicts ask the same question as paste. */
+		/** Copies or moves dropped items; conflicts ask the same questions as paste. */
 		async transfer(operation: TransferOperation, items: TransferSource[], destination: string) {
-			if (state.kind !== 'idle' || items.length === 0) return;
-			state = { kind: 'planning' };
-			try {
-				await planAndSubmit(operation, items, destination, null, null);
-			} catch (error) {
-				state = { kind: 'idle' };
-				toastStore.error(
-					error instanceof Error
-						? error.message
-						: `${operation === 'move' ? 'Move' : 'Copy'} failed`
-				);
-			}
-		},
-		apply(decisions: TransferConflictDecision[]) {
-			if (state.kind === 'conflict')
-				void submit(state.plan, decisions, state.clipboard, state.selectionId);
-		},
-		async cancel() {
-			if (state.kind === 'submitting') await state.queue.cancel();
-			state = { kind: 'idle' };
+			if (items.length === 0) return;
+			await run(`${operation === 'move' ? 'Move' : 'Copy'} failed`, () =>
+				submit(operation, items, destination, null, null)
+			);
 		}
 	};
 }

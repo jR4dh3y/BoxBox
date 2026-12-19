@@ -27,6 +27,10 @@ var (
 	ErrJobNotCancellable = errors.New("job cannot be cancelled")
 	ErrInvalidJobType    = errors.New("invalid job type")
 	ErrInvalidJobParams  = errors.New("invalid job parameters")
+	// ErrNoSuchQuestion: the job is not waiting, or it asks another question now.
+	ErrNoSuchQuestion = errors.New("job is not asking this question")
+	// ErrInvalidJobAnswer: the answer does not fit the question.
+	ErrInvalidJobAnswer = errors.New("answer does not fit the question")
 )
 
 // JobService defines the job operations service interface
@@ -40,6 +44,8 @@ type JobService interface {
 	List(ctx context.Context) ([]*model.Job, error)
 	// Cancel cancels a running job
 	Cancel(ctx context.Context, jobID string) error
+	// Answer replies to the question a waiting job asks and returns the job.
+	Answer(ctx context.Context, jobID string, params model.JobAnswerParams) (*model.Job, error)
 	// Start starts the job executor
 	Start(ctx context.Context)
 	// Stop stops the job executor
@@ -49,6 +55,12 @@ type JobService interface {
 // runningJob tracks a job that is currently executing
 type runningJob struct {
 	cancel context.CancelFunc
+	// answers holds at most one answer: Answer sends only after it moved the
+	// job out of waiting, and the job takes it before asking again.
+	answers chan model.JobAnswerParams
+	// holdsSlot is whether the job holds one of the service's running slots.
+	// Only the job's goroutine reads or writes it.
+	holdsSlot bool
 }
 
 // jobService implements JobService
@@ -61,11 +73,15 @@ type jobService struct {
 	jobMu      sync.RWMutex
 	jobEventMu sync.Mutex
 	workQueue  chan *model.Job
-	workers    int
-	wg         sync.WaitGroup
-	stopCh     chan struct{}
-	mounts     *mounts
-	walker     Walker
+	// slots has room for the configured number of workers: a job holds one
+	// while it does work, and gives it back while it waits for an answer.
+	slots  chan struct{}
+	wg     sync.WaitGroup
+	stopCh chan struct{}
+	mounts *mounts
+	walker Walker
+	// answerTimeout fails a job whose question nobody answers.
+	answerTimeout time.Duration
 }
 
 // JobServiceConfig holds configuration for the job service
@@ -85,20 +101,20 @@ func NewJobService(fsys filesystem.FS, hub *websocket.Hub, cfg JobServiceConfig)
 		fs:        fsys,
 		hub:       hub,
 		workQueue: make(chan *model.Job, config.JobQueueSize),
-		workers:   workers,
+		slots:     make(chan struct{}, workers),
 		stopCh:    make(chan struct{}),
 		mounts:    newMounts(fsys, fixedMounts(cfg.MountPoints)),
 		walker:    NewWalker(fsys),
+
+		answerTimeout: config.JobAnswerTimeout,
 	}
 }
 
-// Start starts the job executor workers
+// Start starts the job executor
 func (s *jobService) Start(ctx context.Context) {
-	for i := 0; i < s.workers; i++ {
-		s.wg.Go(func() {
-			s.worker(ctx)
-		})
-	}
+	s.wg.Go(func() {
+		s.dispatch(ctx)
+	})
 
 	// Start cleanup goroutine
 	s.wg.Go(func() {
@@ -112,20 +128,48 @@ func (s *jobService) Stop() {
 	s.wg.Wait()
 }
 
-// worker processes jobs from the work queue
-func (s *jobService) worker(ctx context.Context) {
+// dispatch starts queued jobs in queue order, each once a running slot is
+// free. A job gives its slot back while it waits for an answer, so questions
+// nobody answers cannot hold up other jobs.
+func (s *jobService) dispatch(ctx context.Context) {
 	for {
+		var job *model.Job
 		select {
+		case job = <-s.workQueue:
 		case <-ctx.Done():
 			return
 		case <-s.stopCh:
 			return
-		case job := <-s.workQueue:
-			if s.jobState(job) == model.JobStateCancelled {
-				continue
-			}
-			s.execute(ctx, job)
 		}
+		if s.jobState(job) == model.JobStateCancelled {
+			continue
+		}
+		// Taken only once a job needs it, so an answered job can take it back.
+		if !s.takeSlot(ctx) {
+			return
+		}
+		s.wg.Go(func() {
+			s.execute(ctx, job)
+		})
+	}
+}
+
+// takeSlot waits for a free running slot. It returns false when ctx ends or
+// the service stops first.
+func (s *jobService) takeSlot(ctx context.Context) bool {
+	select {
+	case s.slots <- struct{}{}:
+		return true
+	case <-ctx.Done():
+	case <-s.stopCh:
+	}
+	return false
+}
+
+func (s *jobService) releaseSlot(rj *runningJob) {
+	if rj.holdsSlot {
+		rj.holdsSlot = false
+		<-s.slots
 	}
 }
 
@@ -175,6 +219,9 @@ func (s *jobService) Create(ctx context.Context, params model.JobParams) (*model
 	if (params.Type == model.JobTypeCopy || params.Type == model.JobTypeMove) && params.DestPath == "" {
 		return nil, ErrInvalidJobParams
 	}
+	if params.Ask && params.Type == model.JobTypeDelete {
+		return nil, ErrInvalidJobParams
+	}
 
 	sourceMount, sourceFsPath, err := s.resolveJobPath(params.SourcePath, jobSourceAccess(params.Type))
 	if err != nil {
@@ -215,11 +262,13 @@ func (s *jobService) Create(ctx context.Context, params model.JobParams) (*model
 		Progress:           0,
 		SourcePath:         params.SourcePath,
 		DestPath:           params.DestPath,
+		Ask:                params.Ask,
 		ResolvedSourcePath: sourceFsPath,
 		ResolvedDestPath:   destFsPath,
 		ResolvedSourceRoot: sourceMount.Path,
 		ResolvedDestRoot:   destRoot,
 		CreatedAt:          time.Now(),
+		Revision:           1,
 	}
 
 	// Store and announce before a worker can advance its state.
@@ -302,10 +351,11 @@ func (s *jobService) Cancel(ctx context.Context, jobID string) error {
 		return ErrJobNotFound
 	}
 	cancelled := s.updateAndBroadcast(job, func(job *model.Job) bool {
-		if job.State != model.JobStatePending && job.State != model.JobStateRunning {
+		if job.State != model.JobStatePending && job.State != model.JobStateRunning && job.State != model.JobStateWaiting {
 			return false
 		}
 		job.State = model.JobStateCancelled
+		job.Question = nil
 		job.CompletedAt = time.Now()
 		return true
 	})
@@ -313,7 +363,7 @@ func (s *jobService) Cancel(ctx context.Context, jobID string) error {
 		return ErrJobNotCancellable
 	}
 
-	// If job is running, cancel it
+	// If job is running or waiting, cancel it
 	if rj, ok := s.jobs.Load(jobID); ok {
 		runningJob := rj.(*runningJob)
 		runningJob.cancel()
@@ -329,15 +379,16 @@ func canAccessJob(ctx context.Context, job *model.Job) bool {
 	return username == "" || job.Owner == username
 }
 
-// execute runs a job
+// execute runs a job in the running slot dispatch took for it.
 func (s *jobService) execute(ctx context.Context, job *model.Job) {
-	if s.jobState(job) == model.JobStateCancelled {
-		return
-	}
-
 	// Create cancellable context for this job
 	jobCtx, cancel := context.WithCancel(ctx)
-	rj := &runningJob{cancel: cancel}
+	rj := &runningJob{cancel: cancel, answers: make(chan model.JobAnswerParams, 1), holdsSlot: true}
+	defer s.releaseSlot(rj)
+	if s.jobState(job) == model.JobStateCancelled {
+		cancel()
+		return
+	}
 	s.jobs.Store(job.ID, rj)
 	defer func() {
 		s.jobs.Delete(job.ID)
@@ -365,12 +416,14 @@ func (s *jobService) execute(ctx context.Context, job *model.Job) {
 		})
 		return
 	}
-	switch started.Type {
-	case model.JobTypeCopy:
+	switch {
+	case started.Ask:
+		err = s.executeAskingTransfer(jobCtx, job, rj)
+	case started.Type == model.JobTypeCopy:
 		err = s.executeCopy(jobCtx, job)
-	case model.JobTypeMove:
+	case started.Type == model.JobTypeMove:
 		err = s.executeMove(jobCtx, job)
-	case model.JobTypeDelete:
+	case started.Type == model.JobTypeDelete:
 		err = s.executeDelete(jobCtx, job)
 	default:
 		err = ErrInvalidJobType
@@ -383,7 +436,8 @@ func (s *jobService) execute(ctx context.Context, job *model.Job) {
 	}
 
 	s.updateAndBroadcast(job, func(job *model.Job) bool {
-		if job.State == model.JobStateCancelled {
+		// Cancelled, or failed by an unanswered question.
+		if job.State.IsTerminal() {
 			return false
 		}
 		if err != nil {
@@ -453,37 +507,44 @@ func (s *jobService) executeCopy(ctx context.Context, job *model.Job) error {
 	if srcInfo.IsDir() {
 		return s.copyDir(ctx, job)
 	}
-	return s.copyFile(ctx, job, s.byteProgress(job, srcInfo.Size()))
+	return s.copyFile(ctx, sourcePath, jobDestPath(job), job.ResolvedSourceRoot, s.byteProgress(job, srcInfo.Size()).add)
 }
 
-// byteProgress records the copy size and returns a counter that reports copied
-// bytes as the job percentage.
-func (s *jobService) byteProgress(job *model.Job, total int64) func(int64) {
+// byteCounter reports copied bytes as the job percentage. Only the job's
+// worker uses it.
+type byteCounter struct {
+	s     *jobService
+	job   *model.Job
+	total int64
+	done  int64
+}
+
+// byteProgress records the copy size and returns its counter.
+func (s *jobService) byteProgress(job *model.Job, total int64) *byteCounter {
 	s.updateJobIf(job, func(job *model.Job) bool {
 		job.BytesTotal = total
 		return true
 	})
-	var copied int64
-	return func(n int64) {
-		copied += n
-		if total > 0 {
-			s.updateProgress(job, int(float64(copied)/float64(total)*100))
-		}
+	return &byteCounter{s: s, job: job, total: total}
+}
+
+func (c *byteCounter) add(n int64) {
+	c.done += n
+	if c.total > 0 {
+		c.s.updateProgress(c.job, int(float64(min(c.done, c.total))/float64(c.total)*100))
 	}
 }
 
-// copyFile copies a single file and reports each written chunk to onCopied.
-func (s *jobService) copyFile(ctx context.Context, job *model.Job, onCopied func(int64)) error {
-	sourcePath := jobSourcePath(job)
-	destPath := jobDestPath(job)
-
+// copyFile copies one file to destPath, which must not exist, and reports each
+// written chunk to onCopied. A copy that fails removes the file it created.
+func (s *jobService) copyFile(ctx context.Context, sourcePath, destPath, sourceRoot string, onCopied func(int64)) (err error) {
 	src, err := s.fs.Open(sourcePath)
 	if err != nil {
 		return err
 	}
 	defer src.Close()
-	if job.ResolvedSourceRoot != "" {
-		if err := verifyOpenFileWithinMount(s.fs, &model.MountPoint{Path: job.ResolvedSourceRoot}, src); err != nil {
+	if sourceRoot != "" {
+		if err := verifyOpenFileWithinMount(s.fs, &model.MountPoint{Path: sourceRoot}, src); err != nil {
 			return err
 		}
 	}
@@ -502,16 +563,23 @@ func (s *jobService) copyFile(ctx context.Context, job *model.Job, onCopied func
 	if err != nil {
 		return err
 	}
-	defer dst.Close()
+	defer func() {
+		// Write-back errors on network filesystems surface here; a move must
+		// not remove its source after one.
+		if closeErr := dst.Close(); err == nil {
+			err = closeErr
+		}
+		// O_EXCL made the file ours, so a partial copy is safe to remove.
+		if err != nil {
+			s.fs.Remove(destPath)
+		}
+	}()
 
 	buf := make([]byte, 1024*1024) // 1MB buffer
 
 	for {
 		select {
 		case <-ctx.Done():
-			// Cleanup partial file on cancellation
-			dst.Close()
-			s.fs.Remove(destPath)
 			return ctx.Err()
 		default:
 		}
@@ -559,7 +627,7 @@ func (s *jobService) copyDir(ctx context.Context, job *model.Job) error {
 			totalBytes += entry.Metadata.Size()
 		}
 	}
-	onCopied := s.byteProgress(job, totalBytes)
+	onCopied := s.byteProgress(job, totalBytes).add
 	for _, entry := range manifest {
 		if err := ctx.Err(); err != nil {
 			return err
@@ -582,15 +650,7 @@ func (s *jobService) copyDir(ctx context.Context, job *model.Job) error {
 			continue
 		}
 
-		tempJob := &model.Job{
-			SourcePath:         entry.Path,
-			DestPath:           targetPath,
-			ResolvedSourcePath: entry.Path,
-			ResolvedDestPath:   targetPath,
-			ResolvedSourceRoot: job.ResolvedSourceRoot,
-			ResolvedDestRoot:   job.ResolvedDestRoot,
-		}
-		if err := s.copyFile(ctx, tempJob, onCopied); err != nil {
+		if err := s.copyFile(ctx, entry.Path, targetPath, job.ResolvedSourceRoot, onCopied); err != nil {
 			return err
 		}
 	}
@@ -627,7 +687,7 @@ func (s *jobService) executeMove(ctx context.Context, job *model.Job) error {
 			return err
 		}
 	} else {
-		if err := s.copyFile(ctx, job, s.byteProgress(job, srcInfo.Size())); err != nil {
+		if err := s.copyFile(ctx, sourcePath, destPath, job.ResolvedSourceRoot, s.byteProgress(job, srcInfo.Size()).add); err != nil {
 			return err
 		}
 	}
@@ -760,6 +820,7 @@ func (s *jobService) updateJobIf(job *model.Job, update func(*model.Job) bool) *
 	if !update(job) {
 		return nil
 	}
+	job.Revision++
 	snapshot := *job
 	return &snapshot
 }

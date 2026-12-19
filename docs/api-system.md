@@ -41,6 +41,72 @@ Create response uses `202 Accepted`:
 }
 ```
 
+A job's `state` is `pending`, `running`, `waiting`, `completed`, `failed` or `cancelled`. `DELETE` cancels a pending, running or waiting job. `revision` grows with every change to a job, so of two views of one job the higher revision is the newer one.
+
+### Jobs that ask
+
+By default a copy or move fails on the first problem, such as a name already taken at `destPath`. Add `"ask": true` to a copy or move and the job asks instead, as a desktop file manager does. Delete jobs cannot ask (`400`).
+
+An asking job stops in state `waiting` with a `question`, and continues when the question is answered:
+
+| `kind` | Asked when | Fields | Answers |
+| --- | --- | --- | --- |
+| `conflict` | `name` is taken in the folder `parent`, at the top or inside a merged folder | `existing` and `incoming` (`isDir`, `size`, `modified`), `renameTo`, `canMerge`, `canReplace` | `skip`, `rename`, `replace` if `canReplace`, `merge` if `canMerge` |
+| `failed` | One step on the item at `path` failed with `error` | `path`, `error` | `skip`, `retry` |
+| `noSpace` | Before copying, the job needs `needed` bytes and the destination has `free` | `needed`, `free` | `continue`, or cancel the job |
+
+```json
+{
+  "id": "job_abc123",
+  "type": "copy",
+  "state": "waiting",
+  "progress": 0,
+  "revision": 4,
+  "sourcePath": "home/movie.mkv",
+  "destPath": "backups/movie.mkv",
+  "createdAt": "2026-05-13T09:00:00Z",
+  "question": {
+    "id": "6f1c...",
+    "kind": "conflict",
+    "name": "movie.mkv",
+    "parent": "backups",
+    "existing": { "isDir": false, "size": 1048576, "modified": "2026-05-01T10:00:00Z" },
+    "incoming": { "isDir": false, "size": 2097152, "modified": "2026-05-12T18:30:00Z" },
+    "renameTo": "movie (copy 1).mkv",
+    "canMerge": false,
+    "canReplace": true
+  }
+}
+```
+
+- `rename` writes the item as `renameTo`, the first free `name (copy N).ext`.
+- `replace` keeps the existing entry until the item is in place. A file or link is written to a hidden sibling and renamed over the existing file or link; a move within one filesystem renames the item itself over it. A folder, or a file meeting a folder, first moves the existing entry to a hidden name, and removes it once the item has arrived. If the item does not arrive, because it was skipped, failed or the job was cancelled, the existing entry goes back. A cross-filesystem folder move that stops part way keeps the items it already moved, and the replaced folder is removed. `replace` is not offered when the item is inside the existing entry.
+- `merge` puts a folder's items into the existing folder and asks again where names meet. A merged move removes the source folder only once it is empty, so skipped items stay where they were.
+- A copy onto itself, also when the destination reaches the same file by another path such as a bind mount, is renamed without asking; a move onto itself does nothing. The server compares the device and inode, not only the path.
+- The free-space check runs once per job, before writing, and counts only that job's item. A move checks only when it crosses filesystems, since a rename takes no space. Where free space is unknown, it does not ask. The web app starts one job per pasted item, so it asks about space at most once per paste and applies the answer to the rest of the paste.
+- A waiting job does not take one of the server's job workers, so unanswered questions do not hold up other jobs. An unanswered question fails the job with `No answer` after one hour.
+
+A completed job that left items out has `"skipped": N`.
+
+Answer a question:
+
+```http
+POST /api/v1/jobs/{id}/answer
+Content-Type: application/json
+
+{ "questionId": "6f1c...", "answer": "replace", "applyToRest": true }
+```
+
+`applyToRest` makes the job answer its later questions of the same kind the same way. A conflict's kind is whether the existing and the incoming entries are folders, so a `replace` given for two files never replaces a folder. For failures only `skip` is remembered. The response is the job, now `running`. A job that is not waiting, or asks another question now, returns `409`; an answer the question does not take returns `400`.
+
+### Job events
+
+```http
+GET /api/v1/jobs/events
+```
+
+A `text/event-stream` of the caller's jobs. It starts with `event: snapshot` and `{"jobs": [...]}`, then sends `event: job` with the whole job, including `question`, on every change. The desktop app's web view uses this stream; the browser uses the WebSocket below.
+
 ## System and Settings
 
 Server build:
@@ -144,7 +210,7 @@ Server messages:
 }
 ```
 
-Terminal jobs use `job_complete`. Errors use `error`; ping replies use `pong`.
+Terminal jobs use `job_complete`. Errors use `error`; ping replies use `pong`. A waiting job's update carries its `question`, and a completed job that left items out carries `skipped`, as in the job itself. Updates carry the job's `revision`. The server drops updates for a client that cannot keep up, so the web app's file browser re-reads `GET /api/v1/jobs` every 15 seconds while one of its jobs is active.
 
 WebSocket authentication is checked at handshake. Logout does not close a connection that was already established.
 

@@ -1,19 +1,16 @@
 import type { useBrowsePaste as createBrowsePaste } from './pasteRuntime.svelte';
 import type { BrowseData } from './data.svelte';
 import type { BrowseLocation } from './location.svelte';
-import type { TransferConflictDecision, TransferOperation, TransferSource } from './transfers';
+import type { TransferOperation, TransferSource } from './transfers';
 import { getBrowseClipboardPublication } from './clipboardPublication';
 import { toastStore } from '#lib/stores/toast.svelte.js';
 
-/** Load transfer planning and clipboard completion only when paste is requested. */
+/** Load transfers and clipboard completion only when paste is requested. */
 export function useBrowsePaste(location: BrowseLocation, data: BrowseData) {
 	let controller = $state.raw<ReturnType<typeof createBrowsePaste> | null>(null);
 	let loading = $state(false);
 
 	return {
-		get plan() {
-			return controller?.plan ?? null;
-		},
 		get busy() {
 			return loading || (controller?.busy ?? false);
 		},
@@ -58,12 +55,6 @@ export function useBrowsePaste(location: BrowseLocation, data: BrowseData) {
 			} finally {
 				loading = false;
 			}
-		},
-		apply(decisions: TransferConflictDecision[]) {
-			controller?.apply(decisions);
-		},
-		async cancel() {
-			await controller?.cancel();
 		}
 	};
 }

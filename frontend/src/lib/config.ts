@@ -26,7 +26,9 @@ export const CONFIG = {
 		/** A listing the shell fetched early is dropped when the app is slower than this to ask for it (30 seconds) */
 		earlyListMaxAgeMs: 30 * 1000,
 		/** Jobs refetch interval (5 seconds) */
-		jobsRefetchIntervalMs: 5000
+		jobsRefetchIntervalMs: 5000,
+		/** While a job is active, the job list is re-read this often in case a socket frame was lost (15 seconds) */
+		jobsReconcileIntervalMs: 15 * 1000
 	},
 	websocket: {
 		/** Ping interval to keep connection alive */

@@ -4,7 +4,8 @@ import { isLocalDesktop } from './desktop';
  */
 
 import { api } from './client';
-import { array, optionalString, record, string } from './parse';
+import { parseJobQuestion, type JobQuestion } from './jobQuestions';
+import { array, optionalByteCount, optionalString, record, string } from './parse';
 import {
 	collectRemote,
 	number,
@@ -23,9 +24,9 @@ import {
 export type JobType = 'copy' | 'move' | 'delete';
 
 /**
- * Job states
+ * Job states; `waiting` is an asking copy or move paused on its question
  */
-const JOB_STATES = ['pending', 'running', 'completed', 'failed', 'cancelled'] as const;
+const JOB_STATES = ['pending', 'running', 'waiting', 'completed', 'failed', 'cancelled'] as const;
 export type JobState = (typeof JOB_STATES)[number];
 
 export function isJobState(value: unknown): value is JobState {
@@ -33,25 +34,30 @@ export function isJobState(value: unknown): value is JobState {
 }
 
 /**
- * Job progress pushed over the WebSocket
+ * Job progress pushed over the WebSocket; a waiting update carries the question
  */
-export interface JobUpdate {
+export type JobUpdate = {
 	jobId: string;
-	state: JobState;
 	progress: number;
+	/** Grows with every change on the server; older servers omit it. */
+	revision?: number;
 	error?: string;
-}
+	skipped?: number;
+} & (
+	| { state: Exclude<JobState, 'waiting'>; question?: never }
+	| { state: 'waiting'; question: JobQuestion }
+);
 
-/**
- * Job information
- */
-export interface Job {
+interface JobFields {
 	id: string;
 	type: JobType;
-	state: JobState;
 	progress: number;
+	/** Grows with every change on the server; older servers and desktop transfers omit it. */
+	revision?: number;
 	/** Bytes the job copies, once known; servers before byte progress omit it. */
 	bytesTotal?: number;
+	/** Items an answer left out. */
+	skipped?: number;
 	sourcePath: string;
 	destPath?: string;
 	error?: string;
@@ -59,6 +65,14 @@ export interface Job {
 	startedAt?: string;
 	completedAt?: string;
 }
+
+/**
+ * Job information; only a waiting job has a question
+ */
+export type Job =
+	(JobFields & { state: Exclude<JobState, 'waiting'>; question?: never }) | WaitingJob;
+
+export type WaitingJob = JobFields & { state: 'waiting'; question: JobQuestion };
 
 /**
  * Job list response
@@ -74,6 +88,11 @@ export interface CreateJobRequest {
 	type: JobType;
 	sourcePath: string;
 	destPath?: string;
+	/**
+	 * A copy or move asks about taken names, failures and space instead of failing.
+	 * Only the server that served this app is sent it: a paired server may predate it.
+	 */
+	ask?: boolean;
 }
 
 /**
@@ -87,14 +106,18 @@ export function parseJob(value: unknown, source: PathReference): Job {
 	const job = record(value, 'job');
 	const type = job.type;
 	if (type !== 'copy' && type !== 'move' && type !== 'delete') throw new Error('Invalid job type');
-	if (!isJobState(job.state)) throw new Error('Invalid job state');
+	const state = job.state;
+	if (!isJobState(state)) throw new Error('Invalid job state');
 	const destination = optionalString(job.destPath, 'job destination');
-	return {
+	const skipped = optionalByteCount(job.skipped, 'skipped count');
+	const revision = optionalByteCount(job.revision, 'job revision');
+	const fields: JobFields = {
 		id: qualifyPath(source, string(job.id, 'job ID')),
 		type,
-		state: job.state,
 		progress: number(job.progress, 'job progress'),
+		...(revision ? { revision } : {}),
 		...(job.bytesTotal != null ? { bytesTotal: number(job.bytesTotal, 'job size') } : {}),
+		...(skipped ? { skipped } : {}),
 		sourcePath: qualifyPath(source, string(job.sourcePath, 'job source')),
 		...(destination ? { destPath: qualifyPath(source, destination) } : {}),
 		...(job.error != null ? { error: optionalString(job.error, 'job error') } : {}),
@@ -104,6 +127,9 @@ export function parseJob(value: unknown, source: PathReference): Job {
 			? { completedAt: optionalString(job.completedAt, 'completion time') }
 			: {})
 	};
+	return state === 'waiting'
+		? { ...fields, state, question: parseJobQuestion(job.question) }
+		: { ...fields, state };
 }
 
 export function parseJobs(value: unknown, source: PathReference): Job[] {
@@ -121,7 +147,7 @@ async function transferJobs(): Promise<Job[]> {
 	}
 }
 
-function jobEndpoint(id: string): string {
+export function jobEndpoint(id: string): string {
 	return id.startsWith('transfer-')
 		? `/desktop/transfers/${encodeURIComponent(id)}`
 		: pathEndpoint(id, '/jobs');
@@ -168,7 +194,13 @@ export async function createJob(request: CreateJobRequest, signal?: AbortSignal)
 		if (request.type === 'move')
 			throw new Error('Moving between servers is unavailable. Copy the items instead.');
 		if (request.type === 'delete') throw new Error('Delete cannot have a cross-source destination');
-		return parseJob(await api.post<unknown>('/desktop/transfers', request, signal), LOCAL);
+		// Copies between servers cannot ask; they keep failing on the first problem.
+		const transfer = {
+			type: request.type,
+			sourcePath: request.sourcePath,
+			destPath: request.destPath
+		};
+		return parseJob(await api.post<unknown>('/desktop/transfers', transfer, signal), LOCAL);
 	}
 	return parseJob(
 		await api.post<unknown>(
@@ -176,7 +208,9 @@ export async function createJob(request: CreateJobRequest, signal?: AbortSignal)
 			{
 				...request,
 				sourcePath: source.path,
-				...(destination ? { destPath: destination.path } : {})
+				...(destination ? { destPath: destination.path } : {}),
+				// JSON leaves out an undefined field.
+				ask: source.kind === 'local' ? request.ask : undefined
 			},
 			signal
 		),
@@ -222,8 +256,8 @@ export function isJobTerminal(job: Job): boolean {
 }
 
 /**
- * Check if a job is active (pending or running)
+ * Check if a job is active (pending, running or waiting for an answer)
  */
 export function isJobActive(job: Job): boolean {
-	return job.state === 'pending' || job.state === 'running';
+	return job.state === 'pending' || job.state === 'running' || job.state === 'waiting';
 }

@@ -5,11 +5,13 @@ import {
 	createMoveJob,
 	createDeleteJob,
 	type Job,
-	type JobState
+	type JobState,
+	type WaitingJob
 } from '#lib/api/jobs.js';
-import { jobsStore } from './jobs.svelte';
+import type { JobQuestion } from '#lib/api/jobQuestions.js';
+import { jobsStore, mergeJob } from './jobs.svelte';
 
-function job(state: JobState): Job {
+function job(state: Exclude<JobState, 'waiting'>): Exclude<Job, WaitingJob> {
 	return {
 		id: 'job-1',
 		type: 'delete',
@@ -98,7 +100,7 @@ describe('delayed job creation during a reconnect reload', () => {
 	for (const type of ['copy', 'move', 'delete'] as const) {
 		for (const creationFirst of [true, false]) {
 			test(`${type}: keeps completion when ${creationFirst ? 'creation' : 'listing'} arrives first`, async () => {
-				const pending: Job = { ...job('pending'), type };
+				const pending = { ...job('pending'), type };
 				const completed: Job = {
 					...pending,
 					state: 'completed',
@@ -381,4 +383,94 @@ test('fast operations remain visible without relying on the remote server clock'
 	assert.equal(jobsStore.recent.has('job-1'), true);
 	jobsStore.reset();
 	assert.equal(jobsStore.recent.size, 0);
+});
+
+describe('jobsStore waiting jobs', () => {
+	test('a socket question shows, including one that beats the creation reply', () => {
+		const question: JobQuestion = { kind: 'failed', id: 'q1', path: 'media/old', error: 'denied' };
+		jobsStore.updateFromWebSocket({ jobId: 'job-1', state: 'waiting', progress: 10, question });
+		assert.equal(jobsStore.jobs.size, 0);
+		jobsStore.upsertJob(job('pending'));
+		assert.deepEqual(
+			jobsStore.waiting.map((waiting) => waiting.question.id),
+			['q1']
+		);
+
+		jobsStore.updateFromWebSocket({ jobId: 'job-1', state: 'running', progress: 20 });
+		assert.equal(jobsStore.waiting.length, 0);
+		jobsStore.updateFromWebSocket({ jobId: 'job-1', state: 'waiting', progress: 20, question });
+		jobsStore.updateFromWebSocket({ jobId: 'job-1', state: 'cancelled', progress: 20 });
+		const cancelled = jobsStore.jobs.get('job-1');
+		assert.equal(cancelled?.state, 'cancelled');
+		assert.equal(cancelled?.question, undefined);
+		assert.equal(jobsStore.waiting.length, 0);
+	});
+});
+
+describe('mergeJob', () => {
+	const question = (id: string): JobQuestion => ({
+		kind: 'failed',
+		id,
+		path: 'a',
+		error: 'denied'
+	});
+	const waiting = (id: string, progress: number, revision?: number): WaitingJob => ({
+		...job('running'),
+		state: 'waiting',
+		question: question(id),
+		progress,
+		...(revision !== undefined ? { revision } : {})
+	});
+	const running = (progress: number, revision?: number): Job => ({
+		...job('running'),
+		progress,
+		...(revision !== undefined ? { revision } : {})
+	});
+
+	test('a stale running snapshot does not replace a newer waiting job', () => {
+		const live = waiting('q1', 60, 8);
+		assert.equal(mergeJob(live, running(60, 7)), live);
+	});
+
+	test('a newer question wins even with lower progress', () => {
+		const newer = waiting('q2', 55, 9);
+		assert.equal(mergeJob(waiting('q1', 60, 8), newer), newer);
+	});
+
+	test('without a revision on both sides, jobs cannot move backwards', () => {
+		const ahead = running(60, 8);
+		assert.equal(mergeJob(ahead, running(40)), ahead);
+		const current = running(60);
+		assert.equal(mergeJob(current, { ...job('pending'), revision: 9 }), current);
+	});
+
+	test('equal revisions fall back to lifecycle order', () => {
+		const done: Job = { ...job('completed'), progress: 100, revision: 5 };
+		assert.equal(mergeJob(running(60, 5), done), done);
+	});
+
+	test('a terminal job is kept, so it notifies once', () => {
+		const done: Job = { ...job('completed'), progress: 100, revision: 5 };
+		assert.equal(mergeJob(done, { ...done, skipped: 1, revision: 6 }), done);
+	});
+
+	test('a reload that started before a question keeps the question', async () => {
+		jobsStore.upsertJob(running(10, 3));
+		const held = holdJobs(running(40, 5));
+		const loading = jobsStore.loadJobs();
+		await held.requested;
+		jobsStore.updateFromWebSocket({
+			jobId: 'job-1',
+			state: 'waiting',
+			progress: 40,
+			revision: 6,
+			question: question('q1')
+		});
+		held.respond();
+		await loading;
+		assert.deepEqual(
+			jobsStore.waiting.map((job) => job.question.id),
+			['q1']
+		);
+	});
 });

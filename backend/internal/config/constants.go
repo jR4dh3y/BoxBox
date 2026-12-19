@@ -70,6 +70,10 @@ const (
 
 	// JobCleanupInterval is how often to run job cleanup
 	JobCleanupInterval = 1 * time.Hour
+
+	// JobAnswerTimeout fails a job whose question waits this long, so an
+	// abandoned question does not keep its job open.
+	JobAnswerTimeout = 1 * time.Hour
 )
 
 // ============================================================================
