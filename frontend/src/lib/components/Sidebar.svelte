@@ -4,8 +4,6 @@
 	 */
 	import {
 		ChevronDown,
-		ArrowUpFromLine,
-		Trash2,
 		Download,
 		FileText,
 		Folder,
@@ -20,7 +18,7 @@
 	} from 'lucide-svelte';
 	import DeploymentIcon from './desktop/DeploymentIcon.svelte';
 	import { rootLabel } from '#lib/browse/rootLabel.js';
-	import type { DesktopVolume, DesktopVolumeAction } from '#lib/api/desktopVolumes.js';
+	import type { Snippet } from 'svelte';
 	import { settingsStore } from '#lib/stores/settings.svelte.js';
 	import type { MountPoint } from '#lib/api/files.js';
 	import { draggedSources, type FileDropTarget } from '#lib/browse/fileDrag.js';
@@ -29,10 +27,7 @@
 
 	interface Props {
 		currentPath?: string;
-		volumes?: DesktopVolume[];
-		volumeBusy?: boolean;
-		onVolumeAction?: (volume: DesktopVolume, action: DesktopVolumeAction) => void;
-		onTrash?: () => void;
+		devices?: Snippet<[itemClass: string, navigate: (path: string) => void]>;
 		roots?: MountPoint[];
 		onNavigate?: (path: string) => void;
 		/** Path of the folder under the pointer, or null once it leaves */
@@ -53,10 +48,7 @@
 
 	let {
 		currentPath = '',
-		volumes = [],
-		volumeBusy = false,
-		onVolumeAction,
-		onTrash,
+		devices,
 		roots = [],
 		onNavigate,
 		onFolderHover,
@@ -283,36 +275,7 @@
 		</div>
 	{/if}
 
-	{#if volumes.length > 0}
-		<div class="border-b border-border-secondary py-2">
-			<p class="px-3 pb-1 text-[11px] font-medium text-text-secondary uppercase">Devices</p>
-			{#each volumes as volume (volume.id)}
-				<div class="flex items-center pr-2">
-					<button
-						type="button"
-						class={navItemClass}
-						disabled={volumeBusy || (!volume.browsePath && !volume.canMount)}
-						onclick={() =>
-							volume.mounted && volume.browsePath
-								? handleNavigate(volume.browsePath)
-								: onVolumeAction?.(volume, 'mount')}
-						><HardDrive size={16} /><span class="truncate">{volume.name}</span></button
-					>
-					{#if volume.canEject || volume.canUnmount}<button
-							type="button"
-							class="text-xs text-text-secondary"
-							disabled={volumeBusy}
-							aria-label="Eject {volume.name}"
-							onclick={() => onVolumeAction?.(volume, volume.canEject ? 'eject' : 'unmount')}
-							><ArrowUpFromLine size={14} /></button
-						>{/if}
-				</div>
-			{/each}
-		</div>
-	{/if}
-	{#if onTrash}<button type="button" class={navItemClass} onclick={onTrash}
-			><Trash2 size={16} />Trash</button
-		>{/if}
+	{@render devices?.(navItemClass, handleNavigate)}
 
 	<!-- Favorites Section: a folder dropped here, not on a favorite, is pinned. -->
 	<div

@@ -13,6 +13,7 @@
 	import type { BrowseRuntime } from '#lib/browse/runtime.js';
 	import Sidebar from '#lib/components/Sidebar.svelte';
 	import Toolbar from '#lib/components/Toolbar.svelte';
+	import FileList from '#lib/components/FileList.svelte';
 	import StatusBar from '#lib/components/StatusBar.svelte';
 	import LoadError from '#lib/components/LoadError.svelte';
 	import Notifications from '#lib/components/Notifications.svelte';
@@ -578,19 +579,15 @@
 						<LoadError label="grid view" inline />
 					{/await}
 				{:else}
-					{#await import('#lib/components/FileList.svelte') then { default: FileList }}
-						<FileList
-							{...listingProps}
-							folderPath={location.path}
-							listingRevision={data.listingRevision}
-							sortBy={location.sortBy}
-							sortDir={location.sortDir}
-							zoom={settings.listZoom}
-							onSortChange={location.setSort}
-						/>
-					{:catch}
-						<LoadError label="list view" inline />
-					{/await}
+					<FileList
+						{...listingProps}
+						folderPath={location.path}
+						listingRevision={data.listingRevision}
+						sortBy={location.sortBy}
+						sortDir={location.sortDir}
+						zoom={settings.listZoom}
+						onSortChange={location.setSort}
+					/>
 				{/if}
 			</div>
 			{#if settings.detailsPanel && !paneState}
