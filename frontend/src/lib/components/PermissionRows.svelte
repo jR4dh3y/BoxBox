@@ -6,6 +6,7 @@
 	import { onDestroy, untrack } from 'svelte';
 	import { setMode, type ItemPermissions } from '#lib/api/properties.js';
 	import { applyModeInside } from '#lib/browse/mutations.js';
+	import { browseRequests } from '#lib/browse/requests.svelte.js';
 	import { PermissionWrites } from '#lib/browse/permissionWrites.svelte.js';
 	import {
 		LOCK_REASONS,
@@ -36,8 +37,9 @@
 	const writes = PermissionWrites.open(
 		untrack(() => path),
 		untrack(() => permissions.mode),
-		(mode) => setMode(path, mode),
-		(message) => toastStore.error(message)
+		(mode, signal) => setMode(path, mode, signal),
+		(message) => toastStore.error(message),
+		browseRequests.sessionSignal
 	);
 	onDestroy(() => writes.close());
 	const editable = $derived(permissions.lock === null);

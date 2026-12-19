@@ -12,7 +12,8 @@ import (
 // executeChmod applies a folder's permission bits to everything inside it, by modeBelow.
 // Deepest entries go first, so a folder that loses execute changes after what it holds. An
 // item the kernel will not change for this identity, or a folder that cannot be read, counts
-// in Skipped instead of failing the job.
+// in Skipped instead of failing the job, as does a folder on a read-only mount, whose items
+// the walk leaves out.
 func (s *jobService) executeChmod(ctx context.Context, job *model.Job) error {
 	root := jobSourcePath(job)
 	info, err := s.fs.Lstat(root)
@@ -32,6 +33,10 @@ func (s *jobService) executeChmod(ctx context.Context, job *model.Job) error {
 		Skipped: func() { skipped++ },
 	}
 	err = s.walker.Walk(ctx, root, options, func(entry WalkEntry) error {
+		if entry.DirEntry.IsDir() && s.mounts.requireWritablePath(entry.Path, false) != nil {
+			skipped++
+			return fs.SkipDir
+		}
 		manifest = append(manifest, entry)
 		return nil
 	})

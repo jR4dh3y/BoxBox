@@ -99,7 +99,7 @@ export async function getProperties(
  * the bits it has afterwards.
  * PATCH /api/v1/files/*path with `{ mode }`
  */
-export async function setMode(path: string, mode: number): Promise<number> {
-	const value = await api.patch<unknown>(pathEndpoint(path, '/files'), { mode });
+export async function setMode(path: string, mode: number, signal?: AbortSignal): Promise<number> {
+	const value = await api.patch<unknown>(pathEndpoint(path, '/files'), { mode }, signal);
 	return permissionBits(record(value, 'mode response').mode, 'mode');
 }

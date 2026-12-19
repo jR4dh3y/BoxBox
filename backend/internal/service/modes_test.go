@@ -291,6 +291,32 @@ func TestChmodJobNeedsAModeAndAWritableFolder(t *testing.T) {
 	}
 }
 
+func TestChmodJobSkipsAReadOnlyMountInsideTheFolder(t *testing.T) {
+	home := t.TempDir()
+	project := filepath.Join(home, "project")
+	folder(t, project, 0o755)
+	media := filepath.Join(project, "media")
+	folder(t, media, 0o755)
+	film := filepath.Join(media, "film.mkv")
+	place(t, film, "film", 0o644)
+	docs := filepath.Join(project, "docs")
+	folder(t, docs, 0o755)
+	notes := filepath.Join(docs, "notes.txt")
+	place(t, notes, "notes", 0o644)
+	mountList := []model.MountPoint{{Name: "home", Path: home}, {Name: "media", Path: media, ReadOnly: true}}
+	mode := uint32(0o750)
+
+	job := runJobOn(t, filesystem.NewOsFS(), mountList, model.JobParams{Type: model.JobTypeChmod, SourcePath: "home/project", Mode: &mode})
+	if job.State != model.JobStateCompleted || job.Skipped != 1 {
+		t.Fatalf("job = %s skipped %d (%s), want completed with the media mount skipped", job.State, job.Skipped, job.Error)
+	}
+	for path, want := range map[string]uint32{docs: 0o750, notes: 0o640, media: 0o755, film: 0o644} {
+		if got := modeOf(t, path); got != want {
+			t.Errorf("%s: mode %o, want %o", filepath.Base(path), got, want)
+		}
+	}
+}
+
 // swappingFS swaps folder for a link to target once the walk has listed folder's parent, as
 // someone racing the walk would.
 type swappingFS struct {

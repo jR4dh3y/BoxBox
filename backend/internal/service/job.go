@@ -277,7 +277,7 @@ func (s *jobService) Create(ctx context.Context, params model.JobParams) (*model
 	}
 
 	if jobSourceAccess(params.Type) == writeEntry {
-		if err := s.mounts.requireWritablePath(sourceFsPath, true); err != nil {
+		if err := s.mounts.requireWritablePath(sourceFsPath, jobWritesSourceTree(params.Type)); err != nil {
 			return nil, err
 		}
 	}
@@ -343,6 +343,12 @@ func jobSourceAccess(jobType model.JobType) pathAccess {
 		return readExisting
 	}
 	return writeEntry
+}
+
+// jobWritesSourceTree reports whether a read-only mount below a job's source refuses the
+// whole job. A chmod checks each item instead and skips those on read-only mounts.
+func jobWritesSourceTree(jobType model.JobType) bool {
+	return jobType != model.JobTypeChmod
 }
 
 // jobDestAccess makes an asking job, which can replace what is at its
@@ -527,7 +533,7 @@ func (s *jobService) revalidateJobPaths(job *model.Job) error {
 		if err != nil {
 			return err
 		}
-		if err := s.mounts.requireWritablePath(source, true); err != nil {
+		if err := s.mounts.requireWritablePath(source, jobWritesSourceTree(job.Type)); err != nil {
 			return err
 		}
 	}

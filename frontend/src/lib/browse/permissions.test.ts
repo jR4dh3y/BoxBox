@@ -10,6 +10,7 @@ import {
 } from './permissions';
 
 const [owner, group] = PERMISSION_CLASSES;
+const session = new AbortController().signal;
 
 test('segments name Run for files, Open for folders, and hide it where execute means nothing', () => {
 	const labels = (isDir: boolean, runnable: boolean) =>
@@ -44,7 +45,8 @@ test('clicks during a write fold into one next write built on the shown mode', a
 			written.push(mode);
 			return new Promise((resolve) => answers.push(() => resolve(mode)));
 		},
-		() => assert.fail('nothing failed')
+		() => assert.fail('nothing failed'),
+		session
 	);
 	writes.toggle(0o100);
 	writes.toggle(0o010);
@@ -69,7 +71,8 @@ test('a refused write shows why and falls back to the last mode the server confi
 			if (mode & 0o020) throw new Error('Only the owner can change these permissions');
 			return mode;
 		},
-		() => assert.fail('the dialog is still open')
+		() => assert.fail('the dialog is still open'),
+		session
 	);
 	writes.toggle(0o020);
 	assert.equal(writes.shown, 0o664);
@@ -89,7 +92,8 @@ test('a write that fails after the dialog closed is reported, not left on the cl
 		'home/late',
 		0o644,
 		() => new Promise((_, reject) => (refuse = reject)),
-		(message) => reported.push(message)
+		(message) => reported.push(message),
+		session
 	);
 	writes.toggle(0o020);
 	writes.close();
@@ -107,12 +111,12 @@ test('a reopened dialog continues the writes still running for the path', async 
 		return new Promise<number>((resolve) => answers.push(() => resolve(mode)));
 	};
 	const fail = () => assert.fail('nothing failed');
-	const first = PermissionWrites.open('home/reopened', 0o644, write, fail);
+	const first = PermissionWrites.open('home/reopened', 0o644, write, fail, session);
 	first.toggle(0o100);
 	first.toggle(0o010);
 	first.close();
 	// Properties read the mode before the queued writes landed.
-	const reopened = PermissionWrites.open('home/reopened', 0o644, write, fail);
+	const reopened = PermissionWrites.open('home/reopened', 0o644, write, fail, session);
 	assert.equal(reopened.shown, 0o754, 'the reopened controls show the pending mode');
 	reopened.toggle(0o001);
 	for (let answer = answers.shift(); answer; answer = answers.shift()) {
@@ -123,7 +127,41 @@ test('a reopened dialog continues the writes still running for the path', async 
 	assert.equal(reopened.shown, 0o755);
 	reopened.close();
 	// Idle and closed: the next dialog starts from the server's mode.
-	const later = PermissionWrites.open('home/reopened', 0o700, write, fail);
+	const later = PermissionWrites.open('home/reopened', 0o700, write, fail, session);
 	assert.equal(later.shown, 0o700);
 	later.close();
+});
+
+test('signing out drops queued clicks and aborts the running write', async () => {
+	const written: number[] = [];
+	const aborted: number[] = [];
+	const write = (mode: number, signal: AbortSignal) => {
+		written.push(mode);
+		return new Promise<number>((resolve, reject) => {
+			signal.addEventListener('abort', () => {
+				aborted.push(mode);
+				reject(new DOMException('Aborted', 'AbortError'));
+			});
+			if (!signal.aborted) setTimeout(() => resolve(mode), 50);
+		});
+	};
+	const reported: string[] = [];
+	const report = (message: string) => reported.push(message);
+	const signedIn = new AbortController();
+	const old = PermissionWrites.open('home/account', 0o644, write, report, signedIn.signal);
+	old.toggle(0o100);
+	old.toggle(0o010);
+	old.close();
+	signedIn.abort();
+	await new Promise((resolve) => setTimeout(resolve, 0));
+	assert.deepEqual(aborted, [0o744], 'the running write stops with the old session');
+	assert.deepEqual(reported, [], 'an aborted write is not a failure to report');
+
+	// The next account opens the path from its own server answer.
+	const next = new AbortController();
+	const writes = PermissionWrites.open('home/account', 0o600, write, report, next.signal);
+	assert.equal(writes.shown, 0o600);
+	await new Promise((resolve) => setTimeout(resolve, 80));
+	assert.deepEqual(written, [0o744], 'the queued click was never sent');
+	writes.close();
 });

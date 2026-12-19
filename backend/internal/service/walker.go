@@ -141,12 +141,17 @@ func (w *filesystemWalker) Walk(
 				}
 			}
 			visited++
-			if err := visit(WalkEntry{
+			err = visit(WalkEntry{
 				Path:         path,
 				RelativePath: relativePath,
 				DirEntry:     entry,
 				Metadata:     metadata,
-			}); err != nil {
+			})
+			// As in filepath.WalkDir, fs.SkipDir from a folder leaves out its items.
+			if errors.Is(err, fs.SkipDir) && entry.IsDir() {
+				continue
+			}
+			if err != nil {
 				return err
 			}
 
