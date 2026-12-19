@@ -21,6 +21,10 @@ func gatewayQueryAllowed(method, route string, query url.Values) bool {
 	for name := range query {
 		switch name {
 		case "page", "pageSize", "includeHidden", "sortBy", "sortDir", "filter", "path", "q", "confirm", "width", "height", "uploadId", "v":
+		case "startChunk":
+			if method != http.MethodGet || !strings.HasPrefix(route, "/stream/upload/status/") {
+				return false
+			}
 		case "peek", "hidden":
 			if method != http.MethodGet || !strings.HasPrefix(route, "/files/") || !query.Has("peek") {
 				return false
