@@ -11,6 +11,7 @@ import (
 	"net"
 	"os"
 	"sync"
+	"syscall"
 
 	"github.com/jR4dh3y/BoxBox/backend/internal/pkg/fdconn"
 	"github.com/jR4dh3y/BoxBox/backend/internal/pkg/filesystem"
@@ -198,5 +199,9 @@ func infoReply(info fs.FileInfo, err error) response {
 		return response{Err: encodeError(err)}
 	}
 	wire := toWireInfo(info)
+	// Only single items carry the owner: listings stay small.
+	if stat, ok := info.Sys().(*syscall.Stat_t); ok {
+		wire.Owner = &filesystem.Owner{UID: stat.Uid, GID: stat.Gid}
+	}
 	return response{Info: &wire}
 }

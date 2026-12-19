@@ -1,6 +1,18 @@
-import { apiRequest } from './client';
+import { api, apiRequest } from './client';
 import { array, boolean, isRecord, optionalString, record, string } from './parse';
-import { number, parseRemotePath, qualifyPath, sourceEndpoint } from './remotePaths';
+import { number, parseRemotePath, pathEndpoint, qualifyPath, sourceEndpoint } from './remotePaths';
+
+/** Why the server will not change an item's permissions. */
+export type PermissionLock = 'readOnly' | 'symlink' | 'notOwner' | 'notInGroup' | 'unavailable';
+
+/** An item's read, write and execute bits, 0 to 0o777, and whether they may change. */
+export interface ItemPermissions {
+	mode: number;
+	/** Execute means something: a folder, or a file that is or looks like a program. */
+	runnable: boolean;
+	/** Null when the server may change them. */
+	lock: PermissionLock | null;
+}
 
 /** Owner, group and dates, where the server's file system keeps them. */
 export interface ItemProperties {
@@ -9,6 +21,8 @@ export interface ItemProperties {
 	group: string | null;
 	accessed: string | null;
 	changed: string | null;
+	/** Only for a single item, from servers that offer permission changes. */
+	permissions: ItemPermissions | null;
 }
 
 export interface SelectionProperties {
@@ -20,6 +34,29 @@ export interface SelectionProperties {
 	complete: boolean;
 }
 
+/** Permission bits without set-id or sticky bits, which clients never send. */
+export function permissionBits(value: unknown, label: string): number {
+	const mode = number(value, label);
+	if (!Number.isInteger(mode) || mode < 0 || mode > 0o777) throw new Error(`Invalid ${label}`);
+	return mode;
+}
+
+const LOCKS: readonly PermissionLock[] = ['readOnly', 'symlink', 'notOwner', 'notInGroup'];
+
+function parsePermissions(value: unknown): ItemPermissions | null {
+	if (value === undefined || value === null) return null;
+	const permissions = record(value, 'permissions');
+	const locked = optionalString(permissions.locked, 'permission lock');
+	return {
+		mode: permissionBits(permissions.mode, 'mode'),
+		runnable: boolean(permissions.runnable, 'runnable flag'),
+		// A newer server may name a reason this client does not know yet.
+		lock: boolean(permissions.editable, 'editable flag')
+			? null
+			: (LOCKS.find((lock) => lock === locked) ?? 'unavailable')
+	};
+}
+
 function parseItem(value: unknown, qualify: (path: string) => string): ItemProperties {
 	const item = record(value, 'item properties');
 	return {
@@ -27,7 +64,8 @@ function parseItem(value: unknown, qualify: (path: string) => string): ItemPrope
 		owner: optionalString(item.owner, 'owner') ?? null,
 		group: optionalString(item.group, 'group') ?? null,
 		accessed: optionalString(item.accessed, 'accessed time') ?? null,
-		changed: optionalString(item.changed, 'changed time') ?? null
+		changed: optionalString(item.changed, 'changed time') ?? null,
+		permissions: parsePermissions(item.permissions)
 	};
 }
 
@@ -54,4 +92,14 @@ export async function getProperties(
 		bytes: number(value.bytes, 'byte count'),
 		complete: boolean(value.complete, 'complete flag')
 	};
+}
+
+/**
+ * Gives one item the permission bits `mode`, keeping its set-id and sticky bits, and returns
+ * the bits it has afterwards.
+ * PATCH /api/v1/files/*path with `{ mode }`
+ */
+export async function setMode(path: string, mode: number, signal?: AbortSignal): Promise<number> {
+	const value = await api.patch<unknown>(pathEndpoint(path, '/files'), { mode }, signal);
+	return permissionBits(record(value, 'mode response').mode, 'mode');
 }

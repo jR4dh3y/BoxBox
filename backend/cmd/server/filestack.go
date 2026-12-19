@@ -30,8 +30,9 @@ type fileStack struct {
 	job              http.Handler
 }
 
-func newFileStack(fsys filesystem.FS, mountPoints []model.MountPoint, hub *websocket.Hub, cfg *model.ServerConfig, desktopMode bool, thumbnailLimit *service.ThumbnailLimit) (*fileStack, error) {
-	fileConfig := service.FileServiceConfig{MountPoints: mountPoints}
+// identity is the NAS worker's behind fsys, or nil when fsys is this process's.
+func newFileStack(fsys filesystem.FS, identity *service.Identity, mountPoints []model.MountPoint, hub *websocket.Hub, cfg *model.ServerConfig, desktopMode bool, thumbnailLimit *service.ThumbnailLimit) (*fileStack, error) {
+	fileConfig := service.FileServiceConfig{MountPoints: mountPoints, Identity: identity}
 	if desktopMode {
 		fileConfig.DirectoryEntryLimit = -1
 	}
@@ -40,6 +41,7 @@ func newFileStack(fsys filesystem.FS, mountPoints []model.MountPoint, hub *webso
 	jobService := service.NewJobService(fsys, hub, service.JobServiceConfig{
 		Workers:     config.DefaultJobWorkers,
 		MountPoints: mountPoints,
+		Identity:    identity,
 	})
 	thumbnails := service.NewThumbnailService(fileService, thumbnailLimit)
 	if desktopMode {

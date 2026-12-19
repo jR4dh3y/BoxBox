@@ -81,6 +81,8 @@ type jobService struct {
 	stopCh chan struct{}
 	mounts *mounts
 	walker Walker
+	// identity is whom the kernel checks file access against; nil where unknown.
+	identity *Identity
 	// answerTimeout fails a job whose question nobody answers.
 	answerTimeout time.Duration
 	asking        *askingLimit
@@ -90,6 +92,8 @@ type jobService struct {
 type JobServiceConfig struct {
 	Workers     int
 	MountPoints []model.MountPoint
+	// Identity is the NAS worker's, which files are reached as; nil means this process's.
+	Identity *Identity
 }
 
 // NewJobService creates a new job service
@@ -107,6 +111,7 @@ func NewJobService(fsys filesystem.FS, hub *websocket.Hub, cfg JobServiceConfig)
 		stopCh:    make(chan struct{}),
 		mounts:    newMounts(fsys, fixedMounts(cfg.MountPoints)),
 		walker:    NewWalker(fsys),
+		identity:  actingIdentity(cfg.Identity),
 
 		answerTimeout: config.JobAnswerTimeout,
 		asking:        newAskingLimit(askingJobsPerOwner, askingJobsInAll),
@@ -239,8 +244,17 @@ func (s *jobService) Create(ctx context.Context, params model.JobParams) (*model
 	if (params.Type == model.JobTypeCopy || params.Type == model.JobTypeMove) && params.DestPath == "" {
 		return nil, ErrInvalidJobParams
 	}
-	if params.Ask && params.Type == model.JobTypeDelete {
+	if params.Ask && params.Type != model.JobTypeCopy && params.Type != model.JobTypeMove {
 		return nil, ErrInvalidJobParams
+	}
+
+	// Chmod alone takes a mode, and no destination.
+	chmod := params.Type == model.JobTypeChmod
+	if chmod != (params.Mode != nil) || chmod && (*params.Mode > 0o777 || params.DestPath != "") {
+		return nil, ErrInvalidJobParams
+	}
+	if chmod && !modesEditable {
+		return nil, ErrModeUnsupported
 	}
 
 	sourceMount, sourceFsPath, err := s.resolveJobPath(params.SourcePath, jobSourceAccess(params.Type))
@@ -268,7 +282,7 @@ func (s *jobService) Create(ctx context.Context, params model.JobParams) (*model
 	}
 
 	if jobSourceAccess(params.Type) == writeEntry {
-		if err := s.mounts.requireWritablePath(sourceFsPath, true); err != nil {
+		if err := s.mounts.requireWritablePath(sourceFsPath, jobWritesSourceTree(params.Type)); err != nil {
 			return nil, err
 		}
 	}
@@ -289,6 +303,9 @@ func (s *jobService) Create(ctx context.Context, params model.JobParams) (*model
 		ResolvedDestRoot:   destRoot,
 		CreatedAt:          time.Now(),
 		Revision:           1,
+	}
+	if chmod {
+		job.Mode = *params.Mode
 	}
 
 	if job.Ask {
@@ -324,13 +341,19 @@ func (s *jobService) Create(ctx context.Context, params model.JobParams) (*model
 	return s.snapshotJob(job), nil
 }
 
-// jobSourceAccess makes a move or delete act on a symlink itself, while a copy
-// copies what the link points to.
+// jobSourceAccess makes a move, delete or chmod act on a symlink itself, while a
+// copy copies what the link points to.
 func jobSourceAccess(jobType model.JobType) pathAccess {
 	if jobType == model.JobTypeCopy {
 		return readExisting
 	}
 	return writeEntry
+}
+
+// jobWritesSourceTree reports whether a read-only mount below a job's source refuses the
+// whole job. A chmod checks each item instead and skips those on read-only mounts.
+func jobWritesSourceTree(jobType model.JobType) bool {
+	return jobType != model.JobTypeChmod
 }
 
 // jobDestAccess makes an asking job, which can replace what is at its
@@ -468,6 +491,8 @@ func (s *jobService) execute(ctx context.Context, job *model.Job) {
 		err = s.executeMove(jobCtx, job)
 	case started.Type == model.JobTypeDelete:
 		err = s.executeDelete(jobCtx, job)
+	case started.Type == model.JobTypeChmod:
+		err = s.executeChmod(jobCtx, job)
 	default:
 		err = ErrInvalidJobType
 	}
@@ -513,7 +538,7 @@ func (s *jobService) revalidateJobPaths(job *model.Job) error {
 		if err != nil {
 			return err
 		}
-		if err := s.mounts.requireWritablePath(source, true); err != nil {
+		if err := s.mounts.requireWritablePath(source, jobWritesSourceTree(job.Type)); err != nil {
 			return err
 		}
 	}

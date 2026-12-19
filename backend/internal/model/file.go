@@ -62,7 +62,35 @@ type ItemProperties struct {
 	Group    string     `json:"group,omitempty"`
 	Accessed *time.Time `json:"accessed,omitempty"`
 	Changed  *time.Time `json:"changed,omitempty"`
+	// Permissions describes a single selected item only.
+	Permissions *ItemPermissions `json:"permissions,omitempty"`
 }
+
+// ItemPermissions is an item's read, write and execute bits and whether this server may
+// change them. Locked says why when Editable is false, and is empty otherwise.
+type ItemPermissions struct {
+	// Mode holds the permission bits only, 0 to 0o777; set-id and sticky bits are not shown
+	// and never change.
+	Mode uint32 `json:"mode"`
+	// Runnable is true where execute means something: a folder, or a file that is marked
+	// executable or starts like a program (#! or ELF).
+	Runnable bool           `json:"runnable"`
+	Editable bool           `json:"editable"`
+	Locked   PermissionLock `json:"locked,omitempty"`
+}
+
+// PermissionLock is why an item's permissions cannot be changed.
+type PermissionLock string
+
+const (
+	PermissionLockReadOnly PermissionLock = "readOnly"
+	PermissionLockSymlink  PermissionLock = "symlink"
+	// The kernel lets only the owner, or root, change a mode.
+	PermissionLockNotOwner PermissionLock = "notOwner"
+	// The item has set-group-ID and the acting identity is not in its group, so any change
+	// would clear that bit.
+	PermissionLockNotInGroup PermissionLock = "notInGroup"
+)
 
 // PropertiesResponse is the selection's items and everything they hold, folders walked.
 type PropertiesResponse struct {

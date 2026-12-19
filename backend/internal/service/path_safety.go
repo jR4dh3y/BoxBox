@@ -123,19 +123,11 @@ func verifyOpenFileWithinMount(fsys boxfs.FS, mount *model.MountPoint, opened an
 }
 
 func verifyOpenFileWithinRoot(fsys boxfs.FS, root string, opened any) error {
-	if runtime.GOOS != "linux" {
-		return nil
-	}
-	descriptor, ok := opened.(interface{ Fd() uintptr })
+	actual, ok := openFilePath(opened)
 	if !ok {
 		return nil
 	}
-	actual, err := os.Readlink("/proc/self/fd/" + strconv.FormatUint(uint64(descriptor.Fd()), 10))
-	if err != nil {
-		return nil
-	}
-	actual = strings.TrimSuffix(actual, " (deleted)")
-	root, err = fsys.EvalSymlinks(root)
+	root, err := fsys.EvalSymlinks(root)
 	if err != nil {
 		return err
 	}
@@ -143,4 +135,39 @@ func verifyOpenFileWithinRoot(fsys boxfs.FS, root string, opened any) error {
 		return ErrPermissionDenied
 	}
 	return nil
+}
+
+// openFilePath is the real path of an open file, which the kernel tracks on Linux. ok is
+// false elsewhere and for a file without a descriptor, such as an in-memory one.
+func openFilePath(opened any) (string, bool) {
+	if runtime.GOOS != "linux" {
+		return "", false
+	}
+	descriptor, ok := opened.(interface {
+		Fd() uintptr
+		Stat() (fs.FileInfo, error)
+	})
+	if !ok {
+		return "", false
+	}
+	actual, err := os.Readlink("/proc/self/fd/" + strconv.FormatUint(uint64(descriptor.Fd()), 10))
+	if err != nil {
+		return "", false
+	}
+	trimmed, marked := strings.CutSuffix(actual, " (deleted)")
+	if marked && !namesOpenFile(descriptor, actual) {
+		return trimmed, true
+	}
+	return actual, true
+}
+
+// namesOpenFile reports whether path is the open file itself. The kernel marks a removed
+// file by adding " (deleted)" to its path, which a live name can also end with.
+func namesOpenFile(opened interface{ Stat() (fs.FileInfo, error) }, path string) bool {
+	openInfo, err := opened.Stat()
+	if err != nil {
+		return false
+	}
+	named, err := os.Lstat(path)
+	return err == nil && os.SameFile(openInfo, named)
 }

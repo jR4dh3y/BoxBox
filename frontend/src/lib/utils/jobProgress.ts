@@ -12,7 +12,7 @@ export type JobProgress =
 	| { kind: 'finishing' }
 	/** Paused until the user answers its question. */
 	| { kind: 'waiting'; percent: number }
-	/** `skipped` counts items an answer left out. */
+	/** `skipped` counts items an answer left out, or a chmod job left as they were. */
 	| { kind: 'completed'; skipped: number }
 	| { kind: 'failed'; message: string }
 	| { kind: 'cancelled' };
@@ -40,7 +40,8 @@ export function jobProgress(job: Job): JobProgress {
 const VERBS: Record<Job['type'], string> = {
 	copy: 'Copying',
 	move: 'Moving',
-	delete: 'Deleting'
+	delete: 'Deleting',
+	chmod: 'Applying permissions'
 };
 
 export function jobProgressLabel(job: Job, progress: JobProgress = jobProgress(job)): string {
@@ -58,7 +59,10 @@ export function jobProgressLabel(job: Job, progress: JobProgress = jobProgress(j
 		case 'waiting':
 			return 'Waiting for you';
 		case 'completed':
-			return progress.skipped ? `Done, ${progress.skipped} skipped` : 'Done';
+			if (!progress.skipped) return 'Done';
+			return job.type === 'chmod'
+				? `${progress.skipped} ${progress.skipped === 1 ? 'item' : 'items'} inside kept their permissions: not yours, or unreadable`
+				: `Done, ${progress.skipped} skipped`;
 		case 'failed':
 			return progress.message;
 		case 'cancelled':

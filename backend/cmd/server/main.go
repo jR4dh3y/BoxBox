@@ -342,7 +342,7 @@ func initializeServer(cfg *model.ServerConfig, devMode, desktopMode bool, worker
 	thumbnailLimit := service.NewThumbnailLimit()
 	var userFiles func(account string) (filesystem.FS, error)
 	if workers == nil {
-		stacks.shared, err = newFileStack(fs, mountPoints, hub, cfg, desktopMode, thumbnailLimit)
+		stacks.shared, err = newFileStack(fs, nil, mountPoints, hub, cfg, desktopMode, thumbnailLimit)
 		if err != nil {
 			return nil, err
 		}
@@ -350,7 +350,10 @@ func initializeServer(cfg *model.ServerConfig, devMode, desktopMode bool, worker
 		stacks.byAccount = make(map[string]*fileStack)
 		for _, account := range workers.Accounts() {
 			accountFS, _ := workers.FS(account)
-			stacks.byAccount[account], err = newFileStack(accountFS, mountPoints, hub, cfg, desktopMode, thumbnailLimit)
+			// The supervisor starts the worker with exactly these ids.
+			ids := cfg.NAS.Identities[account]
+			identity := service.Identity{UID: ids.UID, GID: ids.GID, Groups: ids.Groups}
+			stacks.byAccount[account], err = newFileStack(accountFS, &identity, mountPoints, hub, cfg, desktopMode, thumbnailLimit)
 			if err != nil {
 				return nil, err
 			}

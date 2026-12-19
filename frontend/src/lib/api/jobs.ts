@@ -21,7 +21,8 @@ import {
 /**
  * Job types for background operations
  */
-export type JobType = 'copy' | 'move' | 'delete';
+const JOB_TYPES = ['copy', 'move', 'delete', 'chmod'] as const;
+export type JobType = (typeof JOB_TYPES)[number];
 
 /**
  * Job states; `waiting` is an asking copy or move paused on its question
@@ -33,6 +34,11 @@ export function isJobState(value: unknown): value is JobState {
 	return JOB_STATES.some((state) => state === value);
 }
 
+/** Only a waiting job has a question. */
+type JobStatus =
+	| { state: Exclude<JobState, 'waiting'>; question?: never }
+	| { state: 'waiting'; question: JobQuestion };
+
 /**
  * Job progress pushed over the WebSocket; a waiting update carries the question
  */
@@ -43,10 +49,7 @@ export type JobUpdate = {
 	revision?: number;
 	error?: string;
 	skipped?: number;
-} & (
-	| { state: Exclude<JobState, 'waiting'>; question?: never }
-	| { state: 'waiting'; question: JobQuestion }
-);
+} & JobStatus;
 
 interface JobFields {
 	id: string;
@@ -56,23 +59,22 @@ interface JobFields {
 	revision?: number;
 	/** Bytes the job copies, once known; servers before byte progress omit it. */
 	bytesTotal?: number;
-	/** Items an answer left out. */
-	skipped?: number;
 	sourcePath: string;
 	destPath?: string;
 	error?: string;
+	/** Items left as they were: those an answer left out of a copy or move, and those a chmod could not change. */
+	skipped?: number;
 	createdAt: string;
 	startedAt?: string;
 	completedAt?: string;
 }
 
 /**
- * Job information; only a waiting job has a question
+ * Job information
  */
-export type Job =
-	(JobFields & { state: Exclude<JobState, 'waiting'>; question?: never }) | WaitingJob;
+export type Job = JobFields & JobStatus;
 
-export type WaitingJob = JobFields & { state: 'waiting'; question: JobQuestion };
+export type WaitingJob = Extract<Job, { state: 'waiting' }>;
 
 /**
  * Job list response
@@ -82,18 +84,21 @@ export interface JobListResponse {
 }
 
 /**
- * Create job request
+ * Create job request: a copy or move has a destination, a chmod the bits it applies.
  */
-export interface CreateJobRequest {
-	type: JobType;
-	sourcePath: string;
-	destPath?: string;
-	/**
-	 * A copy or move asks about taken names, failures and space instead of failing.
-	 * Only the server that served this app is sent it: a paired server may predate it.
-	 */
-	ask?: boolean;
-}
+export type CreateJobRequest =
+	| {
+			type: 'copy' | 'move';
+			sourcePath: string;
+			destPath: string;
+			/**
+			 * Ask about taken names, failures and space instead of failing.
+			 * Only the server that served this app is sent it: a paired server may predate it.
+			 */
+			ask?: boolean;
+	  }
+	| { type: 'delete'; sourcePath: string }
+	| { type: 'chmod'; sourcePath: string; mode: number };
 
 /**
  * Success message response
@@ -104,8 +109,8 @@ interface MessageResponse {
 
 export function parseJob(value: unknown, source: PathReference): Job {
 	const job = record(value, 'job');
-	const type = job.type;
-	if (type !== 'copy' && type !== 'move' && type !== 'delete') throw new Error('Invalid job type');
+	const type = JOB_TYPES.find((known) => known === job.type);
+	if (!type) throw new Error('Invalid job type');
 	const state = job.state;
 	if (!isJobState(state)) throw new Error('Invalid job state');
 	const destination = optionalString(job.destPath, 'job destination');
@@ -127,9 +132,9 @@ export function parseJob(value: unknown, source: PathReference): Job {
 			? { completedAt: optionalString(job.completedAt, 'completion time') }
 			: {})
 	};
-	return state === 'waiting'
-		? { ...fields, state, question: parseJobQuestion(job.question) }
-		: { ...fields, state };
+	const status: JobStatus =
+		state === 'waiting' ? { state, question: parseJobQuestion(job.question) } : { state };
+	return { ...fields, ...status };
 }
 
 export function parseJobs(value: unknown, source: PathReference): Job[] {
@@ -188,12 +193,11 @@ export async function getJob(jobId: string, signal?: AbortSignal): Promise<Job> 
  */
 export async function createJob(request: CreateJobRequest, signal?: AbortSignal): Promise<Job> {
 	const source = parseRemotePath(request.sourcePath);
-	const destination =
-		request.destPath === undefined ? undefined : parseRemotePath(request.destPath);
+	const destination = 'destPath' in request ? parseRemotePath(request.destPath) : undefined;
 	if (destination && !sameSource(source, destination)) {
 		if (request.type === 'move')
 			throw new Error('Moving between servers is unavailable. Copy the items instead.');
-		if (request.type === 'delete') throw new Error('Delete cannot have a cross-source destination');
+		if (request.type !== 'copy') throw new Error('Only a copy can cross servers');
 		// Copies between servers cannot ask; they keep failing on the first problem.
 		const transfer = {
 			type: request.type,
@@ -210,7 +214,7 @@ export async function createJob(request: CreateJobRequest, signal?: AbortSignal)
 				sourcePath: source.path,
 				...(destination ? { destPath: destination.path } : {}),
 				// JSON leaves out an undefined field.
-				ask: source.kind === 'local' ? request.ask : undefined
+				ask: source.kind === 'local' && 'ask' in request ? request.ask : undefined
 			},
 			signal
 		),
@@ -237,6 +241,17 @@ export async function createMoveJob(sourcePath: string, destPath: string): Promi
  */
 export async function createDeleteJob(sourcePath: string, signal?: AbortSignal): Promise<Job> {
 	return createJob({ type: 'delete', sourcePath }, signal);
+}
+
+/**
+ * Give everything inside a folder the folder's permission bits
+ */
+export async function createChmodJob(
+	folder: string,
+	mode: number,
+	signal?: AbortSignal
+): Promise<Job> {
+	return createJob({ type: 'chmod', sourcePath: folder, mode }, signal);
 }
 
 /**

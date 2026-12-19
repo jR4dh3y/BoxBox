@@ -37,6 +37,8 @@ type CreateJobRequest struct {
 	DestPath   string `json:"destPath,omitempty"`
 	// Ask makes a copy or move wait for answers instead of failing.
 	Ask bool `json:"ask,omitempty"`
+	// Mode is the permission bits a chmod job applies, 0 to 0o777.
+	Mode *uint32 `json:"mode,omitempty"`
 }
 
 // AnswerJobRequest answers the question a waiting job asks.
@@ -98,7 +100,7 @@ func (h *JobHandler) Create(w http.ResponseWriter, r *http.Request) {
 	// Validate job type
 	jobType := model.JobType(req.Type)
 	if !jobType.IsValid() {
-		writeError(w, "Invalid job type. Must be 'copy', 'move', or 'delete'", model.ErrCodeValidationError, http.StatusBadRequest)
+		writeError(w, "Invalid job type. Must be 'copy', 'move', 'delete' or 'chmod'", model.ErrCodeValidationError, http.StatusBadRequest)
 		return
 	}
 
@@ -113,8 +115,17 @@ func (h *JobHandler) Create(w http.ResponseWriter, r *http.Request) {
 		writeError(w, "Destination path is required for copy and move operations", model.ErrCodeValidationError, http.StatusBadRequest)
 		return
 	}
-	if req.Ask && jobType == model.JobTypeDelete {
+	if req.Ask && jobType != model.JobTypeCopy && jobType != model.JobTypeMove {
 		writeError(w, "Only copy and move jobs can ask", model.ErrCodeValidationError, http.StatusBadRequest)
+		return
+	}
+
+	if (jobType == model.JobTypeChmod) != (req.Mode != nil) {
+		writeError(w, "A mode is required for chmod and allowed for nothing else", model.ErrCodeValidationError, http.StatusBadRequest)
+		return
+	}
+	if req.Mode != nil && (*req.Mode > 0o777 || req.DestPath != "") {
+		writeError(w, "Chmod takes a mode between 0 and 0o777 (511) and no destination", model.ErrCodeValidationError, http.StatusBadRequest)
 		return
 	}
 
@@ -124,6 +135,7 @@ func (h *JobHandler) Create(w http.ResponseWriter, r *http.Request) {
 		SourcePath: req.SourcePath,
 		DestPath:   req.DestPath,
 		Ask:        req.Ask,
+		Mode:       req.Mode,
 	}
 
 	// Create job

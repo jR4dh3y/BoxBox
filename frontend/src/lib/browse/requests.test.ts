@@ -312,6 +312,37 @@ describe('workspace session and job boundaries', () => {
 		assert.deepEqual(seen, ['/api/v1/files/media/one.txt']);
 	});
 
+	test('a permission job answered 401 after a new sign-in is not resent for that account', async () => {
+		const { applyModeInside } = await import('./mutations.js');
+		const seen: string[] = [];
+		const realStorage = globalThis.localStorage;
+		// Lets the client refresh and resend, which the old session's signal must stop.
+		Object.assign(globalThis, {
+			window: { location: { origin: 'http://localhost' }, dispatchEvent: () => true },
+			localStorage: { removeItem: () => undefined },
+			fetch: async (input: string) => {
+				const path = new URL(input).pathname;
+				seen.push(path);
+				if (path === '/api/v1/auth/refresh') {
+					return Response.json({ accessToken: 'next account', expiresAt: '' });
+				}
+				owner.reset();
+				owner.startSession();
+				return Response.json({ message: 'expired' }, { status: 401 });
+			}
+		});
+		try {
+			const failure = await applyModeInside('media/folder', 0o755, owner.sessionSignal).then(
+				() => 'sent',
+				(error: unknown) => (error instanceof Error ? error.name : 'unknown')
+			);
+			assert.deepEqual(seen, ['/api/v1/jobs'], 'neither a refresh nor a resend follows');
+			assert.equal(failure, 'AbortError');
+		} finally {
+			Object.assign(globalThis, { localStorage: realStorage });
+		}
+	});
+
 	test('file actions retain a cancellation signal for the session that created them', () => {
 		const initial = owner.sessionSignal;
 		owner.startSession();
