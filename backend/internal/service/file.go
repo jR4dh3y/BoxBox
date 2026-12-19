@@ -32,8 +32,11 @@ var (
 	// ErrModeRefused is the kernel refusing a mode change: the item is someone else's, or
 	// immutable or append-only.
 	ErrModeRefused = errors.New("the system refused to change the permissions")
-	// ErrSharedGroupCleared is a mode change after which the kernel cleared set-group-ID, as it
-	// does without an error for a caller outside the item's group.
+	// ErrNotInItemGroup refuses a mode change the kernel would make while silently clearing
+	// set-group-ID, as it does for a caller outside the item's group.
+	ErrNotInItemGroup = errors.New("this account is not in the item's group, so changing its permissions would clear its shared-group bit")
+	// ErrSharedGroupCleared is a mode change after which the kernel cleared set-group-ID
+	// though ErrNotInItemGroup did not foresee it.
 	ErrSharedGroupCleared = errors.New("this account is not in the item's group, so changing its permissions cleared its shared-group bit; the other permissions were put back")
 	// ErrLinkMode refuses a mode change on a link, which has no permissions of its own.
 	ErrLinkMode = errors.New("a link has no permissions of its own")
@@ -114,8 +117,8 @@ type fileService struct {
 	fs                  filesystem.FS
 	mounts              *mounts
 	directoryEntryLimit int
-	// actingUID is whom the kernel checks file access against; nil where unknown.
-	actingUID *uint32
+	// identity is whom the kernel checks file access against; nil where unknown.
+	identity *Identity
 }
 
 // FileServiceConfig holds configuration for the file service
@@ -123,8 +126,8 @@ type FileServiceConfig struct {
 	MountPoints []model.MountPoint
 	// DirectoryEntryLimit uses the default 10,000-entry cap when zero; negative disables the cap.
 	DirectoryEntryLimit int
-	// WorkerUID is the NAS worker's uid, which files are reached as; nil means this process's.
-	WorkerUID *uint32
+	// Identity is the NAS worker's, which files are reached as; nil means this process's.
+	Identity *Identity
 }
 
 // NewFileService creates a new file service
@@ -133,16 +136,11 @@ func NewFileService(fsys filesystem.FS, cfg FileServiceConfig) FileService {
 	if directoryEntryLimit == 0 {
 		directoryEntryLimit = defaultDirectoryEntryLimit
 	}
-	actingUID := cfg.WorkerUID
-	if uid, ok := processUID(); actingUID == nil && ok {
-		actingUID = &uid
-	}
-
 	return &fileService{
 		fs:                  fsys,
 		mounts:              newMounts(fsys, fixedMounts(cfg.MountPoints)),
 		directoryEntryLimit: directoryEntryLimit,
-		actingUID:           actingUID,
+		identity:            actingIdentity(cfg.Identity),
 	}
 }
 

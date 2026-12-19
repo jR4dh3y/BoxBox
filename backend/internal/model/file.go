@@ -87,6 +87,9 @@ const (
 	PermissionLockSymlink  PermissionLock = "symlink"
 	// The kernel lets only the owner, or root, change a mode.
 	PermissionLockNotOwner PermissionLock = "notOwner"
+	// The item has set-group-ID and the acting identity is not in its group, so any change
+	// would clear that bit.
+	PermissionLockNotInGroup PermissionLock = "notInGroup"
 )
 
 // PropertiesResponse is the selection's items and everything they hold, folders walked.

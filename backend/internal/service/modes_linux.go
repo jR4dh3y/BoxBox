@@ -49,10 +49,23 @@ func (s *fileService) permissionLock(path string, info fs.FileInfo) model.Permis
 	if _, _, err := s.mounts.resolve(path, writeEntry); err != nil {
 		return model.PermissionLockReadOnly
 	}
-	if owner, ok := owners(info); ok && s.actingUID != nil && *s.actingUID != 0 && *s.actingUID != owner.UID {
+	owner, ok := owners(info)
+	switch {
+	case !ok || s.identity == nil:
+		return ""
+	case s.identity.UID != 0 && s.identity.UID != owner.UID:
 		return model.PermissionLockNotOwner
+	case clearsSetgid(info.Mode(), owner, *s.identity):
+		return model.PermissionLockNotInGroup
 	}
 	return ""
+}
+
+// clearsSetgid reports whether the kernel would clear the set-group-ID bit of an item with
+// mode and owner on any mode change by who: it does so, without an error, for a caller
+// outside the item's group and without CAP_FSETID, which root is taken to have.
+func clearsSetgid(mode fs.FileMode, owner filesystem.Owner, who Identity) bool {
+	return mode&fs.ModeSetgid != 0 && who.UID != 0 && !who.inGroup(owner.GID)
 }
 
 var elfMagic = [4]byte{0x7f, 'E', 'L', 'F'}
@@ -83,8 +96,9 @@ func (s *fileService) runnable(mount *model.MountPoint, fsPath string, info fs.F
 // afterwards. The change goes through a descriptor that names the entry without following a
 // final link and is still the kind of entry the Lstat saw. The descriptor must be at fsPath
 // itself, so no link swapped in above the entry, perhaps into a read-only mount, is followed,
-// and fsPath must still be writable.
-func changeMode(fsys filesystem.FS, mounts *mounts, fsPath string, info fs.FileInfo, perm fs.FileMode) (fs.FileMode, error) {
+// and fsPath must still be writable. A change that would clear set-group-ID for who, nil
+// where unknown, is refused before it is made.
+func changeMode(fsys filesystem.FS, mounts *mounts, who *Identity, fsPath string, info fs.FileInfo, perm fs.FileMode) (fs.FileMode, error) {
 	if info.Mode()&fs.ModeSymlink != 0 {
 		return 0, ErrLinkMode
 	}
@@ -113,6 +127,10 @@ func changeMode(fsys filesystem.FS, mounts *mounts, fsPath string, info fs.FileI
 	if err := mounts.requireWritablePath(fsPath, false); err != nil {
 		return 0, err
 	}
+	// Only for the owner: anyone else is refused by the kernel as not the owner.
+	if owner, ok := owners(opened); ok && who != nil && who.UID == owner.UID && clearsSetgid(opened.Mode(), owner, *who) {
+		return 0, ErrNotInItemGroup
+	}
 	special := opened.Mode() & specialModeBits
 	if err := fsys.ChmodFile(file, perm|special); err != nil {
 		return 0, modeError(err)
@@ -121,8 +139,8 @@ func changeMode(fsys filesystem.FS, mounts *mounts, fsPath string, info fs.FileI
 	if err != nil {
 		return 0, err
 	}
-	// The kernel clears set-group-ID without an error for a caller outside the item's group
-	// and without CAP_FSETID. Putting the old bits back restores the rest of the mode.
+	// A safety net where the identity is unknown or wrong. Putting the old bits back restores
+	// the rest of the mode.
 	if special&fs.ModeSetgid != 0 && after.Mode()&fs.ModeSetgid == 0 {
 		_ = fsys.ChmodFile(file, opened.Mode().Perm()|special)
 		return 0, ErrSharedGroupCleared

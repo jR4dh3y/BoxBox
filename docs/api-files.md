@@ -129,7 +129,7 @@ Response:
 }
 ```
 
-`permissions` is present only when the request names one path, and only from a Linux server; other servers leave it out and refuse permission changes. `mode` holds the read, write and execute bits, `0` to `0o777` (`493` is `0o755`); set-id and sticky bits are not shown. `runnable` is `true` for a folder and for a file that has an execute bit or starts with `#!` or the ELF magic number. `editable` is `false` when the mount is read-only, the item is a link, or the server's file identity is neither root nor the item's owner. In NAS mode that identity is the account's worker. Then `locked` says why: `readOnly`, `symlink` or `notOwner`. Where the server cannot tell the owner, `editable` is `true` and the kernel decides when the change is made.
+`permissions` is present only when the request names one path, and only from a Linux server; other servers leave it out and refuse permission changes. `mode` holds the read, write and execute bits, `0` to `0o777` (`493` is `0o755`); set-id and sticky bits are not shown. `runnable` is `true` for a folder and for a file that has an execute bit or starts with `#!` or the ELF magic number. `editable` is `false` when the mount is read-only, the item is a link, the server's file identity is neither root nor the item's owner, or the item has setgid and that identity is neither root nor in the item's group (Linux would clear setgid on any change, so new files in a folder would stop inheriting its group). In NAS mode that identity is the account's worker, with the uid, gid and groups from `nas.identities`. Then `locked` says why: `readOnly`, `symlink`, `notOwner` or `notInGroup`; a client should treat a reason it does not know as locked. Where the server cannot tell the owner, `editable` is `true` and the kernel decides when the change is made.
 
 ## Change Permissions
 
@@ -152,7 +152,8 @@ The same route saves file content when the body holds `content`. The body must h
 | --- | --- | --- |
 | `400` | `VALIDATION_ERROR` | `mode` is above `511` (`0o777`), negative or not a number; the body holds both fields, neither, or a null one; the item is a link. |
 | `403` | `PERMISSION_DENIED` | The mount is read-only in BoxBox, or the kernel refused: the item belongs to someone else, or is immutable or append-only (`Only the owner can change these permissions, and only if the item is not locked`). |
-| `403` | `PERMISSION_DENIED` | The item has setgid and the server's file identity is not in its group, so the kernel cleared setgid along with the change. The server puts the old permission bits back; setgid stays cleared until an administrator sets it again. |
+| `403` | `PERMISSION_DENIED` | The item has setgid and the server's file identity is neither root nor in its group, so the kernel would clear setgid along with the change. Nothing is changed (`You are not in this folder's group, so changing its permissions would stop new files from inheriting the group.`). |
+| `403` | `PERMISSION_DENIED` | The server did not foresee that case and the kernel cleared setgid along with the change. The server puts the old permission bits back; setgid stays cleared until an administrator sets it again. |
 | `403` | `READ_ONLY` | The kernel holds the file system read-only. |
 | `404` | `NOT_FOUND` | The item does not exist. |
 | `501` | `VALIDATION_ERROR` | The server does not run on Linux. |

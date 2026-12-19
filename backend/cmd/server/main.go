@@ -350,8 +350,10 @@ func initializeServer(cfg *model.ServerConfig, devMode, desktopMode bool, worker
 		stacks.byAccount = make(map[string]*fileStack)
 		for _, account := range workers.Accounts() {
 			accountFS, _ := workers.FS(account)
-			uid := cfg.NAS.Identities[account].UID
-			stacks.byAccount[account], err = newFileStack(accountFS, &uid, mountPoints, hub, cfg, desktopMode, thumbnailLimit)
+			// The supervisor starts the worker with exactly these ids.
+			ids := cfg.NAS.Identities[account]
+			identity := service.Identity{UID: ids.UID, GID: ids.GID, Groups: ids.Groups}
+			stacks.byAccount[account], err = newFileStack(accountFS, &identity, mountPoints, hub, cfg, desktopMode, thumbnailLimit)
 			if err != nil {
 				return nil, err
 			}

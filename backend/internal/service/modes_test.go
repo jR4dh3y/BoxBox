@@ -131,7 +131,7 @@ func TestChangeModeRefusesALinkSwappedInAfterTheLstat(t *testing.T) {
 		if err := os.Symlink(secret, path); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := changeMode(fsys, homeMounts, path, info, 0o666); err == nil {
+		if _, err := changeMode(fsys, homeMounts, nil, path, info, 0o666); err == nil {
 			t.Errorf("%s swapped for a link: changeMode succeeded", name)
 		}
 		if got := modeOf(t, secret); got != 0o600 {
@@ -205,8 +205,8 @@ func TestPropertiesTellsWhetherPermissionsCanChange(t *testing.T) {
 	}
 
 	// A NAS worker runs as the account's identity, which need not own the item.
-	other := uint32(os.Geteuid()) + 1
-	theirs := NewFileService(filesystem.NewOsFS(), FileServiceConfig{MountPoints: mountList, WorkerUID: &other})
+	other := Identity{UID: uint32(os.Geteuid()) + 1, GID: uint32(os.Getegid())}
+	theirs := NewFileService(filesystem.NewOsFS(), FileServiceConfig{MountPoints: mountList, Identity: &other})
 	want := model.ItemPermissions{Mode: 0o640, Locked: model.PermissionLockNotOwner}
 	if got := permissions(theirs, "home/notes.txt"); got != want {
 		t.Errorf("another identity's permissions = %+v, want %+v", got, want)
@@ -380,5 +380,79 @@ func TestSetModeReportsAClearedSharedGroupBit(t *testing.T) {
 	}
 	if got := modeOf(t, shared); got != 0o775 {
 		t.Fatalf("shared mode = %o, want the old 775 put back", got)
+	}
+}
+
+func TestClearsSetgidOnlyForACallerOutsideTheGroup(t *testing.T) {
+	shared := fs.ModeDir | fs.ModeSetgid | 0o775
+	owner := filesystem.Owner{UID: 1000, GID: 2000}
+	for _, test := range []struct {
+		name  string
+		mode  fs.FileMode
+		who   Identity
+		clear bool
+	}{
+		{"outside the group", shared, Identity{UID: 1000, GID: 1000, Groups: []uint32{3000}}, true},
+		{"primary group", shared, Identity{UID: 1000, GID: 2000}, false},
+		{"supplementary group", shared, Identity{UID: 1000, GID: 1000, Groups: []uint32{3000, 2000}}, false},
+		{"root", shared, Identity{}, false},
+		{"no setgid", fs.ModeDir | 0o775, Identity{UID: 1000, GID: 1000}, false},
+	} {
+		if got := clearsSetgid(test.mode, owner, test.who); got != test.clear {
+			t.Errorf("%s: clearsSetgid = %v, want %v", test.name, got, test.clear)
+		}
+	}
+}
+
+// outsideGroup is this process's uid without the group of the files it creates.
+func outsideGroup() *Identity {
+	return &Identity{UID: uint32(os.Geteuid()), GID: uint32(os.Getegid()) + 1}
+}
+
+func TestSetModeRefusesToClearASharedGroupBit(t *testing.T) {
+	home := t.TempDir()
+	shared := filepath.Join(home, "shared")
+	folder(t, shared, 0o775|os.ModeSetgid)
+	mountList := []model.MountPoint{{Name: "home", Path: home}}
+	svc := NewFileService(filesystem.NewOsFS(), FileServiceConfig{MountPoints: mountList, Identity: outsideGroup()})
+	ctx := context.Background()
+
+	props, err := svc.Properties(ctx, []string{"home/shared"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := model.ItemPermissions{Mode: 0o775, Runnable: true, Locked: model.PermissionLockNotInGroup}
+	if got := *props.Items[0].Permissions; got != want {
+		t.Fatalf("permissions = %+v, want %+v", got, want)
+	}
+	if _, err := svc.SetMode(ctx, "home/shared", 0o755); !errors.Is(err, ErrNotInItemGroup) {
+		t.Fatalf("SetMode = %v, want ErrNotInItemGroup", err)
+	}
+	if got := modeOf(t, shared); got != 0o2775 {
+		t.Fatalf("shared mode = %o, want 2775 untouched", got)
+	}
+}
+
+func TestChmodJobSkipsAnItemWhoseSharedGroupBitWouldClear(t *testing.T) {
+	home := t.TempDir()
+	project := filepath.Join(home, "project")
+	folder(t, project, 0o755)
+	shared := filepath.Join(project, "shared")
+	folder(t, shared, 0o775|os.ModeSetgid)
+	notes := filepath.Join(shared, "notes.txt")
+	place(t, notes, "notes", 0o664)
+	mountList := []model.MountPoint{{Name: "home", Path: home}}
+	svc := NewJobService(filesystem.NewOsFS(), nil, JobServiceConfig{MountPoints: mountList, Identity: outsideGroup()})
+	mode := uint32(0o750)
+
+	job := runJobWith(t, svc, model.JobParams{Type: model.JobTypeChmod, SourcePath: "home/project", Mode: &mode})
+	if job.State != model.JobStateCompleted || job.Skipped != 1 {
+		t.Fatalf("job = %s skipped %d (%s), want completed with shared skipped", job.State, job.Skipped, job.Error)
+	}
+	if got := modeOf(t, shared); got != 0o2775 {
+		t.Errorf("shared mode = %o, want 2775 untouched", got)
+	}
+	if got := modeOf(t, notes); got != 0o640 {
+		t.Errorf("notes mode = %o, want 640", got)
 	}
 }

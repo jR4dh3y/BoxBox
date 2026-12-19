@@ -47,5 +47,7 @@ export const LOCK_REASONS: Record<PermissionLock, string> = {
 	readOnly: 'This drive is read-only.',
 	symlink: 'A link has no permissions of its own.',
 	notOwner: 'Only the owner can change these.',
+	notInGroup:
+		"You are not in this folder's group, so changing its permissions would stop new files from inheriting the group.",
 	unavailable: 'This server does not allow changing them.'
 };

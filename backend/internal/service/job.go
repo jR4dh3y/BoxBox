@@ -81,6 +81,8 @@ type jobService struct {
 	stopCh chan struct{}
 	mounts *mounts
 	walker Walker
+	// identity is whom the kernel checks file access against; nil where unknown.
+	identity *Identity
 	// answerTimeout fails a job whose question nobody answers.
 	answerTimeout time.Duration
 	asking        *askingLimit
@@ -90,6 +92,8 @@ type jobService struct {
 type JobServiceConfig struct {
 	Workers     int
 	MountPoints []model.MountPoint
+	// Identity is the NAS worker's, which files are reached as; nil means this process's.
+	Identity *Identity
 }
 
 // NewJobService creates a new job service
@@ -107,6 +111,7 @@ func NewJobService(fsys filesystem.FS, hub *websocket.Hub, cfg JobServiceConfig)
 		stopCh:    make(chan struct{}),
 		mounts:    newMounts(fsys, fixedMounts(cfg.MountPoints)),
 		walker:    NewWalker(fsys),
+		identity:  actingIdentity(cfg.Identity),
 
 		answerTimeout: config.JobAnswerTimeout,
 		asking:        newAskingLimit(askingJobsPerOwner, askingJobsInAll),

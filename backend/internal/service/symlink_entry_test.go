@@ -131,9 +131,13 @@ func runJob(t *testing.T, mountList []model.MountPoint, params model.JobParams) 
 
 func runJobOn(t *testing.T, fsys filesystem.FS, mountList []model.MountPoint, params model.JobParams) *model.Job {
 	t.Helper()
+	return runJobWith(t, NewJobService(fsys, nil, JobServiceConfig{MountPoints: mountList}), params)
+}
+
+func runJobWith(t *testing.T, svc JobService, params model.JobParams) *model.Job {
+	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
-	svc := NewJobService(fsys, nil, JobServiceConfig{MountPoints: mountList})
 	svc.Start(ctx)
 	job, err := svc.Create(ctx, params)
 	if err != nil {

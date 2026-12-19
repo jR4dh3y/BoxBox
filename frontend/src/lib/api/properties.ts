@@ -3,7 +3,7 @@ import { array, boolean, isRecord, optionalString, record, string } from './pars
 import { number, parseRemotePath, pathEndpoint, qualifyPath, sourceEndpoint } from './remotePaths';
 
 /** Why the server will not change an item's permissions. */
-export type PermissionLock = 'readOnly' | 'symlink' | 'notOwner' | 'unavailable';
+export type PermissionLock = 'readOnly' | 'symlink' | 'notOwner' | 'notInGroup' | 'unavailable';
 
 /** An item's read, write and execute bits, 0 to 0o777, and whether they may change. */
 export interface ItemPermissions {
@@ -41,7 +41,7 @@ export function permissionBits(value: unknown, label: string): number {
 	return mode;
 }
 
-const LOCKS: readonly PermissionLock[] = ['readOnly', 'symlink', 'notOwner'];
+const LOCKS: readonly PermissionLock[] = ['readOnly', 'symlink', 'notOwner', 'notInGroup'];
 
 function parsePermissions(value: unknown): ItemPermissions | null {
 	if (value === undefined || value === null) return null;

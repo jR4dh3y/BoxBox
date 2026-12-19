@@ -26,7 +26,7 @@ func (s *fileService) SetMode(ctx context.Context, path string, perm fs.FileMode
 		}
 		return 0, err
 	}
-	mode, err := changeMode(s.fs, s.mounts, fsPath, info, perm)
+	mode, err := changeMode(s.fs, s.mounts, s.identity, fsPath, info, perm)
 	if err != nil {
 		return 0, err
 	}

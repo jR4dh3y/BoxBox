@@ -47,9 +47,18 @@ func owners(info fs.FileInfo) (filesystem.Owner, bool) {
 	return filesystem.Owner{}, false
 }
 
-// processUID is the uid the kernel checks this process's own file access against.
-func processUID() (uint32, bool) {
-	return uint32(os.Geteuid()), true
+// processIdentity is the effective ids the kernel checks this process's own file access
+// against.
+func processIdentity() (Identity, bool) {
+	groups, err := os.Getgroups()
+	if err != nil {
+		return Identity{}, false
+	}
+	identity := Identity{UID: uint32(os.Geteuid()), GID: uint32(os.Getegid()), Groups: make([]uint32, len(groups))}
+	for i, gid := range groups {
+		identity.Groups[i] = uint32(gid)
+	}
+	return identity, true
 }
 
 // ownership fills the owner and group, and the access and change times a local stat has.
