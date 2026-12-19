@@ -17,6 +17,7 @@ type JobState string
 const (
 	JobStatePending   JobState = "pending"
 	JobStateRunning   JobState = "running"
+	JobStateWaiting   JobState = "waiting" // an asking job paused on its Question
 	JobStateCompleted JobState = "completed"
 	JobStateFailed    JobState = "failed"
 	JobStateCancelled JobState = "cancelled"
@@ -29,8 +30,18 @@ type Job struct {
 	Type     JobType  `json:"type"`
 	State    JobState `json:"state"`
 	Progress int      `json:"progress"` // 0-100
+	// Revision grows with every change, so a client can tell which of two
+	// snapshots or updates of one job is newer.
+	Revision uint64 `json:"revision,omitzero"`
 	// BytesTotal is set once a copy knows its size; zero means unknown or empty.
-	BytesTotal         int64     `json:"bytesTotal,omitzero"`
+	BytesTotal int64 `json:"bytesTotal,omitzero"`
+	// Ask makes a copy or move ask about taken names, failures and space
+	// instead of failing; without it the job fails on the first problem.
+	Ask bool `json:"-"`
+	// Question is set exactly while State is waiting. It is never mutated.
+	Question *JobQuestion `json:"question,omitempty"`
+	// Skipped counts the items an answer left out.
+	Skipped            int       `json:"skipped,omitzero"`
 	SourcePath         string    `json:"sourcePath"`
 	DestPath           string    `json:"destPath,omitempty"`
 	ResolvedSourcePath string    `json:"-"`
@@ -49,6 +60,15 @@ type JobUpdate struct {
 	State    JobState `json:"state"`
 	Progress int      `json:"progress"`
 	Error    string   `json:"error,omitempty"`
+	Revision uint64   `json:"revision,omitzero"`
+	// Question and Skipped mirror the Job's fields, so a socket client needs no refetch.
+	Question *JobQuestion `json:"question,omitempty"`
+	Skipped  int          `json:"skipped,omitzero"`
+}
+
+// Update is the job's WebSocket progress message.
+func (j *Job) Update() JobUpdate {
+	return JobUpdate{JobID: j.ID, State: j.State, Progress: j.Progress, Error: j.Error, Revision: j.Revision, Question: j.Question, Skipped: j.Skipped}
 }
 
 // JobParams contains parameters for creating a new job
@@ -56,6 +76,7 @@ type JobParams struct {
 	Type       JobType `json:"type"`
 	SourcePath string  `json:"sourcePath"`
 	DestPath   string  `json:"destPath,omitempty"`
+	Ask        bool    `json:"ask,omitempty"`
 }
 
 // IsTerminal returns true if the job state is a terminal state

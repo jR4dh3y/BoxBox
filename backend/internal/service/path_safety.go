@@ -86,6 +86,23 @@ func resolveWritablePathWithinMount(fsys boxfs.FS, mount *model.MountPoint, path
 	}
 }
 
+// resolveWritableEntryWithinMount is resolveWritablePathWithinMount for the
+// entry itself: symlinks in the parent are resolved, a final one is not.
+func resolveWritableEntryWithinMount(fsys boxfs.FS, mount *model.MountPoint, path string) (string, error) {
+	root, err := fsys.EvalSymlinks(mount.Path)
+	if err != nil {
+		return "", err
+	}
+	if clean := filepath.Clean(path); clean == filepath.Clean(mount.Path) || clean == root {
+		return root, nil
+	}
+	parent, err := resolveWritablePathWithinMount(fsys, mount, filepath.Dir(path))
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(parent, filepath.Base(path)), nil
+}
+
 func pathWithinRoot(root, candidate string) bool {
 	relative, err := filepath.Rel(filepath.Clean(root), filepath.Clean(candidate))
 	return err == nil && relative != ".." &&

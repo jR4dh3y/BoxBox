@@ -3,18 +3,32 @@
  */
 
 import { SvelteMap, SvelteSet } from 'svelte/reactivity';
-import { listJobs, isJobActive, isJobTerminal, type Job, type JobUpdate } from '#lib/api/jobs.js';
+import {
+	listJobs,
+	isJobActive,
+	isJobTerminal,
+	type Job,
+	type JobUpdate,
+	type WaitingJob
+} from '#lib/api/jobs.js';
 
 function newestFirst(left: Job, right: Job): number {
 	return new Date(right.createdAt).getTime() - new Date(left.createdAt).getTime();
 }
 
-/** Delivery order is not state order: jobs cannot restart or move backwards. */
-function mergeJob(current: Job | undefined, incoming: Job): Job {
+/**
+ * Delivery order is not state order. The server's revision orders two views of
+ * a job; without one, jobs cannot restart or move backwards. A terminal job is
+ * kept as it is, so it notifies once.
+ */
+export function mergeJob(current: Job | undefined, incoming: Job): Job {
 	if (!current) return incoming;
 	if (isJobTerminal(current)) return current;
+	// Revisions start at 1.
+	if (current.revision && incoming.revision && current.revision !== incoming.revision)
+		return incoming.revision > current.revision ? incoming : current;
 	if (isJobTerminal(incoming)) return incoming;
-	if (current.state === 'running' && incoming.state === 'pending') return current;
+	if (current.state !== 'pending' && incoming.state === 'pending') return current;
 	if (current.state === incoming.state && current.progress > incoming.progress) return current;
 	return incoming;
 }
@@ -31,13 +45,17 @@ class JobsStore {
 	/** Terminal objects are retained by mergeJob, so notifications stay once-only without retaining IDs. */
 	private notifiedFinished = new WeakSet<Job>();
 	/**
-	 * The newest socket update per job we do not know yet. A fast job can finish before its
-	 * creation reply arrives, and the server sends nothing more after that.
+	 * The newest socket update per job we do not know yet. A fast job can finish, or
+	 * ask, before its creation reply arrives, and the server sends nothing more after that.
 	 */
 	private earlyUpdates = new Map<string, JobUpdate>();
 
 	/** Pending and running jobs, newest first */
 	active = $derived(Array.from(this.jobs.values()).filter(isJobActive).sort(newestFirst));
+	/** Jobs paused on a question, oldest first, so questions come in the order work started. */
+	waiting = $derived(
+		this.active.filter((job): job is WaitingJob => job.state === 'waiting').reverse()
+	);
 
 	async loadJobs(): Promise<void> {
 		const version = ++this.loadVersion;
@@ -130,12 +148,17 @@ class JobsStore {
 	}
 
 	private applyUpdate(existing: Job, update: JobUpdate): void {
-		const job = mergeJob(existing, {
-			...existing,
-			state: update.state,
+		const fields = {
 			progress: update.progress,
-			error: update.error
-		});
+			error: update.error,
+			...(update.revision ? { revision: update.revision } : {}),
+			...(update.skipped ? { skipped: update.skipped } : {})
+		};
+		const incoming: Job =
+			update.state === 'waiting'
+				? { ...existing, ...fields, state: update.state, question: update.question }
+				: { ...existing, ...fields, state: update.state, question: undefined };
+		const job = mergeJob(existing, incoming);
 		if (isJobTerminal(job) && !job.completedAt) {
 			job.completedAt = new Date().toISOString();
 		}

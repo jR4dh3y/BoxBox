@@ -27,6 +27,21 @@ describe('parseServerMessage', () => {
 		);
 	});
 
+	test('a waiting update carries its question; one without a question is rejected', () => {
+		const question = { id: 'q1', kind: 'noSpace', needed: 10, free: 4 };
+		assert.deepEqual(
+			parseServerMessage(jobUpdate({ jobId: 'a', state: 'waiting', progress: 0, question })),
+			{
+				type: 'job_update',
+				payload: { jobId: 'a', state: 'waiting', progress: 0, error: undefined, question }
+			}
+		);
+		assert.equal(
+			parseServerMessage(jobUpdate({ jobId: 'a', state: 'waiting', progress: 0 })),
+			null
+		);
+	});
+
 	test('accepts error and pong messages', () => {
 		assert.deepEqual(parseServerMessage('{"type":"error","payload":{"message":"nope"}}'), {
 			type: 'error',

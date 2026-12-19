@@ -623,7 +623,7 @@
 	</div>
 </div>
 
-{#if (actions?.previewFile && focused) || hasOpenDialog || files.paste.plan || actions?.openWithFile || actions?.customizeFolder || actions?.shareItem || dropQuestion || placeMenu || historyMenu || shortcutsOpen || patternOpen || settingsOpen || hover.cards?.drive.state.kind === 'shown' || hover.cards?.file.state.kind === 'shown'}
+{#if (actions?.previewFile && focused) || hasOpenDialog || actions?.openWithFile || actions?.customizeFolder || actions?.shareItem || dropQuestion || placeMenu || historyMenu || shortcutsOpen || patternOpen || settingsOpen || hover.cards?.drive.state.kind === 'shown' || hover.cards?.file.state.kind === 'shown'}
 	{#await import('./BrowseOverlays.svelte') then { default: BrowseOverlays }}
 		<BrowseOverlays
 			{actions}
@@ -702,6 +702,11 @@
 			{/await}
 		{/if}
 	</Notifications>{/if}
+{#if focused && jobsStore.waiting.length}
+	{#await import('./desktop/TransferQuestions.svelte') then { default: TransferQuestions }}
+		<TransferQuestions />
+	{/await}
+{/if}
 
 <style>
 	.details-slot {

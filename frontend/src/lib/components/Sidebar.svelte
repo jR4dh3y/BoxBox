@@ -149,6 +149,65 @@
 	}
 </script>
 
+{#snippet heading(label: string, collapsed: boolean, toggle: () => void)}
+	<button
+		type="button"
+		class="flex w-full cursor-pointer items-center gap-1.5 border-none bg-transparent px-3 py-2.5 text-left text-[11px] font-medium tracking-wide text-text-secondary uppercase hover:text-text-primary"
+		onclick={toggle}
+	>
+		<ChevronDown
+			size={14}
+			class="shrink-0 transition-transform duration-150 {collapsed ? '-rotate-90' : ''}"
+		/>
+		<span>{label}</span>
+	</button>
+{/snippet}
+
+{#snippet folderRow(
+	kind: 'drive' | 'place' | 'favorite',
+	item: { path: string; name: string; serverIcon?: MountPoint['serverIcon'] },
+	Icon: typeof Folder
+)}
+	<button
+		type="button"
+		class:pr-9={kind === 'favorite'}
+		class="{navItemClass} {isActive(item.path) ? navItemActiveClass : ''}"
+		onclick={() => handleNavigate(item.path)}
+		oncontextmenu={(event) => placeMenu(event, { kind, path: item.path })}
+		class:ring-1={dropTarget?.overPath === item.path}
+		class:ring-inset={dropTarget?.overPath === item.path}
+		class:ring-accent={dropTarget?.overPath === item.path}
+		ondragover={(event) => {
+			if (item.path && dropTarget?.over(event, item.path)) event.stopPropagation();
+		}}
+		ondragleave={(event) => dropTarget?.leave(event)}
+		ondrop={(event) => {
+			if (item.path) dropTarget?.drop(event, item.path);
+		}}
+		onpointerenter={(event) => {
+			if (item.path) onFolderHover?.(item.path);
+			if (kind === 'drive') restOnDrive(item, event);
+		}}
+		onpointermove={(event) => kind === 'drive' && restOnDrive(item, event)}
+		onpointerleave={() => {
+			onFolderHover?.(null);
+			if (kind === 'drive') onDriveHover?.(null);
+		}}
+		onpointerdown={() => kind === 'drive' && onDriveHover?.(null)}
+	>
+		{#if item.serverIcon}<DeploymentIcon icon={item.serverIcon} />{:else}<Icon
+				size={16}
+				class="shrink-0 opacity-80"
+			/>{/if}
+		<span
+			class:capitalize={kind === 'place'}
+			class="flex-1 overflow-hidden text-ellipsis whitespace-nowrap"
+		>
+			{item.name}
+		</span>
+	</button>
+{/snippet}
+
 <svelte:window onkeydown={handleKeydown} />
 
 {#if open}
@@ -163,17 +222,7 @@
 >
 	<!-- Drives Section -->
 	<div class="border-b border-border-secondary">
-		<button
-			type="button"
-			class="flex w-full cursor-pointer items-center gap-1.5 border-none bg-transparent px-3 py-2.5 text-left text-[11px] font-medium tracking-wide text-text-secondary uppercase hover:text-text-primary"
-			onclick={() => (drivesCollapsed = !drivesCollapsed)}
-		>
-			<ChevronDown
-				size={14}
-				class="shrink-0 transition-transform duration-150 {drivesCollapsed ? '-rotate-90' : ''}"
-			/>
-			<span>Drives</span>
-		</button>
+		{@render heading('Drives', drivesCollapsed, () => (drivesCollapsed = !drivesCollapsed))}
 		{#if !drivesCollapsed}
 			<div class="pb-2">
 				{#each drives as drive (drive.path)}
@@ -189,40 +238,7 @@
 							{/await}
 						</div>
 					{:else}
-						<button
-							type="button"
-							class="{navItemClass} {isActive(drive.path) ? navItemActiveClass : ''}"
-							onclick={() => handleNavigate(drive.path)}
-							oncontextmenu={(event) => placeMenu(event, { kind: 'drive', path: drive.path })}
-							class:ring-1={dropTarget?.overPath === drive.path}
-							class:ring-inset={dropTarget?.overPath === drive.path}
-							class:ring-accent={dropTarget?.overPath === drive.path}
-							ondragover={(event) => {
-								if (drive.path && dropTarget?.over(event, drive.path)) event.stopPropagation();
-							}}
-							ondragleave={(event) => dropTarget?.leave(event)}
-							ondrop={(event) => {
-								if (drive.path) dropTarget?.drop(event, drive.path);
-							}}
-							onpointerenter={(event) => {
-								if (drive.path) onFolderHover?.(drive.path);
-								restOnDrive(drive, event);
-							}}
-							onpointermove={(event) => restOnDrive(drive, event)}
-							onpointerleave={() => {
-								onFolderHover?.(null);
-								onDriveHover?.(null);
-							}}
-							onpointerdown={() => onDriveHover?.(null)}
-						>
-							{#if drive.serverIcon}<DeploymentIcon icon={drive.serverIcon} />{:else}<drive.icon
-									size={16}
-									class="shrink-0 opacity-80"
-								/>{/if}
-							<span class="flex-1 overflow-hidden text-ellipsis whitespace-nowrap"
-								>{drive.name}</span
-							>
-						</button>
+						{@render folderRow('drive', drive, drive.icon)}
 					{/if}
 				{/each}
 			</div>
@@ -232,43 +248,11 @@
 	{#if places.length > 0}
 		<!-- Places Section -->
 		<div class="border-b border-border-secondary">
-			<button
-				type="button"
-				class="flex w-full cursor-pointer items-center gap-1.5 border-none bg-transparent px-3 py-2.5 text-left text-[11px] font-medium tracking-wide text-text-secondary uppercase hover:text-text-primary"
-				onclick={() => (placesCollapsed = !placesCollapsed)}
-			>
-				<ChevronDown
-					size={14}
-					class="shrink-0 transition-transform duration-150 {placesCollapsed ? '-rotate-90' : ''}"
-				/>
-				<span>Places</span>
-			</button>
+			{@render heading('Places', placesCollapsed, () => (placesCollapsed = !placesCollapsed))}
 			{#if !placesCollapsed}
 				<div class="pb-2">
 					{#each places as place (place.path)}
-						<button
-							type="button"
-							class="{navItemClass} {isActive(place.path) ? navItemActiveClass : ''}"
-							onclick={() => handleNavigate(place.path)}
-							oncontextmenu={(event) => placeMenu(event, { kind: 'place', path: place.path })}
-							class:ring-1={dropTarget?.overPath === place.path}
-							class:ring-inset={dropTarget?.overPath === place.path}
-							class:ring-accent={dropTarget?.overPath === place.path}
-							ondragover={(event) => {
-								if (place.path && dropTarget?.over(event, place.path)) event.stopPropagation();
-							}}
-							ondragleave={(event) => dropTarget?.leave(event)}
-							ondrop={(event) => {
-								if (place.path) dropTarget?.drop(event, place.path);
-							}}
-							onpointerenter={() => onFolderHover?.(place.path)}
-							onpointerleave={() => onFolderHover?.(null)}
-						>
-							<place.icon size={16} class="shrink-0 opacity-80" />
-							<span class="flex-1 overflow-hidden text-ellipsis whitespace-nowrap capitalize"
-								>{place.name}</span
-							>
-						</button>
+						{@render folderRow('place', place, place.icon)}
 					{/each}
 				</div>
 			{/if}
@@ -306,17 +290,11 @@
 					settingsStore.pinFavoriteFolder(folder);
 		}}
 	>
-		<button
-			type="button"
-			class="flex w-full cursor-pointer items-center gap-1.5 border-none bg-transparent px-3 py-2.5 text-left text-[11px] font-medium tracking-wide text-text-secondary uppercase hover:text-text-primary"
-			onclick={() => (favoritesCollapsed = !favoritesCollapsed)}
-		>
-			<ChevronDown
-				size={14}
-				class="shrink-0 transition-transform duration-150 {favoritesCollapsed ? '-rotate-90' : ''}"
-			/>
-			<span>Favorites</span>
-		</button>
+		{@render heading(
+			'Favorites',
+			favoritesCollapsed,
+			() => (favoritesCollapsed = !favoritesCollapsed)
+		)}
 		{#if !favoritesCollapsed}
 			<div class="pb-2">
 				{#if favorites.length === 0}
@@ -324,29 +302,7 @@
 				{:else}
 					{#each favorites as fav (fav.path)}
 						<div class="group relative">
-							<button
-								type="button"
-								class="{navItemClass} pr-9 {isActive(fav.path) ? navItemActiveClass : ''}"
-								onclick={() => handleNavigate(fav.path)}
-								oncontextmenu={(event) => placeMenu(event, { kind: 'favorite', path: fav.path })}
-								class:ring-1={dropTarget?.overPath === fav.path}
-								class:ring-inset={dropTarget?.overPath === fav.path}
-								class:ring-accent={dropTarget?.overPath === fav.path}
-								ondragover={(event) => {
-									if (fav.path && dropTarget?.over(event, fav.path)) event.stopPropagation();
-								}}
-								ondragleave={(event) => dropTarget?.leave(event)}
-								ondrop={(event) => {
-									if (fav.path) dropTarget?.drop(event, fav.path);
-								}}
-								onpointerenter={() => onFolderHover?.(fav.path)}
-								onpointerleave={() => onFolderHover?.(null)}
-							>
-								<Star size={16} class="shrink-0 opacity-80" />
-								<span class="flex-1 overflow-hidden text-ellipsis whitespace-nowrap"
-									>{fav.name}</span
-								>
-							</button>
+							{@render folderRow('favorite', fav, Star)}
 							<button
 								type="button"
 								class="absolute top-1 right-2 flex h-6 w-6 items-center justify-center rounded border-none bg-transparent text-text-muted opacity-0 transition-opacity group-hover:opacity-100 hover:bg-surface-secondary hover:text-text-primary"

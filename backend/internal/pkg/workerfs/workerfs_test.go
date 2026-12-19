@@ -118,6 +118,9 @@ func TestClientRoundTripsFilesystemCalls(t *testing.T) {
 	if ok, err := client.Exists(filepath.Join(root, "missing")); err != nil || ok {
 		t.Fatalf("Exists = %v, %v", ok, err)
 	}
+	if free, err := client.FreeSpace(root); err != nil || free == 0 {
+		t.Fatalf("FreeSpace = %d, %v", free, err)
+	}
 	if err := client.Chmod(path, 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -504,5 +507,47 @@ func TestClientKeepsModTimesOutsideTheNanosecondRange(t *testing.T) {
 	}
 	if !remote.ModTime().Equal(local.ModTime()) {
 		t.Fatalf("ModTime = %v, want %v", remote.ModTime(), local.ModTime())
+	}
+}
+
+// A replace must know the file it would delete is the item itself, even when
+// the worker reached it by another path.
+func TestClientInfosIdentifyTheSameFile(t *testing.T) {
+	client, _ := startWorker(t)
+	root := t.TempDir()
+	original, alias, other := filepath.Join(root, "a"), filepath.Join(root, "b"), filepath.Join(root, "c")
+	for _, path := range []string{original, other} {
+		if err := os.WriteFile(path, []byte("x"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Link(original, alias); err != nil {
+		t.Fatal(err)
+	}
+	stat := func(path string) fs.FileInfo {
+		t.Helper()
+		info, err := client.Lstat(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return info
+	}
+	entries, err := client.ReadDir(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	listed, err := entries[0].Info()
+	if err != nil {
+		t.Fatal(err)
+	}
+	local, err := os.Lstat(alias)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !filesystem.SameFile(stat(original), stat(alias)) || !filesystem.SameFile(listed, stat(alias)) || !filesystem.SameFile(stat(original), local) {
+		t.Fatal("one file by two paths is not the same file")
+	}
+	if filesystem.SameFile(stat(original), stat(other)) {
+		t.Fatal("two files are the same file")
 	}
 }
