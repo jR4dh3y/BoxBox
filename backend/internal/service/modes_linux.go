@@ -78,12 +78,13 @@ func (s *fileService) runnable(mount *model.MountPoint, fsPath string, info fs.F
 	return bytes.HasPrefix(head[:], []byte("#!")) || head == elfMagic
 }
 
-// changeMode gives the entry at fsPath, which info describes from an Lstat, the permission
-// bits perm and keeps its set-id and sticky bits; it returns the entry's mode afterwards.
-// The change goes through a descriptor that names the entry without following a final link,
-// is still the kind of entry the Lstat saw, and lies inside the mount, so nothing swapped in
-// after the Lstat is changed.
-func changeMode(fsys filesystem.FS, mount *model.MountPoint, fsPath string, info fs.FileInfo, perm fs.FileMode) (fs.FileMode, error) {
+// changeMode gives the entry at fsPath, a resolved path, which info describes from an Lstat,
+// the permission bits perm and keeps its set-id and sticky bits; it returns the entry's mode
+// afterwards. The change goes through a descriptor that names the entry without following a
+// final link and is still the kind of entry the Lstat saw. The descriptor must be at fsPath
+// itself, so no link swapped in above the entry, perhaps into a read-only mount, is followed,
+// and fsPath must still be writable.
+func changeMode(fsys filesystem.FS, mounts *mounts, fsPath string, info fs.FileInfo, perm fs.FileMode) (fs.FileMode, error) {
 	if info.Mode()&fs.ModeSymlink != 0 {
 		return 0, ErrLinkMode
 	}
@@ -106,15 +107,25 @@ func changeMode(fsys filesystem.FS, mount *model.MountPoint, fsPath string, info
 	case opened.Mode().Type() != info.Mode().Type():
 		return 0, ErrPathNotFound
 	}
-	if err := verifyOpenFileWithinMount(fsys, mount, file); err != nil {
+	if at, ok := openFilePath(file); ok && at != fsPath {
+		return 0, ErrPermissionDenied
+	}
+	if err := mounts.requireWritablePath(fsPath, false); err != nil {
 		return 0, err
 	}
-	if err := fsys.ChmodFile(file, perm|opened.Mode()&specialModeBits); err != nil {
+	special := opened.Mode() & specialModeBits
+	if err := fsys.ChmodFile(file, perm|special); err != nil {
 		return 0, modeError(err)
 	}
 	after, err := file.Stat()
 	if err != nil {
 		return 0, err
+	}
+	// The kernel clears set-group-ID without an error for a caller outside the item's group
+	// and without CAP_FSETID. Putting the old bits back restores the rest of the mode.
+	if special&fs.ModeSetgid != 0 && after.Mode()&fs.ModeSetgid == 0 {
+		_ = fsys.ChmodFile(file, opened.Mode().Perm()|special)
+		return 0, ErrSharedGroupCleared
 	}
 	return after.Mode(), nil
 }

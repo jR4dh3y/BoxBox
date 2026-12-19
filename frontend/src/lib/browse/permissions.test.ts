@@ -37,7 +37,8 @@ test('a toggle flips one bit and never reaches the set-id or sticky bits', () =>
 test('clicks during a write fold into one next write built on the shown mode', async () => {
 	const written: number[] = [];
 	const answers: (() => void)[] = [];
-	const writes = new PermissionWrites(
+	const writes = PermissionWrites.open(
+		'home/fold',
 		0o644,
 		(mode) => {
 			written.push(mode);
@@ -61,7 +62,8 @@ test('clicks during a write fold into one next write built on the shown mode', a
 });
 
 test('a refused write shows why and falls back to the last mode the server confirmed', async () => {
-	const writes = new PermissionWrites(
+	const writes = PermissionWrites.open(
+		'home/refused',
 		0o644,
 		async (mode) => {
 			if (mode & 0o020) throw new Error('Only the owner can change these permissions');
@@ -83,7 +85,8 @@ test('a refused write shows why and falls back to the last mode the server confi
 test('a write that fails after the dialog closed is reported, not left on the closed dialog', async () => {
 	let refuse!: (error: Error) => void;
 	const reported: string[] = [];
-	const writes = new PermissionWrites(
+	const writes = PermissionWrites.open(
+		'home/late',
 		0o644,
 		() => new Promise((_, reject) => (refuse = reject)),
 		(message) => reported.push(message)
@@ -94,4 +97,33 @@ test('a write that fails after the dialog closed is reported, not left on the cl
 	await new Promise((resolve) => setTimeout(resolve, 0));
 	assert.deepEqual(reported, ['Mount point is read-only']);
 	assert.equal(writes.error, null);
+});
+
+test('a reopened dialog continues the writes still running for the path', async () => {
+	const written: number[] = [];
+	const answers: (() => void)[] = [];
+	const write = (mode: number) => {
+		written.push(mode);
+		return new Promise<number>((resolve) => answers.push(() => resolve(mode)));
+	};
+	const fail = () => assert.fail('nothing failed');
+	const first = PermissionWrites.open('home/reopened', 0o644, write, fail);
+	first.toggle(0o100);
+	first.toggle(0o010);
+	first.close();
+	// Properties read the mode before the queued writes landed.
+	const reopened = PermissionWrites.open('home/reopened', 0o644, write, fail);
+	assert.equal(reopened.shown, 0o754, 'the reopened controls show the pending mode');
+	reopened.toggle(0o001);
+	for (let answer = answers.shift(); answer; answer = answers.shift()) {
+		answer();
+		await new Promise((resolve) => setTimeout(resolve, 0));
+	}
+	assert.deepEqual(written, [0o744, 0o755], 'one queue, with the newest click written last');
+	assert.equal(reopened.shown, 0o755);
+	reopened.close();
+	// Idle and closed: the next dialog starts from the server's mode.
+	const later = PermissionWrites.open('home/reopened', 0o700, write, fail);
+	assert.equal(later.shown, 0o700);
+	later.close();
 });

@@ -17,6 +17,6 @@ func (s *fileService) permissions(*model.MountPoint, string, string, fs.FileInfo
 	return nil
 }
 
-func changeMode(filesystem.FS, *model.MountPoint, string, fs.FileInfo, fs.FileMode) (fs.FileMode, error) {
+func changeMode(filesystem.FS, *mounts, string, fs.FileInfo, fs.FileMode) (fs.FileMode, error) {
 	return 0, ErrModeUnsupported
 }

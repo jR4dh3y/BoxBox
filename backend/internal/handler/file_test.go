@@ -293,6 +293,7 @@ func TestPatchChangesTheModeOrSavesContent(t *testing.T) {
 		{fmt.Errorf("%w: %w", service.ErrModeRefused, syscall.EPERM), http.StatusForbidden, model.ErrCodePermissionDenied},
 		{fmt.Errorf("%w: %w", service.ErrReadOnlyFilesystem, syscall.EROFS), http.StatusForbidden, model.ErrCodeReadOnly},
 		{service.ErrModeUnsupported, http.StatusNotImplemented, model.ErrCodeValidationError},
+		{service.ErrSharedGroupCleared, http.StatusForbidden, model.ErrCodePermissionDenied},
 	} {
 		rec := patch(createFileTestRouter(NewFileHandler(refusingModeService{fileSvc, refusal.err})), `{"mode":420}`)
 		var response model.ErrorResponse

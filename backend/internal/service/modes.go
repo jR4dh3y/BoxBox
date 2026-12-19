@@ -15,7 +15,7 @@ func (s *fileService) SetMode(ctx context.Context, path string, perm fs.FileMode
 	if perm&^fs.ModePerm != 0 {
 		return 0, ErrInvalidOperation
 	}
-	mount, fsPath, err := s.mounts.resolve(path, writeEntry)
+	_, fsPath, err := s.mounts.resolve(path, writeEntry)
 	if err != nil {
 		return 0, err
 	}
@@ -26,7 +26,7 @@ func (s *fileService) SetMode(ctx context.Context, path string, perm fs.FileMode
 		}
 		return 0, err
 	}
-	mode, err := changeMode(s.fs, mount, fsPath, info, perm)
+	mode, err := changeMode(s.fs, s.mounts, fsPath, info, perm)
 	if err != nil {
 		return 0, err
 	}

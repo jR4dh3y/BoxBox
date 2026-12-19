@@ -29,6 +29,7 @@ var serviceErrorMappings = []ErrorMapping{
 	{service.ErrPermissionDenied, "Permission denied", model.ErrCodePermissionDenied, http.StatusForbidden},
 	// Before fs.ErrPermission, which the kernel's EPERM also matches.
 	{service.ErrModeRefused, "Only the owner can change these permissions, and only if the item is not locked", model.ErrCodePermissionDenied, http.StatusForbidden},
+	{service.ErrSharedGroupCleared, "This account is not in the item's group, so the change cleared its shared-group bit. The other permissions were put back; an administrator can set the bit again.", model.ErrCodePermissionDenied, http.StatusForbidden},
 	{service.ErrReadOnlyFilesystem, "Mount point is read-only", model.ErrCodeReadOnly, http.StatusForbidden},
 	{service.ErrLinkMode, "A link has no permissions of its own. Change the item it points to.", model.ErrCodeValidationError, http.StatusBadRequest},
 	{service.ErrModeUnsupported, "This server cannot change permissions on its operating system", model.ErrCodeValidationError, http.StatusNotImplemented},

@@ -31,8 +31,10 @@
 		group: string | null;
 	} = $props();
 
-	// The server's first answer seeds the writes, which own the mode from then on.
-	const writes = new PermissionWrites(
+	// The server's first answer seeds the writes, which own the mode from then on. Writes a
+	// closed dialog left running carry on here instead.
+	const writes = PermissionWrites.open(
+		untrack(() => path),
 		untrack(() => permissions.mode),
 		(mode) => setMode(path, mode),
 		(message) => toastStore.error(message)

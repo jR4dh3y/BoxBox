@@ -152,6 +152,7 @@ The same route saves file content when the body holds `content`. The body must h
 | --- | --- | --- |
 | `400` | `VALIDATION_ERROR` | `mode` is above `511` (`0o777`), negative or not a number; the body holds both fields, neither, or a null one; the item is a link. |
 | `403` | `PERMISSION_DENIED` | The mount is read-only in BoxBox, or the kernel refused: the item belongs to someone else, or is immutable or append-only (`Only the owner can change these permissions, and only if the item is not locked`). |
+| `403` | `PERMISSION_DENIED` | The item has setgid and the server's file identity is not in its group, so the kernel cleared setgid along with the change. The server puts the old permission bits back; setgid stays cleared until an administrator sets it again. |
 | `403` | `READ_ONLY` | The kernel holds the file system read-only. |
 | `404` | `NOT_FOUND` | The item does not exist. |
 | `501` | `VALIDATION_ERROR` | The server does not run on Linux. |

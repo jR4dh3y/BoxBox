@@ -110,8 +110,8 @@ func TestChangeModeRefusesALinkSwappedInAfterTheLstat(t *testing.T) {
 	outside := t.TempDir()
 	secret := filepath.Join(outside, "secret")
 	place(t, secret, "secret", 0o600)
-	mount := &model.MountPoint{Name: "home", Path: home}
 	fsys := filesystem.NewOsFS()
+	homeMounts := newMounts(fsys, fixedMounts([]model.MountPoint{{Name: "home", Path: home}}))
 	for name, create := range map[string]func(string) error{
 		"file":   func(path string) error { return os.WriteFile(path, nil, 0o600) },
 		"folder": func(path string) error { return os.Mkdir(path, 0o700) },
@@ -131,7 +131,7 @@ func TestChangeModeRefusesALinkSwappedInAfterTheLstat(t *testing.T) {
 		if err := os.Symlink(secret, path); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := changeMode(fsys, mount, path, info, 0o666); err == nil {
+		if _, err := changeMode(fsys, homeMounts, path, info, 0o666); err == nil {
 			t.Errorf("%s swapped for a link: changeMode succeeded", name)
 		}
 		if got := modeOf(t, secret); got != 0o600 {
@@ -288,5 +288,71 @@ func TestChmodJobNeedsAModeAndAWritableFolder(t *testing.T) {
 	}
 	if _, err := svc.Create(ctx, model.JobParams{Type: model.JobTypeChmod, SourcePath: "archive", Mode: &valid}); !errors.Is(err, ErrPermissionDenied) {
 		t.Errorf("chmod on a read-only mount = %v, want ErrPermissionDenied", err)
+	}
+}
+
+// swappingFS swaps folder for a link to target once the walk has listed folder's parent, as
+// someone racing the walk would.
+type swappingFS struct {
+	filesystem.FS
+	parent, folder, target string
+}
+
+func (f *swappingFS) ReadDirLimit(name string, limit int) ([]fs.DirEntry, bool, error) {
+	entries, truncated, err := f.FS.ReadDirLimit(name, limit)
+	if name == f.parent && err == nil {
+		if err := os.RemoveAll(f.folder); err != nil {
+			return nil, false, err
+		}
+		if err := os.Symlink(f.target, f.folder); err != nil {
+			return nil, false, err
+		}
+	}
+	return entries, truncated, err
+}
+
+func TestChmodJobLeavesAReadOnlyMountReachedThroughASwappedFolder(t *testing.T) {
+	home := t.TempDir()
+	protected := filepath.Join(home, "protected")
+	folder(t, protected, 0o755)
+	secret := filepath.Join(protected, "secret")
+	place(t, secret, "secret", 0o600)
+	project := filepath.Join(home, "project")
+	folder(t, project, 0o755)
+	folder(t, filepath.Join(project, "sub"), 0o700)
+	mountList := []model.MountPoint{{Name: "home", Path: home}, {Name: "protected", Path: protected, ReadOnly: true}}
+	fsys := &swappingFS{FS: filesystem.NewOsFS(), parent: project, folder: filepath.Join(project, "sub"), target: protected}
+	mode := uint32(0o750)
+
+	job := runJobOn(t, fsys, mountList, model.JobParams{Type: model.JobTypeChmod, SourcePath: "home/project", Mode: &mode})
+	// The walk lists the link's target, then each item it reached is skipped; the link
+	// itself is left alone, as any link is.
+	if job.State != model.JobStateCompleted || job.Skipped != 1 {
+		t.Fatalf("job = %s skipped %d (%s), want completed with secret skipped", job.State, job.Skipped, job.Error)
+	}
+	if got := modeOf(t, secret); got != 0o600 {
+		t.Fatalf("a file on the read-only mount changed to %o", got)
+	}
+}
+
+// clearingSetgidFS changes modes as the kernel does for a caller outside the item's group.
+type clearingSetgidFS struct{ filesystem.FS }
+
+func (f clearingSetgidFS) ChmodFile(file afero.File, mode os.FileMode) error {
+	return f.FS.ChmodFile(file, mode&^os.ModeSetgid)
+}
+
+func TestSetModeReportsAClearedSharedGroupBit(t *testing.T) {
+	home := t.TempDir()
+	shared := filepath.Join(home, "shared")
+	folder(t, shared, 0o775|os.ModeSetgid)
+	mountList := []model.MountPoint{{Name: "home", Path: home}}
+	svc := NewFileService(clearingSetgidFS{filesystem.NewOsFS()}, FileServiceConfig{MountPoints: mountList})
+
+	if _, err := svc.SetMode(context.Background(), "home/shared", 0o755); !errors.Is(err, ErrSharedGroupCleared) {
+		t.Fatalf("SetMode = %v, want ErrSharedGroupCleared", err)
+	}
+	if got := modeOf(t, shared); got != 0o775 {
+		t.Fatalf("shared mode = %o, want the old 775 put back", got)
 	}
 }

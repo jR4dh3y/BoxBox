@@ -32,6 +32,9 @@ var (
 	// ErrModeRefused is the kernel refusing a mode change: the item is someone else's, or
 	// immutable or append-only.
 	ErrModeRefused = errors.New("the system refused to change the permissions")
+	// ErrSharedGroupCleared is a mode change after which the kernel cleared set-group-ID, as it
+	// does without an error for a caller outside the item's group.
+	ErrSharedGroupCleared = errors.New("this account is not in the item's group, so changing its permissions cleared its shared-group bit; the other permissions were put back")
 	// ErrLinkMode refuses a mode change on a link, which has no permissions of its own.
 	ErrLinkMode = errors.New("a link has no permissions of its own")
 	// ErrModeUnsupported refuses a mode change on a server that does not offer them.

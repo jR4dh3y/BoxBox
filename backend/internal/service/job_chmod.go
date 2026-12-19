@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io/fs"
 
 	"github.com/jR4dh3y/BoxBox/backend/internal/model"
@@ -38,19 +39,23 @@ func (s *jobService) executeChmod(ctx context.Context, job *model.Job) error {
 		return err
 	}
 	perm := fs.FileMode(job.Mode)
-	mount := &model.MountPoint{Path: job.ResolvedSourceRoot}
 	for index := len(manifest) - 1; index >= 0; index-- {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
 		entry := manifest[index]
 		if wanted, ok := modeBelow(perm, entry.Metadata); ok && entry.Metadata.Mode().Perm() != wanted {
-			_, err := changeMode(s.fs, mount, entry.Path, entry.Metadata, wanted)
+			_, err := changeMode(s.fs, s.mounts, entry.Path, entry.Metadata, wanted)
 			switch {
 			// Gone, or replaced, since the walk.
 			case err == nil, errors.Is(err, fs.ErrNotExist), errors.Is(err, ErrPathNotFound):
+			// Refused, or reached through a link swapped in during the walk, perhaps into a
+			// read-only mount.
 			case errors.Is(err, fs.ErrPermission), errors.Is(err, ErrPermissionDenied), errors.Is(err, ErrLinkMode):
 				skipped++
+			// Stop before the kernel clears the bit on more folders.
+			case errors.Is(err, ErrSharedGroupCleared):
+				return fmt.Errorf("%s: %w", entry.RelativePath, err)
 			// Nothing else on that file system will change either.
 			case errors.Is(err, ErrReadOnlyFilesystem):
 				return ErrReadOnlyFilesystem
