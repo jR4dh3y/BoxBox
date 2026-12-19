@@ -124,9 +124,12 @@ test('paired copies reserve sibling names, keep both or skip without asking the 
 		}
 	);
 	assert.equal(result.jobs.length, 2);
+	// Paired copies are plain copy requests: a fresh name each, and never `ask`.
+	const copies = requests.flatMap((r) => (r.type === 'copy' ? [r] : []));
+	assert.equal(copies.length, requests.length);
 	assert.deepEqual(
-		requests.map((r) => r.destPath),
+		copies.map((r) => r.destPath),
 		[dir + '/a (copy 2).txt', dir + '/a (copy 3).txt']
 	);
-	assert.ok(requests.every((r) => !r.ask));
+	assert.ok(copies.every((r) => !r.ask));
 });
