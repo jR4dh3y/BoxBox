@@ -518,7 +518,9 @@ func TestTheItemThroughOverlappingMountsIsNamedNotReplaced(t *testing.T) {
 	if err := os.Mkdir(alias, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := syscall.Mount(filepath.Join(jobs.root, "a"), alias, "", syscall.MS_BIND, ""); err != nil {
+	if err := syscall.Mount(filepath.Join(jobs.root, "a"), alias, "", syscall.MS_BIND, ""); errors.Is(err, syscall.EPERM) {
+		t.Skip("bind mounts need CAP_SYS_ADMIN")
+	} else if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = syscall.Unmount(alias, 0) })
@@ -535,6 +537,17 @@ func TestTheItemThroughOverlappingMountsIsNamedNotReplaced(t *testing.T) {
 	id := jobs.start(model.JobTypeMove, "a/dir", "b/alias/dir")
 	if job := jobs.finished(id); job.State != model.JobStateCompleted || jobs.read("a/dir/f.txt") != "same" {
 		t.Fatalf("move onto itself = %+v", job)
+	}
+
+	// The folder that holds the item, reached through the alias, cannot be replaced.
+	id = jobs.start(model.JobTypeCopy, "a/dir/f.txt", "b/alias/dir")
+	question := jobs.question(id)
+	if conflict := conflictOf(t, question); conflict.CanReplace {
+		t.Fatalf("conflict = %+v", conflict)
+	}
+	jobs.answer(id, question, model.AnswerSkip, false)
+	if job := jobs.finished(id); job.State != model.JobStateCompleted || jobs.read("a/dir/f.txt") != "same" {
+		t.Fatalf("skipped job = %+v", job)
 	}
 }
 
@@ -607,5 +620,201 @@ func TestASkippedPartialCopyCountsItsBytesOnce(t *testing.T) {
 	})
 	if ok || err != nil || transfer.counter.done != 7 || job.Progress != 70 {
 		t.Fatalf("attempt = %v, %v; done = %d, progress = %d", ok, err, transfer.counter.done, job.Progress)
+	}
+}
+
+// swapForLink moves the folder at path aside and puts a link to target there.
+func (j *askingJobs) swapForLink(path, target string) {
+	j.t.Helper()
+	full := filepath.Join(j.root, path)
+	if err := os.Rename(full, full+"-real"); err != nil {
+		j.t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(j.root, target), full); err != nil {
+		j.t.Fatal(err)
+	}
+}
+
+func TestAnAnswerAfterAFolderBecameALinkStaysInsideTheMount(t *testing.T) {
+	for _, tt := range []struct {
+		name, source, destination, swap string
+		answer                          model.JobAnswer
+	}{
+		{name: "rename", source: "a/f.txt", destination: "b/sub/f.txt", swap: "b/sub", answer: model.AnswerRename},
+		{name: "replace", source: "a/f.txt", destination: "b/sub/f.txt", swap: "b/sub", answer: model.AnswerReplace},
+		{name: "merge", source: "a/sub", destination: "b/sub", swap: "b/sub", answer: model.AnswerMerge},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			jobs := newAskingJobs(t, nil)
+			jobs.write("a/f.txt", "new")
+			jobs.write("a/sub/f.txt", "new")
+			jobs.write("b/sub/f.txt", "old")
+			if err := os.Mkdir(filepath.Join(jobs.root, "outside"), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			id := jobs.start(model.JobTypeCopy, tt.source, tt.destination)
+			question := jobs.question(id)
+			// While the question waits, the destination's folder becomes a link out of the mount.
+			jobs.swapForLink(tt.swap, "outside")
+			jobs.answer(id, question, tt.answer, false)
+			failure := jobs.question(id)
+			if _, ok := failure.Body.(model.FailedQuestion); !ok {
+				t.Fatalf("question = %#v", failure.Body)
+			}
+			jobs.answer(id, failure, model.AnswerSkip, false)
+			if job := jobs.finished(id); job.State != model.JobStateCompleted || job.Skipped != 1 {
+				t.Fatalf("job = %+v", job)
+			}
+			if entries, err := os.ReadDir(filepath.Join(jobs.root, "outside")); err != nil || len(entries) != 0 {
+				t.Fatalf("outside the mount: %v, %v", entries, err)
+			}
+			if jobs.read("b/sub-real/f.txt") != "old" {
+				t.Fatal("the original changed")
+			}
+		})
+	}
+}
+
+func TestAskingCopyOntoALinkReplacesTheLink(t *testing.T) {
+	jobs := newAskingJobs(t, nil)
+	jobs.write("a/f.txt", "new")
+	jobs.write("b/valuable.txt", "precious")
+	if err := os.Symlink("valuable.txt", filepath.Join(jobs.root, "b/link.txt")); err != nil {
+		t.Fatal(err)
+	}
+	id := jobs.start(model.JobTypeCopy, "a/f.txt", "b/link.txt")
+	question := jobs.question(id)
+	if conflict := conflictOf(t, question); conflict.Name != "link.txt" || !conflict.CanReplace {
+		t.Fatalf("conflict = %+v", conflict)
+	}
+	jobs.answer(id, question, model.AnswerReplace, false)
+	if job := jobs.finished(id); job.State != model.JobStateCompleted {
+		t.Fatalf("job = %+v", job)
+	}
+	info, err := os.Lstat(filepath.Join(jobs.root, "b/link.txt"))
+	if err != nil || !info.Mode().IsRegular() || jobs.read("b/link.txt") != "new" {
+		t.Fatalf("b/link.txt = %v, %v", info, err)
+	}
+	if jobs.read("b/valuable.txt") != "precious" {
+		t.Fatal("the link's target was replaced")
+	}
+}
+
+// chmod sets a test folder's mode and restores it for cleanup.
+func (j *askingJobs) chmod(path string, mode os.FileMode) {
+	j.t.Helper()
+	full := filepath.Join(j.root, path)
+	if err := os.Chmod(full, mode); err != nil {
+		j.t.Fatal(err)
+	}
+	j.t.Cleanup(func() { _ = os.Chmod(full, 0o755) })
+}
+
+func TestAnUnreadableFolderAsksWhenItsTurnComes(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root reads every folder")
+	}
+	jobs := newAskingJobs(t, nil)
+	jobs.write("a/dir/ok.txt", "ok")
+	jobs.write("a/dir/locked/x.txt", "x")
+	jobs.chmod("a/dir/locked", 0o300)
+	// The copy takes the mode the folder had when the job read it.
+	t.Cleanup(func() { _ = os.Chmod(filepath.Join(jobs.root, "b/dir/locked"), 0o755) })
+	id := jobs.start(model.JobTypeCopy, "a/dir", "b/dir")
+	failure := jobs.question(id)
+	if failed, ok := failure.Body.(model.FailedQuestion); !ok || failed.Path != "a/dir/locked" || failed.Error != "permission denied" {
+		t.Fatalf("question = %#v", failure.Body)
+	}
+	jobs.chmod("a/dir/locked", 0o755)
+	jobs.answer(id, failure, model.AnswerRetry, false)
+	if job := jobs.finished(id); job.State != model.JobStateCompleted || job.Skipped != 0 {
+		t.Fatalf("job = %+v", job)
+	}
+	if jobs.read("b/dir/ok.txt") != "ok" || jobs.read("b/dir/locked/x.txt") != "x" {
+		t.Fatal("the folders were not copied")
+	}
+}
+
+func TestAskingCopyOfAReadOnlyFolder(t *testing.T) {
+	jobs := newAskingJobs(t, nil)
+	jobs.write("a/ro/sub/x.txt", "x")
+	jobs.chmod("a/ro/sub", 0o555)
+	jobs.chmod("a/ro", 0o555)
+	t.Cleanup(func() {
+		_ = os.Chmod(filepath.Join(jobs.root, "b/ro"), 0o755)
+		_ = os.Chmod(filepath.Join(jobs.root, "b/ro/sub"), 0o755)
+	})
+	id := jobs.start(model.JobTypeCopy, "a/ro", "b/ro")
+	if job := jobs.finished(id); job.State != model.JobStateCompleted {
+		t.Fatalf("job = %+v", job)
+	}
+	if jobs.read("b/ro/sub/x.txt") != "x" {
+		t.Fatal("the file was not copied")
+	}
+	for _, folder := range []string{"b/ro", "b/ro/sub"} {
+		if info, err := os.Stat(filepath.Join(jobs.root, folder)); err != nil || info.Mode().Perm() != 0o555 {
+			t.Fatalf("%s = %v, %v", folder, info, err)
+		}
+	}
+}
+
+func TestASkippedReplaceKeepsTheOldEntryWhenItsNameIsTaken(t *testing.T) {
+	jobs := newAskingJobs(t, &flakyFS{FS: filesystem.NewOsFS(), fails: map[string]int{"bad": -1}})
+	jobs.write("a/bad", "new")
+	jobs.write("b/bad/old.txt", "old")
+	id := jobs.start(model.JobTypeCopy, "a/bad", "b/bad")
+	jobs.answer(id, jobs.question(id), model.AnswerReplace, false)
+	failure := jobs.question(id)
+	if _, ok := failure.Body.(model.FailedQuestion); !ok {
+		t.Fatalf("question = %#v", failure.Body)
+	}
+	// Another writer takes the name while the failure waits.
+	jobs.write("b/bad", "other")
+	jobs.answer(id, failure, model.AnswerSkip, false)
+	job := jobs.finished(id)
+	if job.State != model.JobStateFailed || !strings.Contains(job.Error, "b/bad (old 1)") {
+		t.Fatalf("job = %+v", job)
+	}
+	if jobs.read("b/bad") != "other" || jobs.read("b/bad (old 1)/old.txt") != "old" || len(jobs.hidden("b")) != 0 {
+		t.Fatalf("b/bad = %q, kept = %q, hidden = %v", jobs.read("b/bad"), jobs.read("b/bad (old 1)/old.txt"), jobs.hidden("b"))
+	}
+}
+
+func TestAskingJobsPastTheLimitStayPending(t *testing.T) {
+	for _, tt := range []struct {
+		name            string
+		perOwner, inAll int
+	}{
+		{name: "per owner", perOwner: 1, inAll: askingJobsInAll},
+		{name: "in all", perOwner: askingJobsPerOwner, inAll: 1},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			jobs := newAskingJobsWithWorkers(t, nil, 2)
+			jobs.svc.asking.perOwner, jobs.svc.asking.inAll = tt.perOwner, tt.inAll
+			for _, name := range []string{"one", "two"} {
+				jobs.write("a/"+name, "new")
+				jobs.write("b/"+name, "old")
+			}
+			first := jobs.start(model.JobTypeCopy, "a/one", "b/one")
+			question := jobs.question(first)
+			second := jobs.start(model.JobTypeCopy, "a/two", "b/two")
+			// A job that does not ask is not held back.
+			jobs.write("a/free", "free")
+			free, err := jobs.svc.Create(context.Background(), model.JobParams{Type: model.JobTypeCopy, SourcePath: "a/free", DestPath: "b/free"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if job := jobs.finished(free.ID); job.State != model.JobStateCompleted {
+				t.Fatalf("free job = %+v", job)
+			}
+			if job, _ := jobs.svc.Get(context.Background(), second); job.State != model.JobStatePending {
+				t.Fatalf("second job = %+v", job)
+			}
+			jobs.answer(first, question, model.AnswerSkip, false)
+			jobs.answer(second, jobs.question(second), model.AnswerSkip, false)
+			if job := jobs.finished(second); job.State != model.JobStateCompleted {
+				t.Fatalf("second job = %+v", job)
+			}
+		})
 	}
 }

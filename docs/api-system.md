@@ -52,7 +52,7 @@ An asking job stops in state `waiting` with a `question`, and continues when the
 | `kind` | Asked when | Fields | Answers |
 | --- | --- | --- | --- |
 | `conflict` | `name` is taken in the folder `parent`, at the top or inside a merged folder | `existing` and `incoming` (`isDir`, `size`, `modified`), `renameTo`, `canMerge`, `canReplace` | `skip`, `rename`, `replace` if `canReplace`, `merge` if `canMerge` |
-| `failed` | One step on the item at `path` failed with `error` | `path`, `error` | `skip`, `retry` |
+| `failed` | One step on the item at `path` failed with `error`, or a folder there could not be read | `path`, `error` | `skip`, `retry` |
 | `noSpace` | Before copying, the job needs `needed` bytes and the destination has `free` | `needed`, `free` | `continue`, or cancel the job |
 
 ```json
@@ -80,11 +80,14 @@ An asking job stops in state `waiting` with a `question`, and continues when the
 ```
 
 - `rename` writes the item as `renameTo`, the first free `name (copy N).ext`.
-- `replace` keeps the existing entry until the item is in place. A file or link is written to a hidden sibling and renamed over the existing file or link; a move within one filesystem renames the item itself over it. A folder, or a file meeting a folder, first moves the existing entry to a hidden name, and removes it once the item has arrived. If the item does not arrive, because it was skipped, failed or the job was cancelled, the existing entry goes back. A cross-filesystem folder move that stops part way keeps the items it already moved, and the replaced folder is removed. `replace` is not offered when the item is inside the existing entry.
+- `replace` keeps the existing entry until the item is in place. A file or link is written to a hidden sibling and renamed over the existing file or link; a move within one filesystem renames the item itself over it. A folder, or a file meeting a folder, first moves the existing entry to a hidden name, and removes it once the item has arrived. If the item does not arrive, because it was skipped, failed or the job was cancelled, the existing entry goes back. If another writer took the name meanwhile, the existing entry is kept as `name (old N).ext` and the job fails with an error that names it. A cross-filesystem folder move that stops part way keeps the items it already moved, and the replaced folder is removed. `replace` is not offered when the item is inside the existing entry, also when the existing folder reaches the item through another path such as a bind mount. A link at the destination is replaced as a link; what it points to is not touched.
 - `merge` puts a folder's items into the existing folder and asks again where names meet. A merged move removes the source folder only once it is empty, so skipped items stay where they were.
 - A copy onto itself, also when the destination reaches the same file by another path such as a bind mount, is renamed without asking; a move onto itself does nothing. The server compares the device and inode, not only the path.
 - The free-space check runs once per job, before writing, and counts only that job's item. A move checks only when it crosses filesystems, since a rename takes no space. Where free space is unknown, it does not ask. The web app starts one job per pasted item, so it asks about space at most once per paste and applies the answer to the rest of the paste.
+- A copied folder gets its source's mode after its items are in, so a read-only folder copies with its items.
+- After each answer, the job checks again that every folder it writes into is still the real folder inside the mount, so a folder swapped for a link while the question waited asks `failed` instead of being followed.
 - A waiting job does not take one of the server's job workers, so unanswered questions do not hold up other jobs. An unanswered question fails the job with `No answer` after one hour.
+- At most 16 asking jobs of one user, and 64 in all, run or wait at once, since a waiting folder copy keeps its folder tree in memory. Later asking jobs stay `pending` until one of those ends; jobs that do not ask are not held back.
 
 A completed job that left items out has `"skipped": N`.
 

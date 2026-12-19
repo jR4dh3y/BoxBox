@@ -17,7 +17,7 @@ class TransferQuestions {
 	private batches = new TransferBatches();
 	/** Questions answered from here; a job's snapshot shows one until the next event. */
 	private sent = new SvelteSet<string>();
-	/** Questions whose remembered answer failed to send; the user answers them. */
+	/** Questions whose answer failed to send; the user answers them. */
 	private unsent = new SvelteSet<string>();
 
 	/** The question to show: the oldest one that its batch does not answer itself. */
@@ -46,13 +46,13 @@ class TransferQuestions {
 			);
 	}
 
-	answer(job: WaitingJob, answer: JobAnswer, applyToRest: boolean): Promise<void> {
+	async answer(job: WaitingJob, answer: JobAnswer, applyToRest: boolean): Promise<void> {
 		const reply = { answer, applyToRest };
+		// Only an answer the server took applies to the rest of the batch.
+		if (!(await this.send(job, reply))) return;
 		this.batches.remember(job.id, job.question, reply);
-		const sent = this.send(job, reply);
 		// Jobs of the batch that already wait take a remembered answer now.
 		this.answerRemembered(jobsStore.waiting);
-		return sent;
 	}
 
 	/** Answers the waiting jobs their batch has an answer for. An effect calls this. */
@@ -61,7 +61,7 @@ class TransferQuestions {
 			const id = job.question.id;
 			if (untrack(() => this.sent.has(id) || this.unsent.has(id))) continue;
 			const reply = this.batches.replyFor(job.id, job.question);
-			if (reply) void this.send(job, reply, true);
+			if (reply) void this.send(job, reply);
 		}
 	}
 
@@ -76,19 +76,23 @@ class TransferQuestions {
 		if (failure) toastStore.error(message(failure.reason, 'Could not cancel transfer'));
 	}
 
-	private async send(job: WaitingJob, reply: Reply, remembered = false): Promise<void> {
+	/** Sends a reply and reports whether the server took it. */
+	private async send(job: WaitingJob, reply: Reply): Promise<boolean> {
 		const id = job.question.id;
 		this.sent.add(id);
 		this.unsent.delete(id);
 		try {
 			// Live updates report what the job does next; this reply may already be older.
 			await answerJob(job.id, id, reply.answer, reply.applyToRest);
+			return true;
 		} catch (error) {
 			// A conflict means the question closed meanwhile: answered elsewhere, cancelled or timed out.
-			if (error instanceof ApiRequestError && error.status === 409) return;
+			if (error instanceof ApiRequestError && error.status === 409) return false;
 			this.sent.delete(id);
-			if (remembered) this.unsent.add(id);
+			// The question still waits, so the user sees it again.
+			this.unsent.add(id);
 			toastStore.error(message(error, 'Could not answer'));
+			return false;
 		}
 	}
 }

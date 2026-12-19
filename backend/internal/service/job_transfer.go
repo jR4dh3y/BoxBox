@@ -19,8 +19,12 @@ import (
 var (
 	errIntoItself   = errors.New("a folder cannot be copied or moved into itself")
 	errSpecialEntry = errors.New("only files, folders and links can be transferred")
-	// errTaken means another writer took a free name; the item asks about it.
+	// errTaken means another writer took a free name, or changed a taken
+	// one; put looks at the name again.
 	errTaken = errors.New("the name was taken during the transfer")
+	// errFolderChanged means a folder on an item's path is no longer the real
+	// folder the job resolved, such as one swapped for a link.
+	errFolderChanged = errors.New("a folder on the way changed during the transfer")
 )
 
 // conflictKinds is whether a conflict's existing and incoming entries are
@@ -45,18 +49,24 @@ type askingTransfer struct {
 	move bool
 
 	sourceRoot, destRoot string
+	// Real paths of the mount roots, and the folders confirmed inside them
+	// since the last question.
+	sourceReal, destReal string
+	confirmed            map[string]bool
 	// Real parent folders of the job's paths and their virtual names, for questions.
 	sourceDir, sourceVirtualDir string
 	destDir, destVirtualDir     string
 
 	// children lists each source folder's entries from one traversal; sizes
 	// holds the bytes of regular files below each source folder. A move reads
-	// them only when a rename cannot do the work.
+	// them only when a rename cannot do the work. A folder that could not be
+	// listed is in unreadable, and fails when its turn comes.
 	root       string
 	rootInfo   fs.FileInfo
 	treeLoaded bool
 	children   map[string][]WalkEntry
 	sizes      map[string]int64
+	unreadable map[string]error
 	counter    *byteCounter
 	// spaceChecked is set once a move knows it crosses filesystems.
 	spaceChecked bool
@@ -76,10 +86,19 @@ func (s *jobService) executeAskingTransfer(ctx context.Context, job *model.Job, 
 		sourceRoot: job.ResolvedSourceRoot, destRoot: job.ResolvedDestRoot,
 		sourceDir: filepath.Dir(source), sourceVirtualDir: path.Dir(job.SourcePath),
 		destDir: filepath.Dir(target), destVirtualDir: path.Dir(job.DestPath),
-		root:     source,
-		children: map[string][]WalkEntry{},
-		sizes:    map[string]int64{},
-		policy:   answerPolicy{conflicts: map[conflictKinds]model.JobAnswer{}},
+		root:       source,
+		confirmed:  map[string]bool{},
+		children:   map[string][]WalkEntry{},
+		sizes:      map[string]int64{},
+		unreadable: map[string]error{},
+		policy:     answerPolicy{conflicts: map[conflictKinds]model.JobAnswer{}},
+	}
+	var err error
+	if t.sourceReal, err = s.fs.EvalSymlinks(t.sourceRoot); err != nil {
+		return err
+	}
+	if t.destReal, err = s.fs.EvalSymlinks(t.destRoot); err != nil {
+		return err
 	}
 	// A move acts on a link itself; a copy's source is already resolved.
 	stat := s.fs.Stat
@@ -103,7 +122,7 @@ func (s *jobService) executeAskingTransfer(ctx context.Context, job *model.Job, 
 			return err
 		}
 	}
-	ok, err := t.attempt(source, t.counter.total, func() error { return s.fs.MkdirAll(t.destDir, 0o755) })
+	ok, err := t.attempt(source, t.counter.total, func() error { return s.fs.MkdirAll(t.destDir, 0o755) }, target)
 	if ok {
 		err = t.put(source, info, target)
 	}
@@ -120,24 +139,37 @@ func (t *askingTransfer) loadTree() error {
 		return nil
 	}
 	t.treeLoaded = true
-	manifest, _, err := t.s.collectManifest(t.ctx, t.root, true)
-	if err != nil {
-		return err
+	return t.read(t.root)
+}
+
+// read adds the tree below folder to the loaded tree and its bytes to the
+// job's size. A folder that cannot be listed goes to unreadable instead of
+// failing the job.
+func (t *askingTransfer) read(folder string) error {
+	var bytes int64
+	options := WalkOptions{
+		IncludeHidden: true, LoadMetadata: true, IncludeSymlinks: true,
+		UnreadableFolder: func(path string, err error) { t.unreadable[path] = err },
 	}
-	for _, entry := range manifest {
+	err := t.s.walker.Walk(t.ctx, folder, options, func(entry WalkEntry) error {
 		parent := filepath.Dir(entry.Path)
 		t.children[parent] = append(t.children[parent], entry)
 		if !entry.Metadata.Mode().IsRegular() {
-			continue
+			return nil
 		}
-		for folder := parent; ; folder = filepath.Dir(folder) {
-			t.sizes[folder] += entry.Metadata.Size()
-			if folder == t.root || folder == filepath.Dir(folder) {
+		bytes += entry.Metadata.Size()
+		for dir := parent; ; dir = filepath.Dir(dir) {
+			t.sizes[dir] += entry.Metadata.Size()
+			if dir == t.root || dir == filepath.Dir(dir) {
 				break
 			}
 		}
+		return nil
+	})
+	if err != nil {
+		return err
 	}
-	t.counter.total = t.sizes[t.root]
+	t.counter.total += bytes
 	t.s.updateJobIf(t.job, func(job *model.Job) bool {
 		job.BytesTotal = t.counter.total
 		return true
@@ -163,9 +195,13 @@ func (t *askingTransfer) put(source string, info fs.FileInfo, target string) err
 		if err := t.ctx.Err(); err != nil {
 			return err
 		}
-		existing, err := t.s.fs.Lstat(target)
+		var existing fs.FileInfo
+		err := t.confirm(target)
+		if err == nil {
+			existing, err = t.s.fs.Lstat(target)
+		}
 		if errors.Is(err, fs.ErrNotExist) {
-			err = t.place(source, info, target)
+			_, err = t.place(source, info, target)
 			if errors.Is(err, errTaken) {
 				continue
 			}
@@ -187,7 +223,7 @@ func (t *askingTransfer) put(source string, info fs.FileInfo, target string) err
 			answer, err = t.conflict(source, info, target, existing)
 		}
 		if err == nil && answer == model.AnswerRename {
-			if target, err = t.freeName(target); err == nil {
+			if target, err = t.freeName(target, "copy"); err == nil {
 				continue
 			}
 		}
@@ -226,7 +262,7 @@ func (t *askingTransfer) stopped(err error) bool {
 // Skip, Rename, Replace or Merge. A remembered answer that fits is not asked.
 func (t *askingTransfer) conflict(source string, info fs.FileInfo, target string, existing fs.FileInfo) (model.JobAnswer, error) {
 	kinds := conflictKinds{existingDir: existing.IsDir(), incomingDir: info.IsDir()}
-	renameTo, err := t.freeName(target)
+	renameTo, err := t.freeName(target, "copy")
 	if err != nil {
 		return "", err
 	}
@@ -238,12 +274,12 @@ func (t *askingTransfer) conflict(source string, info fs.FileInfo, target string
 		RenameTo: filepath.Base(renameTo),
 		CanMerge: kinds.existingDir && kinds.incomingDir,
 		// Replacing a folder that holds the item would delete the item.
-		CanReplace: !pathWithinRoot(target, source),
+		CanReplace: !t.holdsItem(source, target, existing),
 	}
 	if remembered, ok := t.policy.conflicts[kinds]; ok && question.Accepts(remembered) {
 		return remembered, nil
 	}
-	reply, err := t.s.ask(t.ctx, t.job, t.run, question)
+	reply, err := t.ask(question)
 	if err != nil {
 		return "", err
 	}
@@ -257,15 +293,69 @@ func side(info fs.FileInfo) model.EntrySide {
 	return model.EntrySide{IsDir: info.IsDir(), Size: info.Size(), Modified: info.ModTime()}
 }
 
-// freeName returns "name (copy N).ext" beside target, the first one not taken.
-func (t *askingTransfer) freeName(target string) (string, error) {
+// holdsItem reports whether target, which exists, is the source or one of its
+// folders. It compares file identity too, so a folder that reaches the item
+// through another path, such as a bind mount, counts.
+func (t *askingTransfer) holdsItem(source, target string, existing fs.FileInfo) bool {
+	if pathWithinRoot(target, source) {
+		return true
+	}
+	if !existing.IsDir() {
+		return false
+	}
+	for folder := filepath.Dir(source); ; folder = filepath.Dir(folder) {
+		info, err := t.s.fs.Stat(folder)
+		if err != nil || filesystem.SameFile(info, existing) {
+			// A folder it cannot check may hold the item.
+			return true
+		}
+		if folder == filepath.Dir(folder) {
+			return false
+		}
+	}
+}
+
+// confirm checks that the folder of each path is still the real folder,
+// inside its mount, that the job resolved. A question can wait long enough
+// for someone to swap a folder for a link, so each answer confirms again.
+func (t *askingTransfer) confirm(paths ...string) error {
+	for _, path := range paths {
+		folder := filepath.Dir(path)
+		if t.confirmed[folder] {
+			continue
+		}
+		root := t.destReal
+		if !pathWithinRoot(root, folder) {
+			root = t.sourceReal
+		}
+		resolved, err := resolveWritablePathWithinMount(t.s.fs, &model.MountPoint{Path: root}, folder)
+		if err != nil {
+			return err
+		}
+		if resolved != folder {
+			return errFolderChanged
+		}
+		t.confirmed[folder] = true
+	}
+	return nil
+}
+
+// ask asks the user about the job, and forgets the folders it confirmed.
+func (t *askingTransfer) ask(body model.QuestionBody) (model.JobAnswerParams, error) {
+	reply, err := t.s.ask(t.ctx, t.job, t.run, body)
+	clear(t.confirmed)
+	return reply, err
+}
+
+// freeName returns "name (label N).ext" beside target, the first one not taken.
+func (t *askingTransfer) freeName(target, label string) (string, error) {
 	name := filepath.Base(target)
 	stem, extension := name, ""
 	if dot := strings.LastIndex(name, "."); dot > 0 && dot < len(name)-1 {
 		stem, extension = name[:dot], name[dot:]
 	}
 	for number := 1; number <= 10_000; number++ {
-		candidate := filepath.Join(filepath.Dir(target), fmt.Sprintf("%s (copy %d)%s", stem, number, extension))
+		candidate := filepath.Join(filepath.Dir(target), fmt.Sprintf("%s (%s %d)%s", stem, label, number, extension))
 		if _, err := t.s.fs.Lstat(candidate); errors.Is(err, fs.ErrNotExist) {
 			return candidate, nil
 		} else if err != nil {
@@ -280,22 +370,37 @@ func hiddenSibling(target, purpose string) string {
 	return filepath.Join(filepath.Dir(target), ".boxbox-"+purpose+"-"+rand.Text())
 }
 
-// replace puts the item where existing is. The existing entry stays until
-// the item is in place, so a failed or cancelled replace keeps it.
+// replace puts the item where existing, the entry the user was asked about,
+// is. The existing entry stays until the item is in place, so a failed or
+// cancelled replace keeps it.
 func (t *askingTransfer) replace(source string, info fs.FileInfo, target string, existing fs.FileInfo) error {
-	var entry string
-	ok, err := t.attempt(source, t.size(source, info), func() (err error) {
-		// target must still lie inside the destination mount.
-		entry, err = resolveEntryWithinMount(t.s.fs, &model.MountPoint{Path: t.destRoot}, target)
-		return err
-	})
+	changed := false
+	ok, err := t.attempt(source, t.size(source, info), func() error {
+		// The entry may have changed while the question waited.
+		current, err := t.s.fs.Lstat(target)
+		switch {
+		case errors.Is(err, fs.ErrNotExist):
+			changed = true
+			return nil
+		case err != nil:
+			return err
+		case t.holdsItem(source, target, current):
+			return errIntoItself
+		}
+		changed = current.IsDir() != existing.IsDir()
+		return nil
+	}, target)
 	if !ok {
 		return err
 	}
-	if info.IsDir() || existing.IsDir() {
-		return t.replaceAside(source, info, entry)
+	if changed {
+		// put looks again and asks about what is there now.
+		return errTaken
 	}
-	return t.replaceOver(source, info, entry)
+	if info.IsDir() || existing.IsDir() {
+		return t.replaceAside(source, info, target)
+	}
+	return t.replaceOver(source, info, target)
 }
 
 // replaceOver puts a file or link over the file or link at target with one
@@ -303,8 +408,8 @@ func (t *askingTransfer) replace(source string, info fs.FileInfo, target string,
 func (t *askingTransfer) replaceOver(source string, info fs.FileInfo, target string) error {
 	fsys := t.s.fs
 	if t.move {
-		copyInstead, err := t.renameMove(source, info, target, func() error { return fsys.Rename(source, target) })
-		if !copyInstead {
+		outcome, err := t.renameMove(source, info, target, func() error { return fsys.Rename(source, target) })
+		if outcome != renameCrosses {
 			return err
 		}
 	}
@@ -319,7 +424,7 @@ func (t *askingTransfer) replaceOver(source string, info fs.FileInfo, target str
 			return err
 		}
 		return nil
-	})
+	}, target)
 	if !ok || !t.move {
 		return err
 	}
@@ -332,50 +437,86 @@ func (t *askingTransfer) replaceOver(source string, info fs.FileInfo, target str
 func (t *askingTransfer) replaceAside(source string, info fs.FileInfo, target string) error {
 	fsys := t.s.fs
 	aside := hiddenSibling(target, "replacing")
-	ok, err := t.attempt(source, t.size(source, info), func() error { return fsys.RenameNoReplace(target, aside) })
+	ok, err := t.attempt(source, t.size(source, info), func() error { return fsys.RenameNoReplace(target, aside) }, target)
 	if !ok {
 		return err
 	}
 	removed := t.sourcesRemoved
-	err = t.place(source, info, target)
-	_, statErr := fsys.Lstat(target)
-	arrived := statErr == nil && !errors.Is(err, errTaken)
-	if arrived && (err == nil || t.sourcesRemoved != removed) {
+	placed, err := t.place(source, info, target)
+	if placed && (err == nil || t.sourcesRemoved != removed) {
 		// Items a stopped move already took from the source live only at
 		// target now, so the move keeps them and the replace completes.
-		_, removeErr := t.attempt(source, 0, func() error { return fsys.RemoveAll(aside) })
+		_, removeErr := t.attempt(source, 0, func() error { return fsys.RemoveAll(aside) }, aside)
 		if err != nil {
 			return err
 		}
 		return removeErr
 	}
-	if arrived {
+	if placed {
 		// A stopped copy made its partial item with exclusive creates.
-		if removeErr := fsys.RemoveAll(target); removeErr != nil {
+		removeErr := t.confirm(target)
+		if removeErr == nil {
+			removeErr = fsys.RemoveAll(target)
+		}
+		if removeErr != nil {
 			return fmt.Errorf("the replaced item is kept as %s: %w", t.virtualDest(aside), errors.Join(err, removeErr))
 		}
 	}
-	if restoreErr := fsys.RenameNoReplace(aside, target); restoreErr != nil {
-		return fmt.Errorf("the replaced item is kept as %s: %w", t.virtualDest(aside), restoreErr)
+	if restoreErr := t.restore(aside, target); restoreErr != nil {
+		return restoreErr
 	}
 	return err
 }
 
-// place puts source at target, which was free. It returns errTaken when
-// another writer takes target first.
-func (t *askingTransfer) place(source string, info fs.FileInfo, target string) error {
+// restore puts the entry a replace set aside back at target. When another
+// writer took target meanwhile, the entry gets a free name the user can see.
+func (t *askingTransfer) restore(aside, target string) error {
+	fsys := t.s.fs
+	err := t.confirm(target)
+	if err == nil {
+		err = fsys.RenameNoReplace(aside, target)
+	}
+	if err == nil {
+		return nil
+	}
+	if errors.Is(err, fs.ErrExist) {
+		kept, nameErr := t.freeName(target, "old")
+		if nameErr == nil {
+			nameErr = fsys.RenameNoReplace(aside, kept)
+		}
+		if nameErr == nil {
+			return fmt.Errorf("%s was taken during the transfer, so the replaced item is kept as %s", t.virtualDest(target), t.virtualDest(kept))
+		}
+	}
+	return fmt.Errorf("the replaced item is kept as %s: %w", t.virtualDest(aside), err)
+}
+
+// renameOutcome is how a move's rename went.
+type renameOutcome int
+
+const (
+	renameDone renameOutcome = iota
+	// renameLeft: the user skipped the item, or the job stopped.
+	renameLeft
+	// renameCrosses: the rename would cross filesystems, so the caller copies.
+	renameCrosses
+)
+
+// place puts source at target, which was free, and reports whether the item
+// is there. It returns errTaken when another writer takes target first.
+func (t *askingTransfer) place(source string, info fs.FileInfo, target string) (bool, error) {
 	if t.move {
-		copyInstead, err := t.renameMove(source, info, target, func() error { return t.s.fs.RenameNoReplace(source, target) })
-		if !copyInstead {
-			return err
+		outcome, err := t.renameMove(source, info, target, func() error { return t.s.fs.RenameNoReplace(source, target) })
+		if outcome != renameCrosses {
+			return outcome == renameDone, err
 		}
 	}
 	return t.write(source, info, target)
 }
 
-// renameMove moves the item to target with rename. It returns true when the
-// rename would cross filesystems, after the space check, so the caller copies.
-func (t *askingTransfer) renameMove(source string, info fs.FileInfo, target string, rename func() error) (bool, error) {
+// renameMove moves the item to target with rename. When the rename would
+// cross filesystems, it checks space first and leaves the copy to the caller.
+func (t *askingTransfer) renameMove(source string, info fs.FileInfo, target string, rename func() error) (renameOutcome, error) {
 	crosses := false
 	ok, err := t.attempt(source, t.size(source, info), func() error {
 		err := rename()
@@ -384,41 +525,49 @@ func (t *askingTransfer) renameMove(source string, info fs.FileInfo, target stri
 			return nil
 		}
 		return err
-	})
+	}, source, target)
 	if !ok {
-		return false, err
+		return renameLeft, err
 	}
 	if !crosses {
 		t.sourcesRemoved++
 		t.counter.add(t.size(source, info))
-		return false, nil
+		return renameDone, nil
 	}
 	if !t.spaceChecked {
 		t.spaceChecked = true
 		if err := t.loadTree(); err != nil {
-			return false, err
+			return renameLeft, err
 		}
 		if err := t.checkSpace(target); err != nil {
-			return false, err
+			return renameLeft, err
 		}
 	}
-	return true, nil
+	return renameCrosses, nil
 }
 
-// write copies source to target, which was free; a move then removes source.
-func (t *askingTransfer) write(source string, info fs.FileInfo, target string) error {
+// write copies source to target, which was free, and reports whether the
+// item is there; a move then removes source.
+func (t *askingTransfer) write(source string, info fs.FileInfo, target string) (bool, error) {
+	fsys := t.s.fs
 	if info.IsDir() {
-		ok, err := t.attempt(source, t.size(source, info), func() error { return t.s.fs.Mkdir(target, info.Mode().Perm()) })
+		// The folder takes its items while the owner can write to it, and
+		// gets the source's mode after them, so a read-only folder copies.
+		ok, err := t.attempt(source, t.size(source, info), func() error { return fsys.Mkdir(target, info.Mode().Perm()|0o700) }, target)
 		if !ok {
-			return err
+			return false, err
 		}
-		return t.fill(source, target)
+		if err := t.fill(source, target); err != nil {
+			return true, err
+		}
+		_, err = t.attempt(source, 0, func() error { return fsys.Chmod(target, info.Mode().Perm()) }, target)
+		return true, err
 	}
-	ok, err := t.attempt(source, t.size(source, info), t.entryStep(source, info, target))
+	ok, err := t.attempt(source, t.size(source, info), t.entryStep(source, info, target), target)
 	if !ok || !t.move {
-		return err
+		return ok, err
 	}
-	return t.removeSource(source)
+	return true, t.removeSource(source)
 }
 
 // entryStep writes the file or link source at target, which must be free.
@@ -441,7 +590,7 @@ func (t *askingTransfer) entryStep(source string, info fs.FileInfo, target strin
 
 // removeSource ends a move that copied the item.
 func (t *askingTransfer) removeSource(source string) error {
-	ok, err := t.attempt(source, 0, func() error { return t.s.fs.Remove(source) })
+	ok, err := t.attempt(source, 0, func() error { return t.s.fs.Remove(source) }, source)
 	if ok {
 		t.sourcesRemoved++
 	}
@@ -454,11 +603,27 @@ func (t *askingTransfer) fill(source, target string) error {
 	if err := t.loadTree(); err != nil {
 		return err
 	}
+	if _, unreadable := t.unreadable[source]; unreadable {
+		ok, err := t.attempt(source, 0, func() error {
+			// Each try lists the folder again.
+			delete(t.unreadable, source)
+			if err := t.read(source); err != nil {
+				return err
+			}
+			return t.unreadable[source]
+		}, target)
+		if !ok {
+			return err
+		}
+	}
 	for _, child := range t.children[source] {
 		if err := t.put(child.Path, child.Metadata, filepath.Join(target, filepath.Base(child.Path))); err != nil {
 			return err
 		}
 	}
+	// A finished folder's part of the tree is not read again.
+	delete(t.children, source)
+	delete(t.sizes, source)
 	if !t.move {
 		return nil
 	}
@@ -473,7 +638,7 @@ func (t *askingTransfer) fill(source, target string) error {
 			return nil
 		}
 		return err
-	})
+	}, source)
 	return err
 }
 
@@ -488,7 +653,7 @@ func (t *askingTransfer) checkSpace(target string) error {
 	if !known || uint64(needed) <= free {
 		return nil
 	}
-	_, err := t.s.ask(t.ctx, t.job, t.run, model.NoSpaceQuestion{Needed: uint64(needed), Free: free})
+	_, err := t.ask(model.NoSpaceQuestion{Needed: uint64(needed), Free: free})
 	return err
 }
 
@@ -508,14 +673,18 @@ func (t *askingTransfer) freeSpace(dir string) (uint64, bool) {
 }
 
 // attempt runs step until it works (true), the user skips the item (false
-// with nil), or the job stops (false with the reason). A taken name returns
+// with nil), or the job stops (false with the reason). Each try first
+// confirms the folders of the paths step touches. A taken name returns
 // errTaken without asking, so the caller asks about the conflict.
-func (t *askingTransfer) attempt(item string, bytes int64, step func() error) (bool, error) {
+func (t *askingTransfer) attempt(item string, bytes int64, step func() error, touches ...string) (bool, error) {
 	// Bytes a failed try counted are counted again by a retry, or once in
 	// full by a skip.
 	start := t.counter.done
 	for {
-		err := step()
+		err := t.confirm(touches...)
+		if err == nil {
+			err = step()
+		}
 		if err == nil {
 			return true, nil
 		}
@@ -539,7 +708,7 @@ func (t *askingTransfer) failed(item string, bytes int64, cause error) (bool, er
 		t.skip(bytes)
 		return false, nil
 	}
-	reply, err := t.s.ask(t.ctx, t.job, t.run, model.FailedQuestion{Path: t.virtualSource(item), Error: questionError(cause)})
+	reply, err := t.ask(model.FailedQuestion{Path: t.virtualSource(item), Error: questionError(cause)})
 	if err != nil {
 		return false, err
 	}

@@ -82,6 +82,7 @@ type jobService struct {
 	walker Walker
 	// answerTimeout fails a job whose question nobody answers.
 	answerTimeout time.Duration
+	asking        *askingLimit
 }
 
 // JobServiceConfig holds configuration for the job service
@@ -107,6 +108,7 @@ func NewJobService(fsys filesystem.FS, hub *websocket.Hub, cfg JobServiceConfig)
 		walker:    NewWalker(fsys),
 
 		answerTimeout: config.JobAnswerTimeout,
+		asking:        newAskingLimit(askingJobsPerOwner, askingJobsInAll),
 	}
 }
 
@@ -130,25 +132,36 @@ func (s *jobService) Stop() {
 
 // dispatch starts queued jobs in queue order, each once a running slot is
 // free. A job gives its slot back while it waits for an answer, so questions
-// nobody answers cannot hold up other jobs.
+// nobody answers cannot hold up other jobs. Asking jobs past the asking
+// limit wait, pending, until an asking job ends.
 func (s *jobService) dispatch(ctx context.Context) {
+	cancelled := func(job *model.Job) bool { return s.jobState(job) == model.JobStateCancelled }
 	for {
 		var job *model.Job
 		select {
 		case job = <-s.workQueue:
+			if cancelled(job) || job.Ask && !s.asking.admit(job) {
+				continue
+			}
+		case <-s.asking.freed:
+			if job = s.asking.next(cancelled); job == nil {
+				continue
+			}
+			// More kept jobs may fit; look again.
+			s.asking.wake()
 		case <-ctx.Done():
 			return
 		case <-s.stopCh:
 			return
-		}
-		if s.jobState(job) == model.JobStateCancelled {
-			continue
 		}
 		// Taken only once a job needs it, so an answered job can take it back.
 		if !s.takeSlot(ctx) {
 			return
 		}
 		s.wg.Go(func() {
+			if job.Ask {
+				defer s.asking.release(job.Owner)
+			}
 			s.execute(ctx, job)
 		})
 	}
@@ -233,7 +246,7 @@ func (s *jobService) Create(ctx context.Context, params model.JobParams) (*model
 	var destMount *model.MountPoint
 	if params.DestPath != "" {
 		var resolvedDestPath string
-		destMount, resolvedDestPath, err = s.resolveJobPath(params.DestPath, writeMaybeMissing)
+		destMount, resolvedDestPath, err = s.resolveJobPath(params.DestPath, jobDestAccess(params.Ask))
 		if err != nil {
 			return nil, err
 		}
@@ -300,6 +313,15 @@ func jobSourceAccess(jobType model.JobType) pathAccess {
 		return readExisting
 	}
 	return writeEntry
+}
+
+// jobDestAccess makes an asking job, which can replace what is at its
+// destination, act on a link there instead of what the link points to.
+func jobDestAccess(ask bool) pathAccess {
+	if ask {
+		return writeMaybeMissingEntry
+	}
+	return writeMaybeMissing
 }
 
 func (s *jobService) resolveJobPath(path string, access pathAccess) (*model.MountPoint, string, error) {
@@ -478,7 +500,11 @@ func (s *jobService) revalidateJobPaths(job *model.Job) error {
 	var destination string
 	if destinationPath != "" {
 		destMount := &model.MountPoint{Path: destinationRoot}
-		destination, err = resolveWritablePathWithinMount(s.fs, destMount, destinationPath)
+		resolve := resolveWritablePathWithinMount
+		if jobDestAccess(job.Ask) == writeMaybeMissingEntry {
+			resolve = resolveWritableEntryWithinMount
+		}
+		destination, err = resolve(s.fs, destMount, destinationPath)
 		if err != nil {
 			return err
 		}
