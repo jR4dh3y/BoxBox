@@ -50,6 +50,7 @@ var serviceErrorMappings = []ErrorMapping{
 	{validator.ErrMountPointNotFound, "Mount point not found", model.ErrCodeAccessDenied, http.StatusForbidden},
 
 	// Job service errors
+	{service.ErrJobQueueFull, "Job queue is full", "RATE_LIMITED", http.StatusTooManyRequests},
 	{service.ErrJobNotFound, "Job not found", model.ErrCodeJobNotFound, http.StatusNotFound},
 	{service.ErrJobNotCancellable, "Job cannot be cancelled", model.ErrCodeValidationError, http.StatusBadRequest},
 	{service.ErrInvalidJobType, "Invalid job type", model.ErrCodeValidationError, http.StatusBadRequest},

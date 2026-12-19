@@ -23,6 +23,7 @@ import (
 
 // Job service errors
 var (
+	ErrJobQueueFull      = errors.New("job queue is full")
 	ErrJobNotFound       = errors.New("job not found")
 	ErrJobNotCancellable = errors.New("job cannot be cancelled")
 	ErrInvalidJobType    = errors.New("invalid job type")
@@ -140,7 +141,13 @@ func (s *jobService) dispatch(ctx context.Context) {
 		var job *model.Job
 		select {
 		case job = <-s.workQueue:
-			if cancelled(job) || job.Ask && !s.asking.admit(job) {
+			if cancelled(job) {
+				if job.Ask {
+					<-s.asking.pending
+				}
+				continue
+			}
+			if job.Ask && !s.asking.admit(job) {
 				continue
 			}
 		case <-s.asking.freed:
@@ -284,6 +291,14 @@ func (s *jobService) Create(ctx context.Context, params model.JobParams) (*model
 		Revision:           1,
 	}
 
+	if job.Ask {
+		select {
+		case s.asking.pending <- struct{}{}:
+		default:
+			return nil, ErrJobQueueFull
+		}
+	}
+
 	// Store and announce before a worker can advance its state.
 	s.allJobs.Store(job.ID, job)
 	s.events.Publish(*job)
@@ -293,6 +308,9 @@ func (s *jobService) Create(ctx context.Context, params model.JobParams) (*model
 	case s.workQueue <- job:
 		// Job queued successfully
 	default:
+		if job.Ask {
+			<-s.asking.pending
+		}
 		// Queue is full, mark as failed
 		snapshot := s.updateAndBroadcast(job, func(job *model.Job) bool {
 			job.State = model.JobStateFailed
@@ -385,6 +403,9 @@ func (s *jobService) Cancel(ctx context.Context, jobID string) error {
 		return ErrJobNotCancellable
 	}
 
+	if cancelled.Ask {
+		s.asking.wake()
+	}
 	// If job is running or waiting, cancel it
 	if rj, ok := s.jobs.Load(jobID); ok {
 		runningJob := rj.(*runningJob)
@@ -589,15 +610,18 @@ func (s *jobService) copyFile(ctx context.Context, sourcePath, destPath, sourceR
 	if err != nil {
 		return err
 	}
+	created, statErr := dst.Stat()
 	defer func() {
 		// Write-back errors on network filesystems surface here; a move must
 		// not remove its source after one.
 		if closeErr := dst.Close(); err == nil {
 			err = closeErr
 		}
-		// O_EXCL made the file ours, so a partial copy is safe to remove.
-		if err != nil {
-			s.fs.Remove(destPath)
+		// Another writer may have replaced the name while this file was open.
+		if err != nil && statErr == nil {
+			if current, e := s.fs.Lstat(destPath); e == nil && filesystem.SameFile(created, current) {
+				_ = s.fs.Remove(destPath)
+			}
 		}
 	}()
 

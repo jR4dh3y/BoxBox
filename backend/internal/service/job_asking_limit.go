@@ -4,6 +4,7 @@ import (
 	"slices"
 	"sync"
 
+	"github.com/jR4dh3y/BoxBox/backend/internal/config"
 	"github.com/jR4dh3y/BoxBox/backend/internal/model"
 )
 
@@ -23,12 +24,14 @@ type askingLimit struct {
 	active          map[string]int
 	total           int
 	deferred        []*model.Job
+	// Reserve before publishing, across both the work queue and deferred jobs.
+	pending chan struct{}
 	// freed wakes dispatch when an asking job ends.
 	freed chan struct{}
 }
 
 func newAskingLimit(perOwner, inAll int) *askingLimit {
-	return &askingLimit{perOwner: perOwner, inAll: inAll, active: map[string]int{}, freed: make(chan struct{}, 1)}
+	return &askingLimit{pending: make(chan struct{}, config.JobQueueSize), perOwner: perOwner, inAll: inAll, active: map[string]int{}, freed: make(chan struct{}, 1)}
 }
 
 func (l *askingLimit) fits(owner string) bool {
@@ -36,6 +39,7 @@ func (l *askingLimit) fits(owner string) bool {
 }
 
 func (l *askingLimit) take(owner string) {
+	<-l.pending
 	l.active[owner]++
 	l.total++
 }
@@ -60,6 +64,7 @@ func (l *askingLimit) next(gone func(*model.Job) bool) *model.Job {
 	for i := 0; i < len(l.deferred); i++ {
 		job := l.deferred[i]
 		if gone(job) {
+			<-l.pending
 			l.deferred = slices.Delete(l.deferred, i, i+1)
 			i--
 			continue

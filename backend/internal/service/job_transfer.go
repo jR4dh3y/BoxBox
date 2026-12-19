@@ -50,10 +50,8 @@ type askingTransfer struct {
 	move bool
 
 	sourceRoot, destRoot string
-	// Real paths of the mount roots, and the folders confirmed inside them
-	// since the last question.
+	// Real paths of the mount roots.
 	sourceReal, destReal string
-	confirmed            map[string]bool
 	// Real parent folders of the job's paths and their virtual names, for questions.
 	sourceDir, sourceVirtualDir string
 	destDir, destVirtualDir     string
@@ -90,7 +88,6 @@ func (s *jobService) executeAskingTransfer(ctx context.Context, job *model.Job, 
 		sourceDir: filepath.Dir(source), sourceVirtualDir: path.Dir(job.SourcePath),
 		destDir: filepath.Dir(target), destVirtualDir: path.Dir(job.DestPath),
 		root:       source,
-		confirmed:  map[string]bool{},
 		children:   map[string][]WalkEntry{},
 		sizes:      map[string]int64{},
 		unreadable: map[string]error{},
@@ -332,7 +329,7 @@ func (t *askingTransfer) conflict(source string, info fs.FileInfo, target string
 	if remembered, ok := t.policy.conflicts[kinds]; ok && question.Accepts(remembered) {
 		return remembered, nil
 	}
-	reply, err := t.ask(question)
+	reply, err := t.s.ask(t.ctx, t.job, t.run, question)
 	if err != nil {
 		return "", err
 	}
@@ -368,15 +365,10 @@ func (t *askingTransfer) holdsItem(source, target string, existing fs.FileInfo) 
 	}
 }
 
-// confirm checks that the folder of each path is still the real folder,
-// inside its mount, that the job resolved. A question can wait long enough
-// for someone to swap a folder for a link, so each answer confirms again.
+// Recheck every operation: a folder can be replaced even between two siblings.
 func (t *askingTransfer) confirm(paths ...string) error {
 	for _, path := range paths {
 		folder := filepath.Dir(path)
-		if t.confirmed[folder] {
-			continue
-		}
 		root := t.destReal
 		if !pathWithinRoot(root, folder) {
 			root = t.sourceReal
@@ -384,7 +376,6 @@ func (t *askingTransfer) confirm(paths ...string) error {
 		if err := t.resolvesToItself(root, folder); err != nil {
 			return err
 		}
-		t.confirmed[folder] = true
 	}
 	return nil
 }
@@ -413,13 +404,6 @@ func (t *askingTransfer) resolvesToItself(root, folder string) error {
 		return errFolderChanged
 	}
 	return nil
-}
-
-// ask asks the user about the job, and forgets the folders it confirmed.
-func (t *askingTransfer) ask(body model.QuestionBody) (model.JobAnswerParams, error) {
-	reply, err := t.s.ask(t.ctx, t.job, t.run, body)
-	clear(t.confirmed)
-	return reply, err
 }
 
 // freeName returns "name (label N).ext" beside target, the first one not taken.
@@ -494,6 +478,9 @@ func (t *askingTransfer) replaceOver(source string, info fs.FileInfo, target str
 		if err := write(); err != nil {
 			return err
 		}
+		if err := t.confirm(target); err != nil {
+			return err
+		}
 		if err := fsys.Rename(temp, target); err != nil {
 			_ = fsys.Remove(temp)
 			return err
@@ -503,7 +490,7 @@ func (t *askingTransfer) replaceOver(source string, info fs.FileInfo, target str
 	if !ok || !t.move {
 		return err
 	}
-	return t.removeSource(source)
+	return t.removeSource(source, info)
 }
 
 // replaceAside moves the existing entry to a hidden name, puts the item at
@@ -635,14 +622,27 @@ func (t *askingTransfer) write(source string, info fs.FileInfo, target string) (
 		if err := t.fill(source, target); err != nil {
 			return true, err
 		}
-		_, err = t.attempt(source, 0, func() error { return fsys.Chmod(target, info.Mode().Perm()) }, target)
+		_, err = t.attempt(source, 0, func() error {
+			if err := t.resolvesToItself(t.destReal, target); err != nil {
+				return err
+			}
+			dir, err := fsys.Open(target)
+			if err != nil {
+				return err
+			}
+			defer dir.Close()
+			if err := verifyOpenFileWithinRoot(fsys, t.destReal, dir); err != nil {
+				return err
+			}
+			return fsys.ChmodFile(dir, info.Mode().Perm())
+		}, target)
 		return true, err
 	}
 	ok, err := t.attempt(source, t.size(source, info), t.entryStep(source, info, target), target)
 	if !ok || !t.move {
 		return ok, err
 	}
-	return true, t.removeSource(source)
+	return true, t.removeSource(source, info)
 }
 
 // entryStep writes the file or link source at target, which must be free.
@@ -664,8 +664,17 @@ func (t *askingTransfer) entryStep(source string, info fs.FileInfo, target strin
 }
 
 // removeSource ends a move that copied the item.
-func (t *askingTransfer) removeSource(source string) error {
-	ok, err := t.attempt(source, 0, func() error { return t.s.fs.Remove(source) }, source)
+func (t *askingTransfer) removeSource(source string, copied fs.FileInfo) error {
+	ok, err := t.attempt(source, 0, func() error {
+		current, err := t.s.fs.Lstat(source)
+		if err != nil {
+			return err
+		}
+		if !filesystem.SameFile(current, copied) || current.Size() != copied.Size() || !current.ModTime().Equal(copied.ModTime()) {
+			return errors.New("source changed during the move")
+		}
+		return t.s.fs.Remove(source)
+	}, source)
 	if ok {
 		t.sourcesRemoved++
 	}
@@ -742,7 +751,7 @@ func (t *askingTransfer) checkSpace(target string) error {
 	if !known || uint64(needed) <= free {
 		return nil
 	}
-	_, err := t.ask(model.NoSpaceQuestion{Needed: uint64(needed), Free: free})
+	_, err := t.s.ask(t.ctx, t.job, t.run, model.NoSpaceQuestion{Needed: uint64(needed), Free: free})
 	return err
 }
 
@@ -797,7 +806,7 @@ func (t *askingTransfer) failed(item string, bytes int64, cause error) (bool, er
 		t.skip(bytes)
 		return false, nil
 	}
-	reply, err := t.ask(model.FailedQuestion{Path: t.virtualSource(item), Error: questionError(cause)})
+	reply, err := t.s.ask(t.ctx, t.job, t.run, model.FailedQuestion{Path: t.virtualSource(item), Error: questionError(cause)})
 	if err != nil {
 		return false, err
 	}
