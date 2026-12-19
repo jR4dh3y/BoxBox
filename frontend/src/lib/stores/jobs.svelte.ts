@@ -30,6 +30,11 @@ class JobsStore {
 	private loadVersion = 0;
 	/** Terminal objects are retained by mergeJob, so notifications stay once-only without retaining IDs. */
 	private notifiedFinished = new WeakSet<Job>();
+	/**
+	 * The newest socket update per job we do not know yet. A fast job can finish before its
+	 * creation reply arrives, and the server sends nothing more after that.
+	 */
+	private earlyUpdates = new Map<string, JobUpdate>();
 
 	/** Pending and running jobs, newest first */
 	active = $derived(Array.from(this.jobs.values()).filter(isJobActive).sort(newestFirst));
@@ -94,6 +99,12 @@ class JobsStore {
 		this.recent.add(job.id);
 		const merged = mergeJob(this.jobs.get(job.id), job);
 		this.jobs.set(job.id, merged);
+		const early = this.earlyUpdates.get(job.id);
+		this.earlyUpdates.delete(job.id);
+		if (early && !isJobTerminal(merged)) {
+			this.applyUpdate(merged, early);
+			return;
+		}
 		// A newly created job may already be terminal in a reload received before its POST reply.
 		if (this.markFinished(merged)) this.onFinished?.();
 	}
@@ -107,8 +118,18 @@ class JobsStore {
 
 	updateFromWebSocket(update: JobUpdate): void {
 		const existing = this.jobs.get(update.jobId);
-		if (!existing || isJobTerminal(existing)) return;
+		if (!existing) {
+			this.earlyUpdates.delete(update.jobId);
+			this.earlyUpdates.set(update.jobId, update);
+			// Updates for jobs another tab started are never claimed; keep only a few.
+			const oldest = this.earlyUpdates.keys().next().value;
+			if (this.earlyUpdates.size > 32 && oldest !== undefined) this.earlyUpdates.delete(oldest);
+			return;
+		}
+		if (!isJobTerminal(existing)) this.applyUpdate(existing, update);
+	}
 
+	private applyUpdate(existing: Job, update: JobUpdate): void {
 		const job = mergeJob(existing, {
 			...existing,
 			state: update.state,
@@ -125,6 +146,7 @@ class JobsStore {
 	reset(): void {
 		this.loadVersion++;
 		this.notifiedFinished = new WeakSet();
+		this.earlyUpdates.clear();
 		this.jobs.clear();
 		this.recent.clear();
 		this.isLoading = false;
