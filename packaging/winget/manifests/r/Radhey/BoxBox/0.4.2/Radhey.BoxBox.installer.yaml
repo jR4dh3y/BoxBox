@@ -9,7 +9,6 @@ NestedInstallerFiles:
 Installers:
   - Architecture: x64
     InstallerUrl: https://github.com/jR4dh3y/BoxBox/releases/download/v0.4.2/boxbox-desktop-v0.4.2-windows-amd64.zip
-    # Placeholder: replace with the published Windows ZIP SHA-256 before submitting.
-    InstallerSha256: "0000000000000000000000000000000000000000000000000000000000000000"
+    InstallerSha256: "37E99BB1C01FDE0D7D58A348F253A675C3FCE8615123D53398103C99D47AF79B"
 ManifestType: installer
 ManifestVersion: 1.28.0

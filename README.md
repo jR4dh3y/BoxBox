@@ -54,17 +54,6 @@ BoxBox is a self-hosted file manager for homelab and NAS-style servers. It provi
   <sub>Watch BoxBox in 40 seconds. Music: <a href="https://www.youtube.com/watch?v=LL9VJAljSQs">“the kill 2” by Lex Amarni &amp; 2muchmotion</a>.</sub>
 </p>
 
-## Windows desktop install
-
-Once accepted into WinGet, install with `winget install Radhey.BoxBox`. To install from this repository's Scoop bucket:
-
-```powershell
-scoop bucket add boxbox https://github.com/jR4dh3y/BoxBox
-scoop install boxbox/boxbox
-```
-
-See the [desktop guide](docs/desktop.md) for manual installation and system requirements.
-
 ## Community mentions
 
 - [MadeWithSvelte](https://x.com/MadeWithSvelte/status/2079891741117669698) featured BoxBox as a self-hosted file manager built with Svelte.
@@ -106,16 +95,17 @@ Generate the bcrypt value requested by `.env`, then open `http://localhost:8080`
 
 ## Desktop App
 
-Get the native desktop app from the [downloads page](https://boxbox.radhey.dev/download/) or the [latest release](https://github.com/jR4dh3y/BoxBox/releases/latest):
+Download the [desktop app](https://boxbox.radhey.dev/download/) for Windows or Linux. Linux requires glibc 2.39 or newer.
 
-- **Ubuntu 24.04+ and Debian 13+:** `sudo apt install ./boxbox-desktop-v<version>-amd64.deb`
-- **Fedora:** `sudo dnf install ./boxbox-desktop-v<version>-x86_64.rpm`
-- **Arch Linux:** `paru -S boxbox-bin`
-- **Any other distro:** the AppImage, or the `linux-amd64.tar.gz` archive with its `install.sh`
-- **Windows:** the portable `windows-amd64.zip`, [Scoop or WinGet](#windows-desktop-install)
-- **Package repositories:** [APT for Debian and Ubuntu](packaging/apt/README.md#what-users-run) and [COPR for Fedora](packaging/rpm/README.md#one-time-copr-setup) where configured
+| Platform | Install |
+| --- | --- |
+| Ubuntu 24.04+ and Debian 13+ | [Add the signed BoxBox APT repository](docs/desktop.md#download-and-install-on-linux), then run `sudo apt install boxbox`. |
+| Fedora 44 and 45 | Enable [BoxBox on COPR](https://copr.fedorainfracloud.org/coprs/jr4dh3y/boxbox/) with `sudo dnf copr enable jr4dh3y/boxbox`, then run `sudo dnf install boxbox`. |
+| Arch Linux | Run `paru -S boxbox-bin` to install from the [AUR](https://aur.archlinux.org/packages/boxbox-bin). |
+| Other Linux distributions | Use the [AppImage](docs/desktop.md#appimage) or the x86_64 archive with `install.sh`. |
+| Windows 11 x64 | [Install with Scoop](docs/desktop.md#windows) or extract the portable ZIP and run `boxbox.exe`. |
 
-The .deb, .rpm and AppImage also come in ARM64 builds. Linux builds need glibc 2.39 or newer. See the [desktop guide](docs/desktop.md) for details.
+The DEB, RPM and AppImage are available for x86_64 and ARM64. See the [desktop guide](docs/desktop.md) for requirements and checksum verification.
 
 ## Screenshots
 
