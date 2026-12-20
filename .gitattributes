@@ -1,0 +1,11 @@
+# Keep desktop tests out of GitHub language statistics.
+desktop/tests/** linguist-detectable=false
+desktop/src/**/*_test.rs linguist-detectable=false
+desktop/src/**/tests.rs linguist-detectable=false
+
+# Count the desktop core separately from UI, previews and the file chooser.
+desktop/src/ui/** linguist-detectable=false
+desktop/src/components/** linguist-detectable=false
+desktop/src/quick_look/** linguist-detectable=false
+desktop/src/chooser/** linguist-detectable=false
+desktop/src/chooser.rs linguist-detectable=false

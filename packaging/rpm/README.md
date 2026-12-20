@@ -21,12 +21,18 @@ sudo dnf builddep out/boxbox-*.src.rpm
 rpmbuild --rebuild out/boxbox-*.src.rpm
 ```
 
+## Release publishing
+
+The [BoxBox COPR project](https://copr.fedorainfracloud.org/coprs/jr4dh3y/boxbox/) builds from the Git tag when GitHub sends a tag creation event. The package-specific webhook accepts **every new tag**. Reserve tags for releases and update `VERSION` before tagging. The RPM version comes from that file. Creating a GitHub release for an existing tag does not trigger another build.
+
+Check the [build results](https://copr.fedorainfracloud.org/coprs/jr4dh3y/boxbox/builds/) for each architecture. If a delivery fails, check the GitHub webhook delivery history before retrying.
+
 ## One-time COPR setup
 
 1. Sign in at https://copr.fedorainfracloud.org with a Fedora account and
    create a project, for example `boxbox`. Pick the chroots to build for,
-   such as `fedora-43-x86_64`, `fedora-43-aarch64`, `fedora-44-*` and
-   `fedora-rawhide-*`. Fedora 40 and newer have glibc 2.39; EPEL 9 and 10 are
+   such as `fedora-44-x86_64`, `fedora-44-aarch64`, `fedora-45-x86_64` and
+   `fedora-45-aarch64`. Fedora 40 and newer have glibc 2.39; EPEL 9 and 10 are
    too old.
 2. In the project, add a package: **Packages → New package → SCM**.
    - Package name: `boxbox`
@@ -46,10 +52,10 @@ rpmbuild --rebuild out/boxbox-*.src.rpm
    - Events: **Let me select individual events**, then only **Branch or tag
      creation**, so commits to master do not trigger builds.
 
-After that, every `v*` tag builds a new RPM in COPR. Users install it with:
+## Install from the BoxBox project
 
 ```bash
-sudo dnf copr enable <your-fas-name>/boxbox
+sudo dnf copr enable jr4dh3y/boxbox
 sudo dnf install boxbox
 ```
 

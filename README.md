@@ -44,7 +44,7 @@ Before deploying, set `BOXBOX_JWT_SECRET` in ZopDay and attach persistent storag
 
 - Single Docker container: Go backend embeds a SvelteKit frontend
 - Listens on port 8080
-- Runs the file server as UID and GID 10001 by default. See [how to choose a different runtime user](docs/docker-without-root.md#changing-the-runtime-user).
+- Runs without root: the file server runs as UID and GID 10001 by default. See [Running Docker without root](docs/docker-without-root.md) and [how to choose a different runtime user](docs/docker-without-root.md#changing-the-runtime-user).
 - No separate database or Redis
 - Native desktop app available for Windows and Linux
 
@@ -58,17 +58,6 @@ Before deploying, set `BOXBOX_JWT_SECRET` in ZopDay and attach persistent storag
   <sub>BoxBox in 34 seconds · <a href="https://www.youtube.com/watch?v=0JQ9k6kcKVs">“BABY ANGEL” by NAYEON</a> · <a href="https://boxbox.radhey.dev/media/boxbox-promo.mp4">Previous film (40s)</a></sub>
 </p>
 
-## Windows desktop install
-
-Once accepted into WinGet, install with `winget install Radhey.BoxBox`. To install from this repository's Scoop bucket:
-
-```powershell
-scoop bucket add boxbox https://github.com/jR4dh3y/BoxBox
-scoop install boxbox/boxbox
-```
-
-See the [desktop guide](docs/desktop.md) for manual installation and system requirements.
-
 ## Community mentions
 
 - [MadeWithSvelte](https://x.com/MadeWithSvelte/status/2079891741117669698) featured BoxBox as a self-hosted file manager built with Svelte.
@@ -76,12 +65,13 @@ See the [desktop guide](docs/desktop.md) for manual installation and system requ
 
 ## Features
 
-- Browse multiple configured mount points from one web UI, with drives and folder shortcuts (places) listed separately.
-- Upload large files and whole folders with chunked, resumable uploads that keep nested paths intact.
-- Preview images, audio, video, PDF, and documents, and edit text and code in the built-in Monaco editor.
-- Share files and folders with expiring, revocable links. Access levels are View only, Upload only, Upload + delete, and Full access. Recipients see your wallpaper.
+- Browse multiple configured mount points from one responsive web UI (desktop and phones), with drives and folder shortcuts (places) listed separately, configurable date formats (including ISO), optional timestamps in List view, and dates in Grid tiles.
+- Upload large files and whole folders with chunked, resumable uploads (with preparation/hashing progress) that keep nested paths intact.
+- Preview images, audio, video, PDF, and documents with Quick Look (`Space`) in both the web app and desktop app, and edit text and code in the built-in Monaco editor.
+- Share files and folders with expiring, revocable links that recipients open without an account. Access levels are View only, Upload only, Upload + delete, and Full access. Recipients see your wallpaper. See [Share a NAS folder with an expiring link](docs/share-nas-folder.md).
+- Map each account to its own NAS user and groups, so files get the right owner. NAS mode shipped in [v0.4.0](https://github.com/jR4dh3y/BoxBox/releases/tag/v0.4.0) and is in the latest release. See [NAS users](docs/nas.md).
 - Download folders as ZIP archives from the browser or a public share page.
-- Copy, move, and delete files through background jobs with live WebSocket progress.
+- Copy, move, and delete files through background jobs with live WebSocket progress, and transfer files directly between the desktop app and paired servers.
 - Search directories by file or folder name.
 - Configure read-only mounts, users, rate limits, and allowed origins.
 - Sign in through any OpenID Connect provider, alongside or instead of passwords.
@@ -106,20 +96,21 @@ docker compose pull
 docker compose up -d
 ```
 
-Generate the bcrypt value requested by `.env`, then open `http://localhost:8080` and sign in as `admin` with the plaintext password you hashed. On images newer than `v0.4.0`, such as nightly or a source build, you can leave the hash unset and choose the username and password on the first visit, with the setup token from the server log. For reverse proxy examples, local source builds, and update workflows, see [docs/docker.md](docs/docker.md).
+Generate the bcrypt value requested by `.env`, then open `http://localhost:8080` and sign in as `admin` with the plaintext password you hashed. On `v0.4.1` and later (including `latest`), you can leave the hash unset and choose the username and password on the first visit, with the setup token from the server log. For reverse proxy examples, local source builds, and update workflows, see [docs/docker.md](docs/docker.md).
 
 ## Desktop App
 
-Get the native desktop app from the [downloads page](https://boxbox.radhey.dev/download/) or the [latest release](https://github.com/jR4dh3y/BoxBox/releases/latest):
+Download the [desktop app](https://boxbox.radhey.dev/download/) for Windows or Linux. Linux requires glibc 2.39 or newer.
 
-- **Ubuntu 24.04+ and Debian 13+:** `sudo apt install ./boxbox-desktop-v<version>-amd64.deb`
-- **Fedora:** `sudo dnf install ./boxbox-desktop-v<version>-x86_64.rpm`
-- **Arch Linux:** `paru -S boxbox-bin`
-- **Any other distro:** the AppImage, or the `linux-amd64.tar.gz` archive with its `install.sh`
-- **Windows:** the portable `windows-amd64.zip`, [Scoop or WinGet](#windows-desktop-install)
-- **Package repositories:** [APT for Debian and Ubuntu](packaging/apt/README.md#what-users-run) and [COPR for Fedora](packaging/rpm/README.md#one-time-copr-setup) where configured
+| Platform | Install |
+| --- | --- |
+| Ubuntu 24.04+ and Debian 13+ | [Add the signed BoxBox APT repository](docs/desktop.md#download-and-install-on-linux), then run `sudo apt install boxbox`. |
+| Fedora 44 and 45 | Enable [BoxBox on COPR](https://copr.fedorainfracloud.org/coprs/jr4dh3y/boxbox/) with `sudo dnf copr enable jr4dh3y/boxbox`, then run `sudo dnf install boxbox`. |
+| Arch Linux | Run `paru -S boxbox-bin` to install from the [AUR](https://aur.archlinux.org/packages/boxbox-bin). |
+| Other Linux distributions | Use the [AppImage](docs/desktop.md#appimage) or the x86_64 archive with `install.sh`. |
+| Windows 11 x64 | [Install with Scoop](docs/desktop.md#windows) or extract the portable ZIP and run `boxbox.exe`. |
 
-The .deb, .rpm and AppImage also come in ARM64 builds. Linux builds need glibc 2.39 or newer. See the [desktop guide](docs/desktop.md) for details.
+The DEB, RPM and AppImage are available for x86_64 and ARM64. See the [desktop guide](docs/desktop.md) for requirements and checksum verification.
 
 ## Screenshots
 

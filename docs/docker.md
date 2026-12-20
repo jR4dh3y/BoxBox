@@ -54,7 +54,7 @@ PGID=10001
 BOXBOX_IMAGE=ghcr.io/jr4dh3y/boxbox:v0.4.0
 ```
 
-Generate the password hash with `htpasswd -bnBC 12 admin 'your-password' | cut -d: -f2`. Keep the hash single-quoted because bcrypt hashes contain `$`. On images newer than `v0.4.0`, such as nightly or a source build, you can leave users unset and the first visit to `http://localhost:8080` asks for a username, a password, and the setup token printed in the server log (`docker compose logs boxbox | grep setup_token`).
+Generate the password hash with `htpasswd -bnBC 12 admin 'your-password' | cut -d: -f2`. Keep the hash single-quoted because bcrypt hashes contain `$`. On `v0.4.1` and later (including `latest`), you can leave users unset and the first visit to `http://localhost:8080` asks for a username, a password, and the setup token printed in the server log (`docker compose logs boxbox | grep setup_token`).
 
 For images through `v0.4.0`, Compose uses `PUID` and `PGID` to set the container user directly. If you change these IDs, stop the service and initialize both managed volumes before starting it:
 
@@ -131,6 +131,8 @@ The health response is:
 ```
 
 ## Permission Notes
+
+The BoxBox server runs without root by default. For the default user and how to pick another one, see [Running Docker without root](docker-without-root.md).
 
 In standard mode, when an image with automatic ownership repair starts its entrypoint as root, it gives the configured data directory (`data_dir` or `BOXBOX_DATA_DIR`, `/data` by default) and `/tmp/boxbox` to `PUID` and `PGID`, then drops privileges. This supports a custom identity on fresh volumes and works with a custom data directory in place of `/data`. NAS mode skips ownership repair and uses its own [service identity and file permissions](nas.md#file-permissions-for-boxbox-itself).
 

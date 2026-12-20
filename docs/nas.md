@@ -1,5 +1,7 @@
 # NAS Users
 
+NAS mode (NAS user and group identities) shipped in [BoxBox v0.4.0](https://github.com/jR4dh3y/BoxBox/releases/tag/v0.4.0) and is included in every later release, including the [latest stable release](https://github.com/jR4dh3y/BoxBox/releases/latest). Any `ghcr.io/jr4dh3y/boxbox` image tagged `v0.4.0` or later supports it.
+
 On a NAS, each person usually owns their own folders under their own UID. By default BoxBox reaches every file as one container user, so files you upload belong to that user, and BoxBox can only reach folders that user can reach.
 
 NAS mode maps each BoxBox account to a NAS identity. BoxBox then does that account's file work as that identity, and the NAS decides what each person can read and write:
@@ -40,7 +42,7 @@ Restart BoxBox after changing an identity. Jobs and uploads in progress stop, so
 
 NAS mode starts as root and keeps only the two capabilities it needs to switch identities. Images with the ownership-repair entrypoint detect NAS mode from the configuration and limit the supervisor to `SETUID` and `SETGID`. The Compose service below sets the root identity explicitly.
 
-Use an image that includes NAS mode. An older image ignores `nas` and would run the whole server as root. Check the [release notes](release-notes.md) before changing `user`.
+Use `v0.4.0` or later. Images before `v0.4.0` ignore `nas` and would run the whole server as root. Check the [release notes](release-notes.md) before changing `user`.
 
 Change the Compose service:
 
