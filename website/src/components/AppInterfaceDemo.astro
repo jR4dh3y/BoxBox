@@ -1,6 +1,6 @@
 ---
 import DemoApp from './DemoApp.astro';
-import { ChevronLeft, ChevronRight, Maximize2, Minimize2 } from '@lucide/astro';
+import { ChevronLeft, ChevronRight, Maximize2, Minimize2, Play } from '@lucide/astro';
 ---
 
 <div id="demo" class="w-full max-w-[1400px] mt-24 mb-4 md:mt-28 flex flex-col items-center justify-center relative isolate" style="--hero-glow: rgba(146, 124, 255, 0.32);">
@@ -17,16 +17,25 @@ import { ChevronLeft, ChevronRight, Maximize2, Minimize2 } from '@lucide/astro';
     class="demo-slide col-start-1 row-start-1 w-full rounded-[14px] overflow-hidden border border-[#2a2a2a] bg-black"
     style="box-shadow: 0 24px 70px rgba(0, 0, 0, 0.72), 0 0 96px var(--hero-glow);"
   >
-    <video
-      id="demo-video"
-      class="block w-full aspect-video"
-      src="/media/boxbox-pass-it-on.mp4"
-      poster="/media/boxbox-pass-it-on.webp"
-      muted
-      playsinline
-      controls
-      preload="metadata"
-    ></video>
+    <div id="demo-video" class="relative w-full aspect-video bg-black">
+      <button
+        id="demo-video-play"
+        type="button"
+        aria-label="Play BoxBox promo video on YouTube"
+        class="group relative block h-full w-full cursor-pointer overflow-hidden border-0 bg-black p-0"
+      >
+        <img
+          src="/media/boxbox-pass-it-on.webp"
+          alt="BoxBox v0.5.0 promo video"
+          class="block h-full w-full object-cover transition-transform duration-500 group-hover:scale-[1.02]"
+        />
+        <span class="pointer-events-none absolute inset-0 flex items-center justify-center bg-black/25 transition-colors duration-200 group-hover:bg-black/15">
+          <span class="flex h-16 w-16 items-center justify-center rounded-full bg-black/75 text-white ring-1 ring-white/25 backdrop-blur-sm transition-transform duration-200 group-hover:scale-105 group-hover:bg-accent group-hover:text-black">
+            <Play class="h-7 w-7 translate-x-0.5 fill-current" aria-hidden="true" />
+          </span>
+        </span>
+      </button>
+    </div>
   </div>
   <div
     id="app-window" tabindex="-1"
@@ -45,7 +54,7 @@ import { ChevronLeft, ChevronRight, Maximize2, Minimize2 } from '@lucide/astro';
     <button id="demo-prev" type="button" aria-label="Watch film" class="demo-control" disabled>
       <ChevronLeft class="w-4 h-4" aria-hidden="true" />
     </button>
-    <p class="max-md:order-first max-md:basis-full max-md:text-center" data-caption="0">BoxBox in 34 seconds · <a href="https://www.youtube.com/watch?v=0JQ9k6kcKVs" target="_blank" rel="noopener" class="text-accent underline underline-offset-4 hover:text-white">“BABY ANGEL” by NAYEON</a> · <a href="/media/boxbox-promo.mp4" class="underline underline-offset-4 hover:text-white">Previous film (40s)</a></p>
+    <p class="max-md:order-first max-md:basis-full max-md:text-center" data-caption="0">BoxBox in 34 seconds · <a href="https://youtu.be/ypNznEyg4rw" target="_blank" rel="noopener" class="underline underline-offset-4 hover:text-white">YouTube</a> · <a href="https://www.youtube.com/watch?v=0JQ9k6kcKVs" target="_blank" rel="noopener" class="text-accent underline underline-offset-4 hover:text-white">“BABY ANGEL” by NAYEON</a> · <a href="https://youtu.be/cv2_oNkhYI0" target="_blank" rel="noopener" class="underline underline-offset-4 hover:text-white">Previous film (40s)</a></p>
     <p class="max-md:order-first max-md:basis-full max-md:text-center" data-caption="1" hidden>Try the film’s posters with sample files in your browser. <a href="/download/#server" class="text-accent underline underline-offset-4 hover:text-white">Deploy your own server</a></p>
     <button id="demo-next" type="button" aria-label="Try BoxBox" class="demo-control">
       <ChevronRight class="w-4 h-4" aria-hidden="true" />
@@ -64,8 +73,8 @@ import { ChevronLeft, ChevronRight, Maximize2, Minimize2 } from '@lucide/astro';
   const demo = document.getElementById('demo');
   const stage = document.getElementById('demo-stage');
   const heroApp = document.getElementById('hero-app');
-  const videoEl = document.getElementById('demo-video');
-  const video = videoEl instanceof HTMLVideoElement ? videoEl : null;
+  const videoContainer = document.getElementById('demo-video');
+  const videoPlayButton = document.getElementById('demo-video-play');
   const prevEl = document.getElementById('demo-prev');
   const prevButton = prevEl instanceof HTMLButtonElement ? prevEl : null;
   const nextEl = document.getElementById('demo-next');
@@ -151,28 +160,35 @@ import { ChevronLeft, ChevronRight, Maximize2, Minimize2 } from '@lucide/astro';
     updateDemoTransform(true);
     onThemeChange((theme) => wearTheme(theme, true));
 
-    // Slide 0 is the promo video, slide 1 the interface preview. The video
-    // plays while it is the visible slide and hands over to the preview when
-    // it ends. The first time the preview is shown the page takes on its theme
-    // and opens the film’s posters.
+    // Slide 0 is a click-to-play YouTube facade, slide 1 the interface preview.
+    // Unloading the iframe when leaving slide 0 stops playback without shipping
+    // an MP4 or loading YouTube scripts on initial page load.
     let activeSlide = 0;
     let demoVisible = false;
-    // Set when the visitor pauses with the native controls, so scrolling
-    // back into view does not resume playback against their wishes.
-    let userPaused = false;
-    let syncPausesPending = 0;
+    let videoIframe: HTMLIFrameElement | null = null;
 
-    function syncVideo() {
-      if (!video) return;
-      if (activeSlide === 0 && demoVisible && !userPaused && !motionPreference.matches) {
-        video.play().catch(() => {
-          // Autoplay can be refused; the native controls still work.
-        });
-      } else if (!video.paused) {
-        syncPausesPending += 1;
-        video.pause();
-      }
+    function unloadVideo() {
+      if (!videoIframe) return;
+      videoIframe.remove();
+      videoIframe = null;
+      if (videoPlayButton) videoPlayButton.hidden = false;
     }
+
+    function loadVideo() {
+      if (!videoContainer || videoIframe) return;
+      const iframe = document.createElement('iframe');
+      iframe.src = 'https://www.youtube-nocookie.com/embed/ypNznEyg4rw?autoplay=1&rel=0';
+      iframe.title = 'BoxBox v0.5.0 promo video';
+      iframe.className = 'block h-full w-full border-0';
+      iframe.allow = 'accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share';
+      iframe.allowFullscreen = true;
+      iframe.referrerPolicy = 'strict-origin-when-cross-origin';
+      if (videoPlayButton) videoPlayButton.hidden = true;
+      videoContainer.append(iframe);
+      videoIframe = iframe;
+    }
+
+    videoPlayButton?.addEventListener('click', loadVideo);
 
     function showSlide(index: number) {
       activeSlide = index;
@@ -184,19 +200,18 @@ import { ChevronLeft, ChevronRight, Maximize2, Minimize2 } from '@lucide/astro';
       });
       if (prevButton) prevButton.disabled = index === 0;
       if (nextButton) nextButton.disabled = index === 1;
-      if (video) video.inert = index !== 0;
+      if (videoContainer) videoContainer.inert = index !== 0;
       previewWindow.inert = index !== 1;
+      if (index !== 0) unloadVideo();
       if (index === 1 && !previewShown) {
         previewShown = true;
         wearTheme(activeTheme(), false);
         startThemeCycle();
         preview.show('posters');
       }
-      syncVideo();
     }
 
     prevButton?.addEventListener('click', () => {
-      userPaused = false;
       showSlide(0);
       nextButton?.focus();
     });
@@ -204,30 +219,16 @@ import { ChevronLeft, ChevronRight, Maximize2, Minimize2 } from '@lucide/astro';
       showSlide(1);
       prevButton?.focus();
     });
-    video?.addEventListener('ended', () => showSlide(1));
-    video?.addEventListener('play', () => {
-      userPaused = false;
-    });
-    video?.addEventListener('pause', () => {
-      if (syncPausesPending > 0) {
-        syncPausesPending -= 1;
-        return;
-      }
-      if (video && !video.ended) userPaused = true;
-    });
 
     document.addEventListener('keydown', (event) => {
       if (event.defaultPrevented || !demoVisible || event.altKey || event.ctrlKey || event.metaKey) return;
       const target = event.target;
-      if (target instanceof Element && target.closest('input, textarea, select, video, [contenteditable]')) return;
+      if (target instanceof Element && target.closest('input, textarea, select, iframe, [contenteditable]')) return;
       if (event.key === 'ArrowRight' && activeSlide === 0) showSlide(1);
       else if (event.key === 'ArrowLeft' && activeSlide === 1) {
-        userPaused = false;
         showSlide(0);
       }
     });
-
-    motionPreference.addEventListener('change', syncVideo);
     showSlide(0);
 
     // Theater mode: the page dims and the demo grows to fill the window,
@@ -266,13 +267,11 @@ import { ChevronLeft, ChevronRight, Maximize2, Minimize2 } from '@lucide/astro';
     if ('IntersectionObserver' in window && demo) {
       const demoObserver = new IntersectionObserver((entries) => {
         demoVisible = entries.some((entry) => entry.isIntersecting);
-        syncVideo();
       }, { threshold: 0.4 });
 
       demoObserver.observe(demo);
     } else {
       demoVisible = true;
-      syncVideo();
     }
   }
 </script>

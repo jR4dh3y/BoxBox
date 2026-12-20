@@ -19,6 +19,7 @@
   <img src="https://img.shields.io/badge/Docker-2496ED?style=flat-square&logo=docker&logoColor=white" alt="Docker">
   <img src="https://img.shields.io/badge/License-MIT-green?style=flat-square" alt="License">
   <a href="https://www.greptile.com/?utm_source=oss_badge&amp;utm_medium=readme&amp;utm_campaign=greptile_for_open_source"><img src="https://www.greptile.com/badge.svg" alt="Greptile: The War on Bugs"></a>
+  <a href="https://zop.dev/zopday/app/deploy?image=ghcr.io%2Fjr4dh3y%2Fboxbox%3Av0.4.2&amp;port=8080&amp;name=boxbox&amp;env=BOXBOX_JWT_SECRET%3D&amp;cpu=250m&amp;memory=512Mi&amp;utm_source=github&amp;utm_medium=one_click&amp;utm_content=boxbox" target="_blank" rel="noopener noreferrer"><img src="https://zop.dev/deploytozopday-inkhard.svg" alt="Deploy to ZopDay" height="20"></a>
 </p>
 
 <p align="center">
@@ -34,11 +35,7 @@
   <a href="https://github.com/jR4dh3y/BoxBox/releases">Releases</a>
 </p>
 
-BoxBox is a self-hosted file manager for homelab and NAS-style servers. It provides a browser UI for mounted Linux paths, large file and folder uploads, previews, code editing, search, share links, and background file operations.
-
-[![Deploy to ZopDay](https://zop.dev/deploytozopday-inkhard.svg)](https://zop.dev/zopday/app/deploy?image=ghcr.io%2Fjr4dh3y%2Fboxbox%3Av0.4.2&port=8080&name=boxbox&env=BOXBOX_JWT_SECRET%3D&cpu=250m&memory=512Mi&utm_source=github&utm_medium=one_click&utm_content=boxbox)
-
-Before deploying, set `BOXBOX_JWT_SECRET` in ZopDay and attach persistent storage for `/data` and `/home/user`. See [ZopDay setup](docs/docker.md#deploy-to-zopday) for the first sign-in.
+BoxBox is a self-hosted file manager for homelab and NAS-style servers. It provides a browser UI for mounted Linux paths, large file and folder uploads, previews, code editing, search, share links, and background file operations. For one-click ZopDay deploys, set `BOXBOX_JWT_SECRET` and attach persistent storage for `/data` and `/home/user` (see [ZopDay setup](docs/docker.md#deploy-to-zopday)).
 
 ## At a Glance
 
@@ -50,13 +47,24 @@ Before deploying, set `BOXBOX_JWT_SECRET` in ZopDay and attach persistent storag
 
 `frontend/` contains the Svelte UI, `desktop/` a native Windows and Linux file manager written in Rust with GPUI, and `website/` the marketing site. The Go API stays in `backend/`. Run `bun run dev:desktop` to open the desktop app on your own files; it can also browse a BoxBox server. See [the desktop README](desktop/README.md).
 
-<p align="center">
-  <a href="https://boxbox.radhey.dev/media/boxbox-pass-it-on.mp4">
-    <img src="website/public/media/boxbox-pass-it-on.webp" alt="Watch the 34-second BoxBox promo" width="860">
-  </a>
-  <br>
-  <sub>BoxBox in 34 seconds · <a href="https://www.youtube.com/watch?v=0JQ9k6kcKVs">“BABY ANGEL” by NAYEON</a> · <a href="https://boxbox.radhey.dev/media/boxbox-promo.mp4">Previous film (40s)</a></sub>
-</p>
+<table>
+  <tr>
+    <td align="center" width="50%">
+      <a href="https://youtu.be/ypNznEyg4rw">
+        <img src="website/public/media/boxbox-pass-it-on.webp" alt="Watch the 34-second BoxBox v0.5.0 promo on YouTube" width="420">
+      </a>
+      <br>
+      <sub><b>BoxBox v0.5.0 (34s)</b> · <a href="https://youtu.be/ypNznEyg4rw">YouTube</a> · <a href="https://www.youtube.com/watch?v=0JQ9k6kcKVs">“BABY ANGEL” by NAYEON</a></sub>
+    </td>
+    <td align="center" width="50%">
+      <a href="https://youtu.be/cv2_oNkhYI0">
+        <img src="https://img.youtube.com/vi/cv2_oNkhYI0/maxresdefault.jpg" alt="Watch the 40-second BoxBox v0.3.0 promo on YouTube" width="420">
+      </a>
+      <br>
+      <sub><b>BoxBox v0.3.0 (40s)</b> · <a href="https://youtu.be/cv2_oNkhYI0">Previous film on YouTube</a></sub>
+    </td>
+  </tr>
+</table>
 
 ## Community mentions
 
