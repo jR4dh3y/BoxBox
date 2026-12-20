@@ -23,7 +23,7 @@ runs:
         # Retries and a timeout: one sampled run spent 19 min stuck in this step on a slow mirror.
         echo 'Acquire::Retries "3"; Acquire::http::Timeout "30";' | sudo tee /etc/apt/apt.conf.d/80-ci-retries >/dev/null
         sudo apt-get update
-        sudo apt-get install -y --no-install-recommends libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libvulkan-dev libx11-xcb-dev libxcb1-dev libfontconfig-dev libfreetype-dev librsvg2-bin pkg-config ffmpeg poppler-utils
+        sudo apt-get install -y --no-install-recommends libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libvulkan-dev libx11-xcb-dev libxcb1-dev libfontconfig-dev libfreetype-dev librsvg2-bin pkg-config ffmpeg poppler-utils libpoppler-glib8t64 gstreamer1.0-plugins-base libarchive13t64
         rustup toolchain install stable --profile minimal --component clippy
         rustup default stable
         rustc --version

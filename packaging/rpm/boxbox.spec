@@ -41,6 +41,12 @@ Requires:       hicolor-icon-theme
 Requires:       glib2
 Requires:       xdg-utils
 Recommends:     mesa-vulkan-drivers
+# Quick Look opens these at runtime for video, audio and PDF pages, and
+# Extract opens libarchive.
+Recommends:     gstreamer1-plugins-base
+Recommends:     gstreamer1-plugins-good
+Recommends:     poppler-glib
+Recommends:     libarchive
 Suggests:       udisks2
 Suggests:       gvfs
 Suggests:       gvfs-smb
@@ -48,6 +54,7 @@ Suggests:       gvfs-mtp
 Suggests:       xclip
 Suggests:       ffmpeg-free
 Suggests:       poppler-utils
+Suggests:       gstreamer1-plugin-libav
 
 %description
 BoxBox is a native file manager. Browse folders in list or grid view, open
@@ -64,12 +71,10 @@ cd desktop
 # LTO needs more memory than many builders have; use the profile as it is.
 unset RUSTFLAGS
 # desktop/.cargo/config.toml (from Source1) points crates.io and git sources at
-# desktop/cargo-vendor; the patched crates in desktop/vendor stay path patches.
+# desktop/cargo-vendor.
 cargo build --release --locked --offline
 
 %install
-install -Dm644 desktop/vendor/fontdb/LICENSE %{buildroot}%{_licensedir}/%{name}/fontdb-LICENSE
-install -Dm644 desktop/vendor/taffy/LICENSE.md %{buildroot}%{_licensedir}/%{name}/taffy-LICENSE.md
 install -Dm755 desktop/target/release/boxbox-gpui %{buildroot}%{_bindir}/boxbox
 install -dm755 %{buildroot}%{_datadir}/applications
 sed 's|^Exec=@EXEC@|Exec=%{_bindir}/boxbox|' desktop/packaging/dev.radhey.BoxBox.desktop \
@@ -87,7 +92,6 @@ appstreamcli validate --no-net %{buildroot}%{_metainfodir}/dev.radhey.BoxBox.met
 
 %files
 %license LICENSE
-%license %{_licensedir}/%{name}/fontdb-LICENSE %{_licensedir}/%{name}/taffy-LICENSE.md
 %doc README.md
 %{_bindir}/boxbox
 %{_datadir}/applications/dev.radhey.BoxBox.desktop

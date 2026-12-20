@@ -2,6 +2,7 @@
 
 use std::time::Duration;
 
+use gpui::Focusable as _;
 use gpui::{
     anchored, canvas, deferred, div, percentage, point, prelude::*, px, AnchoredPositionMode, Animation,
     AnimationExt as _, AnyElement, Context, Transformation, Window,
@@ -243,7 +244,7 @@ impl Workspace {
                 .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .on_click(cx.listener(move |this, _, window, cx| {
                     this.fill_location(filled.clone(), true, window, cx);
-                    this.location_field.read(cx).focus(window);
+                    this.location_field.focus_handle(cx).focus(window, cx);
                 }))
                 .child(gpui::SharedString::from(name.clone()))
         });
@@ -336,7 +337,7 @@ impl Workspace {
                 .when(dropping, |crumb| crumb.bg(alpha(ACCENT, 0.25)))
                 .map(|crumb| match index == last {
                     // Clicking the current folder, like the space after it, edits the path.
-                    true => crumb.flex_shrink().cursor_text().on_click(cx.listener(move |this, _, window, cx| this.edit_location(target, window, cx))),
+                    true => crumb.flex_shrink(1.).cursor_text().on_click(cx.listener(move |this, _, window, cx| this.edit_location(target, window, cx))),
                     false => crumb
                         .flex_none()
                         .text_color(c(TEXT_SECONDARY))
@@ -429,7 +430,7 @@ impl Workspace {
         div()
             .id("search")
             .w(px(width))
-            .flex_shrink()
+            .flex_shrink(1.)
             .min_w(px(112.))
             .h(px(28.))
             .flex()
@@ -459,7 +460,7 @@ impl Workspace {
                                 pane.clear_search();
                             }
                             if let Some(field) = this.search_field(target.0) {
-                                field.read(cx).focus(window);
+                                field.focus_handle(cx).focus(window, cx);
                             }
                             cx.notify();
                         })),

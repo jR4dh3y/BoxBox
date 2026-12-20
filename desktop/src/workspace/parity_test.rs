@@ -100,6 +100,8 @@ fn tab_bar_leaves_caption_presses_for_windows(cx: &mut gpui::TestAppContext) {
     let folder = tempfile::tempdir().unwrap();
     let _config = TestConfig::new(folder.path().join("config"));
     let api = Api::local_with_root(folder.path().to_path_buf()).unwrap();
+    // These run on the real filesystem and system services, whose threads wake the app.
+    cx.executor().allow_parking();
     let (_, cx) = cx.add_window_view(|window, cx| Workspace::new(
         startup::Startup::deferred(api, "home"),
         Fonts { sans: "sans-serif".into(), mono: "monospace".into() },
@@ -131,6 +133,8 @@ fn desktop_workflow(cx: &mut TestAppContext) {
     let local = api.is_local();
     cx.update(bind_keys);
     cx.update(crate::components::text_field_bind_keys);
+    // These run on the real filesystem and system services, whose threads wake the app.
+    cx.executor().allow_parking();
     let (view, cx) = cx.add_window_view(|window, cx| Workspace::new(startup::Startup::deferred(api, "home"), Fonts {
         sans: "sans-serif".into(), mono: "monospace".into(),
     }, window, cx));

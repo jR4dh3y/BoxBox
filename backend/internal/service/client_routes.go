@@ -71,7 +71,7 @@ func ClientRouteAllowed(method, route string) bool {
 	case "shares":
 		return len(p) == 1 && (method == "GET" || method == "POST") || len(p) == 2 && (method == "PATCH" || method == "DELETE")
 	case "system":
-		return len(p) == 2 && p[1] == "upload" && method == "GET"
+		return len(p) == 2 && (p[1] == "upload" || p[1] == "info") && method == "GET"
 	}
 	return false
 }

@@ -11,6 +11,8 @@
 		children: Snippet;
 		headerActions?: Snippet;
 		footer?: Snippet;
+		/** A dialog whose close does something lasting, such as cancel work, sets this false. */
+		closeOnBackdrop?: boolean;
 		onclose?: () => void;
 	}
 
@@ -22,6 +24,7 @@
 		children,
 		headerActions,
 		footer,
+		closeOnBackdrop = true,
 		onclose
 	}: Props = $props();
 
@@ -30,7 +33,7 @@
 	);
 
 	function handleBackdropClick(e: MouseEvent) {
-		if (e.target === e.currentTarget) {
+		if (closeOnBackdrop && e.target === e.currentTarget) {
 			onclose?.();
 		}
 	}

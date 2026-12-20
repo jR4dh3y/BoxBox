@@ -29,6 +29,21 @@ var (
 	ErrMountPointNotFound = errors.New("mount point not found")
 	ErrDirectoryNotEmpty  = errors.New("directory is not empty")
 	ErrDirectoryTooLarge  = errors.New("directory exceeds entry limit")
+	// ErrModeRefused is the kernel refusing a mode change: the item is someone else's, or
+	// immutable or append-only.
+	ErrModeRefused = errors.New("the system refused to change the permissions")
+	// ErrNotInItemGroup refuses a mode change the kernel would make while silently clearing
+	// set-group-ID, as it does for a caller outside the item's group.
+	ErrNotInItemGroup = errors.New("this account is not in the item's group, so changing its permissions would clear its shared-group bit")
+	// ErrSharedGroupCleared is a mode change after which the kernel cleared set-group-ID
+	// though ErrNotInItemGroup did not foresee it.
+	ErrSharedGroupCleared = errors.New("this account is not in the item's group, so changing its permissions cleared its shared-group bit; the other permissions were put back")
+	// ErrLinkMode refuses a mode change on a link, which has no permissions of its own.
+	ErrLinkMode = errors.New("a link has no permissions of its own")
+	// ErrModeUnsupported refuses a mode change on a server that does not offer them.
+	ErrModeUnsupported = errors.New("permission changes are not supported on this server")
+	// ErrReadOnlyFilesystem is a write to a file system the kernel holds read-only.
+	ErrReadOnlyFilesystem = errors.New("the file system is read-only")
 )
 
 const defaultDirectoryEntryLimit = 10_000
@@ -72,6 +87,10 @@ type FileCommander interface {
 	Delete(ctx context.Context, path string) error
 	RemoveEmptyDirectory(ctx context.Context, path string) error
 	CreateFile(ctx context.Context, path string) (WriteFile, error)
+	// SetMode gives an item the permission bits perm and returns the bits it now has.
+	SetMode(ctx context.Context, path string, perm fs.FileMode) (fs.FileMode, error)
+	// CreateLink makes a symlink in folder to target, at name or the first free numbered name
+	CreateLink(ctx context.Context, folder, name, target string) (*model.FileInfo, error)
 }
 
 // FileStreamer contains streaming-oriented filesystem operations.
@@ -100,6 +119,9 @@ type fileService struct {
 	fs                  filesystem.FS
 	mounts              *mounts
 	directoryEntryLimit int
+	// identity is whom the kernel checks file access against; nil where unknown.
+	identity     *Identity
+	archiveTemps *ArchiveTemps
 }
 
 // FileServiceConfig holds configuration for the file service
@@ -107,6 +129,10 @@ type FileServiceConfig struct {
 	MountPoints []model.MountPoint
 	// DirectoryEntryLimit uses the default 10,000-entry cap when zero; negative disables the cap.
 	DirectoryEntryLimit int
+	// Identity is the NAS worker's, which files are reached as; nil means this process's.
+	Identity *Identity
+	// ArchiveTemps are the compress jobs' unfinished archives, which folder downloads leave out.
+	ArchiveTemps *ArchiveTemps
 }
 
 // NewFileService creates a new file service
@@ -115,11 +141,12 @@ func NewFileService(fsys filesystem.FS, cfg FileServiceConfig) FileService {
 	if directoryEntryLimit == 0 {
 		directoryEntryLimit = defaultDirectoryEntryLimit
 	}
-
 	return &fileService{
 		fs:                  fsys,
 		mounts:              newMounts(fsys, fixedMounts(cfg.MountPoints)),
 		directoryEntryLimit: directoryEntryLimit,
+		identity:            actingIdentity(cfg.Identity),
+		archiveTemps:        cfg.ArchiveTemps,
 	}
 }
 
@@ -187,7 +214,7 @@ func (s *fileService) List(ctx context.Context, path string) (*model.FileList, e
 	}
 
 	// Resolve the path to filesystem path
-	_, fsPath, err := s.mounts.resolve(path, readExisting)
+	mount, fsPath, err := s.mounts.resolve(path, readExisting)
 	if err != nil {
 		return nil, err
 	}
@@ -221,6 +248,7 @@ func (s *fileService) List(ctx context.Context, path string) (*model.FileList, e
 	items := make([]model.FileInfo, 0, len(entries))
 	modeStrings := make(map[fs.FileMode]string)
 	parentPath := filepath.Clean(path)
+	links := linkResolver{fs: s.fs, mount: mount}
 	for _, entry := range entries {
 		if err := ctx.Err(); err != nil {
 			return nil, err
@@ -231,12 +259,16 @@ func (s *fileService) List(ctx context.Context, path string) (*model.FileList, e
 			permissions = mode.String()
 			modeStrings[mode] = permissions
 		}
-		items = append(items, fileutil.ToFileInfoWithPermissions(
+		item := fileutil.ToFileInfoWithPermissions(
 			entry.Name(),
 			joinListingPath(parentPath, entry.Name()),
 			entry,
 			permissions,
-		))
+		)
+		if mode&fs.ModeSymlink != 0 {
+			item.Link = links.target(joinListingPath(fsPath, entry.Name()))
+		}
+		items = append(items, item)
 	}
 
 	return &model.FileList{
@@ -288,7 +320,8 @@ const (
 )
 
 // Properties returns each item's owner, group and dates, where the platform tells them, and
-// the files, folders and bytes the items hold, every folder walked, links not followed.
+// the files, folders and bytes the items hold, every folder walked, links not followed. A
+// single item also gets its permissions.
 func (s *fileService) Properties(ctx context.Context, paths []string) (*model.PropertiesResponse, error) {
 	if len(paths) == 0 || len(paths) > MaxPropertiesPaths {
 		return nil, ErrInvalidOperation
@@ -299,7 +332,7 @@ func (s *fileService) Properties(ctx context.Context, paths []string) (*model.Pr
 	exhausted := false
 	for _, path := range paths {
 		// The item itself, so a selected link is described, not its target.
-		_, fsPath, err := s.mounts.resolve(path, readEntry)
+		mount, fsPath, err := s.mounts.resolve(path, readEntry)
 		if err != nil {
 			return nil, err
 		}
@@ -312,6 +345,9 @@ func (s *fileService) Properties(ctx context.Context, paths []string) (*model.Pr
 		}
 		props := model.ItemProperties{Path: path}
 		ownership(info, &props)
+		if len(paths) == 1 {
+			props.Permissions = s.permissions(mount, path, fsPath, info)
+		}
 		response.Items = append(response.Items, props)
 		if !info.IsDir() {
 			response.Files++
@@ -423,7 +459,7 @@ func (s *fileService) Rename(ctx context.Context, oldPath, newPath string) error
 	}
 
 	// Resolve new path
-	_, newFsPath, err := s.mounts.resolve(newPath, writeMaybeMissing)
+	newMount, newFsPath, err := s.mounts.resolve(newPath, writeMaybeMissing)
 	if err != nil {
 		return err
 	}
@@ -451,7 +487,18 @@ func (s *fileService) Rename(ctx context.Context, oldPath, newPath string) error
 	}
 
 	// Perform rename
-	return s.fs.Rename(oldFsPath, newFsPath)
+	if err := requireLinkWithinMountAt(s.fs, oldFsPath, newMount.Path, newFsPath); err != nil {
+		return err
+	}
+	if err := s.fs.Rename(oldFsPath, newFsPath); err != nil {
+		return err
+	}
+	// Checked again in place, in case the entry changed. Links inside a renamed
+	// folder are not checked; see docs/api-files.md.
+	if err := requireLinkWithinMountAt(s.fs, newFsPath, newMount.Path, newFsPath); err != nil {
+		return errors.Join(err, s.fs.RenameNoReplace(newFsPath, oldFsPath))
+	}
+	return nil
 }
 
 // Delete removes a file or directory
@@ -534,7 +581,7 @@ func (s *fileService) OpenFile(ctx context.Context, path string) (File, *model.F
 	if err != nil {
 		return nil, nil, err
 	}
-	if err := verifyOpenFileWithinMount(s.fs, mount, file); err != nil {
+	if err := errors.Join(verifyOpenFileWithinMount(s.fs, mount, file), s.archiveTemps.refuseOpen(file, fsPath)); err != nil {
 		_ = file.Close()
 		return nil, nil, err
 	}
@@ -551,7 +598,7 @@ func (s *fileService) PrepareDirectoryArchive(ctx context.Context, path string) 
 	if err != nil {
 		return nil, err
 	}
-	return prepareDirectoryArchive(ctx, s.fs, fsPath, mount.Path)
+	return prepareDirectoryArchive(ctx, s.fs, fsPath, mount.Path, s.archiveTemps)
 }
 
 // CreateFile creates a new file for writing using the filesystem abstraction

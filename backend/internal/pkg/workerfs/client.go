@@ -385,6 +385,11 @@ func (c *Client) ReadFile(name string) ([]byte, error) {
 	return reply.Data, err
 }
 
+func (c *Client) FreeSpace(path string) (uint64, error) {
+	reply, _, err := c.call(request{Op: opFreeSpace, Path: rawString(path)})
+	return reply.Free, err
+}
+
 func fileInfos(infos []wireInfo) []fs.FileInfo {
 	result := make([]fs.FileInfo, len(infos))
 	for i, info := range infos {

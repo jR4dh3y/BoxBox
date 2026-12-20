@@ -1,6 +1,6 @@
 <script lang="ts">
 	import { rootLabel } from '#lib/browse/rootLabel.js';
-	import { Columns2, Plus, X } from 'lucide-svelte';
+	import { ArrowUpFromLine, Columns2, HardDrive, Plus, Trash2, X } from 'lucide-svelte';
 	import BrowseBrowser from '../BrowseBrowser.svelte';
 	import Sidebar from '../Sidebar.svelte';
 	import RemoteCatalog from './RemoteCatalog.svelte';
@@ -30,11 +30,43 @@
 		onNavigate={(path) => active?.location.navigate(path)}
 		open={workspace.sidebarOpen}
 		onClose={workspace.closeSidebar}
-		volumes={volumes.snapshot.value?.volumes ?? []}
-		volumeBusy={volumes.busy}
-		onVolumeAction={volumeAction}
-		onTrash={() => active?.location.openPage('trash')}
-	/>
+	>
+		{#snippet devices(navItemClass, handleNavigate)}
+			{@const drives = volumes.snapshot.value?.volumes ?? []}
+			{#if drives.length > 0}
+				<div class="border-b border-border-secondary py-2">
+					<p class="px-3 pb-1 text-[11px] font-medium text-text-secondary uppercase">Devices</p>
+					{#each drives as volume (volume.id)}
+						<div class="flex items-center pr-2">
+							<button
+								type="button"
+								class={navItemClass}
+								disabled={volumes.busy || (!volume.browsePath && !volume.canMount)}
+								onclick={() =>
+									volume.mounted && volume.browsePath
+										? handleNavigate(volume.browsePath)
+										: volumeAction(volume, 'mount')}
+							>
+								<HardDrive size={16} /><span class="truncate">{volume.name}</span>
+							</button>
+							{#if volume.canEject || volume.canUnmount}<button
+									type="button"
+									class="text-xs text-text-secondary"
+									disabled={volumes.busy}
+									aria-label="Eject {volume.name}"
+									onclick={() => volumeAction(volume, volume.canEject ? 'eject' : 'unmount')}
+								>
+									<ArrowUpFromLine size={14} />
+								</button>{/if}
+						</div>
+					{/each}
+				</div>
+			{/if}
+			<button type="button" class={navItemClass} onclick={() => active?.location.openPage('trash')}>
+				<Trash2 size={16} />Trash
+			</button>
+		{/snippet}
+	</Sidebar>
 	<div class="flex min-h-0 min-w-0 flex-1 flex-col">
 		<nav
 			class="browse-chrome flex h-8 shrink-0 items-center gap-1 overflow-x-auto border-b border-border-secondary px-2"

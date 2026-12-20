@@ -11,7 +11,8 @@
 	} from '#lib/browse/fileDrag.js';
 	import type { FileInfo } from '#lib/api/files.js';
 	import { getThumbnailUrl } from '#lib/api/files.js';
-	import { formatFileSize, formatFileDate } from '#lib/utils/format.js';
+	import { formatFileSize } from '#lib/utils/format.js';
+	import { fileDate, fullDate } from '#lib/utils/dateFormat.js';
 	import {
 		getFileTypeDescription,
 		getFileIcon,
@@ -25,13 +26,14 @@
 	import TileLabel from './TileLabel.svelte';
 	import { Spinner } from '#lib/components/ui/index.js';
 	import LoadError from '#lib/components/LoadError.svelte';
-	import { FolderOpen } from 'lucide-svelte';
+	import { Ellipsis, FolderOpen } from 'lucide-svelte';
 	import { CONFIG } from '#lib/config.js';
 	import { createDelayedFlag } from '#lib/utils/delayedFlag.svelte.js';
 	import { createFixedRowWindow } from '#lib/utils/fixedRowWindow.svelte.js';
 	import { ViewCursor } from '#lib/browse/viewCursor.svelte.js';
 	import { RubberBand } from '#lib/browse/rubberBand.svelte.js';
 	import { isMiddleButton, openInNewTab } from '#lib/browse/newTab.js';
+	import { opensAsFolder } from '#lib/browse/links.js';
 	import { dragScrollStep } from '#lib/browse/springLoad.js';
 	import { DEFAULT_ZOOM, gridMetrics } from '#lib/browse/zoom.js';
 	import type { FolderAppearance } from '#lib/browse/folderLooks.js';
@@ -41,6 +43,8 @@
 	import { folderPeeks } from '#lib/browse/folderPeek.svelte.js';
 	import { settingsStore } from '#lib/stores/settings.svelte.js';
 	import { hoverPoint, type HoverTarget } from '#lib/browse/hoverPoint.js';
+	import RoundCheck from './RoundCheck.svelte';
+	import { holdItems, touchScreen } from '#lib/browse/touch.svelte.js';
 
 	const PLAIN_FOLDER: FolderAppearance = { color: null, emblem: null, emblemColor: null };
 
@@ -56,6 +60,7 @@
 		canPaste = false,
 		canCreate = false,
 		readOnly = false,
+		recent,
 		showFileExtensions = true,
 		previewOnSingleClick = false,
 		selectionCheckboxes = true,
@@ -82,6 +87,8 @@
 		canPaste?: boolean;
 		canCreate?: boolean;
 		readOnly?: boolean;
+		/** The items are Recent's, which is no folder. */
+		recent?: boolean;
 		showFileExtensions?: boolean;
 		previewOnSingleClick?: boolean;
 		selectionCheckboxes?: boolean;
@@ -105,7 +112,9 @@
 
 	const showSpinner = createDelayedFlag(() => isLoading, CONFIG.ui.spinnerDelayMs);
 	let gridElement = $state<HTMLDivElement | null>(null);
-	const metrics = $derived(gridMetrics(zoom));
+	const showDate = $derived(settingsStore.current.gridShowDate);
+	const dateFormat = $derived(settingsStore.current.dateFormat);
+	const metrics = $derived(gridMetrics(zoom, showDate));
 	const showHidden = $derived(settingsStore.current.showHiddenFiles);
 	const peeks = $derived(
 		folderPreviews
@@ -115,8 +124,14 @@
 				}
 			: undefined
 	);
-	const cursor = new ViewCursor(() => ({ items, selectedPaths, onSelectionChange }));
+	const cursor = new ViewCursor(() => ({
+		items,
+		selectedPaths,
+		onSelectionChange,
+		onContextMenuAction
+	}));
 	const activeItemIndex = $derived(cursor.activeIndex);
+	$effect(() => cursor.follow(selectedPaths));
 	const band = new RubberBand(() => ({
 		itemsTop: 0,
 		layout: () => ({ kind: 'grid', metrics, columns: rowWindow.columnCount }),
@@ -138,7 +153,8 @@
 			Math.max(
 				1,
 				Math.floor((width - metrics.padding * 2 + metrics.gap) / (metrics.tileWidth + metrics.gap))
-			)
+			),
+		revealKey: () => renameEditor?.path ?? null
 	});
 	const attachRowWindow = rowWindow.attach;
 	// Labels are laid out in the page's own font, once it has loaded.
@@ -161,14 +177,30 @@
 		});
 	});
 
-	let contextMenu = $state<{ x: number; y: number; items: FileInfo[] } | null>(null);
+	let contextMenu = $state<{
+		x: number;
+		y: number;
+		items: FileInfo[];
+		selectable?: boolean;
+	} | null>(null);
+	const touch = $derived(touchScreen.current);
+	/** Touch selection: tiles show round checks, and a tap picks instead of opening. */
+	const selecting = $derived(touch && cursor.selecting);
+	// Fingers select by long press, so the setting's checkboxes are for a mouse.
+	const showCheckboxes = $derived(selectionCheckboxes && !touch);
+	// The keyboard cursor's mark means nothing to a finger.
+	const shownActive = $derived(touch ? -1 : activeItemIndex);
 	let thumbnailErrors = new SvelteSet<string>();
 
 	function handleItemClick(item: FileInfo, event: MouseEvent) {
 		gridElement?.focus({ preventScroll: true });
+		if (touchScreen.finger) {
+			if (cursor.tap(item) === 'open') onItemClick?.(item);
+			return;
+		}
 		if (cursor.click(item, event) !== 'replaced') return;
 		// A plain click opens a folder, or a file when Settings preview on one click.
-		if (item.isDir || previewOnSingleClick) onItemClick?.(item);
+		if (opensAsFolder(item) || previewOnSingleClick) onItemClick?.(item);
 	}
 
 	function handleCheck(item: FileInfo) {
@@ -178,7 +210,8 @@
 	}
 
 	function handleOpen(item: FileInfo) {
-		if (previewOnSingleClick && !item.isDir) return;
+		// A tap already opened it.
+		if (touchScreen.finger || (previewOnSingleClick && !opensAsFolder(item))) return;
 		onItemClick?.(item);
 	}
 
@@ -225,6 +258,8 @@
 			handleKeyboardContextMenu();
 			return;
 		}
+		// A menu opened from inside the grid keeps its own keys.
+		if (event.target instanceof Element && event.target.closest('[role="menu"]')) return;
 		if (items.length === 0) return;
 
 		const columns = rowWindow.columnCount;
@@ -264,19 +299,30 @@
 		onContextMenuAction?.(action, targetItems);
 	}
 
-	function handleContextMenu(item: FileInfo, event: MouseEvent) {
+	function openItemMenu(item: FileInfo, x: number, y: number) {
 		gridElement?.focus({ preventScroll: true });
-		event.preventDefault();
-		// A right-click on an item that is not picked picks only it.
+		// A mouse's right-click on a tablet picks the item, as it does on a desktop.
+		if (touchScreen.finger) {
+			// A finger's menu leaves the selection, and selection mode, as they were.
+			contextMenu = { x, y, items: cursor.menuTargets(item), selectable: !selecting };
+			return;
+		}
+		// Opening the menu on an item that is not picked picks only it.
 		cursor.point(item);
-
 		const selectedItems = items.filter((i) => selectedPaths.has(i.path) || i.path === item.path);
+		contextMenu = { x, y, items: selectedItems.length > 0 ? selectedItems : [item] };
+	}
 
-		contextMenu = {
-			x: event.clientX,
-			y: event.clientY,
-			items: selectedItems.length > 0 ? selectedItems : [item]
-		};
+	function handleContextMenu(item: FileInfo, event: MouseEvent) {
+		event.preventDefault();
+		openItemMenu(item, event.clientX, event.clientY);
+	}
+
+	/** The ⋯ button: iOS fires no `contextmenu` on a long press, so touch needs a tap target. */
+	function handleMoreClick(item: FileInfo, event: MouseEvent & { currentTarget: HTMLElement }) {
+		event.stopPropagation();
+		const bounds = event.currentTarget.getBoundingClientRect();
+		openItemMenu(item, bounds.left, bounds.bottom + 4);
 	}
 
 	function handleBackgroundContextMenu(event: MouseEvent) {
@@ -299,7 +345,9 @@
 	}
 
 	function handleContextMenuSelect(action: string) {
-		if (contextMenu && onContextMenuAction) {
+		if (contextMenu && action === 'select') {
+			onSelectionChange?.(new SvelteSet(contextMenu.items.map((entry) => entry.path)));
+		} else if (contextMenu && onContextMenuAction) {
 			onContextMenuAction(action, contextMenu.items);
 		}
 		contextMenu = null;
@@ -326,7 +374,7 @@
 	}
 
 	const tileClass =
-		'group/tile relative flex min-w-0 cursor-default flex-col rounded border p-2 text-left outline-none transition-colors duration-100';
+		'group/tile relative flex min-w-0 cursor-default flex-col rounded border p-2 text-left outline-none transition-colors duration-100 pointer-coarse:select-none pointer-coarse:[-webkit-touch-callout:none]';
 	// One state sets the colours, so a tile never carries two competing backgrounds.
 	const selectedClass = 'border-accent/70 bg-selection hover:bg-selection-hover';
 	const activeClass = 'border-transparent bg-surface-secondary';
@@ -340,6 +388,10 @@
 <div
 	class="file-surface relative h-full w-full overflow-auto bg-surface-primary [overflow-anchor:none]"
 	use:attachRowWindow
+	{@attach holdItems((path) => {
+		const held = items.find((item) => item.path === path);
+		if (held) cursor.hold(held);
+	})}
 	use:attachBand={viewKey}
 	onscroll={handleViewportScroll}
 	ondragovercapture={(event) => {
@@ -416,11 +468,12 @@
 				>
 					{#each rowItems as item, columnOffset (item.path)}
 						{@const itemIndex = firstItemIndex + columnOffset}
-						{@const IconComponent = getFileIcon(item.name, item.isDir)}
+						{@const folder = opensAsFolder(item)}
+						{@const IconComponent = getFileIcon(item.name, folder)}
 						{@const displayName = getDisplayName(item)}
 						{@const typeDescription = item.isDir ? 'Folder' : getFileTypeDescription(item.name)}
 						{@const sizeDescription = item.isDir ? '' : formatFileSize(item.size)}
-						{@const modifiedDescription = formatFileDate(item.modTime)}
+						{@const modifiedDescription = fullDate(item.modTime, dateFormat)}
 						{@const showThumbnail =
 							!item.isDir &&
 							getPreviewType(item.name) === 'image' &&
@@ -432,7 +485,7 @@
 							id={`file-grid-cell-${itemIndex}`}
 							class="{tileClass} {isSelected(item.path)
 								? selectedClass
-								: activeItemIndex === itemIndex
+								: shownActive === itemIndex
 									? activeClass
 									: idleClass} {isCut(item.path) ? 'opacity-50' : ''}"
 							style={`height: ${metrics.rowHeight - metrics.padding}px`}
@@ -443,7 +496,10 @@
 							title={hover
 								? undefined
 								: `${item.name}\n${typeDescription}${sizeDescription ? ` - ${sizeDescription}` : ''}\nModified ${modifiedDescription}`}
-							onpointerdown={() => (cursor.activePath = item.path)}
+							onpointerdown={(event) => {
+								// A finger that lands to scroll leaves the cursor where it was.
+								if (event.pointerType !== 'touch') cursor.activePath = item.path;
+							}}
 							onclick={(e) => handleItemClick(item, e)}
 							onpointerenter={(event) => {
 								if (item.isDir) onFolderHover?.(item.path);
@@ -457,7 +513,7 @@
 							ondblclick={() => handleOpen(item)}
 							class:ring-1={dropTarget?.overPath === item.path}
 							class:ring-accent={dropTarget?.overPath === item.path}
-							draggable={!!dropTarget}
+							draggable={!!dropTarget && !touchScreen.finger}
 							ondragstart={(event) => {
 								if (!event.dataTransfer) return;
 								const selected = selectedPaths.has(item.path)
@@ -481,14 +537,18 @@
 							oncontextmenu={(e) => handleContextMenu(item, e)}
 							data-file-item="true"
 							onmousedown={(event) => {
-								if (isMiddleButton(event) && item.isDir) event.preventDefault();
+								if (isMiddleButton(event) && folder) event.preventDefault();
 							}}
 							onauxclick={(event) => {
-								if (isMiddleButton(event) && item.isDir) openInNewTab(item.path);
+								if (isMiddleButton(event) && folder) openInNewTab(item.path);
 							}}
 							data-file-path={item.path}
 						>
-							{#if selectionCheckboxes}
+							{#if selecting}
+								<span class="absolute top-2 left-2 z-[1]">
+									<RoundCheck checked={isSelected(item.path)} size={22} />
+								</span>
+							{:else if showCheckboxes}
 								<input
 									type="checkbox"
 									tabindex="-1"
@@ -498,11 +558,24 @@
 										item.path
 									)
 										? ''
-										: 'opacity-0 group-hover/tile:opacity-100 pointer-coarse:opacity-100'}"
+										: 'opacity-0 group-hover/tile:opacity-100'}"
 									onclick={(event) => event.stopPropagation()}
 									ondblclick={(event) => event.stopPropagation()}
 									onchange={() => handleCheck(item)}
 								/>
+							{/if}
+							{#if onContextMenuAction && !selecting}
+								<button
+									type="button"
+									tabindex="-1"
+									aria-label={`More actions for ${item.name}`}
+									aria-haspopup="menu"
+									class="absolute top-0.5 right-0.5 z-[1] hidden h-8 w-8 items-center justify-center rounded bg-surface-primary/70 text-text-secondary active:bg-surface-tertiary pointer-coarse:flex"
+									onclick={(event) => handleMoreClick(item, event)}
+									ondblclick={(event) => event.stopPropagation()}
+								>
+									<Ellipsis size={16} />
+								</button>
 							{/if}
 							<!-- A thumbnail sits in a frame; an icon stands on its own, as in Thunar and the desktop app. -->
 							<div
@@ -517,18 +590,19 @@
 											metrics.thumbnail.height
 										)}
 										alt=""
+										draggable={touchScreen.finger ? false : undefined}
 										loading="lazy"
 										class="h-full w-full object-cover"
 										onerror={() => handleThumbnailError(item.path)}
 									/>
 								{:else}
 									<span
-										style:color={fileIconTints ? getFileTint(item.name, item.isDir) : null}
-										class="flex h-full w-full items-center justify-center {item.isDir
+										style:color={fileIconTints ? getFileTint(item.name, folder) : null}
+										class="flex h-full w-full items-center justify-center {folder
 											? 'text-folder'
 											: 'text-text-secondary'}"
 									>
-										{#if item.isDir}
+										{#if folder}
 											{@const look = folderAppearance(item.path)}
 											{@const peek = look.emblem === null ? peeks?.get(item) : undefined}
 											<!-- A folder with an emblem keeps it instead of its contents. -->
@@ -587,6 +661,16 @@
 								>
 									{detailText}
 								</div>
+								{#if showDate}
+									<div
+										class="truncate text-center text-[11px] leading-3.5 {isSelected(item.path)
+											? 'text-text-primary'
+											: 'text-text-muted'}"
+										title={`Modified ${modifiedDescription}`}
+									>
+										{fileDate(item.modTime, dateFormat, false)}
+									</div>
+								{/if}
 							</div>
 						</div>
 					{/each}
@@ -612,6 +696,8 @@
 			{favoritePaths}
 			{canCreate}
 			{readOnly}
+			{recent}
+			selectable={contextMenu.selectable}
 			x={contextMenu.x}
 			y={contextMenu.y}
 			onSelect={handleContextMenuSelect}

@@ -25,3 +25,14 @@ test('rejects malformed metadata and child names at the listing boundary', () =>
 		assert.throws(() => parseDirectory({ path: 'media', items: [{ ...entry, ...change }] }));
 	}
 });
+test('a symlink stays itself and carries what it points to', () => {
+	const link = { ...entry, name: 'Link to photos', permissions: 'Lrwxrwxrwx', isDir: false };
+	const [parsed] = parseDirectory({
+		path: 'media',
+		items: [{ ...link, link: { isDir: true, extra: 1 } }]
+	}).items;
+	assert.deepEqual(parsed, { ...link, path: 'media/Link to photos', link: { isDir: true } });
+	assert.throws(() =>
+		parseDirectory({ path: 'media', items: [{ ...link, link: { isDir: 'yes' } }] })
+	);
+});

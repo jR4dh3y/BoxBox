@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"slices"
 	"syscall"
 	"time"
 
@@ -188,6 +189,13 @@ func main() {
 	// launch against the same data directory cannot run a pass first.
 	app.shares.StartExpiryCleanup(ctx)
 	log.Info().Msg("Share expiry cleanup started")
+	// Accounts change only with the configuration, so removed ones show at start.
+	// The local identity of dev and desktop mode is not an account.
+	if !localIdentity && !cfg.NeedsSetup() {
+		if err := app.recent.Prune(func(username string) bool { return !configuredName(cfg, username) }); err != nil {
+			log.Warn().Err(err).Msg("Could not remove recent files of removed accounts")
+		}
+	}
 	if *desktopMode {
 		chooser, closeChooser := startDesktopChooser(ctx, cfg)
 		defer closeChooser()
@@ -239,6 +247,7 @@ type app struct {
 	hub    *websocket.Hub
 	auth   service.AuthService
 	shares service.ShareService
+	recent *service.RecentStore
 	stacks fileStacks
 }
 
@@ -340,9 +349,13 @@ func initializeServer(cfg *model.ServerConfig, devMode, desktopMode bool, worker
 
 	var stacks fileStacks
 	thumbnailLimit := service.NewThumbnailLimit()
+	// The lists live in the data directory, which only the server's own identity writes.
+	recent := service.NewRecentStore(fs, cfg.DataDir)
+	// Shares read as any account, so every stack records its jobs' archives in one set.
+	archiveTemps := service.NewArchiveTemps()
 	var userFiles func(account string) (filesystem.FS, error)
 	if workers == nil {
-		stacks.shared, err = newFileStack(fs, mountPoints, hub, cfg, desktopMode, thumbnailLimit)
+		stacks.shared, err = newFileStack(fs, nil, archiveTemps, mountPoints, hub, cfg, desktopMode, thumbnailLimit, recent)
 		if err != nil {
 			return nil, err
 		}
@@ -350,7 +363,10 @@ func initializeServer(cfg *model.ServerConfig, devMode, desktopMode bool, worker
 		stacks.byAccount = make(map[string]*fileStack)
 		for _, account := range workers.Accounts() {
 			accountFS, _ := workers.FS(account)
-			stacks.byAccount[account], err = newFileStack(accountFS, mountPoints, hub, cfg, desktopMode, thumbnailLimit)
+			// The supervisor starts the worker with exactly these ids.
+			ids := cfg.NAS.Identities[account]
+			identity := service.Identity{UID: ids.UID, GID: ids.GID, Groups: ids.Groups}
+			stacks.byAccount[account], err = newFileStack(accountFS, &identity, archiveTemps, mountPoints, hub, cfg, desktopMode, thumbnailLimit, recent)
 			if err != nil {
 				return nil, err
 			}
@@ -379,6 +395,7 @@ func initializeServer(cfg *model.ServerConfig, devMode, desktopMode bool, worker
 		MaxUploadBytes: int64(cfg.MaxUploadMB) * 1024 * 1024,
 		Mounts:         func() []model.MountPoint { return shareMountPoints },
 		Files:          userFiles,
+		ArchiveTemps:   archiveTemps,
 	})
 
 	// Create handlers
@@ -402,7 +419,15 @@ func initializeServer(cfg *model.ServerConfig, devMode, desktopMode bool, worker
 		IdleTimeout:  config.HTTPIdleTimeout,
 	}
 
-	return &app{server: server, hub: hub, auth: authService, shares: shareService, stacks: stacks}, nil
+	return &app{server: server, hub: hub, auth: authService, shares: shareService, recent: recent, stacks: stacks}, nil
+}
+
+// configuredName reports whether the configuration names the account, as a
+// password user or an SSO-only user. Like the auth service's account set, it
+// does not depend on whether OIDC is enabled.
+func configuredName(cfg *model.ServerConfig, username string) bool {
+	_, ok := cfg.Users[username]
+	return ok || slices.Contains(cfg.OIDC.Users, username)
 }
 
 func authConfigResponse(cfg *model.ServerConfig, setup *service.Setup) handler.AuthConfigResponse {
@@ -532,6 +557,7 @@ func createRouter(
 			r.Mount("/stream", stacks.route(func(s *fileStack) http.Handler { return s.stream }))
 			r.Mount("/search", stacks.route(func(s *fileStack) http.Handler { return s.search }))
 			r.Mount("/jobs", stacks.route(func(s *fileStack) http.Handler { return s.job }))
+			r.Mount("/recent", stacks.route(func(s *fileStack) http.Handler { return s.recent }))
 
 			// System operations
 			r.Route("/system", func(r chi.Router) {

@@ -1,12 +1,13 @@
 import { toastStore } from '#lib/stores/toast.svelte.js';
 import { api, apiRequest } from './client';
 import { array, boolean, isRecord, record, string } from './parse';
-import type { UserSettings } from '#lib/stores/settings.svelte.js';
+import { parseTemplatesFolder, type UserSettings } from '#lib/stores/settings.svelte.js';
 import { parseColumnLayout } from '#lib/browse/columns.js';
 import { parseFolderLooks } from '#lib/browse/folderLooks.js';
 import { normalizeBackgroundImageMode } from '#lib/utils/wallpaper.js';
 import { parseFolderViews } from '#lib/browse/folderViews.js';
 import { savedZoom } from '#lib/browse/zoom.js';
+import { parseDateFormat } from '#lib/utils/dateFormat.js';
 
 function choice<T extends string>(value: unknown, choices: T[], fallback: T): T {
 	if (value === undefined) return fallback;
@@ -52,6 +53,9 @@ export function parseDesktopPreferences(value: unknown, defaults: UserSettings):
 		hardwareAcceleration: flag('hardwareAcceleration'),
 		previewOnSingleClick: flag('previewOnSingleClick'),
 		selectionCheckboxes: flag('selectionCheckboxes'),
+		dateFormat: parseDateFormat(saved.dateFormat),
+		listShowTime: flag('listShowTime'),
+		gridShowDate: flag('gridShowDate'),
 		hoverDetails: flag('hoverDetails'),
 		folderPreviews: flag('folderPreviews'),
 		fileIconTints: flag('fileIconTints'),
@@ -66,6 +70,7 @@ export function parseDesktopPreferences(value: unknown, defaults: UserSettings):
 					])
 				)
 			: {},
+		templatesFolder: parseTemplatesFolder(saved.templatesFolder),
 		favoriteFolders:
 			saved.favoriteFolders === undefined
 				? []

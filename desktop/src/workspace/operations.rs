@@ -6,6 +6,7 @@ use std::{
 };
 
 use anyhow::{anyhow, bail, Context as _};
+use gpui::Focusable as _;
 use gpui::{Context, Window};
 
 use crate::os_clipboard;
@@ -298,7 +299,7 @@ impl Workspace {
         self.dialog_error = None;
         self.context_menu = None;
         self.dialog_field.update(cx, |field, cx| field.set_text(text, selection, cx));
-        self.dialog_field.read(cx).focus(window);
+        self.dialog_field.focus_handle(cx).focus(window, cx);
         cx.notify();
     }
 
@@ -308,7 +309,7 @@ impl Workspace {
             InputEvent::Submit => {
                 self.submit_operation_dialog(cx);
                 if self.operation_dialog.is_none() {
-                    self.focus_handle.focus(window);
+                    self.focus_handle.focus(window, cx);
                 }
             }
             InputEvent::Cancel => self.close_dialog(window, cx),
@@ -318,7 +319,7 @@ impl Workspace {
 
     pub(crate) fn close_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.operation_dialog.take().is_some() {
-            self.focus_handle.focus(window);
+            self.focus_handle.focus(window, cx);
             cx.notify();
         }
     }
@@ -330,13 +331,13 @@ impl Workspace {
                 self.location_completion = None;
                 self.submit_location(window, cx);
                 if self.operation_status.is_busy() {
-                    self.focus_handle.focus(window);
+                    self.focus_handle.focus(window, cx);
                 }
             }
             InputEvent::Cancel => {
                 self.location_editor = None;
                 self.location_completion = None;
-                self.focus_handle.focus(window);
+                self.focus_handle.focus(window, cx);
                 cx.notify();
             }
             // The folders that fit, once typing pauses.
@@ -436,7 +437,7 @@ impl Workspace {
         if self.operation_dialog.take().is_none() && self.location_editor.take().is_none() {
             self.context_menu = None;
         }
-        self.focus_handle.focus(window);
+        self.focus_handle.focus(window, cx);
         cx.notify();
     }
 
@@ -461,7 +462,7 @@ impl Workspace {
         self.location_editor = Some(LocationEditor::on(pane));
         self.location_completion = None;
         self.location_field.update(cx, |field, cx| field.set_text(path, 0..length, cx));
-        self.location_field.read(cx).focus(window);
+        self.location_field.focus_handle(cx).focus(window, cx);
         cx.notify();
     }
 

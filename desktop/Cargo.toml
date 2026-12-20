@@ -17,13 +17,19 @@ chrono = { version = "0.4", default-features = false, features = ["clock", "std"
 crc32fast = "1.5.4"
 env_logger = { version = "0.11", default-features = false, features = ["auto-color", "humantime"] }
 flate2 = "1"
-gpui = "0.2.2"
+gpui = "0.3.0"
+gpui_platform = { version = "0.3.0", features = ["wayland", "x11"] }
+# Quick Look's text reader: GPUI Kit's code editor, read-only, as plain text.
+# No grammars: they tripled the binary, and a real editor is one key away.
+gpui-component = "1.0.0"
 hex = "0.4"
 image = { version = "=0.25.10", default-features = false, features = ["jpeg", "png", "gif", "webp", "bmp", "tiff", "ico", "qoi"] }
 libc = "=0.2.191"
+# GStreamer, Poppler and libarchive (on Windows, archiveint.dll) open at run time; already in the tree.
+libloading = "0.8"
 log = "0.4"
 material-colors = "0.4.2"
-resvg = { version = "=0.45.1", default-features = false }
+resvg = { version = "=0.45.1", default-features = false, features = ["text", "system-fonts"] }
 roxmltree = "0.20"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
@@ -41,11 +47,15 @@ getrandom = "0.4"
 raw-window-handle = "0.6"
 tempfile = "3"
 url = "2"
-windows = { version = "0.61", features = [
+# The version GPUI uses, so there is one copy. Features GPUI enables are listed
+# too: this code must not lean on what a dependency happens to turn on.
+windows = { version = "0.62", features = [
     "Data_Pdf", "Graphics_Imaging", "Storage_FileProperties", "Storage_Streams",
-    "Win32_Graphics_Dwm", "Win32_Graphics_Gdi", "Win32_Media_MediaFoundation", "Win32_System_Com", "Win32_System_Ole", "Win32_System_SystemServices", "Win32_System_WinRT",
-    "Win32_UI_Controls", "Win32_UI_Shell_Common", "Win32_UI_Shell_PropertiesSystem", "Win32_UI_Input_KeyboardAndMouse",
+    "Win32_Graphics_Dwm", "Win32_Graphics_Gdi", "Win32_Graphics_Imaging", "Win32_Media_MediaFoundation", "Win32_Storage_FileSystem", "Win32_System_Com", "Win32_System_Ole", "Win32_System_SystemServices", "Win32_System_WinRT",
+    "Win32_UI_Controls", "Win32_UI_Shell", "Win32_UI_Shell_Common", "Win32_UI_Shell_PropertiesSystem", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_WindowsAndMessaging",
 ] }
+# For `#[implement]`, the Media Engine's callback; already in through windows.
+windows-core = "0.62"
 windows-sys = { version = "0.61", features = [
     "Win32_Security", "Win32_Security_Credentials", "Win32_Storage_FileSystem",
     "Win32_System_Com", "Win32_System_DataExchange", "Win32_System_Memory", "Win32_System_Ole",
@@ -69,7 +79,8 @@ wayland-protocols-wlr = { version = "0.3", features = ["client"] }
 wl-clipboard-rs = "0.9"
 x11-clipboard = "0.9"
 x11rb = "0.13"
-yeslogic-fontconfig-sys = "6.0.1"
+# Opened at run time, so the app starts without it.
+yeslogic-fontconfig-sys = { version = "6.0.1", features = ["dlopen"] }
 zbus = { version = "5.19", default-features = false, features = ["async-io", "blocking-api"] }
 zstd = { version = "0.13", default-features = false }
 
@@ -87,17 +98,4 @@ strip = "symbols"
 panic = "abort"
 
 [dev-dependencies]
-gpui = { version = "0.2.2", features = ["test-support"] }
-
-# GPUI builds its font list on the UI thread at launch; this fontdb reads it from
-# fontconfig's cache instead of parsing every installed font. See the vendored crate.
-[patch.crates-io]
-fontdb = { path = "vendor/fontdb" }
-# NVIDIA reports the swapchain out of date when the compositor sends new dmabuf
-# feedback, and GPUI only rebuilds it on a resize; the window then stops drawing.
-blade-graphics = { path = "vendor/blade-graphics" }
-# GPUI pins Taffy 0.9.0. The vendored crates.io release uses grid 1.0.1
-# for GHSA-38c5-483c-4qqp. Remove this patch when GPUI accepts a fixed release.
-taffy = { path = "vendor/taffy" }
-# GPUI's zed-async-tar still requires xattr 0.2.3, which uses a removed libc alias.
-xattr = { path = "vendor/xattr" }
+gpui = { version = "0.3.0", features = ["test-support"] }

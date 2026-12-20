@@ -6,6 +6,7 @@ import {
 	drawn,
 	minWidth,
 	type Column,
+	type ColumnDefaults,
 	type ColumnLayout
 } from './columns.js';
 
@@ -14,13 +15,14 @@ export function resizeColumn(
 	layout: ColumnLayout,
 	column: Column,
 	x: number,
-	tableWidth: number
+	tableWidth: number,
+	defaults: ColumnDefaults
 ): ColumnLayout {
 	const widths = { ...layout.widths };
 	// Sizing another column pins Name where it is drawn, so a wider column does not narrow
 	// Name and slide away from the pointer. The last column fills from then on.
 	if (column !== 'name' && widths.name === undefined) {
-		const fixed = columnSpecs(layout).reduce(
+		const fixed = columnSpecs(layout, defaults).reduce(
 			(sum, spec) => sum + (spec.width.kind === 'fixed' ? spec.width.width : 0),
 			0
 		);
@@ -28,7 +30,7 @@ export function resizeColumn(
 	}
 	const pinned: ColumnLayout = { ...layout, widths, fitted: layout.fitted ?? tableWidth };
 	let left = 0;
-	for (const spec of columnSpecs(pinned)) {
+	for (const spec of columnSpecs(pinned, defaults)) {
 		if (spec.column === column) break;
 		left += drawn(spec);
 	}

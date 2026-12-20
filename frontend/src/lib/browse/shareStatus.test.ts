@@ -39,7 +39,7 @@ test('an item with one link reports its deadline', () => {
 test('the zero time the server sends for a link without expiry means never', () => {
 	const status = shareStatuses([share('media/a.mp4', NEVER)], NOW).get('media/a.mp4');
 	assert.deepEqual(status, { links: 1, expiresAt: null });
-	assert.equal(expiryLabel(status), 'Never');
+	assert.equal(expiryLabel(status, 'default', false), 'Never');
 	assert.equal(sharedLabel(status), 'Yes');
 });
 
@@ -62,7 +62,7 @@ test('a link that already ended does not count', () => {
 	assert.equal(statuses.get('a'), undefined);
 	assert.deepEqual(statuses.get('b'), { links: 1, expiresAt: null });
 	assert.equal(sharedLabel(undefined), '');
-	assert.equal(expiryLabel(undefined), '');
+	assert.equal(expiryLabel(undefined, 'default', false), '');
 });
 
 test('nextShareExpiry returns the earliest active finite deadline', () => {

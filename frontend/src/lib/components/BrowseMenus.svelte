@@ -5,6 +5,7 @@
 		type Place,
 		type PlaceAction
 	} from '#lib/browse/placeMenu.js';
+	import { canLinkInto } from '#lib/browse/linkDrop.js';
 	import type { DropQuestion } from '#lib/browse/fileDrop.js';
 	import type { HistoryPlace } from '#lib/browse/location.svelte.js';
 	import type { TransferSource } from '#lib/browse/transfers.js';
@@ -18,6 +19,7 @@
 		canPaste,
 		placeLabel,
 		onTransfer,
+		onLink,
 		onPlaceAction,
 		onTravel,
 		onCloseDrop,
@@ -31,6 +33,7 @@
 		canPaste: boolean;
 		placeLabel: (path: string) => string;
 		onTransfer: (action: 'move' | 'copy', items: TransferSource[], destination: string) => void;
+		onLink: (items: TransferSource[], destination: string) => void;
 		onPlaceAction: (place: Place, action: PlaceAction) => void;
 		onTravel: (index: number) => void;
 		onCloseDrop: () => void;
@@ -45,6 +48,9 @@
 		items={[
 			...(question.canMove ? [{ id: 'move', label: 'Move Here' }] : []),
 			{ id: 'copy', label: 'Copy Here' },
+			...(canLinkInto(question.linkRoots, question.items, question.destination)
+				? [{ id: 'link', label: 'Link Here' }]
+				: []),
 			{ id: 'separator', label: '', separator: true },
 			{ id: 'cancel', label: 'Cancel' }
 		]}
@@ -52,6 +58,7 @@
 		y={question.y}
 		onSelect={(id) => {
 			if (id === 'move' || id === 'copy') onTransfer(id, question.items, question.destination);
+			else if (id === 'link') onLink(question.items, question.destination);
 		}}
 		onClose={onCloseDrop}
 	/>
@@ -74,9 +81,9 @@
 {#if historyMenu}
 	{@const menu = historyMenu}
 	<ContextMenu
-		items={menu.places.map((place) => ({
-			id: String(place.index),
-			label: placeLabel(place.path)
+		items={menu.places.map(({ index, place }) => ({
+			id: String(index),
+			label: place.kind === 'recent' ? 'Recent' : placeLabel(place.path)
 		}))}
 		x={menu.x}
 		y={menu.y}

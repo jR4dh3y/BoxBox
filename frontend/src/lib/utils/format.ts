@@ -1,5 +1,5 @@
 /**
- * Formatting utilities for file sizes and dates
+ * Formatting utilities for file sizes and relative times; absolute dates live in `dateFormat.ts`
  */
 
 /**
@@ -30,59 +30,6 @@ export function formatFileSize(bytes: number, decimals: number = 2): string {
 	const trimmed = parseFloat(formatted).toString();
 
 	return `${trimmed} ${SIZE_UNITS[unitIndex]}`;
-}
-
-/**
- * Date formatting options
- */
-interface DateFormatOptions {
-	includeTime?: boolean;
-	includeSeconds?: boolean;
-	relative?: boolean;
-	locale?: string;
-}
-
-/**
- * Format a date to a human-readable string
- * @param date - Date object, ISO string, or timestamp
- * @param options - Formatting options
- * @returns Formatted date string
- */
-export function formatDate(date: Date | string | number, options: DateFormatOptions = {}): string {
-	const {
-		includeTime = true,
-		includeSeconds = false,
-		relative = false,
-		locale = 'en-US'
-	} = options;
-
-	const dateObj = date instanceof Date ? date : new Date(date);
-
-	if (isNaN(dateObj.getTime())) {
-		return 'Invalid date';
-	}
-
-	// Relative time formatting
-	if (relative) {
-		return formatRelativeTime(dateObj);
-	}
-
-	// Absolute time formatting
-	const dateOptions: Intl.DateTimeFormatOptions = {
-		year: 'numeric',
-		month: 'short',
-		day: 'numeric'
-	};
-
-	if (includeTime) {
-		dateOptions.hour = '2-digit';
-		dateOptions.minute = '2-digit';
-		if (includeSeconds) {
-			dateOptions.second = '2-digit';
-		}
-	}
-
-	return dateObj.toLocaleString(locale, dateOptions);
 }
 
 /**
@@ -122,33 +69,6 @@ export function formatRelativeTime(date: Date | string | number): string {
 	if (Math.abs(diffWeek) < 4) return formatPeriod(diffWeek, 'week');
 	if (Math.abs(diffMonth) < 12) return formatPeriod(diffMonth, 'month');
 	return formatPeriod(diffYear, 'year');
-}
-
-/**
- * Format a date for display in file listings (compact format)
- * @param date - Date object, ISO string, or timestamp
- * @returns Compact date string
- */
-export function formatFileDate(date: Date | string | number): string {
-	const dateObj = date instanceof Date ? date : new Date(date);
-
-	if (isNaN(dateObj.getTime())) {
-		return '-';
-	}
-
-	const now = new Date();
-	const isToday = dateObj.toDateString() === now.toDateString();
-	const isThisYear = dateObj.getFullYear() === now.getFullYear();
-
-	if (isToday) {
-		return `Today ${dateObj.toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' })}`;
-	}
-
-	if (isThisYear) {
-		return dateObj.toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
-	}
-
-	return dateObj.toLocaleDateString('en-US', { year: 'numeric', month: 'short', day: 'numeric' });
 }
 
 /**

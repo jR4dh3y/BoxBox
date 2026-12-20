@@ -100,6 +100,13 @@ async function checkServer(binary: string, data: string): Promise<void> {
       if (!response) await Bun.sleep(100);
     }
     assert.equal(response.status, 200);
+    // Dev mode skips auth; this proves the build stamped the About version.
+    const info: unknown = await (await fetch(`${url}/api/v1/system/info`)).json();
+    assert.ok(
+      typeof info === "object" && info !== null && "version" in info &&
+        typeof info.version === "string" && /^v\d+\.\d+\.\d+/.test(info.version),
+      "server reports a stamped version",
+    );
     const page = await fetch(`${url}/`);
     assert.equal(page.status, 200);
     assert.match(await page.text(), /<html/i);
@@ -195,7 +202,7 @@ try {
     "update and uninstall keep user settings",
   );
   console.log(
-    "PASS: all package checksums; server architectures; standalone server serves the API and embedded UI; desktop installs without sudo, its menu entry launches the binary, it leaves the default handler, and keeps settings across update and uninstall",
+    "PASS: all package checksums; server architectures; standalone server serves the API, its stamped version and embedded UI; desktop installs without sudo, its menu entry launches the binary, it leaves the default handler, and keeps settings across update and uninstall",
   );
 } finally {
   await rm(stage, { recursive: true, force: true });

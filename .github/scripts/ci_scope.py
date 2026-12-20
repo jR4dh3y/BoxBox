@@ -101,7 +101,7 @@ def affected_jobs(paths):
             jobs.add("docker")
         elif path.startswith("scripts/auth-smoke/") or path == "scripts/check-auth-sessions.ts":
             jobs.update(BROWSER)
-        elif path == "scripts/build-single.sh":
+        elif path in {"scripts/build-single.sh", "scripts/server-version.sh"}:
             jobs.update(BROWSER | DESKTOP)
         elif path in {
             "scripts/package-release.ts",

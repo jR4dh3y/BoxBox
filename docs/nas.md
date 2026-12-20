@@ -105,6 +105,8 @@ Files created in it get the `family` group.
 
 Because members can write to the shared folder itself, they can still delete or rename a file in it, or replace it with a new one. BoxBox's editor saves that way.
 
+Meanwhile, the owner of an item can make it group-writable in Properties: turn on Write for Group, and for a folder choose Apply to contents. Only the owner can change permissions, and BoxBox keeps the setgid bit. On a dataset with POSIX ACLs this is a `chmod` too, so it also changes the ACL mask.
+
 ## Moves, Copies and Share Links
 
 - **Copy:** you own the copy.

@@ -8,7 +8,7 @@ It replaced the Electrobun desktop app shipped in v0.3.2. Settings from that app
 
 BoxBox runs on Windows 11 x64 with a Direct3D 11-capable graphics driver. Download `boxbox-desktop-v<version>-windows-amd64.zip` and `SHA256SUMS` from [GitHub Releases](https://github.com/jR4dh3y/BoxBox/releases/) or [Downloads](https://boxbox.radhey.dev/download/). To check the archive, compare its SHA-256 from `Get-FileHash` with the matching line in `SHA256SUMS`. Extract the archive and launch `boxbox.exe`. To update, extract the new ZIP and replace the previous app.
 
-Once accepted into WinGet, install with `winget install Radhey.BoxBox`. To install from this repository's Scoop bucket:
+To install with Scoop, add the BoxBox bucket once and install the app.
 
 ```powershell
 scoop bucket add boxbox https://github.com/jR4dh3y/BoxBox
@@ -38,15 +38,32 @@ Optional, for the features that use them:
 - `udisks2`: disks and removable drives in the sidebar, with mount, unlock and eject.
 - `gvfs` and `gvfs-backends`: phones (MTP) and network locations (`smb://`, `sftp://`, `ftp://`).
 - `ffmpeg` and `poppler-utils`: video and PDF thumbnails.
+- GStreamer (`gstreamer1.0-plugins-base`, `-good`, `-libav`) and Poppler's GLib library (`libpoppler-glib8t64`): video, audio and PDF pages in Quick Look and the Details panel.
+- `libarchive13`: Extract and Extract to… in an archive's menu.
 - A Secret Service keyring, such as GNOME Keyring or KeePassXC: saved server credentials.
 
-On a laptop with two GPUs it draws on the GPU the compositor uses. Set `ZED_DEVICE_ID` to a PCI device ID to pick one yourself.
+On a laptop with two GPUs it draws on the GPU the compositor uses. Set `GPUI_DEVICE_ID` to a PCI device ID to pick one yourself.
 
 ### Download and install on Linux
 
 If you previously set BoxBox as the default folder handler using `io.boxbox.desktop`, set it again in your desktop settings after upgrading, or run `xdg-mime default dev.radhey.BoxBox.desktop inode/directory`.
 
-Download AppImage, Debian, and RPM packages for x86_64 or ARM64 from [Downloads](https://boxbox.radhey.dev/download/). If you have access to a configured package repository, see the [APT guide](https://github.com/jR4dh3y/BoxBox/blob/master/packaging/apt/README.md#what-users-run) for Debian and Ubuntu or the [COPR guide](https://github.com/jR4dh3y/BoxBox/blob/master/packaging/rpm/README.md#one-time-copr-setup) for Fedora.
+On Ubuntu 24.04+ and Debian 13+ (amd64 or arm64), add the signed BoxBox APT repository once. Future releases arrive through normal APT upgrades.
+
+```bash
+curl -fsSL https://jr4dh3y.github.io/boxbox-apt/boxbox-archive-keyring.gpg \
+  | sudo tee /usr/share/keyrings/boxbox-archive-keyring.gpg >/dev/null
+echo "deb [signed-by=/usr/share/keyrings/boxbox-archive-keyring.gpg] https://jr4dh3y.github.io/boxbox-apt stable main" \
+  | sudo tee /etc/apt/sources.list.d/boxbox.list
+sudo apt update && sudo apt install boxbox
+```
+
+On Fedora 44 and 45 (x86_64 or ARM64), enable the [BoxBox COPR repository](https://copr.fedorainfracloud.org/coprs/jr4dh3y/boxbox/) once, then install BoxBox.
+
+```bash
+sudo dnf copr enable jr4dh3y/boxbox
+sudo dnf install boxbox
+```
 
 Arch Linux users can install from the AUR:
 
@@ -54,7 +71,7 @@ Arch Linux users can install from the AUR:
 paru -S boxbox-bin
 ```
 
-On Ubuntu, Debian and Fedora, download the package for your system from the [GitHub release](https://github.com/jR4dh3y/BoxBox/releases) with its `.sha256` file and install it. The package manager pulls in the libraries above:
+For a manual install on Ubuntu, Debian or Fedora, download the package for your system from the [GitHub release](https://github.com/jR4dh3y/BoxBox/releases) with its `.sha256` file and install it. The package manager pulls in the libraries above:
 
 ```bash
 sha256sum --check boxbox-desktop-v<version>-amd64.deb.sha256

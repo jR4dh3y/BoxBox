@@ -102,6 +102,9 @@ bun run build:single
 
 The build command uses Bun to generate the static frontend and Go to produce the
 only runtime artifact. Bun is not required on the machine that runs the binary.
+It stamps the version Settings → About shows from `scripts/server-version.sh`
+(`git describe --tags --dirty`, or `v` plus `VERSION` without tags); set
+`BOXBOX_VERSION` to override it. A plain `go build` or `bun run dev` reports `dev`.
 
 For local testing without login credentials:
 
@@ -116,10 +119,10 @@ a shared or production deployment.
 Production container:
 
 ```bash
-docker build -t boxbox:local .
+docker build --build-arg BOXBOX_VERSION="$(sh scripts/server-version.sh)" -t boxbox:local .
 ```
 
-The Dockerfile builds the frontend first, copies `frontend/build` into `backend/internal/static/dist`, and compiles the Go server with embedded assets.
+The Dockerfile builds the frontend first, copies `frontend/build` into `backend/internal/static/dist`, and compiles the Go server with embedded assets. The image cannot see `.git`, so the `BOXBOX_VERSION` build argument carries the version About shows; without it the server reports `dev`.
 
 ## Backend Patterns
 

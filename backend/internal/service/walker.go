@@ -29,6 +29,12 @@ type WalkOptions struct {
 	IncludeSymlinks bool
 	// Skipped, when set, hears of each entry or folder SkipUnreadable left out.
 	Skipped func()
+	// UnreadableFolder, when set, hears of each folder that cannot be listed,
+	// and the walk goes on without the folder's items.
+	UnreadableFolder func(path string, err error)
+	// UnreadableEntry, when set, hears of each entry whose metadata cannot be
+	// read, and the walk goes on without the entry or its items.
+	UnreadableEntry func(path string, err error)
 }
 
 func (opts WalkOptions) skip() {
@@ -89,7 +95,11 @@ func (w *filesystemWalker) Walk(
 		remaining := opts.MaxEntries - visited
 		entries, truncated, err := w.fs.ReadDirLimit(currentPath, remaining)
 		if err != nil {
-			if opts.SkipUnreadable {
+			switch {
+			case opts.UnreadableFolder != nil:
+				opts.UnreadableFolder(currentPath, err)
+				return nil
+			case opts.SkipUnreadable:
 				opts.skip()
 				return nil
 			}
@@ -119,6 +129,10 @@ func (w *filesystemWalker) Walk(
 			if opts.LoadMetadata {
 				metadata, err = entry.Info()
 				if err != nil {
+					if opts.UnreadableEntry != nil {
+						opts.UnreadableEntry(path, err)
+						continue
+					}
 					if opts.SkipUnreadable {
 						opts.skip()
 						continue
@@ -127,12 +141,17 @@ func (w *filesystemWalker) Walk(
 				}
 			}
 			visited++
-			if err := visit(WalkEntry{
+			err = visit(WalkEntry{
 				Path:         path,
 				RelativePath: relativePath,
 				DirEntry:     entry,
 				Metadata:     metadata,
-			}); err != nil {
+			})
+			// As in filepath.WalkDir, fs.SkipDir from a folder leaves out its items.
+			if errors.Is(err, fs.SkipDir) && entry.IsDir() {
+				continue
+			}
+			if err != nil {
 				return err
 			}
 

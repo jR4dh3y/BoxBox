@@ -1,6 +1,6 @@
 //! XDND v5 source on a second X connection. GPUI's connection keeps the implicit pointer grab
-//! from the button press, so the pointer is polled instead of grabbed. GPUI 0.2's X11 window
-//! panics on `window_handle()`, so this app's windows are recognised by `_NET_WM_PID`.
+//! from the button press, so the pointer is polled instead of grabbed. This app's windows, the
+//! file manager's and its dialogs', are recognised by `_NET_WM_PID`.
 
 use std::path::PathBuf;
 use std::thread::{self, JoinHandle};

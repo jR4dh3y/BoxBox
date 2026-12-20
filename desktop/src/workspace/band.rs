@@ -90,8 +90,8 @@ impl Workspace {
         let (layout, handle) = match pane.current_view_mode() {
             ViewMode::List => (Layout::List { row: self.list_metrics().row_height }, pane.list_scroll.0.borrow().base_handle.clone()),
             ViewMode::Grid => {
-                let metrics = self.grid_metrics();
-                (Layout::Grid { metrics, columns: metrics.columns(self.pane_width(target, window)) }, pane.grid_scroll.0.borrow().base_handle.clone())
+                let (metrics, width) = (self.grid_metrics(), self.pane_width(target, window));
+                (Layout::Grid { metrics: metrics.filling(width), columns: metrics.columns(width) }, pane.grid_scroll.0.borrow().base_handle.clone())
             }
         };
         Some((layout, handle.bounds(), handle.offset()))
@@ -194,7 +194,7 @@ impl Workspace {
                     };
                     let step = past.clamp(-MAX_SCROLL_STEP, MAX_SCROLL_STEP);
                     let offset = handle.offset();
-                    let lowest = -f32::from(handle.max_offset().height);
+                    let lowest = -f32::from(handle.max_offset().y);
                     let y = (f32::from(offset.y) - step).clamp(lowest, 0.);
                     if y != f32::from(offset.y) {
                         handle.set_offset(point(offset.x, px(y)));

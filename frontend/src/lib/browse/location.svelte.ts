@@ -3,17 +3,21 @@ import { resolve } from '$app/paths';
 import { page } from '$app/state';
 import { settingsStore } from '#lib/stores/settings.svelte.js';
 import type { SortDir, SortField, ViewMode } from '#lib/types/files.js';
+import { parseBrowsePlace, type BrowsePlace } from './browsePlace.js';
 import { folderExists } from './folderExists.js';
 import { lastLocation, rememberLocation } from './startLocation.js';
 import { onMount } from 'svelte';
-import { folderView, isRootPath } from './folderViews.js';
+import { folderView, isRootPath, type FolderSort } from './folderViews.js';
 import { HistoryTrail } from './historyTrail.js';
 
 export interface HistoryPlace {
 	/** The history entry, for `travelTo`. */
 	index: number;
-	path: string;
+	place: BrowsePlace;
 }
+
+/** Recent is always there; a folder may be gone. */
+const placeExists = (place: BrowsePlace) => place.kind === 'recent' || folderExists(place.path);
 
 function parseSortField(value: string | null): SortField | null {
 	if (value === 'name' || value === 'size' || value === 'modTime' || value === 'type') return value;
@@ -29,8 +33,9 @@ function parseViewMode(value: string | null): ViewMode | null {
 }
 
 /**
- * Where the user is in the file browser. The URL holds it: `path`, `q`, `sort`, `dir` and `view`.
- * A folder opened without `sort`, `dir` or `view` gets the ones remembered for it.
+ * Where the user is in the file browser. The URL holds it: `path` or `page=recent`, `q`, `sort`,
+ * `dir` and `view`. A folder opened without `sort`, `dir` or `view` gets the ones remembered for it;
+ * Recent keeps the order of use until a sort is picked, and remembers neither.
  * Call during component setup. `onLocationChange` runs when the folder changes, by link or by back/forward.
  */
 export function useBrowseLocation(options: {
@@ -43,25 +48,33 @@ export function useBrowseLocation(options: {
 	let historyMaxIndex = $state(page.state.browseHistoryIndex ?? 0);
 	const trail = new HistoryTrail(typeof sessionStorage === 'undefined' ? null : sessionStorage);
 
-	const path = $derived(page.url.searchParams.get('path')?.replace(/^\/+|\/+$/g, '') ?? '');
+	const place = $derived(parseBrowsePlace(page.url.searchParams));
+	const path = $derived(place.kind === 'folder' ? place.path : '');
 	const segments = $derived(path ? path.split('/') : []);
 	const searchQuery = $derived(page.url.searchParams.get('q') ?? '');
 	const trimmedSearchQuery = $derived(searchQuery.trim());
 	const isSearchActive = $derived(trimmedSearchQuery.length >= 2);
 	const opening = $derived.by(() => {
 		const settings = settingsStore.current;
+		const defaults = { by: settings.defaultSortBy, dir: settings.defaultSortDir };
+		if (place.kind === 'recent') return { mode: settings.defaultViewMode, sort: defaults };
 		return folderView(settings.folderViews, path, {
 			// The drive cards are the drives page's own look until a view is picked there.
 			mode: isRootPath(path) ? 'grid' : settings.defaultViewMode,
-			sort: { by: settings.defaultSortBy, dir: settings.defaultSortDir },
+			sort: defaults,
 			perFolder: settings.viewPerFolder || isRootPath(path)
 		});
 	});
-	const sortBy = $derived(parseSortField(page.url.searchParams.get('sort')) ?? opening.sort.by);
+	const chosenSort = $derived(parseSortField(page.url.searchParams.get('sort')));
+	const sortBy = $derived(chosenSort ?? opening.sort.by);
 	const sortDir = $derived(parseSortDir(page.url.searchParams.get('dir')) ?? opening.sort.dir);
+	const listSort = $derived<FolderSort | null>(
+		place.kind === 'recent' && !chosenSort ? null : { by: sortBy, dir: sortDir }
+	);
 	const viewMode = $derived(parseViewMode(page.url.searchParams.get('view')) ?? opening.mode);
 	const viewKey = $derived(
 		JSON.stringify([
+			place.kind,
 			path,
 			isSearchActive ? trimmedSearchQuery : '',
 			sortBy,
@@ -76,27 +89,31 @@ export function useBrowseLocation(options: {
 
 	// An app opened without a folder in its address starts where Settings say; a folder that
 	// is gone leaves it on the drives.
-	const startAt = page.url.searchParams.has('path') ? null : lastLocation();
+	const startAt =
+		page.url.searchParams.has('path') || place.kind === 'recent' ? null : lastLocation();
 	onMount(() => {
 		if (!startAt || settingsStore.current.startLocation !== 'last' || historyIndex !== 0) return;
 		void folderExists(startAt).then((found) => {
-			if (found && !page.url.searchParams.has('path'))
+			if (found && !page.url.searchParams.has('path') && place.kind === 'folder')
 				updateParams({ path: startAt }, { replaceState: true });
 		});
 	});
-	let arrivedAt = page.state.browseHistoryIndex ?? 0;
-	trail.arrive(arrivedAt, path, false);
-	rememberLocation(path);
+	let arrivedAt = 0;
+	/** The page is at a history entry; Recent is never where an app starts. */
+	function arrive(index: number, fresh: boolean) {
+		trail.arrive(index, place, fresh);
+		arrivedAt = index;
+		if (place.kind === 'folder') rememberLocation(path);
+	}
+	arrive(historyIndex, false);
 	beforeNavigate((navigation) => {
 		// Back, Forward and links leave the entry here; `navigate` already did for itself.
 		if (navigation.type !== 'goto' && options.selection)
 			trail.leave(historyIndex, options.selection());
 	});
 	afterNavigate((navigation) => {
-		const index = page.state.browseHistoryIndex ?? 0;
-		trail.arrive(index, path, navigation.type !== 'popstate' && index > arrivedAt);
-		arrivedAt = index;
-		rememberLocation(path);
+		const index = historyIndex;
+		arrive(index, navigation.type !== 'popstate' && index > arrivedAt);
 		if (navigation.type !== 'popstate') return;
 		options.onLocationChange();
 		const selected = trail.at(index)?.selected ?? [];
@@ -115,7 +132,7 @@ export function useBrowseLocation(options: {
 			return;
 		}
 		for (const place of places) {
-			if (await folderExists(place.entry.path)) {
+			if (await placeExists(place.entry.place)) {
 				if (historyIndex === from) history.go(place.index - from);
 				return;
 			}
@@ -125,10 +142,10 @@ export function useBrowseLocation(options: {
 	/** The places in a Back or Forward menu that still exist, nearest first. */
 	async function historyPlaces(back: boolean): Promise<HistoryPlace[]> {
 		const places = trail.around(historyIndex, back, historyMaxIndex);
-		const found = await Promise.all(places.map(({ entry }) => folderExists(entry.path)));
+		const found = await Promise.all(places.map(({ entry }) => placeExists(entry.place)));
 		return places
 			.filter((_, at) => found[at])
-			.map(({ index, entry }) => ({ index, path: entry.path }));
+			.map(({ index, entry }) => ({ index, place: entry.place }));
 	}
 
 	/** Search, sort and view changes replace the history entry. A new folder adds one. */
@@ -161,15 +178,18 @@ export function useBrowseLocation(options: {
 		});
 	}
 
-	/** The new folder opens in its own view and sort, so the old folder's are dropped. */
-	function navigate(newPath: string) {
-		// Remembered before the folder change clears it; Back brings it back.
+	/** The new place opens in its own view and sort, so the old place's are dropped. */
+	function open(params: { path: string | null; page: 'recent' | null }) {
+		// Remembered before the change clears it; Back brings it back.
 		if (options.selection) trail.leave(historyIndex, options.selection());
 		options.onLocationChange();
-		updateParams({ path: newPath || null, q: null, sort: null, dir: null, view: null });
+		updateParams({ ...params, q: null, sort: null, dir: null, view: null });
 	}
 
 	return {
+		get place() {
+			return place;
+		},
 		get path() {
 			return path;
 		},
@@ -185,11 +205,9 @@ export function useBrowseLocation(options: {
 		get isSearchActive() {
 			return isSearchActive;
 		},
-		get sortBy() {
-			return sortBy;
-		},
-		get sortDir() {
-			return sortDir;
+		/** The order of the listing; null keeps the order the server gave. */
+		get listSort() {
+			return listSort;
 		},
 		get viewMode() {
 			return viewMode;
@@ -206,7 +224,8 @@ export function useBrowseLocation(options: {
 		get canGoForward() {
 			return canGoForward;
 		},
-		navigate,
+		navigate: (newPath: string) => open({ path: newPath || null, page: null }),
+		openRecent: () => open({ path: null, page: 'recent' }),
 		back(): void {
 			void travel(true);
 		},
@@ -220,7 +239,10 @@ export function useBrowseLocation(options: {
 		},
 		search: (query: string) => updateParams({ q: query.trim() || null }, { replaceState: true }),
 		clearSearch: () => updateParams({ q: null }, { replaceState: true }),
-		/** A folder keeps the sort picked in it; search results and the drives are not a folder. */
+		/**
+		 * A folder keeps the sort picked in it; search results, the drives and Recent, whose path
+		 * is '', are not a folder.
+		 */
 		setSort: (field: SortField, dir: SortDir) => {
 			updateParams({ sort: field, dir }, { replaceState: true });
 			if (!isRootPath(path) && !isSearchActive)
@@ -228,9 +250,10 @@ export function useBrowseLocation(options: {
 		},
 		setViewMode: (mode: ViewMode) => {
 			updateParams({ view: mode }, { replaceState: true });
-			settingsStore.chooseFolderMode(path, mode);
+			if (place.kind === 'folder') settingsStore.chooseFolderMode(path, mode);
 		}
 	};
 }
 
-export type BrowseLocation = ReturnType<typeof useBrowseLocation>;
+/** What every browser view's location offers; the desktop app's panes have no Recent. */
+export type BrowseLocation = Omit<ReturnType<typeof useBrowseLocation>, 'openRecent'>;

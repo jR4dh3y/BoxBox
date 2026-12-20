@@ -11,6 +11,7 @@ import (
 	"net"
 	"os"
 	"sync"
+	"syscall"
 
 	"github.com/jR4dh3y/BoxBox/backend/internal/pkg/fdconn"
 	"github.com/jR4dh3y/BoxBox/backend/internal/pkg/filesystem"
@@ -145,6 +146,13 @@ func handle(fsys filesystem.FS, payload []byte, sent *os.File) (response, *os.Fi
 			return fail(err), nil
 		}
 		return response{Data: data}, nil
+	case opFreeSpace:
+		// The worker's own statfs: the API may not be able to reach the folder.
+		free, err := fsys.FreeSpace(path)
+		if err != nil {
+			return fail(err), nil
+		}
+		return response{Free: free}, nil
 	}
 	return fail(fmt.Errorf("workerfs: unknown operation %q", req.Op)), nil
 }
@@ -191,5 +199,9 @@ func infoReply(info fs.FileInfo, err error) response {
 		return response{Err: encodeError(err)}
 	}
 	wire := toWireInfo(info)
+	// Only single items carry the owner: listings stay small.
+	if stat, ok := info.Sys().(*syscall.Stat_t); ok {
+		wire.Owner = &filesystem.Owner{UID: stat.Uid, GID: stat.Gid}
+	}
 	return response{Info: &wire}
 }

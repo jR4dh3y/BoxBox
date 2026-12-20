@@ -4,7 +4,6 @@
 //! The columns, their widths and their order are `ColumnLayout`'s, as in
 //! Thunar's details view; the header sorts, resizes and offers the columns.
 
-use super::Ellipsis as _;
 use std::rc::Rc;
 
 use gpui::{
@@ -457,7 +456,7 @@ impl RenderOnce for FileRow {
                 )
             });
 
-        let text = |value: SharedString| div().min_w_0().ellipsis().child(value);
+        let text = |value: SharedString| div().min_w_0().truncate().child(value);
         let specs = self
             .specs
             .unwrap_or_else(|| Rc::from(ColumnLayout::new(Table::Files).specs(Table::Files)));

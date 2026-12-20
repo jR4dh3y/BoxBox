@@ -1,5 +1,5 @@
 //! Wayland drag source. A drag must be started by the client that owns the pressed surface, with
-//! the serial of that press, and GPUI 0.2 keeps both private. So this joins GPUI's own
+//! the serial of that press, and GPUI keeps both private. So this joins GPUI's own
 //! connection (the `wl_display` its window hands out) with a second event queue, the way a
 //! clipboard helper shares a toolkit's connection: it is the same client, so a second `wl_seat`
 //! binding sees the same button serials. Its events are read on a dedicated thread.

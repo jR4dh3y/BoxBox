@@ -5,6 +5,10 @@ import { isRemotePath } from '#lib/api/remotePaths.js';
 import { isNativePath } from '#lib/api/desktop.js';
 import { CONFIG } from '#lib/config.js';
 
+// Recent is opened by choice, so its code loads with its first read.
+const readRecent = async (signal: AbortSignal) =>
+	(await import('#lib/api/recent.js')).listRecentFiles(signal);
+
 type Confirmation =
 	{ kind: 'idle' } | { kind: 'pending' } | { kind: 'ready' } | { kind: 'failed'; error: Error };
 
@@ -41,6 +45,7 @@ class ConfirmationRequest<T> {
 	idleSince = Date.now();
 	private disposed = false;
 	private generation = 0;
+	private holds = 0;
 	private request: { controller: AbortController; done: Promise<void> } | undefined;
 
 	constructor(
@@ -56,6 +61,11 @@ class ConfirmationRequest<T> {
 	}
 	get pending() {
 		return this.state.kind === 'pending';
+	}
+
+	/** While held, the value shown stays: reads wait, and a read already in flight is not shown. */
+	private get kept() {
+		return this.holds > 0 && this.snapshot !== undefined;
 	}
 
 	acquire(): () => void {
@@ -74,7 +84,7 @@ class ConfirmationRequest<T> {
 	}
 
 	load(): Promise<void> {
-		if (this.disposed) return Promise.resolve();
+		if (this.disposed || this.kept) return Promise.resolve();
 		if (this.request) return this.request.done;
 		const controller = new AbortController();
 		const { signal } = controller;
@@ -92,7 +102,7 @@ class ConfirmationRequest<T> {
 						try {
 							const value = await this.fetch(signal);
 							if (signal.aborted) return;
-							if (generation === this.generation) {
+							if (generation === this.generation && !this.kept) {
 								this.snapshot = value;
 								this.confirmed = Date.now() > this.confirmed ? Date.now() : this.confirmed + 1;
 								this.state = { kind: 'ready' };
@@ -120,6 +130,7 @@ class ConfirmationRequest<T> {
 	}
 
 	invalidate(): Promise<void> {
+		if (this.kept) return Promise.resolve();
 		this.generation++;
 		if (this.request) return this.request.done;
 		if (this.readers) return this.load();
@@ -127,6 +138,18 @@ class ConfirmationRequest<T> {
 		this.state = { kind: 'idle' };
 		this.confirmed = 0;
 		return Promise.resolve();
+	}
+
+	/** Keeps the shown value until released, then reads again for what it held back. Release once. */
+	hold(): () => void {
+		this.holds++;
+		let released = false;
+		return () =>
+			untrack(() => {
+				if (released) return;
+				released = true;
+				if (--this.holds === 0) void this.invalidate();
+			});
 	}
 
 	private cancel(): void {
@@ -142,6 +165,15 @@ class ConfirmationRequest<T> {
 	}
 }
 
+/** What this server lists besides folders, made again for each session. */
+function catalogRequests() {
+	return {
+		roots: new ConfirmationRequest((signal) => listRoots(undefined, signal)),
+		stats: new ConfirmationRequest((signal) => getDriveStats(undefined, signal)),
+		recent: new ConfirmationRequest(readRecent)
+	};
+}
+
 /** Source-qualified folders and catalogs shared by panes, prefetch and change producers. */
 export class BrowseRequests {
 	// eslint-disable-next-line svelte/prefer-svelte-reactivity -- Cache membership is private; only snapshots are reactive.
@@ -154,8 +186,7 @@ export class BrowseRequests {
 		string,
 		{ path: string; request: ConfirmationRequest<Awaited<ReturnType<typeof search>>> }
 	>();
-	private roots = new ConfirmationRequest((signal) => listRoots(undefined, signal));
-	private stats = new ConfirmationRequest((signal) => getDriveStats(undefined, signal));
+	private local = catalogRequests();
 	// eslint-disable-next-line svelte/prefer-svelte-reactivity -- Listener registration is not render state.
 	private changes = new Set<(event: 'changed' | 'reset') => Promise<unknown> | void>();
 	private session = $state(0);
@@ -178,9 +209,10 @@ export class BrowseRequests {
 		return entry;
 	}
 
+	/** The drives, their space and the account's Recent. */
 	catalog() {
 		void this.session;
-		return { roots: this.roots, stats: this.stats };
+		return this.local;
 	}
 
 	matches(path: string, query: string) {
@@ -202,13 +234,16 @@ export class BrowseRequests {
 		return this.enabled ? this.folder(path).acquire() : () => {};
 	}
 
-	observeCatalog(atRoot: boolean): () => void {
+	/** The drives page also reads the space; Recent reads its list again each time it opens. */
+	observeCatalog(view: 'drives' | 'recent' | 'folder'): () => void {
 		if (!this.enabled) return () => {};
-		const releaseRoots = this.roots.acquire();
-		const releaseStats = atRoot ? this.stats.acquire() : () => {};
+		const { roots, stats, recent } = this.local;
+		const releaseRoots = roots.acquire();
+		const releaseView =
+			view === 'folder' ? () => {} : (view === 'drives' ? stats : recent).acquire();
 		return () => {
 			releaseRoots();
-			releaseStats();
+			releaseView();
 		};
 	}
 
@@ -232,7 +267,10 @@ export class BrowseRequests {
 			if (path === undefined || folder === path) work.push(entry.invalidate());
 		// A folder change may alter recursive search results in a different pane.
 		for (const { request } of this.searches.values()) work.push(request.invalidate());
-		if (path === undefined) work.push(this.roots.invalidate(), this.stats.invalidate());
+		const { roots, stats, recent } = this.local;
+		if (path === undefined) work.push(roots.invalidate(), stats.invalidate());
+		// A rename, move or delete anywhere can take a file out of Recent.
+		work.push(recent.invalidate());
 		for (const changed of this.changes) work.push(Promise.resolve(changed('changed')));
 		await Promise.all(work);
 	}
@@ -240,6 +278,14 @@ export class BrowseRequests {
 	onChange(changed: (event: 'changed' | 'reset') => Promise<unknown> | void): () => void {
 		this.changes.add(changed);
 		return () => this.changes.delete(changed);
+	}
+
+	/**
+	 * Keeps Recent's order while a preview walks through it, against every reload; the last
+	 * release reads Recent again for what it held back. Release once.
+	 */
+	holdRecent(): () => void {
+		return this.local.recent.hold();
 	}
 
 	/** Deferred file actions keep this signal for their entire lifetime. */
@@ -252,12 +298,10 @@ export class BrowseRequests {
 		this.sessionController.abort();
 		for (const entry of this.folders.values()) entry.dispose();
 		for (const { request } of this.searches.values()) request.dispose();
-		this.roots.dispose();
-		this.stats.dispose();
+		for (const request of Object.values(this.local)) request.dispose();
 		this.folders.clear();
 		this.searches.clear();
-		this.roots = new ConfirmationRequest((signal) => listRoots(undefined, signal));
-		this.stats = new ConfirmationRequest((signal) => getDriveStats(undefined, signal));
+		this.local = catalogRequests();
 		this.session++;
 		for (const changed of this.changes) void changed('reset');
 	}
@@ -276,8 +320,12 @@ export class BrowseRequests {
 			const load = (entry: ConfirmationRequest<unknown>) => {
 				if (entry.readers) void entry.load();
 			};
-			load(this.roots);
-			if (!poll) load(this.stats);
+			const { roots, stats, recent } = this.local;
+			load(roots);
+			if (!poll) {
+				load(stats);
+				load(recent);
+			}
 			for (const [path, entry] of this.folders) if (!poll || isRemotePath(path)) load(entry);
 			for (const { path, request } of this.searches.values())
 				if (!poll || isRemotePath(path)) load(request);

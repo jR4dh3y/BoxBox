@@ -9,14 +9,19 @@
 	import { Button, Spinner } from '#lib/components/ui/index.js';
 	import { loadMonacoLanguage } from './monacoLanguages';
 	import type * as Monaco from 'monaco-editor/editor/editor.api.js';
+	import type { TextEdit } from '#lib/quickLook/textEdit.svelte.js';
 
 	interface Props {
 		url: string;
 		filename: string;
 		onSave?: (content: string) => Promise<void>;
+		fontSize?: number;
+		wrap?: boolean;
+		/** Given, the save state and Save show there instead of in a bar above the text. */
+		edit?: TextEdit;
 	}
 
-	let { url, filename, onSave }: Props = $props();
+	let { url, filename, onSave, fontSize = 13, wrap = true, edit }: Props = $props();
 
 	let containerElement: HTMLDivElement | null = $state(null);
 	let editor: Monaco.editor.IStandaloneCodeEditor | null = $state(null);
@@ -66,12 +71,12 @@
 			readOnly: !editable,
 			minimap: { enabled: true },
 			scrollBeyondLastLine: false,
-			fontSize: 13,
+			fontSize,
 			fontFamily: "'Fira Code', 'Cascadia Code', 'JetBrains Mono', Consolas, monospace",
 			lineNumbers: 'on',
 			renderLineHighlight: 'line',
 			automaticLayout: true,
-			wordWrap: 'on',
+			wordWrap: wrap ? 'on' : 'off',
 			scrollbar: {
 				vertical: 'auto',
 				horizontal: 'auto',
@@ -144,6 +149,26 @@
 		}
 	});
 
+	$effect(() => {
+		editor?.updateOptions({ fontSize, wordWrap: wrap ? 'on' : 'off' });
+	});
+
+	$effect(() => {
+		if (!edit) return;
+		edit.canSave = canSave;
+		edit.status = saving
+			? { kind: 'saving' }
+			: saveError
+				? { kind: 'failed', message: saveError }
+				: dirty
+					? { kind: 'dirty' }
+					: saveMessage
+						? { kind: 'saved' }
+						: { kind: 'clean' };
+	});
+
+	$effect(() => edit?.attach(handleSave));
+
 	// Load file content whenever preview navigation changes the URL.
 	$effect(() => {
 		const sourceUrl = url;
@@ -184,7 +209,8 @@
 	$effect(() => {
 		if (!editor || content === null) return;
 
-		editor.setValue(content);
+		// After a save the editor already holds it; setting it again would move the cursor.
+		if (editor.getValue() !== content) editor.setValue(content);
 		dirty = false;
 		if (monaco) {
 			const model = editor.getModel();
@@ -210,7 +236,7 @@
 		<!-- Fallback: plain text display if Monaco fails to load -->
 		<pre
 			class="m-0 flex-1 overflow-auto bg-surface-primary p-4 font-mono text-[13px] leading-relaxed break-words whitespace-pre-wrap text-text-primary">{content}</pre>
-	{:else if editable}
+	{:else if editable && !edit}
 		<div
 			class="flex shrink-0 items-center justify-between gap-3 border-b border-border-primary bg-surface-secondary px-3 py-2"
 		>

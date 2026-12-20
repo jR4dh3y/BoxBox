@@ -9,7 +9,7 @@ use std::sync::Arc;
 
 use gpui::{
     anchored, canvas, deferred, div, img, point, prelude::*, px, uniform_list, AnchoredPositionMode, App, ClickEvent, Context, DispatchPhase, Entity, FocusHandle,
-    Focusable, FontWeight, KeyDownEvent, ObjectFit, ScrollWheelEvent, SharedString, UniformListScrollHandle, Window,
+    Focusable, FontWeight, KeyDownEvent, ObjectFit, ScrollEvent, SharedString, UniformListScrollHandle, Window,
 };
 
 use super::request::{self, Kind, Request, Response, Selection, Verdict};
@@ -253,7 +253,7 @@ impl Chooser {
                 InputEvent::Submit => this.go_to_typed(window, cx),
                 InputEvent::Cancel => {
                     this.show_location(cx);
-                    this.focus.focus(window);
+                    this.focus.focus(window, cx);
                 }
                 InputEvent::Changed => {}
             }),
@@ -262,9 +262,9 @@ impl Chooser {
                 InputEvent::Cancel => {
                     this.search_field.update(cx, |field, cx| field.set_text("", 0..0, cx));
                     this.refilter(cx);
-                    this.focus.focus(window);
+                    this.focus.focus(window, cx);
                 }
-                InputEvent::Submit => this.focus.focus(window),
+                InputEvent::Submit => this.focus.focus(window, cx),
             }),
         ];
         let start = request.folder.clone().filter(|folder| folder.is_dir()).unwrap_or_else(home);
@@ -651,7 +651,7 @@ impl Chooser {
         };
         if path.is_dir() {
             self.open(Location::Local(path), cx);
-            self.focus.focus(window);
+            self.focus.focus(window, cx);
             return;
         }
         let (Some(parent), Some(name)) = (path.parent().filter(|parent| parent.is_dir()), path.file_name()) else {
@@ -740,7 +740,7 @@ impl Chooser {
 
     fn click(&mut self, row: usize, event: &ClickEvent, window: &mut Window, cx: &mut Context<Self>) {
         let Some(&index) = self.visible.get(row) else { return };
-        self.focus.focus(window);
+        self.focus.focus(window, cx);
         self.open_menu = None;
         let item = self.items[index].clone();
         if event.click_count() >= 2 {
@@ -894,7 +894,7 @@ impl Chooser {
         if let Some(row) = self.active {
             self.reveal(row, window);
         }
-        self.focus.focus(window);
+        self.focus.focus(window, cx);
         cx.notify();
     }
 
@@ -911,9 +911,9 @@ impl Chooser {
                     let end = text.len();
                     field.set_text(text, 0..end, cx);
                 });
-                self.location_field.read(cx).focus(window);
+                self.location_field.focus_handle(cx).focus(window, cx);
             }
-            "f" if control => self.search_field.read(cx).focus(window),
+            "f" if control => self.search_field.focus_handle(cx).focus(window, cx),
             "h" if control => {
                 self.show_hidden = !self.show_hidden;
                 self.refilter(cx);
@@ -1038,7 +1038,7 @@ impl Chooser {
             NavItem::new(SharedString::from(id), place.label.clone(), place.icon).active(current.as_deref() == Some(place.path.as_path())).on_click(cx.listener(
                 move |this, _, window, cx| {
                     this.open(Location::Local(path.clone()), cx);
-                    this.focus.focus(window);
+                    this.focus.focus(window, cx);
                 },
             ))
         };
@@ -1185,7 +1185,7 @@ impl Chooser {
         )
     }
 
-    fn render_tile(&self, row: usize, cx: &mut Context<Self>) -> Option<FileTile> {
+    fn render_tile(&self, row: usize, width: f32, cx: &mut Context<Self>) -> Option<FileTile> {
         let (index, item, kind, tint) = self.entry(row)?;
         Some(
             FileTile::new(("chooser-tile", row), display_name(&item.name, item.is_dir, true), item.is_dir, self.selection())
@@ -1198,6 +1198,7 @@ impl Chooser {
                 .active(self.active == Some(row))
                 .cut(self.dimmed(item))
                 .zoom(self.grid_zoom)
+                .width(width)
                 .decorate(Self::clickable("chooser-tile", row, cx)),
         )
     }
@@ -1222,7 +1223,7 @@ impl Chooser {
         let wheel = canvas(
             |_, _, _| (),
             move |bounds, _, window, _| {
-                window.on_mouse_event(move |event: &ScrollWheelEvent, phase, window, cx| {
+                window.on_mouse_event(move |event: &ScrollEvent, phase, window, cx| {
                     if phase == DispatchPhase::Capture && event.modifiers.control && bounds.contains(&event.position) {
                         cx.stop_propagation();
                         let _ = view.update(cx, |this, cx| this.zoom_wheel(event.delta, window, cx));
@@ -1236,6 +1237,7 @@ impl Chooser {
     fn render_grid(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
         let metrics = GridMetrics::new(self.grid_zoom);
         let columns = self.grid_columns(window);
+        let tile_width = metrics.filling(f32::from(window.viewport_size().width) - SIDEBAR).tile_width;
         let rows = self.visible.len().div_ceil(columns);
         div().flex_1().min_h_0().map(|grid| match self.message() {
             Some((glyph, text)) => grid.child(placeholder(glyph, text)),
@@ -1258,13 +1260,13 @@ impl Chooser {
                                     .gap(px(metrics.gap))
                                     .children((start..(start + columns).min(count)).filter_map(|index| {
                                         this.request_thumbnail(index, cx);
-                                        this.render_tile(index, cx)
+                                        this.render_tile(index, tile_width, cx)
                                     }))
                             })
                             .collect::<Vec<_>>()
                     }),
                 )
-                .track_scroll(self.grid_scroll.clone())
+                .track_scroll(&self.grid_scroll)
                 .size_full(),
             ),
         })
@@ -1301,7 +1303,7 @@ impl Chooser {
             .when(count > 0, |list| {
                 list.child(
                     uniform_list("chooser-list", count, cx.processor(|this, range: Range<usize>, _window, cx| range.filter_map(|row| this.render_row(row, cx)).collect::<Vec<_>>()))
-                        .track_scroll(self.scroll.clone())
+                        .track_scroll(&self.scroll)
                         .flex_1(),
                 )
             });
@@ -1352,7 +1354,7 @@ impl Chooser {
                     .collect();
                 slot.child(div().absolute().top_0().left_0().child(
                     deferred(
-                        anchored().position_mode(AnchoredPositionMode::Local).position(point(px(0.), px(-4.))).anchor(gpui::Corner::BottomLeft).snap_to_window().child(
+                        anchored().position_mode(AnchoredPositionMode::Local).position(point(px(0.), px(-4.))).anchor(gpui::Anchor::BottomLeft).snap_to_window().child(
                             div()
                                 .id(SharedString::from(format!("{slot_id}-menu")))
                                 .occlude()
@@ -1472,6 +1474,7 @@ impl Chooser {
                 offset: gpui::point(px(0.), px(-2.)),
                 blur_radius: px(12.),
                 spread_radius: px(0.),
+                inset: false,
             }])
             .when_some(note, |footer, (text, color)| footer.child(div().id("chooser-note").debug_selector(|| "chooser-note".into()).px(px(EDGE)).pt(px(10.)).text_13().text_color(c(color)).child(text)))
             .child(
@@ -1534,11 +1537,12 @@ impl Render for Chooser {
         // keyed on the app id cannot size it, and tiling compositors pick a column
         // size. A dialog sizes itself once shown; a floating window keeps it.
         if !std::mem::replace(&mut self.sized, true) {
-            cx.on_next_frame(window, |_, window, _| window.resize(gpui::size(px(960.), px(620.))));
+            // Through the window, so a frame that never comes does not keep the dialog alive.
+            window.on_next_frame(|window, _| window.resize(gpui::size(px(960.), px(620.))));
         }
         match self.pending_focus.take() {
-            Some(field) => field.read(cx).focus(window),
-            None if window.focused(cx).is_none() => self.focus.focus(window),
+            Some(field) => field.focus_handle(cx).focus(window, cx),
+            None if window.focused(cx).is_none() => self.focus.focus(window, cx),
             None => {}
         }
         let font = cx.try_global::<crate::components::UiFont>().map(|font| font.0.clone());

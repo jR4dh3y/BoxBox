@@ -72,7 +72,7 @@ impl Workspace {
                                 .collect::<Vec<_>>()
                         }),
                     )
-                    .track_scroll(pane.list_scroll.clone())
+                    .track_scroll(&pane.list_scroll)
                     .flex_1(),
                 )
             });

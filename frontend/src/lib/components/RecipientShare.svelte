@@ -12,7 +12,9 @@
 		Trash2,
 		Upload
 	} from 'lucide-svelte';
-	import { Button, ProgressBar, Spinner } from '#lib/components/ui/index.js';
+	import Button from '#lib/components/ui/Button.svelte';
+	import ProgressBar from '#lib/components/ui/ProgressBar.svelte';
+	import Spinner from '#lib/components/ui/Spinner.svelte';
 	import Notifications from '#lib/components/Notifications.svelte';
 	import {
 		ApiRequestError,
@@ -342,7 +344,7 @@
 
 <!-- Without an owner wallpaper the page is plain; with one, it shows between the panels. -->
 <div
-	class="flex h-screen flex-col gap-3 p-3 text-text-primary {shareWallpaperStore.current
+	class="flex h-dvh flex-col gap-3 p-3 text-text-primary {shareWallpaperStore.current
 		? ''
 		: 'bg-surface-primary'}"
 >

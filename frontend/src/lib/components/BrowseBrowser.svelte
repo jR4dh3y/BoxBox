@@ -2,7 +2,7 @@
 	/**
 	 * Browse page - the file browser. The logic lives in `#lib/browse`; this page wires it to the UI.
 	 */
-	import { onMount, untrack, type Snippet } from 'svelte';
+	import { flushSync, onMount, untrack, type Snippet } from 'svelte';
 	import { createDropZone } from '#lib/browse/dropZone.svelte.js';
 	import { useFileDrop, type DropQuestion } from '#lib/browse/fileDrop.js';
 	import { browseRequests } from '#lib/browse/requests.svelte.js';
@@ -17,7 +17,7 @@
 	import StatusBar from '#lib/components/StatusBar.svelte';
 	import LoadError from '#lib/components/LoadError.svelte';
 	import Notifications from '#lib/components/Notifications.svelte';
-	import { Button } from '#lib/components/ui/index.js';
+	import Button from '#lib/components/ui/Button.svelte';
 	import { settingsStore } from '#lib/stores/settings.svelte.js';
 	import { uploadQueue } from '#lib/stores/uploadQueue.svelte.js';
 	import { jobsStore } from '#lib/stores/jobs.svelte.js';
@@ -38,6 +38,7 @@
 	import { parentFolder } from '#lib/browse/details.js';
 	import { getFileShortcut, isTextEntryTarget } from '#lib/browse/fileShortcuts.js';
 	import { WheelZoom } from '#lib/browse/zoom.js';
+	import { touchScreen } from '#lib/browse/touch.svelte.js';
 
 	let {
 		pane,
@@ -81,6 +82,7 @@
 		}
 	);
 	const settings = $derived(settingsStore.current);
+	const inRecent = $derived(location.place.kind === 'recent');
 	let settingsOpen = $state(false);
 	let settingsSection = $state<'general' | 'connections'>('general');
 	let sidebarOpen = $state(false);
@@ -88,6 +90,7 @@
 	function handleAdd(action: AddAction) {
 		if (action === 'upload-files') uploads.openPicker();
 		else if (action === 'upload-folder') uploads.openFolderPicker();
+		else if (action === 'paste') void files.paste.paste();
 		else void files.handleContextMenuAction(action, []);
 	}
 	// Places are the special folders, such as Downloads, whose folders carry an emblem.
@@ -98,7 +101,7 @@
 		folderAppearance(path, places, settingsStore.current.folderLooks);
 	const hover = new HoverCards({
 		enabled: () => settingsStore.current.hoverDetails,
-		location: (item) => (location.isSearchActive ? parentFolder(item.path) : null),
+		location: (item) => (location.isSearchActive || inRecent ? parentFolder(item.path) : null),
 		async listFolder(path) {
 			await browseRequests.prefetch(path);
 			const listing = browseRequests.folder(path).value;
@@ -176,6 +179,7 @@
 		canPaste: files.canPaste,
 		canCreate: data.canCreate,
 		readOnly: data.isReadOnly,
+		recent: inRecent,
 		showFileExtensions: settings.showFileExtensions,
 		previewOnSingleClick: settings.previewOnSingleClick,
 		selectionCheckboxes: settings.selectionCheckboxes,
@@ -215,6 +219,10 @@
 	}
 	const selectedItems = $derived(
 		selection.count === 0 ? [] : data.displayItems.filter((item) => selection.paths.has(item.path))
+	);
+	/** Touch selection swaps the toolbar and status bar for its own two bars. */
+	const touchSelecting = $derived(
+		touchScreen.current && selectedItems.length > 0 && !data.isAtRoot && !paneState
 	);
 	let placeMenu = $state<{ x: number; y: number; place: Place } | null>(null);
 	let renamingDrive = $state<string | null>(null);
@@ -294,7 +302,7 @@
 		)
 			return;
 		const shortcut = getFileShortcut(event);
-		if (shortcut === null) return;
+		if (shortcut === null || (shortcut === 'search' && inRecent)) return;
 		const editable = isTextEntryTarget(event.target);
 		// Fields keep their own Ctrl+A, Ctrl+V and Escape; the location and search keys work anywhere.
 		if (
@@ -305,6 +313,11 @@
 		)
 			return;
 		const inFolder = !data.isAtRoot;
+		// The location and search fields sit under the selection bar, so selecting ends first.
+		if (touchSelecting && (shortcut === 'focus-location' || shortcut === 'search')) {
+			selection.clear();
+			flushSync();
+		}
 		switch (shortcut) {
 			case 'focus-location':
 				toolbar?.focusLocation();
@@ -373,7 +386,7 @@
 	extraActions?: Snippet,
 	refresh: () => void = () => void refreshAll(),
 	refreshDisabled = false,
-	pageTitle: string | null = null
+	pageTitle: string | null = inRecent ? 'Recent' : null
 )}
 	<Toolbar
 		bind:this={toolbar}
@@ -383,6 +396,7 @@
 		serverName={data.serverName}
 		canGoBack={location.canGoBack}
 		canGoForward={location.canGoForward}
+		browserHistory={!paneState}
 		onBack={location.back}
 		onForward={location.forward}
 		onHistoryMenu={(back, x, y) => void openHistoryMenu(back, x, y)}
@@ -402,6 +416,7 @@
 		onToggleSidebar={() => (onToggleSidebar ? onToggleSidebar() : (sidebarOpen = !sidebarOpen))}
 		onAdd={handleAdd}
 		canCreate={data.canCreate}
+		canPaste={files.canPaste}
 		uploadDisabled={data.uploadDisabled}
 		showSearch={!data.isAtRoot && !pageTitle}
 		searchValue={location.searchQuery}
@@ -410,6 +425,26 @@
 		onSearchClear={location.clearSearch}
 		includeHiddenSuggestions={settings.showHiddenFiles}
 	/>
+{/snippet}
+
+{#snippet selectionBar(placement: 'top' | 'bottom')}
+	{#await import('./SelectionBars.svelte') then { default: SelectionBars }}
+		<SelectionBars
+			{placement}
+			selected={selectedItems}
+			total={data.displayItems.length}
+			canPaste={files.canPaste}
+			canCreate={data.canCreate}
+			readOnly={data.isReadOnly}
+			recent={inRecent}
+			favoritePaths={files.favoritePaths}
+			onSelectAll={() => selection.set(new Set(data.displayItems.map((item) => item.path)))}
+			onClear={selection.clear}
+			onAction={(action, items) => files.handleContextMenuAction(action, items)}
+		/>
+	{:catch}
+		<LoadError label="selection bar" inline />
+	{/await}
 {/snippet}
 
 <svelte:window
@@ -440,6 +475,8 @@
 	<!-- Sidebar -->
 	{#if !paneState}<Sidebar
 			currentPath={location.path}
+			recentActive={inRecent}
+			onRecent={'openRecent' in location ? location.openRecent : undefined}
 			roots={data.roots}
 			onNavigate={location.navigate}
 			{onFolderHover}
@@ -457,7 +494,15 @@
 	<div class="flex min-h-0 min-w-0 flex-1 flex-col">
 		<!-- Toolbar with navigation and path bar -->
 		{#if paneState?.location.page !== 'trash'}
-			{@render browserToolbar()}
+			<!-- The selection bar covers the toolbar instead of replacing it, so no row moves under the finger. -->
+			<!-- The wrapper holds both on the toolbar's z-50 layer, so a later z-50 menu such as More draws over them. -->
+			<div class="relative z-50">
+				<!-- Covered, the toolbar keeps its height but leaves focus to the selection bar. -->
+				<div class="contents" inert={touchSelecting}>{@render browserToolbar()}</div>
+				{#if touchSelecting}
+					<div class="absolute inset-0 z-[51]">{@render selectionBar('top')}</div>
+				{/if}
+			</div>
 		{/if}
 
 		<!-- The listing, and the Details panel beside it. -->
@@ -543,8 +588,8 @@
 						{...listingProps}
 						folderPath={location.path}
 						listingRevision={data.listingRevision}
-						sortBy={location.sortBy}
-						sortDir={location.sortDir}
+						sortBy={location.listSort?.by ?? null}
+						sortDir={location.listSort?.dir}
 						zoom={settings.listZoom}
 						onSortChange={location.setSort}
 					/>
@@ -552,12 +597,14 @@
 			</div>
 			{#if settings.detailsPanel && !paneState}
 				<!-- It opens by its width, so the columns make room as it comes. -->
-				<div class="details-slot h-full shrink-0 overflow-hidden">
+				<div class="details-slot h-full shrink-0 overflow-hidden max-md:hidden">
 					{#await import('#lib/components/DetailsPanel.svelte') then { default: DetailsPanel }}
 						<DetailsPanel
 							selected={selectedItems}
 							folderCount={data.itemCount}
-							folderName={locationLabel(location.path).split('/').at(-1) ?? ''}
+							folderName={inRecent
+								? 'Recent'
+								: (locationLabel(location.path).split('/').at(-1) ?? '')}
 							{appearance}
 							{locationLabel}
 						/>
@@ -569,17 +616,21 @@
 		</div>
 
 		<!-- Status bar -->
-		<StatusBar
-			itemCount={data.itemCount}
-			selectedCount={selection.count}
-			{selectedBytes}
-			viewMode={data.isAtRoot ? location.driveViewMode : location.viewMode}
-			onViewModeChange={location.setViewMode}
-		/>
+		{#if touchSelecting}
+			{@render selectionBar('bottom')}
+		{:else}
+			<StatusBar
+				itemCount={data.itemCount}
+				selectedCount={selection.count}
+				{selectedBytes}
+				viewMode={data.isAtRoot ? location.driveViewMode : location.viewMode}
+				onViewModeChange={location.setViewMode}
+			/>
+		{/if}
 	</div>
 </div>
 
-{#if (actions?.previewFile && focused) || hasOpenDialog || files.paste.plan || actions?.openWithFile || actions?.customizeFolder || actions?.shareItem || dropQuestion || placeMenu || historyMenu || shortcutsOpen || patternOpen || settingsOpen || hover.cards?.drive.state.kind === 'shown' || hover.cards?.file.state.kind === 'shown'}
+{#if (actions?.previewFile && focused) || hasOpenDialog || actions?.openWithFile || actions?.customizeFolder || actions?.shareItem || dropQuestion || placeMenu || historyMenu || shortcutsOpen || patternOpen || settingsOpen || hover.cards?.drive.state.kind === 'shown' || hover.cards?.file.state.kind === 'shown'}
 	{#await import('./BrowseOverlays.svelte') then { default: BrowseOverlays }}
 		<BrowseOverlays
 			{actions}
@@ -658,6 +709,11 @@
 			{/await}
 		{/if}
 	</Notifications>{/if}
+{#if focused && jobsStore.waiting.length}
+	{#await import('./desktop/TransferQuestions.svelte') then { default: TransferQuestions }}
+		<TransferQuestions />
+	{/await}
+{/if}
 
 <style>
 	.details-slot {

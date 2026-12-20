@@ -145,12 +145,7 @@ func (h *Hub) UnsubscribeFromJob(client *Client, jobID string) {
 // BroadcastJobUpdate sends a job update only to clients owned by the user who
 // created the job.
 func (h *Hub) BroadcastJobUpdate(job *model.Job) {
-	update := model.JobUpdate{
-		JobID:    job.ID,
-		State:    job.State,
-		Progress: job.Progress,
-		Error:    job.Error,
-	}
+	update := job.Update()
 
 	msg := ServerMessage{
 		Type:    MessageTypeJobUpdate,
@@ -188,12 +183,7 @@ func (h *Hub) SendJobUpdateToSubscribers(job *model.Job) {
 		return
 	}
 
-	update := model.JobUpdate{
-		JobID:    job.ID,
-		State:    job.State,
-		Progress: job.Progress,
-		Error:    job.Error,
-	}
+	update := job.Update()
 
 	msgType := MessageTypeJobUpdate
 	if job.State.IsTerminal() {

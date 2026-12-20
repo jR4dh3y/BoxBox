@@ -2,6 +2,7 @@
 
 use std::path::PathBuf;
 
+use gpui::Focusable as _;
 use gpui::{Context, Window};
 
 use super::{Load, Workspace};
@@ -41,7 +42,7 @@ impl Workspace {
         }
         self.open_with = Some(OpenWith { item, path: path.clone(), apps: Load::Loading, selected: None, make_default: false, launching: false });
         self.open_with_search.update(cx, |field, cx| field.set_text("", 0..0, cx));
-        self.open_with_search.read(cx).focus(window);
+        self.open_with_search.focus_handle(cx).focus(window, cx);
         cx.spawn(async move |this, cx| {
             let request = path.clone();
             let apps = cx.background_executor().spawn(async move { open_with::list(&request) }).await;
@@ -72,7 +73,7 @@ impl Workspace {
 
     pub(crate) fn close_open_with(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.open_with = None;
-        self.focus_handle.focus(window);
+        self.focus_handle.focus(window, cx);
         cx.notify();
     }
 

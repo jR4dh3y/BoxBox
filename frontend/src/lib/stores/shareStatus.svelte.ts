@@ -20,7 +20,8 @@ export function shareCell(
 	path: string,
 	column: 'shared' | 'expiry'
 ): { text: string; title: string } {
-	return formatShareCell(shareStatusStore.get(path), column);
+	const { dateFormat, listShowTime } = settingsStore.current;
+	return formatShareCell(shareStatusStore.get(path), column, dateFormat, listShowTime);
 }
 
 /** Maximum signed 32-bit delay `setTimeout` accepts without overflowing to 1 ms. */

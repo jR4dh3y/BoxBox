@@ -31,6 +31,28 @@ func (r *blockingReader) Read(buffer []byte) (int, error) {
 	return r.data.Read(buffer)
 }
 
+func TestUploadStatusBoundsSparseAndReceivedPages(t *testing.T) {
+	const page = config.UploadStatusPageSize
+	session := uploadSession{totalChunks: 4 * page, receivedChunks: make(map[int]bool)}
+	status, err := session.status(0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if status.NextChunk != page || len(status.MissingChunks) != page || cap(status.MissingChunks) > page {
+		t.Fatalf("first page: next=%d len=%d cap=%d", status.NextChunk, len(status.MissingChunks), cap(status.MissingChunks))
+	}
+	for index := range page {
+		session.markChunk(index)
+	}
+	status, err = session.status(0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if status.NextChunk != page || len(status.MissingChunks) != 0 || status.Complete {
+		t.Fatal("a fully received page must still point to the next page")
+	}
+}
+
 func TestUploadServiceAcceptsConcurrentOutOfOrderChunks(t *testing.T) {
 	fsys := filesystem.NewMemMapFS()
 	if err := fsys.MkdirAll("/data/media", 0o755); err != nil {
@@ -369,7 +391,7 @@ func TestUploadDiscardCleansTemporaryChunksAndPreventsPublication(t *testing.T) 
 	if _, err := os.Stat(session.tempDir); !errors.Is(err, os.ErrNotExist) {
 		t.Fatal("discard retained chunks")
 	}
-	if _, err := uploads.Status("alice", chunk.UploadID); !errors.Is(err, ErrUploadNotFound) {
+	if _, err := uploads.Status("alice", chunk.UploadID, 0); !errors.Is(err, ErrUploadNotFound) {
 		t.Fatal("discard retained session")
 	}
 }
@@ -386,7 +408,7 @@ func TestUploadSessionsBelongToTheirOwner(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if _, err := uploads.Status("bob", chunk.UploadID); !errors.Is(err, ErrUploadNotFound) {
+	if _, err := uploads.Status("bob", chunk.UploadID, 0); !errors.Is(err, ErrUploadNotFound) {
 		t.Fatalf("bob saw alice's upload: %v", err)
 	}
 	// Bob's chunk under the same ID starts his own session instead of joining Alice's.
@@ -398,7 +420,7 @@ func TestUploadSessionsBelongToTheirOwner(t *testing.T) {
 		t.Fatalf("bob joined alice's session: %+v", result)
 	}
 	uploads.Discard("bob", chunk.UploadID)
-	status, err := uploads.Status("alice", chunk.UploadID)
+	status, err := uploads.Status("alice", chunk.UploadID, 0)
 	if err != nil {
 		t.Fatalf("bob discarded alice's upload: %v", err)
 	}

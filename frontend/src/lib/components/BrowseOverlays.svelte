@@ -8,6 +8,7 @@
 	import type { BrowseLocation, HistoryPlace } from '#lib/browse/location.svelte.js';
 	import type { Place, PlaceAction } from '#lib/browse/placeMenu.js';
 	import type { BrowseSelection } from '#lib/browse/selection.svelte.js';
+	import { holdRecentWhile } from '#lib/browse/recentHold.svelte.js';
 	import LoadError from './LoadError.svelte';
 
 	let {
@@ -74,6 +75,10 @@
 		onCloseSettings: () => void;
 	} = $props();
 
+	holdRecentWhile(
+		() => actions?.previewFile != null && focused && location.place.kind === 'recent'
+	);
+
 	function closeMenus() {
 		onCloseDrop();
 		onClosePlace();
@@ -82,16 +87,17 @@
 </script>
 
 {#if actions?.previewFile && focused}
-	{#await import('#lib/components/FilePreview.svelte') then { default: FilePreview }}
-		<FilePreview
+	{#await import('#lib/components/quick-look/QuickLook.svelte') then { default: QuickLook }}
+		<QuickLook
 			file={actions.previewFile}
-			allFiles={data.previewableFiles}
-			onNavigate={actions.showPreview}
-			onFileSaved={actions.fileSaved}
-			onClose={actions.closePreview}
+			items={data.displayItems}
+			onselect={actions.quickLookSelect}
+			onopenfolder={actions.quickLookOpenFolder}
+			onfilesaved={actions.fileSaved}
+			onclose={actions.closePreview}
 		/>
 	{:catch}
-		<LoadError label="preview" onClose={actions.closePreview} />
+		<LoadError label="Quick Look" onClose={actions.closePreview} />
 	{/await}
 {/if}
 
@@ -108,17 +114,6 @@
 		/>
 	{:catch}
 		<LoadError label="dialog" onClose={closeDialogs} />
-	{/await}
-{/if}
-
-{#if files.paste.plan}
-	{#await import('#lib/components/desktop/TransferConflictDialog.svelte') then { default: TransferConflictDialog }}
-		<TransferConflictDialog
-			plan={files.paste.plan}
-			open
-			onapply={files.paste.apply}
-			oncancelbatch={() => void files.paste.cancel()}
-		/>
 	{/await}
 {/if}
 
@@ -150,6 +145,7 @@
 			{placeLabel}
 			onTransfer={(action, items, destination) =>
 				void files.paste.transfer(action, items, destination)}
+			onLink={(items, destination) => void files.linkHere(items, destination)}
 			onPlaceAction={(place, action) => void runPlaceAction(place, action)}
 			onTravel={location.travelTo}
 			{onCloseDrop}

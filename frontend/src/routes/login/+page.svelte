@@ -5,7 +5,7 @@
 	import { page } from '$app/state';
 	import { onMount, tick } from 'svelte';
 	import { ArrowRight } from 'lucide-svelte';
-	import { Spinner } from '#lib/components/ui/index.js';
+	import Spinner from '#lib/components/ui/Spinner.svelte';
 	import { SSO_LOGIN_PATH } from '#lib/api/authConfig.js';
 	import { LoginMethodsStore } from '#lib/auth/loginMethods.svelte.js';
 	import { ssoErrorMessage } from '#lib/auth/ssoError.js';

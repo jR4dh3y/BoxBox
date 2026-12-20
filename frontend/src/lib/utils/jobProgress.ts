@@ -10,7 +10,10 @@ export type JobProgress =
 	| { kind: 'measured'; percent: number; totalBytes?: number }
 	/** Every byte is written; the job is still verifying, deleting a moved source, or renaming. */
 	| { kind: 'finishing' }
-	| { kind: 'completed' }
+	/** Paused until the user answers its question. */
+	| { kind: 'waiting'; percent: number }
+	/** `skipped` counts items an answer left out, or a chmod job left as they were. */
+	| { kind: 'completed'; skipped: number }
 	| { kind: 'failed'; message: string }
 	| { kind: 'cancelled' };
 
@@ -23,8 +26,10 @@ export function jobProgress(job: Job): JobProgress {
 			// Zero with a known size is a real 0%; zero without one is not a measurement.
 			if (job.progress <= 0 && !job.bytesTotal) return { kind: 'working' };
 			return { kind: 'measured', percent: job.progress, totalBytes: job.bytesTotal };
+		case 'waiting':
+			return { kind: 'waiting', percent: job.progress };
 		case 'completed':
-			return { kind: 'completed' };
+			return { kind: 'completed', skipped: job.skipped ?? 0 };
 		case 'failed':
 			return { kind: 'failed', message: job.error ?? 'Failed' };
 		case 'cancelled':
@@ -35,7 +40,9 @@ export function jobProgress(job: Job): JobProgress {
 const VERBS: Record<Job['type'], string> = {
 	copy: 'Copying',
 	move: 'Moving',
-	delete: 'Deleting'
+	delete: 'Deleting',
+	chmod: 'Applying permissions',
+	compress: 'Compressing'
 };
 
 export function jobProgressLabel(job: Job, progress: JobProgress = jobProgress(job)): string {
@@ -50,8 +57,13 @@ export function jobProgressLabel(job: Job, progress: JobProgress = jobProgress(j
 				: `${Math.floor(progress.percent)}%`;
 		case 'finishing':
 			return 'Finishing…';
+		case 'waiting':
+			return 'Waiting for you';
 		case 'completed':
-			return 'Done';
+			if (!progress.skipped) return 'Done';
+			return job.type === 'chmod'
+				? `${progress.skipped} ${progress.skipped === 1 ? 'item' : 'items'} inside kept their permissions: not yours, or unreadable`
+				: `Done, ${progress.skipped} skipped`;
 		case 'failed':
 			return progress.message;
 		case 'cancelled':
@@ -64,9 +76,10 @@ function baseName(path: string): string {
 	return reference.path.split('/').filter(Boolean).at(-1) ?? '';
 }
 
-/** The item's own name, without a server qualifier. */
+/** The item's own name, without a server qualifier; for a compress job, the archive's. */
 export function jobItemName(job: Job): string {
-	return baseName(job.sourcePath) || job.sourcePath;
+	const path = job.type === 'compress' ? job.destPath : job.sourcePath;
+	return baseName(path) || path;
 }
 
 /** The destination folder's name, or undefined for jobs without one. */
@@ -109,6 +122,7 @@ export function jobBarValue(progress: JobProgress): number | undefined | null {
 		case 'working':
 			return undefined;
 		case 'measured':
+		case 'waiting':
 			return progress.percent;
 		case 'finishing':
 		case 'completed':

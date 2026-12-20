@@ -1,10 +1,11 @@
 <script lang="ts">
 	import { settingsStore } from '#lib/stores/settings.svelte.js';
-	import { Select, Toggle } from '#lib/components/ui/index.js';
+	import { Button, Select, Toggle } from '#lib/components/ui/index.js';
 	import {
 		SORT_BY_OPTIONS,
 		SORT_DIR_OPTIONS,
 		VIEW_MODE_OPTIONS,
+		DATE_FORMAT_OPTIONS,
 		pickOption
 	} from '#lib/settings/options.js';
 	import type { Preferences } from '#lib/settings/preferences.js';
@@ -111,6 +112,35 @@
 		onchange={(viewPerFolder) => preferences.update({ viewPerFolder })}
 	/>
 </SettingsRow>
+<SettingsRow label="Date format">
+	<div class="w-40">
+		<Select
+			label="Date format"
+			options={DATE_FORMAT_OPTIONS}
+			value={settings.dateFormat}
+			onchange={(value) => {
+				const dateFormat = pickOption(DATE_FORMAT_OPTIONS, value);
+				if (dateFormat) preferences.update({ dateFormat });
+			}}
+		/>
+	</div>
+</SettingsRow>
+<SettingsRow label="Show time in List view">
+	<Toggle
+		checked={settings.listShowTime}
+		label="Show time in List view"
+		showLabel={false}
+		onchange={(listShowTime) => preferences.update({ listShowTime })}
+	/>
+</SettingsRow>
+<SettingsRow label="Show date in Grid view">
+	<Toggle
+		checked={settings.gridShowDate}
+		label="Show date in Grid view"
+		showLabel={false}
+		onchange={(gridShowDate) => preferences.update({ gridShowDate })}
+	/>
+</SettingsRow>
 <SettingsRow label="Start location">
 	<div class="w-40">
 		<Select
@@ -124,3 +154,29 @@
 		/>
 	</div>
 </SettingsRow>
+<SettingsRow label="Templates folder">
+	<!-- Chosen from a folder's menu, as the web app has no folder picker. -->
+	<div class="flex min-w-0 items-center gap-2">
+		<span
+			class="min-w-0 truncate text-text-secondary"
+			title={settings.templatesFolder ?? 'Right-click a folder and choose Use as Templates Folder'}
+		>
+			{settings.templatesFolder ?? 'Not set'}
+		</span>
+		{#if settings.templatesFolder}
+			<Button
+				variant="secondary"
+				size="sm"
+				onclick={() => preferences.update({ templatesFolder: null })}
+			>
+				Clear
+			</Button>
+		{/if}
+	</div>
+</SettingsRow>
+{#if !settings.templatesFolder}
+	<p class="pb-2 text-xs text-text-muted">
+		Right-click a folder and choose Use as Templates Folder. Its files then show under New from
+		Template.
+	</p>
+{/if}
