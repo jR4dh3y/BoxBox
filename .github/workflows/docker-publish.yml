@@ -273,3 +273,68 @@ jobs:
           identifier: Radhey.BoxBox
           installers-regex: '^boxbox-desktop-v.*-windows-amd64\.zip$'
           token: ${{ env.WINGET_TOKEN }}
+
+  scoop:
+    name: Update Scoop manifest
+    needs: github-release
+    if: ${{ !contains(github.ref_name, '-') }}
+    runs-on: ubuntu-latest
+    continue-on-error: true
+    permissions:
+      contents: write
+      pull-requests: write
+    env:
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      RELEASE_TAG: ${{ github.ref_name }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: master
+      - name: Update bucket/boxbox.json and open PR
+        run: |
+          set -euo pipefail
+          version="${RELEASE_TAG#v}"
+          asset="boxbox-desktop-${RELEASE_TAG}-windows-amd64.zip"
+          hash="$(gh release download "$RELEASE_TAG" -p SHA256SUMS -O - | awk -v f="$asset" '$2 == f { print $1 }')"
+          if [[ ! "$hash" =~ ^[0-9a-f]{64}$ ]]; then
+            echo "Could not find SHA-256 for $asset in SHA256SUMS" >&2
+            exit 1
+          fi
+
+          VERSION="$version" RELEASE_TAG="$RELEASE_TAG" ASSET="$asset" HASH="$hash" python3 - <<'PY'
+          import json, os, pathlib
+          path = pathlib.Path("bucket/boxbox.json")
+          data = json.loads(path.read_text(encoding="utf-8"))
+          version = os.environ["VERSION"]
+          tag = os.environ["RELEASE_TAG"]
+          asset = os.environ["ASSET"]
+          data["version"] = version
+          data["architecture"]["64bit"]["url"] = (
+              f"https://github.com/jR4dh3y/BoxBox/releases/download/{tag}/{asset}"
+          )
+          data["architecture"]["64bit"]["hash"] = os.environ["HASH"]
+          data["extract_dir"] = f"boxbox-desktop-{tag}-windows-amd64"
+          path.write_text(json.dumps(data, indent=4) + "\n", encoding="utf-8")
+          PY
+
+          if git diff --quiet -- bucket/boxbox.json; then
+            echo "Scoop manifest is already up to date for $RELEASE_TAG."
+            exit 0
+          fi
+
+          branch="chore/scoop-${RELEASE_TAG}"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git switch -C "$branch"
+          git add bucket/boxbox.json
+          git commit -m "scoop: update boxbox to ${version}"
+          git push --force-with-lease origin "$branch"
+
+          if ! gh pr view "$branch" >/dev/null 2>&1; then
+            gh pr create \
+              --base master \
+              --head "$branch" \
+              --title "scoop: update boxbox to ${version}" \
+              --body "Automated Scoop manifest update for \`${RELEASE_TAG}\`."
+          fi
+          gh pr merge "$branch" --auto --squash --delete-branch || true
