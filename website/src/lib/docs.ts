@@ -63,9 +63,19 @@ const docNav = [
     description: "What changed in each release and what to do when you upgrade.",
   },
   {
+    slug: "v0.5.0",
+    title: "BoxBox v0.5.0",
+    description: "Quick Look, phone support and file transfers.",
+  },
+  {
     slug: "v0.4.2",
     title: "BoxBox v0.4.2",
     description: "Desktop downloads, paired file moves, and browser upload progress.",
+  },
+  {
+    slug: "v0.4.1",
+    title: "BoxBox v0.4.1",
+    description: "First-run setup, sharing and desktop performance.",
   },
   {
     slug: "v0.4.0",
@@ -162,7 +172,7 @@ const docSections: { title: string; slugs: DocSlug[] }[] = [
   { title: "Get started", slugs: ["index", "quickstart", "docker", "docker-options", "desktop"] },
   {
     title: "Run it",
-    slugs: ["configuration", "mounts", "nas", "share-links", "docker-without-root", "security", "troubleshooting", "troubleshooting-files", "release-notes", "v0.4.2", "v0.4.0"],
+    slugs: ["configuration", "mounts", "nas", "share-links", "docker-without-root", "security", "troubleshooting", "troubleshooting-files", "release-notes", "v0.5.0", "v0.4.2", "v0.4.1", "v0.4.0"],
   },
   {
     title: "Learn more",
@@ -176,7 +186,9 @@ const docSections: { title: string; slugs: DocSlug[] }[] = [
 ];
 
 const docSourceOverrides = new Map<string, string>([
+  ["v0.5.0", "releases/v0.5.0.md"],
   ["v0.4.2", "releases/v0.4.2.md"],
+  ["v0.4.1", "releases/v0.4.1.md"],
   ["v0.4.0", "releases/v0.4.0.md"],
 ]);
 
@@ -326,7 +338,7 @@ export async function renderMarkdown(
 }
 
 function normalizeMarkdownDocLinks(html: string): string {
-  return html.replace(
+  return html.replaceAll('src="https://boxbox.radhey.dev/blog/', 'src="/blog/').replace(
     /href="([^"#][^"]*?\.md)(#[^"]*)?"/g,
     (_match, href: string, hash = "") => {
       if (/^[a-z][a-z0-9+.-]*:/i.test(href) || href.startsWith("/")) {

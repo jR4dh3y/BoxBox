@@ -1,5 +1,5 @@
 ---
-import { ArrowRight, ArrowUpRight } from '@lucide/astro';
+import { ArrowRight } from '@lucide/astro';
 import Layout from '../../layouts/Layout.astro';
 import SiteNav from '../../components/SiteNav.astro';
 import SiteFooter from '../../components/SiteFooter.astro';
@@ -83,7 +83,6 @@ const githubReleaseHref = `https://github.com/jR4dh3y/BoxBox/releases/tag/${post
               <a href="/docs/desktop/" class="transition-colors hover:text-white">Desktop guide</a>
               <a href={githubReleaseHref} target="_blank" rel="noopener" class="inline-flex items-center gap-1 transition-colors hover:text-white">
                 GitHub release
-                <ArrowUpRight class="h-3.5 w-3.5 text-text-muted" aria-hidden="true" />
               </a>
             </div>
           </footer>

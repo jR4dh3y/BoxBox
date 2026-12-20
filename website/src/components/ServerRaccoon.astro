@@ -1,0 +1,69 @@
+<button class="raccoon" type="button" aria-label="Show game disks" title="Show game disks"
+  aria-expanded="false" aria-controls="game-disks">
+<svg viewBox="0 0 128 156" fill="none" aria-hidden="true">
+  <defs>
+    <image id="nas-arm" href="/media/raccoon/arm.webp" y="88" width="50" height="68"/>
+    <image id="nas-grip" href="/media/raccoon/paw.webp" x="-3" y="-3" width="44" height="40"/>
+    <radialGradient id="nas-eye" cx=".45" cy=".44" r=".57">
+      <stop offset=".6" stop-color="#08090c"/><stop offset=".87" stop-color="#513f34"/><stop offset="1" stop-color="#100f11"/>
+    </radialGradient>
+    <linearGradient id="nas-nose" x2=".1" y2="1">
+      <stop stop-color="#474449"/><stop offset=".5" stop-color="#201e22"/><stop offset="1" stop-color="#121014"/>
+    </linearGradient>
+  </defs>
+  <g class="arms">
+    <use href="#nas-arm"/><use href="#nas-arm" transform="translate(128) scale(-1 1)"/>
+  </g>
+  <g class="pose">
+    <image href="/media/raccoon/chest.webp" x="20" y="60" width="88" height="73"/>
+    <g class="peek">
+      <image href="/media/raccoon/head.webp" x="-4" y="-4" width="136" height="92"/>
+      {[39,89].map(x => <g transform={`translate(${x} 52)`}>
+        <g class="pupils">
+          <ellipse rx="8" ry="9" fill="url(#nas-eye)" stroke="#ffffff25" stroke-width=".7"/>
+          <path d="M-6-2Q-4-10 3-7Q-3-5-6-2" fill="#bfdbf0" opacity=".25"/>
+          <circle cx="2.5" cy="-3" r="2.3" fill="#fffaf2"/>
+          <circle cx="-2" cy="3" r="1.1" fill="#a0bdca"/>
+        </g>
+        <path class="lids" d="M-7 0q7 7 14 0" stroke="#a8a398" stroke-opacity=".7" stroke-width="3" stroke-linecap="round"/>
+      </g>)}
+      <path d="M57 68q4 4 7-2 3 6 7 2M64 65v-3" stroke="#343237" stroke-width="1.6" stroke-linecap="round"/>
+      <path d="M56 59c0-5 16-5 16 0 0 3-6 7-8 7s-8-4-8-7" fill="url(#nas-nose)"/>
+      <path d="M58 59Q60 56.5 65 57.7Q63 59 58 59" fill="#dedee3" opacity=".32"/>
+    </g>
+  </g>
+</svg>
+</button>
+<style>
+  .raccoon {
+    position:absolute;
+    bottom:95.8%;
+    left:var(--raccoon-x);
+    translate:-50% 0;
+    width:28%;
+    aspect-ratio:128/70;
+    cursor:pointer;
+    border-radius:50% 50% 0 0;
+    z-index:1;
+  }
+  .raccoon svg {position:absolute;bottom:0;left:0;display:block;width:100%;overflow:visible;clip-path:inset(0 -50%);pointer-events:none}
+  .raccoon:focus-visible {outline:2px solid #91e9ff}
+  .raccoon:disabled {cursor:default}
+  .pose {transform:translateY(90px)}
+  .arms {transform-origin:64px 156px;transform:scale(.63,.14)}
+  :global([data-server-art]:has(.supply:not([inert]) .holder:not(:empty,[data-dragging]))) .arms {transform:scale(1)}
+  .peek {transform-origin:64px 83px}
+  .lids, :global([data-server-art][data-mode=sleep]) .pupils {display:none}
+  :global([data-server-art][data-mode=sleep]) .lids {display:block}
+  .raccoon:is(:hover,:focus-visible) .pose {transform:translateY(83px)}
+  :global([data-server-art]:has(.bay[aria-expanded=true])) .pose {transform:translateY(68px)}
+  :global([data-server-art]:has(.bay[aria-expanded=true])) .peek {transform:rotate(4deg)}
+  :global([data-server-art]:has(.supply:not([inert]) .holder:not(:empty,[data-dragging]))) .raccoon {aspect-ratio:128/133}
+  :global([data-server-art]:has(.supply:not([inert]) .holder:not(:empty,[data-dragging]))) .pose {transform:translateY(23px)}
+  :global([data-server-art]:has(.supply:not([inert]) .holder:not(:empty,[data-dragging]))) .peek {transform:rotate(-6deg)}
+  :global([data-server-art][data-mode=sleep]) .pose {transform:translateY(100px)}
+  @media (prefers-reduced-motion:no-preference) {
+    .pose,.arms {transition:transform .32s var(--lift)}
+    .peek {transition:transform .28s var(--lift)}
+  }
+</style>

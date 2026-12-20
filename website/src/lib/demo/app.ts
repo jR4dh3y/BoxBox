@@ -5,29 +5,27 @@
 import { activeTheme, onThemeChange, pinTheme, themes } from '../siteTheme';
 import { el, fill, iconButton, iconsFrom, part, type Icon } from './dom';
 import { downloadFile } from './download';
-import { ancestors, baseName, entryBytes, filesUnder, find, folderAt, formatBytes, joinPath, mountOf, parentPath, placeFile, remove, search, sorted, typeOf, uniqueName, type Entry, type FileEntry, type Located } from './fs';
+import { ancestors, baseName, entryBytes, filesUnder, find, folderAt, formatBytes, joinPath, mountOf, parentPath, placeFile, remove, search, sorted, typeOf, uniqueName, type Entry, type FileEntry, type ImageFile, type Located } from './fs';
 import { back, canGoBack, canGoForward, currentPath, forward, visit, type History } from './history';
 import { drives } from './drives';
 import { contextMenu, editorOverlay, previewOverlay, shareOverlay, themePicker, type Editor, type EditorStatus, type MenuEntry, type MenuItem } from './overlays';
-import { picture } from './pictures';
+import { picture, thumbnailUrl } from './pictures';
 import { createSampleFs, readOnlyMounts } from './sample';
 import { sharePage } from './sharePage';
 import { newToken, parseAccess, parseExpiry, type ShareLink } from './shares';
 import { advance, progressOf, uploadBytes, type Upload, type UploadItem } from './upload';
 
 /** A state the walkthrough can put the preview in. */
-export type Scene = 'browse' | 'editor' | 'preview' | 'share' | 'share-page';
+export type Scene = 'posters' | 'browse' | 'editor' | 'preview' | 'share' | 'share-page';
 
 export interface DemoApp {
   show(scene: Scene): void;
-  /** Uploads a sample folder into Pictures, as a visitor's first impression. */
-  startUpload(): void;
 }
 
 type Overlay =
   | { kind: 'none' }
   | { kind: 'editor'; path: string; draft: string; status: EditorStatus }
-  | { kind: 'preview'; path: string; zoom: number }
+  | { kind: 'preview'; path: string; zoom: number; rotation: number }
   | { kind: 'share'; path: string; copied: string | null }
   | { kind: 'menu'; path: string; x: number; y: number }
   | { kind: 'add'; x: number; y: number }
@@ -42,7 +40,7 @@ const SHARED = 'home/Pictures/2026';
 const UPLOAD_TICK_MS = 150;
 const UPLOAD_TICKS = 30;
 const UPLOADED_NOTICE_MS = 7000;
-const SAMPLE_FOLDER = ['summer-photos/2026/sunset.jpg', 'summer-photos/2026/harbor.jpg', 'summer-photos/2026/coast.jpg'];
+const SAMPLE_FOLDER = ['summer-photos/2026/West beach.jpg', 'summer-photos/2026/Falls.jpg', 'summer-photos/2026/Orchard.jpg'];
 
 export function mountDemoApp(root: HTMLElement): DemoApp {
   const icon: Icon = iconsFrom(root);
@@ -86,7 +84,7 @@ export function mountDemoApp(root: HTMLElement): DemoApp {
   // ---- the file list -------------------------------------------------------
 
   function thumbnail(entry: Entry, size: string): Node {
-    if (entry.kind === 'image') return el('img', { src: entry.src, alt: '', draggable: 'false', class: 'h-full w-full object-cover' });
+    if (entry.kind === 'image') return el('img', { src: thumbnailUrl(entry), loading: 'lazy', alt: '', draggable: 'false', class: 'h-full w-full object-cover' });
     return icon(entry.kind === 'folder' ? 'folder' : 'file-text', `${size} ${entry.kind === 'folder' ? 'text-accent' : 'text-text-secondary'}`);
   }
 
@@ -146,7 +144,9 @@ export function mountDemoApp(root: HTMLElement): DemoApp {
       return;
     }
     if (view === 'grid') {
-      listingPart.className = 'grid grid-cols-[repeat(auto-fill,minmax(100px,1fr))] content-start gap-2 p-3';
+      listingPart.className = location() === 'home/Pictures/Posters' && !query.trim()
+        ? 'grid grid-cols-[repeat(auto-fill,minmax(min(132px,100%),1fr))] content-start gap-2 p-3 [&_button>span:first-child]:aspect-square'
+        : 'grid grid-cols-[repeat(auto-fill,minmax(100px,1fr))] content-start gap-2 p-3';
       listingPart.replaceChildren(...items.map(tile));
     } else {
       listingPart.className = 'flex min-w-0 flex-col';
@@ -233,9 +233,9 @@ export function mountDemoApp(root: HTMLElement): DemoApp {
 
   // ---- overlays and the guest page ----------------------------------------
 
-  function imagesBeside(path: string): string[] {
+  function imagesBeside(path: string): Located<ImageFile>[] {
     const folder = folderAt(fs, parentPath(path));
-    return folder ? sorted(folder.children).filter((entry) => entry.kind === 'image').map((entry) => joinPath(parentPath(path), entry.name)) : [];
+    return folder ? sorted(folder.children).filter((entry) => entry.kind === 'image').map((entry) => ({path: joinPath(parentPath(path), entry.name), entry})) : [];
   }
 
   /** focused: whether focus was in the preview before this redraw began. */
@@ -249,7 +249,7 @@ export function mountDemoApp(root: HTMLElement): DemoApp {
       editor.refresh(overlay.draft, overlay.status);
       nodes = editor.nodes;
     } else if (overlay.kind === 'preview' && entry?.kind === 'image') {
-      nodes = previewOverlay(icon, entry, overlay.zoom, imagesBeside(overlay.path).length > 1);
+      nodes = previewOverlay(icon, entry, overlay.zoom, overlay.rotation, imagesBeside(overlay.path));
     } else if (overlay.kind === 'share' && entry) {
       const path = overlay.path;
       nodes = shareOverlay(icon, entry.name, links.filter((link) => link.path === path), overlay.copied, Date.now());
@@ -262,6 +262,10 @@ export function mountDemoApp(root: HTMLElement): DemoApp {
     }
     overlayPart.hidden = nodes.length === 0;
     overlayPart.replaceChildren(...nodes);
+    const current = overlayPart.querySelector<HTMLElement>('[aria-current="true"]');
+    if (current?.parentElement) {
+      current.parentElement.scrollLeft = current.offsetLeft - (current.parentElement.clientWidth - current.offsetWidth) / 2;
+    }
     // Keyboard users follow an overlay they opened. The walkthrough opens
     // them on a timer too, and must not pull focus in from the page.
     if (opening && !overlayPart.hidden && focused) {
@@ -443,7 +447,7 @@ export function mountDemoApp(root: HTMLElement): DemoApp {
       return;
     }
     selected = path;
-    overlay = entry.kind === 'text' ? { kind: 'editor', path, draft: entry.content, status: 'clean' } : { kind: 'preview', path, zoom: 1 };
+    overlay = entry.kind === 'text' ? { kind: 'editor', path, draft: entry.content, status: 'clean' } : { kind: 'preview', path, zoom: 1, rotation: 0 };
     render();
   }
 
@@ -538,11 +542,15 @@ export function mountDemoApp(root: HTMLElement): DemoApp {
     'preview-step': (target) => {
       if (overlay.kind !== 'preview') return;
       const images = imagesBeside(overlay.path);
-      const next = images[(images.indexOf(overlay.path) + Number(target.dataset.step) + images.length) % images.length];
+      const index = images.findIndex(item => item.path === selected);
+      const next = images[(index + Number(target.dataset.step) + images.length) % images.length]?.path;
       if (!next) return;
       selected = next;
-      overlay = { kind: 'preview', path: next, zoom: 1 };
+      overlay = { kind: 'preview', path: next, zoom: 1, rotation: 0 };
       render();
+    },
+    'rotate-left': () => {
+      if (overlay.kind === 'preview') setOverlay({ ...overlay, rotation: (overlay.rotation - 90) % 360 });
     },
     'zoom-in': () => {
       if (overlay.kind === 'preview') setOverlay({ ...overlay, zoom: Math.min(overlay.zoom + 0.25, 3) });
@@ -683,6 +691,27 @@ export function mountDemoApp(root: HTMLElement): DemoApp {
   });
 
   root.addEventListener('keydown', (event) => {
+    if (event.key === ' ' && !event.ctrlKey && !event.altKey && !event.metaKey && !event.repeat) {
+      const item = event.target instanceof HTMLElement && event.target.closest<HTMLElement>('[data-action="entry"]');
+      const path = item ? item.dataset.path : event.target === root ? selected : null;
+      if (overlay.kind === 'none' && path && find(fs, path)?.kind === 'image') {
+        event.preventDefault();
+        keepingFocus(() => open(path));
+        return;
+      }
+      if (overlay.kind === 'preview' && event.target === root) {
+        event.preventDefault();
+        keepingFocus(() => setOverlay({kind:'none'}));
+        return;
+      }
+    }
+    if (overlay.kind === 'preview' && (event.key === 'ArrowLeft' || event.key === 'ArrowRight')) {
+      event.preventDefault();
+      event.stopPropagation();
+      const step = event.key === 'ArrowLeft' ? '-1' : '1';
+      root.querySelector<HTMLButtonElement>(`[data-action="preview-step"][data-step="${step}"]`)?.click();
+      return;
+    }
     if (event.key !== 'Escape' || overlay.kind === 'none') return;
     event.stopPropagation();
     keepingFocus(() => setOverlay({ kind: 'none' }));
@@ -704,13 +733,16 @@ export function mountDemoApp(root: HTMLElement): DemoApp {
         overlay = { kind: 'none' };
         surface = { kind: 'app' };
       };
-      if (scene === 'editor') {
+      if (scene === 'posters') {
+        jump('home/Pictures/Posters');
+        view = 'grid';
+      } else if (scene === 'editor') {
         jump('home/Documents');
         open('home/Documents/docker-compose.yml');
       } else {
         jump(PICTURES);
         view = 'grid';
-        if (scene === 'preview') open(`${PICTURES}/sunset.jpg`);
+        if (scene === 'preview') open(`${PICTURES}/West beach.jpg`);
         else if (scene !== 'browse' && find(fs, SHARED)) {
           selected = SHARED;
           const link = links.find((candidate) => candidate.path === SHARED);
@@ -719,9 +751,6 @@ export function mountDemoApp(root: HTMLElement): DemoApp {
         }
       }
       render();
-    },
-    startUpload() {
-      upload(PICTURES, 'summer-photos', SAMPLE_FOLDER);
     }
   };
 }

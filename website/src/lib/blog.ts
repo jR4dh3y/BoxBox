@@ -104,12 +104,6 @@ export function blogPostHref(slug: string): string {
   return `/blog/${slug}/`;
 }
 
-const [newestPost] = blogPosts;
-export const latestReleaseLink = newestPost && {
-  href: blogPostHref(newestPost.slug),
-  text: `What’s new in ${newestPost.version}`,
-};
-
 export function readBlogMarkdown(slug: string): string {
   const fromWebsite = resolve("src/blog");
   const directory = existsSync(fromWebsite) ? fromWebsite : resolve("website/src/blog");

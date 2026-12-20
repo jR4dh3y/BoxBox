@@ -1,18 +1,17 @@
 ---
-import { latestReleaseLink } from '../lib/blog';
+import { getDocNav } from '../lib/docs';
 
-const currentPath = Astro.url.pathname.replace(/\/+$/, '') || '/';
-const isCurrent = latestReleaseLink
-  ? currentPath === latestReleaseLink.href.replace(/\/+$/, '')
-  : false;
+const release = getDocNav().find(doc => /^v\d+\.\d+\.\d+$/.test(doc.slug));
+const href = release && `/docs/${release.slug}/`;
+const isCurrent = Astro.url.pathname.replace(/\/+$/, '') === `/docs/${release?.slug}`;
 ---
 
-{latestReleaseLink && (
+{release && (
   <a
-    href={latestReleaseLink.href}
+    href={href}
     aria-current={isCurrent ? 'page' : undefined}
     class="hidden min-h-11 shrink-0 sm:inline-flex items-center px-3 whitespace-nowrap text-text-primary transition-colors hover:text-white aria-[current=page]:text-white"
   >
-    <span class="underline decoration-accent decoration-[1.5px] underline-offset-[6px]">{latestReleaseLink.text}</span>
+    <span class="underline decoration-accent decoration-[1.5px] underline-offset-[6px]">What’s new in {release.slug}</span>
   </a>
 )}

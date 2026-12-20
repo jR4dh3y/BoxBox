@@ -1,10 +1,9 @@
 ---
 // The coding agents the setup prompt works with, as one overlapping stack.
 // Logos are from @lobehub/icons (MIT).
-import antigravity from '../assets/agents/antigravity.svg?raw';
+import antigravity from '../assets/agents/antigravity.svg?url';
 import claude from '../assets/agents/claude.svg?raw';
 import codex from '../assets/agents/codex.svg?raw';
-import cursor from '../assets/agents/cursor.svg?raw';
 import grok from '../assets/agents/grok.svg?raw';
 import opencode from '../assets/agents/opencode.svg?raw';
 
@@ -12,14 +11,17 @@ const agents = [
   { name: 'Claude Code', svg: claude },
   { name: 'Codex CLI', svg: codex },
   { name: 'OpenCode', svg: opencode },
-  { name: 'Cursor', svg: cursor },
-  { name: 'Grok CLI', svg: grok },
-  { name: 'Antigravity', svg: antigravity },
+  { name: 'Grok Build', svg: grok },
+  { name: 'Antigravity', src: antigravity },
 ];
 ---
 
 <span class="agent-logos" aria-hidden="true">
-  {agents.map((agent) => <span class="agent-logo" title={agent.name} set:html={agent.svg} />)}
+  {agents.map((agent) => (
+    <span class="agent-logo" title={agent.name}>
+      {agent.src ? <img src={agent.src} alt="" /> : <Fragment set:html={agent.svg} />}
+    </span>
+  ))}
 </span>
 
 <style>
@@ -31,8 +33,8 @@ const agents = [
 
   .agent-logo {
     display: inline-flex;
-    width: 1.75rem;
-    height: 1.75rem;
+    width: 2rem;
+    height: 2rem;
     flex-shrink: 0;
     align-items: center;
     justify-content: center;
@@ -42,9 +44,9 @@ const agents = [
     color: var(--color-text-primary);
   }
 
-  .agent-logo + .agent-logo { margin-left: -0.5rem; }
+  .agent-logo + .agent-logo { margin-left: -0.4375rem; }
 
-  .agent-logo :global(svg) {
+  .agent-logo img, .agent-logo :global(svg) {
     width: 60%;
     height: 60%;
     fill: currentColor;

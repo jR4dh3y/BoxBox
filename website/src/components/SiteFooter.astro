@@ -1,5 +1,5 @@
 ---
-import { ArrowUp, ArrowUpRight } from '@lucide/astro';
+import { ArrowUp } from '@lucide/astro';
 import Wordmark from './Wordmark.astro';
 import {
   footerColumns,
@@ -205,7 +205,6 @@ import {
                     class="inline-flex items-center gap-1 text-text-primary/90 transition-colors hover:text-white"
                   >
                     {link.label}
-                    {link.external && <ArrowUpRight class="h-3.5 w-3.5 text-text-muted" aria-hidden="true" />}
                   </a>
                 </li>
               ))}
@@ -228,10 +227,6 @@ import {
                 >
                   <span class="inline-flex items-center gap-1 font-medium text-text-primary/90 transition-colors group-hover:text-white">
                     {project.name}
-                    <ArrowUpRight
-                      class="h-3.5 w-3.5 text-text-muted transition-transform group-hover:translate-x-0.5 group-hover:-translate-y-0.5 group-hover:text-accent"
-                      aria-hidden="true"
-                    />
                   </span>
                   <span class="mt-0.5 block text-xs leading-snug text-text-muted transition-colors group-hover:text-text-secondary">
                     {project.about}

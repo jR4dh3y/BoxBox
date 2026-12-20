@@ -20,8 +20,8 @@ import { ChevronLeft, ChevronRight, Maximize2, Minimize2 } from '@lucide/astro';
     <video
       id="demo-video"
       class="block w-full aspect-video"
-      src="/media/boxbox-promo.mp4"
-      poster="/media/boxbox-promo-poster.webp"
+      src="/media/boxbox-pass-it-on.mp4"
+      poster="/media/boxbox-pass-it-on.webp"
       muted
       playsinline
       controls
@@ -29,7 +29,7 @@ import { ChevronLeft, ChevronRight, Maximize2, Minimize2 } from '@lucide/astro';
     ></video>
   </div>
   <div
-    id="app-window"
+    id="app-window" tabindex="-1"
     data-slide="1"
     inert
     class="demo-slide col-start-1 row-start-1 w-full rounded-[14px] overflow-hidden border border-[#2a2a2a] bg-[#161616] relative"
@@ -42,17 +42,16 @@ import { ChevronLeft, ChevronRight, Maximize2, Minimize2 } from '@lucide/astro';
   </div>
   </div>
   <div class="relative z-10 mt-4 flex flex-wrap items-center justify-center gap-3 text-sm text-text-secondary">
-    <button id="demo-prev" type="button" aria-label="Show promo video" class="demo-arrow" disabled>
-      <ChevronLeft class="w-4 h-4" />
+    <button id="demo-prev" type="button" aria-label="Watch film" class="demo-control" disabled>
+      <ChevronLeft class="w-4 h-4" aria-hidden="true" />
     </button>
-    <p data-caption="0">BoxBox in 40 seconds. Music: <a href="https://www.youtube.com/watch?v=LL9VJAljSQs" target="_blank" rel="noopener" class="text-accent underline underline-offset-4 hover:text-white">“the kill 2” by Lex Amarni &amp; 2muchmotion</a></p>
-    <p data-caption="1" hidden>This one is live. Open a drive, edit a file, or <a href="#sharing" class="text-accent underline underline-offset-4 hover:text-white">share a folder</a>.</p>
-    <button id="demo-next" type="button" aria-label="Show interface preview" class="demo-arrow">
-      <ChevronRight class="w-4 h-4" />
+    <p class="max-md:order-first max-md:basis-full max-md:text-center" data-caption="0">BoxBox in 34 seconds · <a href="https://www.youtube.com/watch?v=0JQ9k6kcKVs" target="_blank" rel="noopener" class="text-accent underline underline-offset-4 hover:text-white">“BABY ANGEL” by NAYEON</a> · <a href="/media/boxbox-promo.mp4" class="underline underline-offset-4 hover:text-white">Previous film (40s)</a></p>
+    <p class="max-md:order-first max-md:basis-full max-md:text-center" data-caption="1" hidden>Try the film’s posters with sample files in your browser. <a href="/download/#server" class="text-accent underline underline-offset-4 hover:text-white">Deploy your own server</a></p>
+    <button id="demo-next" type="button" aria-label="Try BoxBox" class="demo-control">
+      <ChevronRight class="w-4 h-4" aria-hidden="true" />
     </button>
-    <button id="demo-theater" type="button" aria-pressed="false" class="demo-theater-toggle">
+    <button id="demo-theater" type="button" aria-label="Theater mode" aria-pressed="false" class="demo-control">
       <Maximize2 class="demo-theater-enter h-3.5 w-3.5" aria-hidden="true" /><Minimize2 class="demo-theater-exit h-3.5 w-3.5" aria-hidden="true" />
-      <span>Theater mode</span>
     </button>
   </div>
 </div>
@@ -155,7 +154,7 @@ import { ChevronLeft, ChevronRight, Maximize2, Minimize2 } from '@lucide/astro';
     // Slide 0 is the promo video, slide 1 the interface preview. The video
     // plays while it is the visible slide and hands over to the preview when
     // it ends. The first time the preview is shown the page takes on its theme
-    // and a sample upload begins.
+    // and opens the film’s posters.
     let activeSlide = 0;
     let demoVisible = false;
     // Set when the visitor pauses with the native controls, so scrolling
@@ -191,11 +190,15 @@ import { ChevronLeft, ChevronRight, Maximize2, Minimize2 } from '@lucide/astro';
         previewShown = true;
         wearTheme(activeTheme(), false);
         startThemeCycle();
-        preview.startUpload();
+        preview.show('posters');
       }
       syncVideo();
     }
 
+    document.getElementById('try-boxbox')?.addEventListener('click', () => {
+      showSlide(1);
+      previewWindow.focus({ preventScroll: true });
+    });
     prevButton?.addEventListener('click', () => {
       userPaused = false;
       showSlide(0);
@@ -218,7 +221,7 @@ import { ChevronLeft, ChevronRight, Maximize2, Minimize2 } from '@lucide/astro';
     });
 
     document.addEventListener('keydown', (event) => {
-      if (!demoVisible || event.altKey || event.ctrlKey || event.metaKey) return;
+      if (event.defaultPrevented || !demoVisible || event.altKey || event.ctrlKey || event.metaKey) return;
       const target = event.target;
       if (target instanceof Element && target.closest('input, textarea, select, video, [contenteditable]')) return;
       if (event.key === 'ArrowRight' && activeSlide === 0) showSlide(1);
@@ -234,7 +237,6 @@ import { ChevronLeft, ChevronRight, Maximize2, Minimize2 } from '@lucide/astro';
     // Theater mode: the page dims and the demo grows to fill the window,
     // without going full screen. The stage glides between its two places.
     const theaterButton = document.getElementById('demo-theater');
-    const theaterLabel = theaterButton?.querySelector('span');
     const demoRoot = demo;
 
     function setTheater(on: boolean) {
@@ -248,7 +250,7 @@ import { ChevronLeft, ChevronRight, Maximize2, Minimize2 } from '@lucide/astro';
       demoRoot.toggleAttribute('data-theater', on);
       demoRoot.closest('section')?.toggleAttribute('data-theater', on);
       theaterButton?.setAttribute('aria-pressed', String(on));
-      if (theaterLabel) theaterLabel.textContent = on ? 'Exit theater mode' : 'Theater mode';
+      theaterButton?.setAttribute('aria-label', on ? 'Exit theater mode' : 'Theater mode');
       updateDemoTransform();
       if (motionPreference.matches) return;
       const last = demoStage.getBoundingClientRect();
@@ -313,26 +315,8 @@ import { ChevronLeft, ChevronRight, Maximize2, Minimize2 } from '@lucide/astro';
     visibility: hidden;
   }
 
-  .demo-theater-toggle {
-    display: inline-flex;
-    height: 2rem;
-    align-items: center;
-    gap: 0.4rem;
-    padding: 0 0.75rem;
-    border-radius: 9999px;
-    border: 1px solid var(--color-border-primary, #333);
-    color: var(--color-text-primary, #e5e5e5);
-    transition: color 150ms ease, border-color 150ms ease;
-  }
-
-  .demo-theater-toggle:hover,
-  .demo-theater-toggle[aria-pressed='true'] {
-    color: var(--color-accent);
-    border-color: var(--color-accent);
-  }
-
-  .demo-theater-toggle[aria-pressed='false'] .demo-theater-exit,
-  .demo-theater-toggle[aria-pressed='true'] .demo-theater-enter { display: none; }
+  .demo-control[aria-pressed='false'] .demo-theater-exit,
+  .demo-control[aria-pressed='true'] .demo-theater-enter { display: none; }
 
   /* Theater mode. The section rises above the nav, the demo covers the
      window with a dim backdrop, and the stage takes the room that is left. */
@@ -374,7 +358,7 @@ import { ChevronLeft, ChevronRight, Maximize2, Minimize2 } from '@lucide/astro';
     from { opacity: 0; }
   }
 
-  .demo-arrow {
+  .demo-control {
     display: inline-flex;
     width: 2rem;
     height: 2rem;
@@ -386,12 +370,13 @@ import { ChevronLeft, ChevronRight, Maximize2, Minimize2 } from '@lucide/astro';
     transition: color 150ms ease, border-color 150ms ease, opacity 150ms ease;
   }
 
-  .demo-arrow:hover:not(:disabled) {
+  .demo-control:hover:not(:disabled),
+  .demo-control[aria-pressed='true'] {
     color: var(--color-accent);
     border-color: var(--color-accent);
   }
 
-  .demo-arrow:disabled {
+  .demo-control:disabled {
     opacity: 0.3;
     cursor: default;
   }

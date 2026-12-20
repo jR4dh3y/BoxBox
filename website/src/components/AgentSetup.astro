@@ -1,0 +1,50 @@
+---
+import AgentLogos from './AgentLogos.astro';
+import { agentPrompt } from '../lib/installScript';
+
+interface Props { command?: string }
+const { command } = Astro.props;
+const desktopPrompt = (method: string) => `Install the BoxBox desktop file manager on this computer. Check the OS, architecture and package manager first. Verify the instructions against https://github.com/jR4dh3y/BoxBox and ask before adding repositories, installing software or using elevated privileges. If the selected method is incompatible, stop and explain. Verify the installation when done.
+
+Selected method:
+${method}`;
+const prompt = command ? desktopPrompt(command) : agentPrompt;
+---
+<div class="agent-setup">
+  <AgentLogos />
+  <button type="button" data-prompt={prompt}>
+    <span class="ask"><span>Have your AI agent set this up</span></span>
+    <span class="result" aria-hidden="true">
+      <svg width="17" height="17" viewBox="0 0 18 18" fill="none" aria-hidden="true">
+        <path d="M3 9.5 7 13.5 15 4.5" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+      </svg>
+      <span></span>
+    </span>
+  </button>
+  <span class="sr-only" role="status"></span>
+</div>
+<script>
+  import { bindCopyFeedback } from '../lib/ditherSwap';
+
+  for (const button of document.querySelectorAll<HTMLButtonElement>('.agent-setup button')) {
+    bindCopyFeedback(button, () => button.dataset.prompt!, 'Setup prompt copied');
+  }
+</script>
+<style>
+  .agent-setup {display:flex;align-items:center;flex-wrap:wrap;gap:.65rem .9rem;margin-top:1.35rem;font-size:.92rem}
+  button {display:grid;text-align:left;color:var(--color-accent);font-weight:600;cursor:pointer}
+  button > span {grid-area:1/1;align-self:center}
+  .ask span {display:block;text-decoration:underline;text-underline-offset:4px}
+  button:hover .ask {color:white}
+  .result {display:flex;align-items:center;gap:.4rem;color:var(--color-success)}
+  button[data-state] .ask, button:not([data-state]) .result {opacity:0}
+  button[data-state=error] .result {color:var(--color-text-primary)}
+  button[data-state=error] svg {display:none}
+  @media (prefers-reduced-motion: no-preference) {
+    .ask span {
+      mask: linear-gradient(90deg, black 50%, transparent 64%) 0 0 / 200% 100%;
+      transition: mask-position 150ms 65ms ease-out;
+    }
+    button[data-state] .ask span {mask-position:55% 0;transition:mask-position 115ms ease-in}
+  }
+</style>

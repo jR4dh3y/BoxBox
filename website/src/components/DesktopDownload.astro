@@ -1,126 +1,160 @@
 ---
-import { Download, ArrowUpRight } from '@lucide/astro';
-import { linuxPackages } from '../lib/desktop-downloads';
-
-const archiveLinks = [
-  { key: 'desktop', suffix: 'linux-amd64.tar.gz', label: 'Linux x86_64 archive' },
-  { key: 'windowsDesktop', suffix: 'windows-amd64.zip', label: 'Windows x64 ZIP' },
-];
+import { Server } from '@lucide/astro';
+import AgentSetup from './AgentSetup.astro';
+import InstallCommand from './InstallCommand.astro';
+import { defaultChoices, installCommandParts } from '../lib/installScript';
+import { targets } from '../lib/install-methods';
+import { boxBoxRepository } from '../lib/desktop-downloads';
+const zopDay = 'https://zop.dev/zopday/app/deploy?image=ghcr.io%2Fjr4dh3y%2Fboxbox%3Av0.4.2&port=8080&name=boxbox&env=BOXBOX_JWT_SECRET%3D&cpu=250m&memory=512Mi&utm_source=website&utm_medium=one_click&utm_content=boxbox';
 ---
-<div id="desktop-download" class="mt-8 flex flex-1 flex-col">
-  <div class="flex flex-wrap gap-3">
-    {archiveLinks.map(({ key, suffix, label }) => (
-      <a
-        data-release-asset={key}
-        data-release-suffix={suffix}
-        hidden
-        class:list={[
-          "inline-flex min-h-12 items-center justify-center gap-2 rounded-lg border-2 border-accent px-6 py-3 font-display text-base font-bold transition-colors",
-          key === 'desktop' ? "bg-accent text-[#0d0d0d] hover:border-white hover:bg-white" : "bg-accent/12 text-accent hover:bg-accent hover:text-[#0d0d0d]",
-        ]}
-      >
-        <Download class="h-4 w-4 shrink-0" aria-hidden="true" />
-        {label}
-      </a>
-    ))}
+<div id="installer">
+  <h1 class="sr-only">Download BoxBox</h1>
+  <nav aria-label="Install on">
+    {targets.map(t => <a href={'#'+t.id} data-target={t.id}>
+      <span class="mark">{t.id==='server' ? <Server size={20}/> : t.id==='apt' ?
+        <span class="apt-icons"><img src="/platforms/ubuntu.svg" alt=""/><img src="/platforms/debian.svg" alt=""/></span> :
+        <img src={'/platforms/'+t.id+'.svg'} alt=""/>}</span>
+      {t.label}
+    </a>)}
+  </nav>
+  <div>
+    <div id="prompt">
+      <h2>Choose your system</h2>
+      <p>Select a system to see the install command.</p>
+    </div>
+    {targets.map(t => <section data-method={t.id} hidden>
+      {t.id==='server' ? <>
+        <h2>Run with Docker</h2>
+        <p>{t.note}</p>
+        <div id="settings">
+          <label>Folder<input name="folder" value={defaultChoices.folder}/></label>
+          <label>Port<input name="port" inputmode="numeric" value={defaultChoices.port}/></label>
+          <label>User<input name="user" value={defaultChoices.user}/></label>
+        </div>
+        <p role="alert" hidden></p>
+        <InstallCommand>{installCommandParts(defaultChoices).map(part=>part.chosen?<span data-value>{part.text}</span>:part.text)}</InstallCommand>
+        <p><a href="/install.sh">Read the script</a> or <a href={zopDay} target="_blank" rel="noopener noreferrer">Deploy to ZopDay</a></p>
+        <p>ZopDay needs a private <code>BOXBOX_JWT_SECRET</code> and persistent storage. <a href="/docs/docker/#deploy-to-zopday">Setup and first sign-in</a></p>
+        <AgentSetup />
+      </> : <>
+        {t.id==='windows' ? <div class="manager">
+          <h2>Install with</h2>
+          <div role="group" aria-label="Package manager">
+            {['Scoop','WinGet'].map(name=><button type="button" aria-pressed={name==='Scoop'}>{name}</button>)}
+          </div>
+        </div> : <h2>Install with {t.tool}</h2>}
+        <div data-primary>
+          <p>{t.note}</p>
+          <InstallCommand command={t.command} powershell={t.id==='windows'}/>
+          <AgentSetup command={t.command}/>
+        </div>
+        {t.id==='windows' && <div id="winget" hidden>
+          <p>Windows 11 x64 · Check availability in PowerShell</p>
+          <InstallCommand command="winget search --id Radhey.BoxBox --exact" powershell/>
+          <p>If the exact ID appears, run <code>winget install --id Radhey.BoxBox --exact</code>. Otherwise use Scoop.</p>
+          <AgentSetup command="Use WinGet. Check for Radhey.BoxBox with an exact search before installing. Stop if unavailable."/>
+        </div>}
+      </>}
+    </section>)}
+      <section id="pair" hidden>
+        <h3>Pair a server <span>Optional</span></h3>
+        <ol>
+          <li>In the web app, open <strong>Settings → Account → Pair a desktop</strong>. Confirm your password and generate a single-use code.</li>
+          <li>In BoxBox on your computer, press <kbd>Ctrl + Shift + O</kbd>. Enter the server’s HTTPS address and the code.</li>
+        </ol>
+      </section>
+    <div class="links">
+      <a href={boxBoxRepository+'/releases/latest'} target="_blank" rel="noopener">Manual downloads</a>
+      <a href="/docs/release-notes/">Release notes</a>
+    </div>
+    <noscript><a href="/docs/desktop/">Desktop installation guide</a> · <a href="/docs/quickstart/">Server setup</a></noscript>
   </div>
-
-  <div class="grid grid-cols-2 gap-2 has-[a:not([hidden])]:mt-4">
-    {Object.entries(linuxPackages).map(([key, { label, suffix }]) => (
-      <div class="flex flex-col gap-1">
-        <a
-          data-release-asset={key}
-          data-release-suffix={suffix}
-          data-linux-package
-          hidden
-          class="inline-flex min-h-10 items-center gap-2 rounded-lg border border-border-primary px-3 py-2 text-sm font-medium text-text-secondary transition-colors hover:border-accent hover:text-white"
-        >
-          <Download class="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-          {label}
-        </a>
-        <a data-package-checksum={key} hidden class="px-3 text-xs text-text-secondary transition-colors hover:text-white hover:underline">{label} SHA-256</a>
-      </div>
-    ))}
-  </div>
-
-  <div class="mt-6 space-y-2 text-sm text-text-secondary">
-    <p>
-      <a href="/docs/desktop/#download-and-install-on-linux" class="text-accent hover:text-white hover:underline">Linux package managers</a>
-      <span class="block">AUR <code>paru -S boxbox-bin</code> · APT · COPR</span>
-    </p>
-    <p>
-      <a href="/docs/desktop/#windows" class="text-accent hover:text-white hover:underline">Windows package managers</a>
-      <span class="block">Scoop <code>scoop install boxbox/boxbox</code> after adding the bucket. WinGet <code>winget install Radhey.BoxBox</code> once listed.</span>
-    </p>
-  </div>
-
-  <div class="mt-6 flex flex-wrap gap-x-6 gap-y-2.5 text-sm">
-    <a href="/docs/desktop/" class="inline-flex items-center gap-1 text-accent transition-colors hover:text-white hover:underline">
-      Install &amp; pair guide
-      <ArrowUpRight class="h-4 w-4" aria-hidden="true" />
-    </a>
-    <a id="desktop-release-checksums" hidden class="text-text-secondary transition-colors hover:text-white hover:underline">
-      SHA256SUMS (archives and Windows zip)
-    </a>
-    <a href="https://github.com/jR4dh3y/BoxBox/releases" target="_blank" rel="noopener" class="text-text-secondary transition-colors hover:text-white hover:underline">
-      All releases
-    </a>
-  </div>
-
-  <p id="desktop-release-status" role="status" class="mt-auto pt-5 text-sm text-text-muted">
-    Visit GitHub Releases for downloads.
-  </p>
 </div>
-
 <script>
-  import { desktopFilename, isRecord, isReleaseTag, releaseAssetUrl } from '../lib/desktop-downloads';
-
-  const status = document.getElementById('desktop-release-status');
-  const checksums = document.querySelector<HTMLAnchorElement>('#desktop-release-checksums');
-  const links = document.querySelectorAll<HTMLAnchorElement>('#desktop-download [data-release-asset]');
-
-  if (status && checksums) {
-    status.textContent = 'Checking the latest release…';
-    fetch('/api/releases.json').then(async response => {
-      if (!response.ok) throw new Error('Release service unavailable');
-      const release: unknown = await response.json();
-      if (!isRecord(release) || !isReleaseTag(release.tagName)) throw new Error('Invalid release');
-
-      const packages = isRecord(release.linuxPackages) ? release.linuxPackages : {};
-      let found = false;
-      for (const link of links) {
-        const { releaseAsset, releaseSuffix } = link.dataset;
-        if (!releaseAsset || !releaseSuffix) continue;
-        const asset = (link.hasAttribute('data-linux-package') ? packages : release)[releaseAsset];
-        const url = releaseAssetUrl(release.tagName, desktopFilename(release.tagName, releaseSuffix));
-        if (!isRecord(asset) || asset.url !== url) continue;
-        link.href = url;
-        link.hidden = false;
-        if (link.hasAttribute('data-linux-package')) {
-          const checksumUrl = releaseAssetUrl(release.tagName, `${desktopFilename(release.tagName, releaseSuffix)}.sha256`);
-          const checksumLink = document.querySelector<HTMLAnchorElement>(`[data-package-checksum="${releaseAsset}"]`);
-          if (checksumLink && asset.checksumUrl === checksumUrl) {
-            checksumLink.href = checksumUrl;
-            checksumLink.hidden = false;
-          }
-        }
-        found = true;
-      }
-
-      const checksumUrl = releaseAssetUrl(release.tagName, 'SHA256SUMS');
-      if (release.checksumsUrl === checksumUrl) {
-        checksums.href = checksumUrl;
-        checksums.hidden = false;
-      }
-
-      status.textContent = found ? '' : 'There are no desktop packages in the latest release.';
-      status.hidden = found;
-    }).catch(() => {
-      status.textContent = 'Release lookup unavailable. Check GitHub Releases or the install guide.';
-    });
+  import { installTarget } from '../lib/install-target';
+  import { parseFolder, parsePort, parseUser } from '../lib/installScript';
+  const root = document.querySelector<HTMLElement>('#installer')!;
+  const links = root.querySelectorAll<HTMLAnchorElement>('[data-target]');
+  const platform = navigator.platform;
+  const hints = 'userAgentData' in navigator && navigator.userAgentData;
+  const clientOS = hints && typeof hints === 'object' && 'platform' in hints && typeof hints.platform === 'string' ? hints.platform : '';
+  const detected = installTarget([navigator.userAgent, platform, clientOS].join(' '));
+  function update(){
+    const hash = location.hash.slice(1);
+    const target = hash==='linux' ? 'arch'
+      : Array.from(links).some(link=>link.dataset.target===hash) ? hash : detected;
+    for (const section of root.querySelectorAll<HTMLElement>('[data-method]')) section.hidden=section.dataset.method!==target;
+    for (const link of links) {
+      if (link.dataset.target===target) link.setAttribute('aria-current','true');
+      else link.removeAttribute('aria-current');
+    }
+    const prompt=root.querySelector<HTMLElement>('#prompt')!;
+    prompt.hidden=target!=='choose';
+    root.querySelector<HTMLElement>('#pair')!.hidden=!prompt.hidden || target==='server';
   }
+  window.addEventListener('hashchange',update);
+  update();
+  const managers = root.querySelectorAll<HTMLButtonElement>('.manager button');
+  for (const button of managers) {
+    button.onclick=()=>{
+      for (const option of managers) option.setAttribute('aria-pressed',String(option===button));
+      const winget = button.textContent==='WinGet';
+      root.querySelector<HTMLElement>('[data-method=windows] [data-primary]')!.hidden=winget;
+      root.querySelector<HTMLElement>('#winget')!.hidden=!winget;
+    };
+  }
+  const server=root.querySelector<HTMLElement>('[data-method=server]')!;
+  const [folder,port,user]=server.querySelectorAll('input');
+  server.oninput=()=>{
+    const values=[parseFolder(folder.value),parsePort(port.value),parseUser(user.value)];
+    const error=server.querySelector<HTMLElement>('[role=alert]')!;
+    const invalid=values.indexOf(null);
+    error.hidden=invalid===-1;
+    server.querySelector<HTMLButtonElement>('.snippet button')!.disabled=!error.hidden;
+    error.textContent=['Use an absolute folder path without spaces or ..','Enter a port from 1 to 65535.','Start with a letter. Use up to 32 letters, digits or underscores.'][invalid]??'';
+    server.querySelectorAll('[data-value]').forEach((span,i)=>span.textContent=String(values[i]??'…'));
+  };
 </script>
-
 <style>
-  [hidden] { display: none !important; }
+  #installer {display:grid;grid-template-columns:248px minmax(0,1fr);gap:clamp(2rem,5vw,4rem);color:#f4f6fa;--line:#ffffff20;--muted:#abb3c0;margin:1.5rem auto 0;max-width:1030px}
+  [hidden]{display:none!important}
+  nav {border-right:1px solid var(--line);padding-right:1.25rem;display:flex;flex-direction:column;gap:.35rem}
+  nav a,h3,.manager,.links {display:flex;align-items:center;gap:.85rem}
+  nav a {border-radius:9px;padding:.8rem;font-size:.94rem;color:#d1d6de}
+  nav a:hover {background:#ffffff09}
+  nav a[aria-current] {background:#ffffff10;color:white}
+  img {width:20px;height:20px;object-fit:contain}
+  .mark {display:grid;place-items:center;flex:none;width:26px;height:26px}
+  .apt-icons {display:grid;place-items:center;position:relative;width:26px;height:24px}
+  .apt-icons img {grid-area:1/1;width:24px;height:24px}
+  .apt-icons img:first-child {clip-path:polygon(0 0,10% 0,85% 100%,0 100%);transform:translateX(-2.5px)}
+  .apt-icons img:last-child {clip-path:polygon(15% 0,100% 0,100% 100%,90% 100%);transform:translateX(2.5px)}
+  .apt-icons::after {content:'';position:absolute;width:1px;height:26px;transform:rotate(-37deg);background:#ffffffa0}
+  h2 {font:700 clamp(1.5rem,3vw,2rem)/1.25 var(--font-display);letter-spacing:-.03em}
+  p,.links {color:var(--muted);font-size:.91rem;margin:.65rem 0 1.15rem}
+  .links {gap:1.4rem;margin-top:1.6rem}
+  a:hover,[data-value] {color:var(--color-accent)}
+  input {border:1px solid var(--line);background:#16191e;border-radius:8px;color:white;padding:.38rem .6rem}
+  .manager {flex-wrap:wrap}
+  .manager div {display:flex;padding:3px;background:#15161a;border:1px solid var(--line);border-radius:10px}
+  .manager button {cursor:pointer;padding:.35rem .85rem;border-radius:7px;color:var(--muted);font-size:.92rem;font-weight:550}
+  .manager button[aria-pressed=true] {background:#30333a;color:white;box-shadow:0 1px 3px #0005}
+  .manager button:hover {color:white}
+  [data-method=server] p a {text-decoration:underline;text-underline-offset:.24em}
+  #settings {display:grid;grid-template-columns:2fr 1fr 1fr;gap:.65rem;margin-bottom:1rem}
+  label {font-size:.85rem;color:var(--muted);min-width:0}
+  input {width:100%;display:block;margin-top:.4rem}
+  [role=alert]{color:#ffad98}
+  #pair {border-top:1px solid var(--line);margin-top:1.5rem;color:#c7ced9;line-height:1.65;font-size:.94rem}
+  h3 {padding:1rem 0 .65rem;font-weight:600;color:white;font-size:1.05rem}
+  h3 span {font-size:.84rem;font-weight:400;color:var(--muted)}
+  ol {list-style:decimal;padding-left:1.4rem}
+  li+li {margin-top:.8rem}
+  @media(max-width:760px){
+    #installer {display:block;margin-top:0}
+    nav {flex-direction:row;flex-wrap:wrap;padding:0 0 1rem;border:0;border-bottom:1px solid var(--line);margin-bottom:1.4rem}
+    nav a {font-size:.84rem;padding:.6rem .45rem;gap:.5rem}
+    #settings {grid-template-columns:1fr 1fr}
+    label:first-child {grid-column:1/-1}
+  }
 </style>

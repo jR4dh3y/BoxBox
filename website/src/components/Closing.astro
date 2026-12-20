@@ -1,11 +1,7 @@
 ---
-// The page ends with two ways in, side by side with the reasons to try it.
-// One is the visitor's own install command: three boxed words are theirs to
-// change and the command follows, with the setup script it runs a click away.
-// The other is a prompt to hand to an agent. The author's taped-up note, in
-// the same handwriting as the doodle in the nav, says why BoxBox exists.
-import { Copy, X } from '@lucide/astro';
-import AgentLogos from './AgentLogos.astro';
+import { Check, Copy, X } from '@lucide/astro';
+import DeskServer from './DeskServer.astro';
+import AgentSetup from './AgentSetup.astro';
 import { codeToHtml } from 'shiki';
 import setupScript from '../../public/install.sh?raw';
 import { defaultChoices, installCommandParts } from '../lib/installScript';
@@ -33,21 +29,12 @@ const word = { class: 'word-box closing-word', contenteditable: 'plaintext-only'
 
 <div id="closing" class="closing">
   <div>
-    <p class="closing-lead">Takes a minute to try.</p>
     <h2 class="font-display">Run it on your own files.</h2>
     <p class="mt-6 max-w-md text-lg leading-relaxed text-text-secondary">
       BoxBox runs in a single container, without root, and leaves your files exactly where they are.
     </p>
 
-    <figure id="sticky-note" class="closing-note">
-      <span class="closing-note-tape" aria-hidden="true"></span>
-      <blockquote>
-        <p>Every file manager I tried was either too heavy or missing one obvious thing.</p>
-        <p>So I built the one I actually wanted to open every day.</p>
-        <p>Somehow it's past <span id="note-downloads">20k</span> downloads now.</p>
-      </blockquote>
-      <figcaption>— jR<span class="closing-note-four" aria-hidden="true"><svg viewBox="0 0 18 22" fill="none" stroke="currentColor" stroke-width="2.35" stroke-linecap="round" stroke-linejoin="round"><path d="M12.4 3.4C9.5 6.8 6.4 10.3 3.4 13.7c4-.2 8-.5 11.8-.8" /><path d="M12.4 3.4c-.6 5.2-1.3 10.8-2.1 16" /></svg></span><span class="sr-only">4</span>dh3y</figcaption>
-    </figure>
+    <DeskServer />
   </div>
 
   <div class="closing-ways">
@@ -58,7 +45,11 @@ const word = { class: 'word-box closing-word', contenteditable: 'plaintext-only'
       <p class="mt-2 text-sm text-text-muted">Click a box to change it. Then run this on your server:</p>
       <pre class="closing-command mock-scrollbar"><code id="install-command">{parts.map((part) => (part.chosen ? <span data-chosen>{part.text}</span> : part.text))}</code></pre>
       <div class="closing-actions">
-        <button id="install-copy" type="button" class="closing-button closing-button-primary"><Copy class="h-4 w-4 shrink-0" aria-hidden="true" /><span>Copy the command</span></button>
+        <button id="install-copy" type="button" class="closing-button">
+          <span class="ask"><Copy size={16} aria-hidden="true" />Copy the command</span>
+          <span class="result" aria-hidden="true"><Check size={17}/><span></span></span>
+        </button>
+        <span class="sr-only" role="status"></span>
         <button id="install-read" type="button" class="closing-read">Read the script first</button>
       </div>
     </div>
@@ -66,10 +57,7 @@ const word = { class: 'word-box closing-word', contenteditable: 'plaintext-only'
     <div class="closing-or" aria-hidden="true"><span style="height: 1px; flex: 1; background: var(--color-border-primary);"></span><span>or</span></div>
 
 
-    <p class="mb-3 flex items-center gap-3 text-sm text-text-muted"><AgentLogos /><span>Claude Code, Codex, Cursor and more</span></p>
-    <p class="leading-relaxed text-text-secondary">
-      <button id="install-agent" type="button" class="closing-agent">Have your agent set this up</button>: it copies a prompt, and your agent looks at your machine, asks what it needs to know, and sets BoxBox up from the project's own docs.
-    </p>
+    <AgentSetup />
   </div>
 </div>
 
@@ -82,26 +70,8 @@ const word = { class: 'word-box closing-word', contenteditable: 'plaintext-only'
 </dialog>
 
 <script>
-  import { formatCount, parseCountPayload } from '../lib/counts';
-  import { agentPrompt, defaultChoices, installCommand, installCommandParts, parseFolder, parsePort, parseUser, type InstallChoices } from '../lib/installScript';
-  import { attachStickyNote } from '../lib/stickyNote';
-
-  const note = document.getElementById('sticky-note');
-  const bounds = note?.closest('section');
-  if (note && bounds) attachStickyNote(note, bounds);
-
-  // The note is written with a round number; the real one replaces it.
-  const downloads = document.getElementById('note-downloads');
-  if (downloads) {
-    fetch('/api/downloads.json')
-      .then((response) => (response.ok ? response.json() : null))
-      .then((payload: unknown) => {
-        const total = parseCountPayload(payload);
-        if (total !== null) downloads.textContent = formatCount(total);
-      })
-      .catch(() => undefined);
-  }
-
+  import { bindCopyFeedback } from '../lib/ditherSwap';
+  import { defaultChoices, installCommand, installCommandParts, parseFolder, parsePort, parseUser, type InstallChoices } from '../lib/installScript';
   const reader = document.getElementById('install-reader');
   if (reader instanceof HTMLDialogElement) {
     document.getElementById('install-read')?.addEventListener('click', () => reader.showModal());
@@ -115,11 +85,8 @@ const word = { class: 'word-box closing-word', contenteditable: 'plaintext-only'
   const closing = document.getElementById('closing');
   const output = document.getElementById('install-command');
   const copy = document.getElementById('install-copy');
-  const agent = document.getElementById('install-agent');
-
-  if (closing && output && copy && agent) {
+  if (closing && output && copy) {
     let choices: InstallChoices = defaultChoices;
-
     // Returns the choices with one word replaced, or null if it cannot be used.
     function choose(name: string | undefined, text: string): InstallChoices | null {
       if (name === 'folder') {
@@ -171,59 +138,7 @@ const word = { class: 'word-box closing-word', contenteditable: 'plaintext-only'
       });
     });
 
-    // A button that has copied changes its words, and its width follows them,
-    // then it changes back.
-    function copyButton(button: HTMLElement, text: () => string, done: string) {
-      const label = button.querySelector('span');
-      const ask = label?.textContent ?? '';
-      let reset: number | undefined;
-
-      function morph(words: string, copied: boolean) {
-        if (!label) return;
-        const from = button.getBoundingClientRect().width;
-        label.textContent = words;
-        button.toggleAttribute('data-copied', copied);
-        const to = button.getBoundingClientRect().width;
-        const timing = { duration: 450, easing: 'cubic-bezier(0.16, 1, 0.3, 1)' };
-        button.animate({ width: [`${from}px`, `${to}px`] }, timing);
-        label.animate({ opacity: [0, 1], transform: ['translateY(60%)', 'translateY(0)'] }, timing);
-      }
-
-      button.addEventListener('click', async () => {
-        window.clearTimeout(reset);
-        try {
-          await navigator.clipboard.writeText(text());
-          morph(done, true);
-        } catch {
-          morph('Copying was blocked by the browser', false);
-        }
-        reset = window.setTimeout(() => morph(ask, false), 5000);
-      });
-    }
-
-    // The agent link sits inside a sentence, so its words never change; a tip
-    // above it says what happened without reflowing the line.
-    function copyLink(link: HTMLElement, text: () => string, done: string) {
-      let reset: number | undefined;
-      link.addEventListener('click', async () => {
-        window.clearTimeout(reset);
-        let tip = done;
-        try {
-          await navigator.clipboard.writeText(text());
-        } catch {
-          tip = 'Copying was blocked by the browser';
-        }
-        link.dataset.tip = tip;
-        link.toggleAttribute('data-copied', tip === done);
-        reset = window.setTimeout(() => {
-          delete link.dataset.tip;
-          link.removeAttribute('data-copied');
-        }, 3000);
-      });
-    }
-
-    copyButton(copy, () => installCommand(choices), 'Copied. Paste it in a terminal');
-    copyLink(agent, () => agentPrompt, 'Copied. Paste it to your agent');
+    bindCopyFeedback(copy, () => installCommand(choices), 'Command copied');
   }
 </script>
 
@@ -235,18 +150,6 @@ const word = { class: 'word-box closing-word', contenteditable: 'plaintext-only'
     line-height: 0.98;
     letter-spacing: -0.035em;
     color: #fff;
-  }
-
-  /* Asked in the author's handwriting, like the note below it. */
-  .closing-lead {
-    margin-bottom: 0.6rem;
-    font-family: 'Caveat', cursive;
-    font-size: 1.9rem;
-    font-weight: 700;
-    line-height: 1;
-    color: var(--color-folder);
-    transform: rotate(-2deg);
-    transform-origin: left bottom;
   }
 
   .closing-ask {
@@ -338,43 +241,6 @@ const word = { class: 'word-box closing-word', contenteditable: 'plaintext-only'
 
   .closing-read:hover { color: #fff; }
 
-  /* The agent route is a sentence; its opening words are the button. */
-  .closing-agent {
-    position: relative;
-    color: var(--color-accent);
-    font-weight: 600;
-    white-space: nowrap;
-    text-decoration: underline;
-    text-decoration-thickness: 1.5px;
-    text-underline-offset: 4px;
-    transition: color 200ms ease;
-  }
-
-  .closing-agent:hover { color: #fff; }
-  .closing-agent[data-copied] { color: var(--color-success); }
-
-  .closing-agent[data-tip]::after {
-    content: attr(data-tip);
-    position: absolute;
-    bottom: calc(100% + 0.5rem);
-    left: 0;
-    padding: 0.3rem 0.6rem;
-    border: 1px solid var(--color-border-primary);
-    border-radius: 6px;
-    background: var(--color-surface-secondary);
-    color: var(--color-text-primary);
-    font-size: 0.8rem;
-    font-weight: 500;
-    text-decoration: none;
-    white-space: nowrap;
-    pointer-events: none;
-    animation: closing-tip 180ms ease-out;
-  }
-
-  @keyframes closing-tip {
-    from { opacity: 0; transform: translateY(3px); }
-  }
-
   /* The whole setup script, opened over the page for anyone who wants to
      see what they are about to run. Its comments are the readable part. */
   .closing-reader {
@@ -431,19 +297,17 @@ const word = { class: 'word-box closing-word', contenteditable: 'plaintext-only'
   .closing-reader :global(pre.shiki) { background: transparent !important; }
   .closing-reader :global([data-comment] span) { color: var(--color-text-primary) !important; }
 
-  /* The two ways in share one button; the filled one is the direct route. */
   .closing-button {
-    display: inline-flex;
+    display: inline-grid;
     max-width: 100%;
     min-height: 2.9rem;
     align-items: center;
-    gap: 0.55rem;
     overflow: hidden;
     padding: 0 1.1rem;
     border: 2px solid var(--color-accent);
     border-radius: 10px;
-    background: color-mix(in srgb, var(--color-accent) 12%, transparent);
-    color: var(--color-accent);
+    background: var(--color-accent);
+    color: #0d0d0d;
     font-family: var(--font-display);
     font-size: 1.05rem;
     font-weight: 700;
@@ -451,80 +315,13 @@ const word = { class: 'word-box closing-word', contenteditable: 'plaintext-only'
     transition: background-color 250ms ease, color 250ms ease, border-color 250ms ease;
   }
 
-  .closing-button:hover,
-  .closing-button[data-copied],
-  .closing-button-primary {
-    background: var(--color-accent);
-    color: #0d0d0d;
-  }
+  .closing-button > span {grid-area:1/1;display:flex;align-items:center;justify-content:center;gap:.55rem}
+  .closing-button[data-state] .ask, .closing-button:not([data-state]) .result {opacity:0}
+  .closing-button[data-state=error] :global(.result svg) {display:none}
 
-  .closing-button-primary:hover {
+  .closing-button:hover {
     border-color: #fff;
     background: #fff;
-  }
-
-  /* A note held to the page by one strip of tape. lib/stickyNote.ts moves it; --lift is how far it is off the
-     page, from 0 to 1. */
-  .closing-note {
-    --lift: 0;
-    position: relative;
-    z-index: 5;
-    display: flex;
-    width: min(100%, 19rem);
-    min-height: 18.5rem;
-    flex-direction: column;
-    gap: 0.85rem;
-    margin: 3.5rem 0 0 0.5rem;
-    padding: 2.1rem 1.45rem 1.2rem;
-    background: var(--color-folder);
-    color: #1c1608;
-    font-family: 'Caveat', cursive;
-    font-size: 1.38rem;
-    font-weight: 700;
-    line-height: 1.18;
-    box-shadow: 0 calc(14px + var(--lift) * 34px) calc(20px + var(--lift) * 36px) calc(-12px + var(--lift) * 4px) rgb(0 0 0 / calc(0.85 - var(--lift) * 0.35));
-    transform: rotate(2.5deg);
-    transform-origin: center 0.2rem;
-    cursor: grab;
-    touch-action: pan-y;
-    user-select: none;
-    -webkit-user-select: none;
-  }
-
-  .closing-note[data-held] { cursor: grabbing; }
-
-  .closing-note-tape {
-    position: absolute;
-    top: -0.75rem;
-    left: 50%;
-    width: 5.5rem;
-    height: 1.6rem;
-    background: rgb(255 255 255 / 0.3);
-    box-shadow: 0 1px 2px rgb(0 0 0 / 0.25);
-    transform: translateX(-50%) rotate(-2deg);
-  }
-
-  .closing-note p + p { margin-top: 0.5rem; }
-
-  .closing-note figcaption {
-    margin-top: auto;
-    text-align: right;
-    font-size: 1.6rem;
-  }
-
-  /* Caveat draws 4 with an open top; use a matching hand-drawn closed-top 4 so jR4dh3y reads clearly. */
-  .closing-note-four {
-    display: inline-block;
-    width: 0.54em;
-    height: 0.68em;
-    margin: 0 -0.01em 0 -0.03em;
-    vertical-align: -0.04em;
-  }
-
-  .closing-note-four svg {
-    display: block;
-    width: 100%;
-    height: 100%;
   }
 
   @media (min-width: 1024px) {
@@ -535,6 +332,6 @@ const word = { class: 'word-box closing-word', contenteditable: 'plaintext-only'
       gap: 5rem;
     }
 
-    .closing-ways { margin-top: 3.25rem; }
+    .closing-ways { margin-top: .4rem; }
   }
 </style>
