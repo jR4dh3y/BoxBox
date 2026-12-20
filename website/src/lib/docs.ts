@@ -1,6 +1,7 @@
 import { existsSync, readFileSync, readdirSync } from "node:fs";
 import { basename, join, resolve } from "node:path";
 import { decodeHTML } from "entities";
+import { getLatestRelease } from "./releases";
 import { marked } from "marked";
 import sanitizeHtml from "sanitize-html";
 import { codeToHtml } from "shiki";
@@ -60,27 +61,7 @@ const docNav = [
   {
     slug: "release-notes",
     title: "Release Notes",
-    description: "What changed in each release and what to do when you upgrade.",
-  },
-  {
-    slug: "v0.5.0",
-    title: "BoxBox v0.5.0",
-    description: "Quick Look, phone support and file transfers.",
-  },
-  {
-    slug: "v0.4.2",
-    title: "BoxBox v0.4.2",
-    description: "Desktop downloads, paired file moves, and browser upload progress.",
-  },
-  {
-    slug: "v0.4.1",
-    title: "BoxBox v0.4.1",
-    description: "First-run setup, sharing and desktop performance.",
-  },
-  {
-    slug: "v0.4.0",
-    title: "BoxBox v0.4.0",
-    description: "Release details, desktop measurements, and upgrade steps.",
+    description: "What changed in the latest published version of BoxBox.",
   },
   {
     slug: "configuration",
@@ -172,7 +153,7 @@ const docSections: { title: string; slugs: DocSlug[] }[] = [
   { title: "Get started", slugs: ["index", "quickstart", "docker", "docker-options", "desktop"] },
   {
     title: "Run it",
-    slugs: ["configuration", "mounts", "nas", "share-links", "docker-without-root", "security", "troubleshooting", "troubleshooting-files", "release-notes", "v0.5.0", "v0.4.2", "v0.4.1", "v0.4.0"],
+    slugs: ["configuration", "mounts", "nas", "share-links", "docker-without-root", "security", "troubleshooting", "troubleshooting-files", "release-notes"],
   },
   {
     title: "Learn more",
@@ -184,13 +165,6 @@ const docSections: { title: string; slugs: DocSlug[] }[] = [
   },
   { title: "Contribute", slugs: ["development", "testing", "release"] },
 ];
-
-const docSourceOverrides = new Map<string, string>([
-  ["v0.5.0", "releases/v0.5.0.md"],
-  ["v0.4.2", "releases/v0.4.2.md"],
-  ["v0.4.1", "releases/v0.4.1.md"],
-  ["v0.4.0", "releases/v0.4.0.md"],
-]);
 
 const docMeta = new Map<string, Omit<DocNavItem, "slug">>(docNav.map(({ slug, ...meta }) => [slug, meta]));
 
@@ -287,22 +261,25 @@ export function getAdjacentDocs(
   };
 }
 
-export function getDocSlugs(): string[] {
-  const topLevel = readdirSync(docsDirectory)
+function getDocSlugs(): string[] {
+  return readdirSync(docsDirectory)
     .filter((file) => file.endsWith(".md"))
     .map((file) => basename(file, ".md"));
-  const nested = Array.from(docSourceOverrides, ([slug, file]) =>
-    existsSync(join(docsDirectory, file)) ? [slug] : [],
-  ).flat();
-  return [...topLevel, ...nested];
+}
+
+async function publishedNotes(): Promise<string> {
+  const release = await getLatestRelease();
+  const tag = release?.tagName ?? "v0.4.2";
+  const file = join(docsDirectory, "releases", tag + ".md");
+  if (existsSync(file)) return readFileSync(file, "utf8");
+  return `# BoxBox ${tag}\n\n[Read the release notes on GitHub](https://github.com/jR4dh3y/BoxBox/releases/tag/${tag})`;
 }
 
 export async function getDocPage(slug: string): Promise<DocPage> {
   const normalizedSlug = slug === "" ? "index" : slug;
-  const markdown = readFileSync(
-    join(docsDirectory, docSourceOverrides.get(normalizedSlug) ?? `${normalizedSlug}.md`),
-    "utf8",
-  );
+  const markdown = normalizedSlug === "release-notes"
+    ? await publishedNotes()
+    : readFileSync(join(docsDirectory, normalizedSlug + ".md"), "utf8");
   const rendered = await renderMarkdown(markdown, { docLinks: true });
   const meta = docMeta.get(normalizedSlug) ?? {
     title: titleFromMarkdown(markdown) ?? titleFromSlug(normalizedSlug),
@@ -347,6 +324,9 @@ function normalizeMarkdownDocLinks(html: string): string {
 
       const fileName = href.split("/").pop() ?? href;
       const slug = fileName.replace(/\.md$/, "");
+      if (slug === "release-notes" && hash) {
+        return `href="https://github.com/jR4dh3y/BoxBox/blob/master/docs/release-notes.md${hash}"`;
+      }
       const path = slug === "index" ? "/docs/" : `/docs/${slug}/`;
       return `href="${path}${hash}"`;
     },

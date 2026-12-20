@@ -195,10 +195,6 @@ import { ChevronLeft, ChevronRight, Maximize2, Minimize2 } from '@lucide/astro';
       syncVideo();
     }
 
-    document.getElementById('try-boxbox')?.addEventListener('click', () => {
-      showSlide(1);
-      previewWindow.focus({ preventScroll: true });
-    });
     prevButton?.addEventListener('click', () => {
       userPaused = false;
       showSlide(0);
