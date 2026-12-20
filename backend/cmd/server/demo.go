@@ -50,7 +50,7 @@ type demoSite struct {
 }
 
 func runDemo() {
-	assets, err := static.NewHandler(true)
+	assets, err := static.NewDemoHandler()
 	if err != nil {
 		log.Fatal(err)
 	}

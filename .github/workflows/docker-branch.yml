@@ -64,6 +64,7 @@ jobs:
         with:
           context: .
           file: ./Dockerfile
+          target: public-demo
           platforms: linux/amd64,linux/arm64
           push: true
           tags: ${{ steps.meta.outputs.tags }}

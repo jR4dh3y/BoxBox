@@ -60,7 +60,7 @@ RUN CGO_ENABLED=0 GOOS=linux GOARCH=${TARGETARCH} go build \
 # -----------------------------------------------------------------------------
 # Stage 3: Minimal Production Runtime
 # -----------------------------------------------------------------------------
-FROM alpine:3.24@sha256:f59abe656b692d901e184be3445e084786602108599d2a51d229c0f5a48c71bf
+FROM alpine:3.24@sha256:f59abe656b692d901e184be3445e084786602108599d2a51d229c0f5a48c71bf AS runtime
 
 WORKDIR /app
 
@@ -106,8 +106,17 @@ EXPOSE 8080
 HEALTHCHECK --interval=30s --timeout=3s --start-period=5s --retries=3 \
     CMD wget -qO- http://localhost:8080/health | grep -q 'ok' || exit 1
 
+# The entrypoint needs root to fix volume ownership and then drops to PUID/PGID.
+# NAS mode keeps root because its supervisor needs SETUID/SETGID. The first
+# ENTRYPOINT argument must stay the server binary: the script asks it for the
+# init mode and data directory before starting it.
+ENTRYPOINT ["/usr/local/bin/docker-entrypoint.sh", "/app/server"]
+
+FROM runtime AS public-demo
 COPY website/public/media/posters/ /app/samples/Posters/
 COPY website/public/media/coast/*.jpg /app/samples/Coast/
 ENV GOMEMLIMIT=300MiB GOMAXPROCS=2
 USER boxbox:boxbox
 ENTRYPOINT ["/app/server", "--public-demo"]
+
+FROM runtime AS production

@@ -254,3 +254,13 @@ func (h *Handler) setContentType(w http.ResponseWriter, path string) {
 		w.Header().Set("Content-Type", "application/octet-stream")
 	}
 }
+
+// NewDemoHandler loads the expiry redirect only for the hosted sandbox.
+func NewDemoHandler() (*Handler, error) {
+	h, err := NewHandler(true)
+	if err != nil {
+		return nil, err
+	}
+	index := bytes.Replace(h.indexHTML, []byte("</head>"), []byte(`<script src="/demo-session.js" defer></script></head>`), 1)
+	return newHandler(h.fsys, index, true), nil
+}
