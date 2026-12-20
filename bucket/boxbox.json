@@ -1,15 +1,15 @@
 {
-    "version": "0.4.2",
+    "version": "0.5.0",
     "description": "A native file manager for local files and BoxBox servers.",
     "homepage": "https://boxbox.radhey.dev",
     "license": "MIT",
     "architecture": {
         "64bit": {
-            "url": "https://github.com/jR4dh3y/BoxBox/releases/download/v0.4.2/boxbox-desktop-v0.4.2-windows-amd64.zip",
-            "hash": "37e99bb1c01fde0d7d58a348f253a675c3fce8615123d53398103c99d47af79b"
+            "url": "https://github.com/jR4dh3y/BoxBox/releases/download/v0.5.0/boxbox-desktop-v0.5.0-windows-amd64.zip",
+            "hash": "6d77b12b072f76c47f17e755d4003b2caba48cef055693bcb973345df48a1b1f"
         }
     },
-    "extract_dir": "boxbox-desktop-v0.4.2-windows-amd64",
+    "extract_dir": "boxbox-desktop-v0.5.0-windows-amd64",
     "bin": "boxbox.exe",
     "shortcuts": [
         ["boxbox.exe", "BoxBox"]
