@@ -273,6 +273,6 @@ func landing(w http.ResponseWriter, message string) {
  <main><img src="/logo-boxbox-3d.svg" alt=""><h1>Try BoxBox</h1>
  <p>Browse photos, upload a file or share a folder in your own temporary workspace.</p>
  <p>You have <b>10 minutes</b> and <b>50 MB</b> of writes, including copies. Your files and links expire together, even if you close the tab. Use sample files only.</p>
- <p role="status">%s</p><form method="post" action="/start"><button>Start private demo →</button></form>
+ <p role="status">%s</p><form method="post" action="/start"><button>Start private demo</button></form>
  <small>Already have a server? <a href="https://boxbox.radhey.dev/download/">Get BoxBox</a></small></main></html>`, message)
 }
