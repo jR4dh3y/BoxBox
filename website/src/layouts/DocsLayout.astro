@@ -1,4 +1,5 @@
 ---
+import BlogComparison from '../components/BlogComparison.astro';
 import Layout from './Layout.astro';
 import { ArrowLeft, ArrowRight, ChevronDown } from '@lucide/astro';
 import { ClientRouter } from 'astro:transitions';
@@ -120,6 +121,14 @@ function hrefFor(slug: string) {
           {doc.description && <p class="mt-4 max-w-3xl text-lg leading-relaxed text-text-secondary">{doc.description}</p>}
         </header>
 
+        {doc.slug === 'v0.5.0' && (
+          <BlogComparison startWithSlider comparison={{
+            id: 'quick-look', title: 'Quick Look', caption: 'Drag to compare',
+            alt: 'Orbit.jpg in the web previewer and Quick Look', supportsSlider: true,
+            before: { src: '/blog/v0.5.0/preview.webp', label: 'Web previewer', badge: 'v0.4.2', width: 1600, height: 960 },
+            after: { src: '/blog/v0.5.0/quick-look.webp', label: 'Quick Look', badge: 'v0.5.0', width: 1600, height: 960 }
+          }}/>
+        )}
         <div class="doc-content" set:html={doc.html} />
 
         {(prev || next) && (

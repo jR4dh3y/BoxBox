@@ -1,0 +1,206 @@
+---
+import { games } from '../lib/arcadeGames';
+---
+<div class="supply" id="game-disks" inert role="group" aria-label="Raccoon’s game disks">
+  <div class="deck">
+    <div class="fan">
+      {games.map(({name}) => (
+        <div class="holder">
+          <button class="disk" type="button" title={`Take ${name} from the raccoon`} aria-label={`Take ${name} from the raccoon`}>
+            <svg viewBox="0 0 148 110" fill="none" aria-hidden="true">
+              <path d="M8 15 21 5H117L141 25V86L125 104H22L8 89Z" fill="#a6a8a7" stroke="#777a7d" stroke-width="2"/>
+              <circle cx="100" cy="46" r="39" fill="#d1d2cd" stroke="#fff9" stroke-width="3"/>
+              <circle cx="100" cy="46" r="11" fill="#b5b6b3" stroke="#676c71" stroke-width="2"/>
+              <circle cx="100" cy="46" r="6" fill="#484b4e"/>
+              <path d="M96 46h8m-4-4v8" stroke="#adb1b7" stroke-width="2"/>
+              {[8,140].map(x=>[8,102].map(y=><g transform={`translate(${x} ${y})`}>
+                <circle r="4" stroke="#fffa" fill="#686966"/>
+                <path d="M-2-2l4 4m0-4-4 4" stroke="#26292b" stroke-width="1.5"/>
+              </g>))}
+            </svg>
+            <span class="sticker">
+              <b>BoxBox</b>
+              <span>{name}</span>
+              <i></i>
+            </span>
+          </button>
+        </div>
+      ))}
+    </div>
+    {['left', 'right'].map(side => (
+      <svg class={`grip ${side}`} viewBox="0 0 84 68" aria-hidden="true">
+        <image class="forearm" href="/media/raccoon/forearm.webp" width="60" height="62"/>
+        <g class="paw"><use href="#nas-grip" x="32" y="34"/></g>
+      </svg>
+    ))}
+  </div>
+</div>
+<div class="bays" role="group" aria-label="Drive caddies">
+  {['Top','Middle','Bottom'].map((position, index) => (
+    <div class="slot">
+      <button class="bay" type="button" data-position={position} aria-expanded="false"
+        aria-controls={`tray-${index}`} aria-label={`${position} drive bay, empty`} title="Pull out the tray">
+        <svg viewBox="0 0 163 24" fill="none" aria-hidden="true">
+          <use href="#nas-bay"/>
+          <rect class="light" x="95" y="8" width="2" height="8" rx="1"/>
+        </svg>
+      </button>
+      <div class="tray" id={`tray-${index}`} inert>
+        <div class="rails">
+          <svg viewBox="0 0 163 108" fill="none" aria-hidden="true">
+            <rect x="12" y="5" width="139" height="98" rx="5" fill="#191a1d" stroke="#070808" stroke-width="2"/>
+            <rect x="20" y="15" width="123" height="80" rx="3" fill="url(#nas-perf)" opacity=".55"/>
+            <path d="M43 4h48m6 0h21" stroke="#090a0b" stroke-width="10"/>
+            <path d="M44 4h46m8 0h19" stroke="#c49a5f" stroke-width="5" stroke-dasharray="2 2"/>
+            {[17,146].map(x=>[11,97].map(y=><circle cx={x} cy={y} r="2" fill="#090a0b" stroke="#45474a"/>))}
+          </svg>
+        </div>
+      </div>
+    </div>
+  ))}
+</div>
+
+<style>
+  .supply {
+    position:absolute;
+    left:var(--raccoon-x);
+    translate:-50% 0;
+    z-index:2;
+    bottom:91.75%;
+    width:16.25%;
+    aspect-ratio:1.28;
+  }
+  .deck {position:absolute;inset:0;perspective:380px;perspective-origin:50% 100%}
+  .fan {position:absolute;inset:0;transform-origin:50% 100%}
+  .supply[inert] .fan {visibility:hidden;transform:rotateX(90deg)}
+  .supply:has([data-dragging]) .fan {transition:none}
+  .holder {
+    position:absolute;
+    inset:0;
+    transform-origin:50% 196%;
+    transform:rotate(0deg);
+    filter:drop-shadow(0 3px 3px #0009);
+  }
+  .holder:empty {display:none}
+  .holder[data-place=front] {z-index:1;--offset:0,-5%}
+  .holder[data-place=left] {--tilt:-13deg;--offset:-4%,5%}
+  .holder[data-place=right] {--tilt:13deg;--offset:4%,5%}
+  .supply:not([inert]) .holder {transform:translate(var(--offset,0%)) rotate(var(--tilt,0deg))}
+  .supply[inert] .holder {transform:translateX(0) rotate(0deg)}
+  .grip {
+    position:absolute;
+    width:76%;
+    bottom:-10%;
+    overflow:visible;
+    z-index:2;
+    pointer-events:none;
+    filter:drop-shadow(0 2px 1px #0007);
+  }
+  .left {left:-46%}
+  .right {right:-46%;transform:scaleX(-1)}
+  .paw {transform-origin:51px 50px;transform:translate(-10px,1px) rotate(-7deg) scale(1.16)}
+  .forearm {transform-origin:51px 50px;transform:scale(.3);opacity:0}
+  .supply:not([inert]):has(.holder:not(:empty,[data-dragging])) .paw {transform:translate(5px,-12px) rotate(-52deg) scale(1.1)}
+  .supply:not([inert]):has(.holder:not(:empty,[data-dragging])) .forearm {transform:translateY(-3px);opacity:1}
+  .supply:has([data-dragging],.handoff) {z-index:4;pointer-events:none}
+  .supply .holder[data-dragging] {z-index:3;transition:none}
+  .slot[data-target] .bay {outline:2px solid #91e9ff}
+  .disk.handoff {inset:auto;pointer-events:none;z-index:5}
+  .holder .sticker,.handoff .sticker {inset:9% 7% 14%;grid-template-rows:30% 42% 28%;font-size:13cqw;white-space:nowrap}
+  :is([data-place=left],[data-place=right]) .sticker {font-size:10.75cqw}
+  [data-place=right] .sticker :is(b,span) {justify-content:flex-end}
+  @media (prefers-reduced-motion:no-preference) {
+    .paw,.forearm {transition:transform .32s var(--lift),opacity .2s ease-out}
+    .fan {transition:transform .3s var(--lift) .05s,visibility 0s}
+    .supply[inert] .fan {transition-delay:0s,.3s}
+    .holder {transition:transform .28s var(--lift) .05s,translate .24s var(--lift)}
+    .supply[inert] .holder {transition-delay:0s}
+  }
+  .bays {
+    position:absolute;
+    inset:23.45% 9.05% auto 52.14%;
+    height:41.75%;
+    display:grid;
+    grid-template-rows:repeat(3,1fr);
+    container-type:inline-size;
+  }
+  .slot {
+    position:relative;
+    background:linear-gradient(#040405 50%,#232528);
+    border-radius:4px;
+    --reach:56cqw;
+    --pull:0;
+  }
+  .slot:has([aria-expanded=true]),.slot[data-pulling] {--pull:1;z-index:2;filter:drop-shadow(0 8px 5px #0009)}
+  .bay {
+    position:absolute;
+    inset:0;
+    z-index:1;
+    border-radius:4px;
+    transform:translateY(calc(var(--reach) * var(--pull))) scale(calc(1 + .11 * var(--pull)));
+  }
+  .bay,.disk {cursor:grab;touch-action:none;user-select:none}
+  .bay:active,.disk:active {cursor:grabbing}
+  .bay:focus-visible {outline-offset:0}
+  .bay svg {width:100%;display:block}
+  .bay:is(:hover,:focus-visible) svg {filter:brightness(1.35)}
+  .light {fill:#181a1b}
+  .slot:has(.disk) .light {fill:#9af2bf;filter:drop-shadow(0 0 2px #30ff99)}
+  .slot .bay[aria-expanded=true] .light,.slot .bay[data-active] .light {fill:#ffc35e;filter:drop-shadow(0 0 2px #fa973b)}
+  :global([data-mode=sleep]) .light {opacity:.25}
+  .tray {
+    position:absolute;
+    inset:1px 0 auto;
+    height:var(--reach);
+    clip-path:inset(0 -150% -100%);
+    visibility:hidden;
+  }
+  .rails {
+    position:absolute;
+    inset:0;
+    transform-origin:50% 0;
+    transform:translateY(calc(-100% + var(--pull) * 100%)) perspective(420cqw) rotateX(38deg);
+    height:114%;
+    background:linear-gradient(90deg,#1b1d21,#acb0b2 2%,#45484b 4%,#17181a 5%,#28292b 95%,#55585b 96%,#babcbf 98%,#25282b);
+    border-top:4px solid #0e1011;
+    border-radius:4px;
+  }
+  .tray:not([inert]),.slot[data-pulling] .tray {visibility:visible}
+  .disk {
+    position:absolute;
+    inset:0;
+    border:1px solid #686e71;
+    border-radius:5%;
+    background:linear-gradient(110deg,#969c9f,#efefea 44%,#b0b4b8 79%,#dadad5);
+    box-shadow:inset 0 1px white,0 3px 1px #050608,0 5px 2px #000a;
+    container-type:inline-size;
+  }
+  .rails .disk {inset:1% 5% 3%;cursor:pointer}
+  .disk svg {position:absolute;inset:0;width:100%;height:100%}
+  .disk:is(:hover,:focus-visible) {filter:brightness(1.09)}
+  .rails .disk:is(:hover,:focus-visible) {transform:translateY(-5%)}
+  .sticker {
+    position:absolute;
+    inset:14% 11% 12% 10%;
+    display:grid;
+    grid-template-rows:29% 45% 26%;
+    text-align:left;
+    border-radius:2px;
+    overflow:hidden;
+    color:#191f28;
+    background:#fffef7;
+    box-shadow:0 1px 2px #0005;
+    font:700 11.5cqw/1 monospace;
+    letter-spacing:-.04em;
+  }
+  .sticker b,.sticker span {display:flex;align-items:center;padding:0 5%}
+  .sticker b {background:#23589c;color:white;font:800 9cqw/1 var(--font-display)}
+  .sticker i {margin:0 6% 4%;background:repeating-linear-gradient(90deg,#202020 0 1px,transparent 1px 2px,#202020 2px 4px,transparent 4px 6px)}
+  @media (prefers-reduced-motion:no-preference) {
+    .slot:not([data-pulling]):has([aria-expanded=false]) {transition:z-index 0s .34s}
+    .tray[inert] {transition:visibility 0s .34s}
+    .rails,.bay {transition:transform .34s cubic-bezier(.3,.05,.18,1)}
+    .slot[data-pulling] :is(.bay,.rails,.tray) {transition:none}
+    .disk {transition:transform .15s ease-out}
+  }
+</style>

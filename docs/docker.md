@@ -8,6 +8,17 @@ BoxBox builds into one container: Bun compiles the SvelteKit frontend, Go embeds
 - Docker Compose v2 if using `docker-compose.yml`.
 - A Linux host if you want accurate system drive discovery and mount propagation.
 
+## Deploy to ZopDay
+
+[Open BoxBox in ZopDay](https://zop.dev/zopday/app/deploy?image=ghcr.io%2Fjr4dh3y%2Fboxbox%3Av0.4.2&port=8080&name=boxbox&env=BOXBOX_JWT_SECRET%3D&cpu=250m&memory=512Mi&utm_source=github&utm_medium=one_click&utm_content=boxbox) to start with the tested `ghcr.io/jr4dh3y/boxbox:v0.4.2` image, 0.25 vCPU and 512 MiB of memory. Choose a deployment that supports persistent volumes and configure it before starting the container.
+
+1. Use the container port `8080` and a single replica. For an HTTP health check, use `/health`.
+2. Generate a private value locally with `openssl rand -hex 32`. Fill the blank `BOXBOX_JWT_SECRET` in ZopDay with this value and mark it as a secret. Keep it across restarts and out of the deploy URL.
+3. Mount separate persistent volumes at `/data` for account and application state and `/home/user` for your files. Grant the container user (UID and GID `10001` by default) write access to both. Create the usual home subfolders you want to use, such as `Documents` and `Downloads`.
+4. Deploy, then open the HTTPS address and enter the `setup_token` printed in the first startup logs to create your account.
+
+The cloud container can only browse files you make available to it. To serve a folder on your own machine, use Docker Compose below.
+
 ## Preferred Deployment
 
 Deploy BoxBox with Docker Compose using the published GitHub Container Registry image. This is the recommended path for servers because it does not require cloning the repository and keeps updates simple.

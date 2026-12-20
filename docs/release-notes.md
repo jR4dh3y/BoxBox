@@ -2,6 +2,10 @@
 
 What changed in each release and what to do when you upgrade. To ship a release, see [Release workflow](release.md).
 
+## v0.5.0 Release
+
+Press `Space` to preview files in the browser and desktop app. On phones, long-press to select multiple files. Transfers now pause to ask how to resolve conflicts. See the [v0.5.0 notes](releases/v0.5.0.md).
+
 ## v0.4.2 Release
 
 This release brings direct file transfers between your computer and paired BoxBox servers, folder tile previews in the desktop app, and a much broader set of Linux and Windows packages. See the [v0.4.2 notes](releases/v0.4.2.md).

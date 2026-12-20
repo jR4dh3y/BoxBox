@@ -1,0 +1,183 @@
+---
+import DriveCaddies from './DriveCaddies.astro';
+import ServerRaccoon from './ServerRaccoon.astro';
+import Wordmark from './Wordmark.astro';
+
+---
+
+<div class="machine" data-server-art>
+  <svg viewBox="0 0 420 194" fill="none" aria-hidden="true">
+    <defs>
+      <linearGradient id="nas-shell" x2="0" y2="1">
+        <stop stop-color="#faf9f0" /><stop offset=".035" stop-color="#d3d3cd" />
+        <stop offset=".18" stop-color="#cacac4" /><stop offset=".9" stop-color="#b8b9b5" />
+        <stop offset=".97" stop-color="#a0a29e" /><stop offset="1" stop-color="#575955" />
+      </linearGradient>
+      <linearGradient id="nas-top">
+        <stop stop-color="#888b88"/><stop offset=".06" stop-color="#d5d5cc"/>
+        <stop offset=".52" stop-color="#e9e8df"/><stop offset=".94" stop-color="#cdcdc7"/>
+        <stop offset="1" stop-color="#757775"/>
+      </linearGradient>
+      <linearGradient id="nas-inset" x2="0" y2="1">
+        <stop stop-color="#515454"/><stop offset=".24" stop-color="#989992"/>
+        <stop offset=".8" stop-color="#c2c3bc"/><stop offset="1" stop-color="#f5f4eb"/>
+      </linearGradient>
+      <linearGradient id="nas-glass" x1="0" y1="0" x2=".45" y2="1">
+        <stop stop-color="#3b4043"/><stop offset=".24" stop-color="#1e2327"/>
+        <stop offset=".57" stop-color="#10161b"/><stop offset="1" stop-color="#192127"/>
+      </linearGradient>
+      <linearGradient id="nas-drive" x2="0" y2="1">
+        <stop stop-color="#797c80"/><stop offset=".08" stop-color="#494d51"/>
+        <stop offset=".84" stop-color="#282a2c"/><stop offset="1" stop-color="#131517"/>
+      </linearGradient>
+      <pattern id="nas-perf" x="7" y="4.5" width="5" height="5" patternUnits="userSpaceOnUse">
+        <circle cx="2.5" cy="3" r="1.48" fill="#ffffff59"/>
+        <circle cx="2.5" cy="2.4" r="1.42" fill="#171819"/>
+      </pattern>
+      <pattern id="nas-pixels" width="3" height="3" patternUnits="userSpaceOnUse">
+        <rect width="2.35" height="2.35" rx=".55" fill="white"/>
+      </pattern>
+      <mask id="nas-matrix"><path d="M42 46h134v84H42z" fill="url(#nas-pixels)"/></mask>
+      <g id="nas-bay">
+        <rect width="163" height="24" rx="4" fill="url(#nas-drive)"/>
+        <rect x="7" y="4.5" width="85" height="15" fill="url(#nas-perf)"/>
+        <path d="M100 1v22m1-22v22" stroke="#181a1b"/>
+        <path d="M102 2v19" stroke="#ffffff15"/>
+        <rect x="109" y="6" width="45" height="13" rx="3" fill="#131516" stroke="#ffffff26"/>
+        <rect x="110" y="6" width="43" height="11" rx="2.5" fill="url(#nas-drive)"/>
+        <path d="M114 12l3.5-4 3.5 4zM114 13.4h7v1.2h-7z" fill="#c6c8c7"/>
+        <path d="M125 9v5m3-5v5m3-5v5m3-5v5m3-5v5" stroke="#1c1e20"/>
+      </g>
+    </defs>
+
+    <rect x="43" y="164" width="43" height="12" rx="4" fill="#37383a"/>
+    <rect x="333" y="164" width="43" height="12" rx="4" fill="#37383a"/>
+    <path d="M7 54Q7 41 16 29L28 13Q32 8 43 8H377Q387 8 392 14L405 31Q413 41 413 54Z" fill="url(#nas-top)"/>
+    <path d="M35 10H385" stroke="#fff" opacity=".56"/>
+    {Array.from({length:27}, (_,i) => <path d={`M${218+i*5} 14l${i*.12} 8`} stroke="#5f625f" stroke-width="2" stroke-linecap="round"/>)}
+    <rect x="7" y="28" width="406" height="142" rx="20" fill="url(#nas-shell)"/>
+    <rect x="9" y="30" width="402" height="137" rx="19" stroke="#ffffff52"/>
+    <rect x="28" y="40" width="160" height="98" rx="17" fill="url(#nas-inset)"/>
+    <rect x="32" y="44" width="152" height="90" rx="14" fill="#0b0e10"/>
+    <rect x="35" y="47" width="146" height="84" rx="12" fill="url(#nas-glass)" stroke="#ffffff25"/>
+    <path d="M38 62Q38 50 50 50h116q11 0 11 10v5Q96 58 38 92Z" fill="#ffffff08"/>
+    <g mask="url(#nas-matrix)" fill="currentColor" class="display">
+      <g class="gaze">
+        <g class="eyes">
+          <rect x="75" y="69" width="12" height="27" rx="6"/>
+          <rect x="129" y="69" width="12" height="27" rx="6"/>
+        </g>
+        <path d="M98 99q10 11 20 0" fill="none" stroke="currentColor" stroke-width="4" stroke-linecap="round"/>
+      </g>
+      <path class="happy" d="M70 87q10-20 20 0m36 0q10-20 20 0m-57 9q19 23 38 0" stroke="currentColor" stroke-width="6" stroke-linecap="round" fill="none"/>
+      <path class="asleep" d="M70 87h21m34 0h21m-44 15h12" stroke="currentColor" stroke-width="5" stroke-linecap="round"/>
+      <text class="readout" x="108" y="99" font-family="monospace" font-weight="bold" font-size="30" text-anchor="middle"></text>
+    </g>
+    <path d="M199 34v129" stroke="#0002"/><path d="M200 34v129" stroke="#fff5"/>
+    <rect x="212" y="41" width="177" height="92" rx="8" fill="url(#nas-inset)"/>
+    <rect x="215" y="44" width="171" height="85" rx="6" fill="#090a0b"/>
+    <rect x="218" y="144" width="30" height="8" rx="4" fill="url(#nas-inset)"/>
+    <rect x="219" y="145" width="28" height="5.5" rx="3" fill="#252627"/>
+    <path d="M224 148h18" stroke="#92928e" stroke-width="1.5"/>
+    {Array.from({length:13}, (_,i) => <path d={`M${120+5*i} 144v9`} stroke="#545653" stroke-width="2" stroke-linecap="round"/>)}
+    <rect x="255" y="136" width="80" height="24" rx="6" fill="url(#nas-inset)"/>
+    <rect x="257" y="138" width="76" height="20" rx="4" fill="url(#nas-glass)" stroke="#111518"/>
+    <g class="counter" font-family="monospace" font-weight="bold">
+      <text data-points x="295" y="154" text-anchor="middle" font-size="17" fill="#91e9ff">000</text>
+    </g>
+    <rect x="342" y="136" width="46" height="24" rx="7" fill="url(#nas-inset)"/>
+    <rect x="344" y="138" width="42" height="20" rx="5" fill="#452817"/>
+  </svg>
+  <div class="screen" tabindex="0" role="application" aria-label="Server arcade" aria-describedby="arcade-help">
+    <canvas width="146" height="84" aria-hidden="true"></canvas>
+    <span id="arcade-help" class="sr-only">Activate the raccoon, choose a disk and close its tray. Use arrow keys to choose an installed game, Enter to start or resume, and Escape to exit. Use arrows to steer and Space to fire or time a hit.</span>
+    <span class="sr-only" data-score role="status"></span>
+  </div>
+  <Wordmark id="nas-brand"/>
+  <button type="button" class="power" aria-label="Put the illustrated server to sleep" title="Sleep">
+    <svg viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" aria-hidden="true">
+      <path d="M9 2v7M5 4.8a6 6 0 1 0 8 0"/>
+    </svg>
+  </button>
+  <ServerRaccoon />
+  <DriveCaddies />
+</div>
+
+<style>
+  .machine {--raccoon-x:26%;--lift:cubic-bezier(.36,.04,.24,1);position:relative;width:min(100%,26rem);margin:min(37%,9.625rem) 0 0 -1%;filter:drop-shadow(0 12px 10px #0009)}
+  .machine > svg:first-child {display:block;width:100%}
+  .machine > :global(svg[role=img]) {position:absolute;left:8.7%;top:73%;width:14%;color:#414343;filter:drop-shadow(0 1px #fffa)}
+  .power {position:absolute;left:82%;top:71.2%;width:9.8%;height:9%;display:grid;place-items:center;border-radius:4px;background:linear-gradient(#ffac69,#fa7124 35%,#ed5e16);color:#57270d;box-shadow:0 2px #ab390a,inset 0 1px #ffcc9c;cursor:pointer}
+  .power::before {content:'';position:absolute;inset:-5px -4px -13px}
+  .power svg {position:absolute;height:80%}
+  .power:hover {filter:brightness(1.12)}
+  .power:active, [data-mode=sleep] .power {transform:translateY(1px);box-shadow:inset 0 1px 3px #ab390a}
+  .counter {opacity:.32}
+  [data-game] .counter {opacity:1;filter:drop-shadow(0 0 2px #4cbcff88)}
+  .display {color:#91e9ff;filter:drop-shadow(0 0 4px #4cbcff88)}
+
+  .screen {position:absolute;left:8.333%;top:24.227%;width:34.762%;height:43.3%;border-radius:8%;cursor:pointer}
+  .screen canvas {display:block;width:100%;height:100%;image-rendering:pixelated;filter:drop-shadow(0 0 3px #4cbcff55)}
+  .screen:focus-visible {outline:2px solid #91e9ff;outline-offset:2px}
+  [data-game] .display {display:none}
+  .happy,.asleep,.readout,[data-mode=sleep] .gaze,[data-mode=smile] .gaze,[data-mode=port] .gaze {display:none}
+  [data-mode=sleep] .asleep,[data-mode=smile] .happy,[data-mode=port] .readout {display:block}
+  [data-mode=sleep] .display {opacity:.32}
+  [data-mode=smile] .display {color:#94ffcb}
+  @media (prefers-reduced-motion:no-preference) {
+    .gaze {transition:transform .18s ease-out}
+    .eyes {transform-origin:108px 84px;animation:blink 6s infinite}
+    @keyframes blink {0%,94%,100%{transform:scaleY(1)} 97%{transform:scaleY(.12)}}
+  }
+</style>
+
+<script>
+  import { bindArcade } from '../lib/arcade';
+  import { parsePort } from '../lib/installScript';
+
+  const machine = document.querySelector<HTMLElement>('[data-server-art]')!;
+  const closing = machine.closest<HTMLElement>('#closing')!;
+  const power = machine.querySelector<HTMLButtonElement>('.power')!;
+  const gaze = machine.querySelector<SVGGElement>('.gaze')!;
+  const port = closing.querySelector<HTMLElement>('[data-choice=port]')!;
+  const readout = machine.querySelector('.readout')!;
+  const reduceMotion = matchMedia('(prefers-reduced-motion: reduce)');
+  let timer: number;
+
+  function display(mode: 'awake' | 'sleep' | 'port' | 'smile') {
+    window.clearTimeout(timer);
+    machine.dataset.mode = mode;
+    power.title = mode === 'sleep' ? 'Wake' : 'Sleep';
+    power.setAttribute('aria-label', mode === 'sleep' ? 'Wake the illustrated server' : 'Put the illustrated server to sleep');
+    if (mode === 'smile') timer = window.setTimeout(() => display('awake'), 1700);
+  }
+  const closeArcade = bindArcade(machine, () => display('awake'));
+  power.onclick = () => {
+    closeArcade();
+    display(machine.dataset.mode === 'sleep' ? 'smile' : 'sleep');
+  };
+  closing.addEventListener('pointermove', (event) => {
+    if (event.pointerType !== 'mouse' || reduceMotion.matches) return;
+    const box = machine.getBoundingClientRect();
+    const x = event.clientX - box.left - box.width * .26;
+    const y = event.clientY - box.top - box.height * .45;
+    const distance = Math.max(120, Math.hypot(x, y));
+    gaze.style.transform = `translate(${Math.round(17*x/distance)}px,${Math.round(9*y/distance)}px)`;
+  });
+  closing.addEventListener('pointerleave', () => gaze.style.removeProperty('transform'));
+
+  function showPort() {
+    if (machine.dataset.mode === 'sleep' || machine.dataset.game) return;
+    const value = parsePort(port.textContent ?? '');
+    readout.textContent = value === null ? '—' : ':' + value;
+    display('port');
+  }
+  port.addEventListener('focus', showPort);
+  port.addEventListener('input', showPort);
+  port.addEventListener('blur', () => {
+    if (machine.dataset.mode === 'port') display('awake');
+  });
+  closing.addEventListener('boxbox:copied', () => {
+    if (machine.dataset.mode !== 'sleep' && !machine.dataset.game) display('smile');
+  });
+</script>

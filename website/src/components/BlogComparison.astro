@@ -4,13 +4,15 @@ import type { BlogComparisonSpec } from '../lib/blog';
 
 interface Props {
   comparison: BlogComparisonSpec;
+  startWithSlider?: boolean;
 }
 
-const { comparison } = Astro.props;
+const { comparison, startWithSlider = false } = Astro.props;
+const slider = startWithSlider && comparison.supportsSlider;
 const dialogTitleId = `${comparison.id}-dialog-title`;
 ---
 
-<figure class="blog-comparison my-9" data-comparison={comparison.id} data-mode="split">
+<figure class="blog-comparison my-9" data-comparison={comparison.id} data-mode={slider ? 'slider' : 'split'}>
   <div class="overflow-hidden rounded-[14px] border border-border-primary bg-[#141414] shadow-[0_24px_64px_-28px_rgba(0,0,0,0.85)]">
     <div class="flex flex-wrap items-center justify-between gap-3 border-b border-border-secondary bg-[#18181b] px-4 py-2.5">
       <div class="flex min-w-0 items-center gap-2.5">
@@ -24,7 +26,7 @@ const dialogTitleId = `${comparison.id}-dialog-title`;
           <button
             type="button"
             data-mode-btn="split"
-            aria-pressed="true"
+            aria-pressed={!slider}
             class="cmp-tab inline-flex items-center gap-1.5 whitespace-nowrap rounded-md px-2.5 py-1 transition-colors"
           >
             <Columns2 class="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
@@ -36,7 +38,7 @@ const dialogTitleId = `${comparison.id}-dialog-title`;
             <button
               type="button"
               data-mode-btn="slider"
-              aria-pressed="false"
+              aria-pressed={slider}
               class="cmp-tab inline-flex items-center gap-1.5 whitespace-nowrap rounded-md px-2.5 py-1 transition-colors"
             >
               <SlidersHorizontal class="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
@@ -76,7 +78,7 @@ const dialogTitleId = `${comparison.id}-dialog-title`;
       </div>
     </div>
 
-    <div data-panel="split" class="grid grid-cols-1 items-start gap-3 p-3 md:grid-cols-2">
+    <div data-panel="split" hidden={slider} class="grid grid-cols-1 items-start gap-3 p-3 md:grid-cols-2">
       <button
         type="button"
         data-open-lightbox="before"
@@ -125,7 +127,7 @@ const dialogTitleId = `${comparison.id}-dialog-title`;
     </div>
 
     {comparison.supportsSlider ? (
-      <div data-panel="slider" hidden class="p-3">
+      <div data-panel="slider" hidden={!slider} class="p-3">
         <div
           data-slider-stage
           class="relative w-full overflow-hidden rounded-[10px] border border-white/[0.08] bg-[#111113] select-none focus-within:outline-2 focus-within:outline-offset-2 focus-within:outline-accent"
@@ -401,7 +403,9 @@ const dialogTitleId = `${comparison.id}-dialog-title`;
 </figure>
 
 <script>
-  for (const root of document.querySelectorAll<HTMLElement>('[data-comparison]')) {
+  function bindComparisons() {
+    for (const root of document.querySelectorAll<HTMLElement>('[data-comparison]:not([data-bound])')) {
+      root.dataset.bound = 'true';
     const modeButtons = Array.from(root.querySelectorAll<HTMLButtonElement>('[data-mode-btn]'));
     const panels = Array.from(root.querySelectorAll<HTMLElement>('[data-panel]'));
     const dialog = root.querySelector<HTMLDialogElement>('[data-lightbox]');
@@ -470,7 +474,10 @@ const dialogTitleId = `${comparison.id}-dialog-title`;
         if (event.target === dialog) dialog.close();
       });
     }
+    }
   }
+  bindComparisons();
+  document.addEventListener('astro:page-load', bindComparisons);
 </script>
 
 <style>

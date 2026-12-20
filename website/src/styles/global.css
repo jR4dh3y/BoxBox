@@ -529,3 +529,18 @@ html[data-accent-transition="true"] :where([class*="accent"], [class*="selection
   background-image: none;
   mask-image: none;
 }
+
+a[target="_blank"]:not(.group, .box-button),
+a[target="_blank"].group > span:first-child {
+  text-decoration: underline 1px color-mix(in srgb, currentColor 45%, transparent);
+  text-underline-offset: .24em;
+}
+a[target="_blank"]:is(:hover, :focus-visible),
+a[target="_blank"].group:is(:hover, :focus-visible) > span:first-child {
+  text-decoration-color: currentColor;
+}
+
+.doc-content img[src="/blog/v0.5.0/phone-actions.webp"] {
+  width: min(100%, 34rem);
+  margin: 1.5rem auto;
+}

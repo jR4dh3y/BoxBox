@@ -1,0 +1,45 @@
+---
+import { Copy, Check } from '@lucide/astro';
+import { codeToHtml } from 'shiki';
+
+interface Props { command?: string; powershell?: boolean }
+const {command, powershell} = Astro.props;
+const html = command && await codeToHtml(command, {
+  lang: powershell ? 'powershell' : 'bash', theme: 'github-dark-default'
+});
+---
+<div class="snippet">
+  {html ? <Fragment set:html={html}/> : <pre><code><slot/></code></pre>}
+  <button type="button" aria-label="Copy command" title="Copy command"><Copy size={17}/><Check size={17}/></button>
+  <span role="status" class="sr-only"></span>
+</div>
+<script>
+  for (const block of document.querySelectorAll('.snippet')) {
+    const button = block.querySelector('button')!;
+    const status = block.querySelector('span[role=status]')!;
+    button.onclick = async () => {
+      try {
+        await navigator.clipboard.writeText(block.querySelector('code')!.textContent);
+        button.classList.add('copied');
+        status.textContent = 'Copied';
+      } catch {
+        status.classList.remove('sr-only');
+        status.textContent = 'Select the command to copy it manually.';
+      }
+      setTimeout(() => {
+        button.classList.remove('copied');
+        status.textContent = '';
+        status.classList.add('sr-only');
+      }, 2000);
+    };
+  }
+</script>
+<style>
+  .snippet {position:relative;border-radius:12px;border:1px solid #ffffff1c;background:#0d1117;color:#d2e4f5}
+  .snippet :global(pre) {background:transparent!important;white-space:pre-wrap;overflow-wrap:anywhere;font: .86rem/1.75 'JetBrains Mono',monospace;padding:1rem 3.1rem 1rem 1rem;margin:0}
+  button {position:absolute;right:.45rem;top:.45rem;padding:.6rem;border-radius:7px;color:#b9c4d0;cursor:pointer}
+  button:hover {background:#ffffff16;color:white}
+  button:disabled {opacity:.35;cursor:default}
+  button.copied {color:#87d6b0}
+  button.copied :global(svg:first-child),button:not(.copied) :global(svg:last-child) {display:none}
+</style>

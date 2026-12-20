@@ -17,7 +17,7 @@ function text(name: string, content: string): TextFile {
 
 const compose = `services:
   boxbox:
-    image: ghcr.io/jr4dh3y/boxbox:v0.3.2
+    image: ghcr.io/jr4dh3y/boxbox:v0.4.2
     restart: unless-stopped
     ports:
       - "8080:8080"
@@ -36,7 +36,7 @@ volumes:
   boxbox-data:
 `;
 
-const photos = ['alps', 'aurora', 'canyon', 'coast', 'desert', 'dusk', 'forest', 'glacier', 'harbor', 'lake', 'meadow', 'ridge', 'sunset'];
+const photos = ['Tide pools', 'West beach', 'Low tide', 'Across the bay', 'Cliff walk', 'Mooring', 'Lighthouse', 'Pasture', 'Valley', 'Back road', 'Lookout', 'Pier', 'Shoreline'];
 
 export function createSampleFs(): Folder {
   return folder('', [
@@ -49,12 +49,12 @@ export function createSampleFs(): Folder {
     ]),
     folder('storage', [
       folder('movies', [text('watchlist.md', '# Watchlist\n\n- [ ] Rush (2013)\n- [x] Senna (2010)\n- [ ] Ford v Ferrari (2019)\n')]),
-      folder('photos', [picture('city.jpg'), picture('mountains.jpg'), picture('ocean.jpg')]),
+      folder('photos', [picture('River.jpg'), picture('Summit.jpg'), picture('Across the bay.jpg')]),
       folder('stacks', [text('docker-compose.yml', compose)])
     ]),
     folder('archive', [
-      folder('2024', [picture('winter.jpg'), picture('spring.jpg')]),
-      folder('2025', [picture('roadtrip.jpg'), text('index.md', '# 2025\n\nScans and exports, sorted by month.\n')])
+      folder('2024', [picture('Fog.jpg'), picture('Blossoms.jpg')]),
+      folder('2025', [picture('Back road.jpg'), text('index.md', '# 2025\n\nScans and exports, sorted by month.\n')])
     ]),
     folder('backups', [
       text('nightly.log', '02:00:01 snapshot started\n02:03:44 59.67 GB in 18,204 files\n02:03:45 snapshot 7f3a91c saved\n02:03:45 pruned 2 snapshots older than 30 days\n'),
@@ -62,7 +62,7 @@ export function createSampleFs(): Folder {
     ]),
     folder('home', [
       folder('Desktop', [text('todo.txt', 'label the new drives\nrenew the domain\nmove photos off the phone\n')]),
-      folder('Downloads', [picture('wallpaper.jpg'), text('release-notes.md', '# BoxBox v0.3.2\n\nSecurity and desktop pairing fixes.\n')]),
+      folder('Downloads', [picture('Hills.jpg'), text('release-notes.md', '# BoxBox v0.4.2\n\nCopy files between local folders and a paired server.\n')]),
       folder('Documents', [
         text('Caddyfile', 'files.example.com {\n\treverse_proxy localhost:8080\n}\n'),
         text('docker-compose.yml', compose),
@@ -70,7 +70,27 @@ export function createSampleFs(): Folder {
       ]),
       folder('Music', [text('playlist.m3u', '#EXTM3U\nlofi/01-rain.flac\nlofi/02-night-drive.flac\n')]),
       folder('Pictures', [
-        folder('2026', [folder('summer-trip', ['coast-797.jpg', 'harbor-411.jpg', 'ocean-235.jpg', 'sunset-758.jpg'].map(picture))]),
+        folder('Posters', [
+          { kind: 'image', name: 'Bloom.jpg', src: '/media/posters/Bloom.jpg', bytes: 29432 },
+          { kind: 'image', name: 'Chroma.jpg', src: '/media/posters/Chroma.jpg', bytes: 36949 },
+          { kind: 'image', name: 'Current.jpg', src: '/media/posters/Current.jpg', bytes: 60585 },
+          { kind: 'image', name: 'Drift.jpg', src: '/media/posters/Drift.jpg', bytes: 40073 },
+          { kind: 'image', name: 'Echo.jpg', src: '/media/posters/Echo.jpg', bytes: 39940 },
+          { kind: 'image', name: 'Field.jpg', src: '/media/posters/Field.jpg', bytes: 36199 },
+          { kind: 'image', name: 'Light.jpg', src: '/media/posters/Light.jpg', bytes: 52246 },
+          { kind: 'image', name: 'Orbit.jpg', src: '/media/posters/Orbit.jpg', bytes: 50446 },
+          { kind: 'image', name: 'Phase.jpg', src: '/media/posters/Phase.jpg', bytes: 45869 },
+          { kind: 'image', name: 'Prism.jpg', src: '/media/posters/Prism.jpg', bytes: 41195 },
+          { kind: 'image', name: 'Prismatics.jpg', src: '/media/posters/Prismatics.jpg', bytes: 36087 },
+          { kind: 'image', name: 'Pulse.jpg', src: '/media/posters/Pulse.jpg', bytes: 45143 },
+          { kind: 'image', name: 'Signal.jpg', src: '/media/posters/Signal.jpg', bytes: 31630 },
+          { kind: 'image', name: 'Spiral.jpg', src: '/media/posters/Spiral.jpg', bytes: 37621 },
+          { kind: 'image', name: 'Stack.jpg', src: '/media/posters/Stack.jpg', bytes: 51181 },
+          { kind: 'image', name: 'Tempo.jpg', src: '/media/posters/Tempo.jpg', bytes: 36772 },
+          { kind: 'image', name: 'Tilt.jpg', src: '/media/posters/Tilt.jpg', bytes: 37157 },
+          { kind: 'image', name: 'Wave.jpg', src: '/media/posters/Wave.jpg', bytes: 30999 },
+        ]),
+        folder('2026', [folder('summer-trip', ['Tide pools.jpg', 'Mooring.jpg', 'West beach.jpg', 'Cliff walk.jpg'].map(picture))]),
         ...photos.map((name) => picture(`${name}.jpg`))
       ]),
       folder('Videos')

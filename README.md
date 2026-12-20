@@ -36,6 +36,10 @@
 
 BoxBox is a self-hosted file manager for homelab and NAS-style servers. It provides a browser UI for mounted Linux paths, large file and folder uploads, previews, code editing, search, share links, and background file operations.
 
+[![Deploy to ZopDay](https://zop.dev/deploytozopday-inkhard.svg)](https://zop.dev/zopday/app/deploy?image=ghcr.io%2Fjr4dh3y%2Fboxbox%3Av0.4.2&port=8080&name=boxbox&env=BOXBOX_JWT_SECRET%3D&cpu=250m&memory=512Mi&utm_source=github&utm_medium=one_click&utm_content=boxbox)
+
+Before deploying, set `BOXBOX_JWT_SECRET` in ZopDay and attach persistent storage for `/data` and `/home/user`. See [ZopDay setup](docs/docker.md#deploy-to-zopday) for the first sign-in.
+
 ## At a Glance
 
 - Single Docker container: Go backend embeds a SvelteKit frontend
@@ -47,11 +51,11 @@ BoxBox is a self-hosted file manager for homelab and NAS-style servers. It provi
 `frontend/` contains the Svelte UI, `desktop/` a native Windows and Linux file manager written in Rust with GPUI, and `website/` the marketing site. The Go API stays in `backend/`. Run `bun run dev:desktop` to open the desktop app on your own files; it can also browse a BoxBox server. See [the desktop README](desktop/README.md).
 
 <p align="center">
-  <a href="https://boxbox.radhey.dev/media/boxbox-promo.mp4">
-    <img src=".github/assets/promo-thumbnail.jpg" alt="Watch the 40-second BoxBox promo" width="860">
+  <a href="https://boxbox.radhey.dev/media/boxbox-pass-it-on.mp4">
+    <img src="website/public/media/boxbox-pass-it-on.webp" alt="Watch the 34-second BoxBox promo" width="860">
   </a>
   <br>
-  <sub>Watch BoxBox in 40 seconds. Music: <a href="https://www.youtube.com/watch?v=LL9VJAljSQs">“the kill 2” by Lex Amarni &amp; 2muchmotion</a>.</sub>
+  <sub>BoxBox in 34 seconds · <a href="https://www.youtube.com/watch?v=0JQ9k6kcKVs">“BABY ANGEL” by NAYEON</a> · <a href="https://boxbox.radhey.dev/media/boxbox-promo.mp4">Previous film (40s)</a></sub>
 </p>
 
 ## Community mentions

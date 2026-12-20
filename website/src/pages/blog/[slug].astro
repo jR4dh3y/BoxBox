@@ -1,5 +1,5 @@
 ---
-import { ArrowRight, ArrowUpRight } from '@lucide/astro';
+import { ArrowRight } from '@lucide/astro';
 import Layout from '../../layouts/Layout.astro';
 import SiteNav from '../../components/SiteNav.astro';
 import SiteFooter from '../../components/SiteFooter.astro';
@@ -10,7 +10,6 @@ import {
   readBlogMarkdown,
   renderBlogArticle,
 } from '../../lib/blog';
-import { getDocSlugs } from '../../lib/docs';
 
 export function getStaticPaths() {
   return blogPosts.map((post) => ({ params: { slug: post.slug }, props: { post } }));
@@ -18,8 +17,6 @@ export function getStaticPaths() {
 
 const { post } = Astro.props;
 const { segments, headings, readingMinutes } = await renderBlogArticle(readBlogMarkdown(post.slug));
-const docSlugs = new Set(getDocSlugs());
-const releaseNotesHref = docSlugs.has(post.version) ? `/docs/${post.version}/` : '/docs/release-notes/';
 const githubReleaseHref = `https://github.com/jR4dh3y/BoxBox/releases/tag/${post.version}`;
 ---
 
@@ -72,10 +69,10 @@ const githubReleaseHref = `https://github.com/jR4dh3y/BoxBox/releases/tag/${post
                 <ArrowRight class="h-4 w-4" aria-hidden="true" />
               </a>
               <a
-                href={releaseNotesHref}
+                href="/docs/release-notes/"
                 class="inline-flex min-h-11 items-center gap-1.5 rounded-lg border border-border-primary px-4 py-2.5 text-sm font-medium text-text-primary transition-colors hover:border-text-muted hover:text-white"
               >
-                Full release notes
+                Latest release notes
               </a>
             </div>
 
@@ -83,7 +80,6 @@ const githubReleaseHref = `https://github.com/jR4dh3y/BoxBox/releases/tag/${post
               <a href="/docs/desktop/" class="transition-colors hover:text-white">Desktop guide</a>
               <a href={githubReleaseHref} target="_blank" rel="noopener" class="inline-flex items-center gap-1 transition-colors hover:text-white">
                 GitHub release
-                <ArrowUpRight class="h-3.5 w-3.5 text-text-muted" aria-hidden="true" />
               </a>
             </div>
           </footer>
