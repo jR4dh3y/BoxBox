@@ -530,7 +530,7 @@ html[data-accent-transition="true"] :where([class*="accent"], [class*="selection
   mask-image: none;
 }
 
-a[target="_blank"]:not(.group),
+a[target="_blank"]:not(.group, .box-button),
 a[target="_blank"].group > span:first-child {
   text-decoration: underline 1px color-mix(in srgb, currentColor 45%, transparent);
   text-underline-offset: .24em;
