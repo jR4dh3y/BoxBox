@@ -106,8 +106,8 @@ EXPOSE 8080
 HEALTHCHECK --interval=30s --timeout=3s --start-period=5s --retries=3 \
     CMD wget -qO- http://localhost:8080/health | grep -q 'ok' || exit 1
 
-# The entrypoint needs root to fix volume ownership and then drops to PUID/PGID.
-# NAS mode keeps root because its supervisor needs SETUID/SETGID. The first
-# ENTRYPOINT argument must stay the server binary: the script asks it for the
-# init mode and data directory before starting it.
-ENTRYPOINT ["/usr/local/bin/docker-entrypoint.sh", "/app/server"]
+COPY website/public/media/posters/ /app/samples/Posters/
+COPY website/public/media/coast/*.jpg /app/samples/Coast/
+ENV GOMEMLIMIT=300MiB GOMAXPROCS=2
+USER boxbox:boxbox
+ENTRYPOINT ["/app/server", "--public-demo"]

@@ -34,6 +34,10 @@ import (
 )
 
 func main() {
+	if len(os.Args) == 2 && os.Args[1] == "--public-demo" {
+		runDemo()
+		return
+	}
 	// Parse command line flags
 	flag.CommandLine.Init(os.Args[0], flag.ContinueOnError)
 	configPath := flag.String("config", "", "Path to configuration file")

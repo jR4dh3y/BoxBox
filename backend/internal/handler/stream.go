@@ -38,12 +38,16 @@ func NewStreamHandler(fileService service.FileService, maxUploadMB int) *StreamH
 }
 
 func NewStreamHandlerWithThumbnails(fileService service.FileService, maxUploadMB int, thumbnails service.ThumbnailService) *StreamHandler {
+	return NewStreamHandlerWithTemp(fileService, maxUploadMB, thumbnails, config.DefaultUploadTempDir)
+}
+
+func NewStreamHandlerWithTemp(fileService service.FileService, maxUploadMB int, thumbnails service.ThumbnailService, temp string) *StreamHandler {
 	if maxUploadMB <= 0 {
 		maxUploadMB = config.DefaultMaxUploadMB
 	}
 	return &StreamHandler{
 		fileService:      fileService,
-		uploadService:    service.NewUploadService(fileService, config.DefaultUploadTempDir),
+		uploadService:    service.NewUploadService(fileService, temp),
 		thumbnailService: thumbnails,
 		maxUploadBytes:   int64(maxUploadMB) * 1024 * 1024,
 	}

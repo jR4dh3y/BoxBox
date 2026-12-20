@@ -54,7 +54,11 @@ func newFileStack(fsys filesystem.FS, identity *service.Identity, archiveTemps *
 			return nil, err
 		}
 	}
-	streamHandler := handler.NewStreamHandlerWithThumbnails(fileService, cfg.MaxUploadMB, thumbnails)
+	temp := config.DefaultUploadTempDir
+	if demo, ok := fsys.(*demoFS); ok {
+		temp = demo.temp
+	}
+	streamHandler := handler.NewStreamHandlerWithTemp(fileService, cfg.MaxUploadMB, thumbnails, temp)
 	guarded := func(register func(chi.Router)) http.Handler {
 		r := chi.NewRouter()
 		r.Use(middleware.MountPointGuard(mountPoints))
