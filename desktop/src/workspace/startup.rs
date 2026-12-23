@@ -9,16 +9,18 @@ use std::sync::Arc;
 
 use anyhow::Result;
 use async_channel::{Receiver, TryRecvError};
-use gpui::Context;
+use gpui::{Context, WindowBackgroundAppearance};
 
 use super::{launch_path, PaneTarget, Preferences, StartLocation, Workspace};
 use crate::api::{Api, DriveStats, FileInfo, MountPoint};
 use crate::pane::View;
+use crate::settings_state::DesktopSettings;
 
 /// What `Workspace::new` starts from.
 pub struct Startup {
     pub(super) api: Arc<Api>,
     pub(super) preferences: Preferences,
+    pub(super) desktop_settings: DesktopSettings,
     pub(super) folder_views: super::folder_views::FolderViews,
     pub(super) drive_names: super::drive_names::DriveNames,
     /// The virtual path to open; empty for the drive list.
@@ -48,6 +50,10 @@ pub(super) struct DrivesRead {
 }
 
 impl Startup {
+    pub(crate) fn window_background(&self) -> WindowBackgroundAppearance {
+        super::appearance::window_background_appearance(self.desktop_settings.transparent)
+    }
+
     pub(crate) fn integrates_window_controls(&self) -> bool {
         #[cfg(windows)]
         {
@@ -90,11 +96,12 @@ impl Startup {
     pub fn deferred(api: Api, argument: &str) -> Self {
         let api = Arc::new(api);
         let preferences = Preferences::load();
+        let desktop_settings = DesktopSettings::load();
         let (path, fallback) = match argument.is_empty() {
             false => (launch_path(&api, argument), false),
             true => (start_path(&api, preferences.start_location), true),
         };
-        Self { api, preferences, folder_views: super::folder_views::FolderViews::load(), drive_names: super::drive_names::DriveNames::load(), path, fallback, prefetch: None }
+        Self { api, preferences, desktop_settings, folder_views: super::folder_views::FolderViews::load(), drive_names: super::drive_names::DriveNames::load(), path, fallback, prefetch: None }
     }
 }
 
@@ -183,5 +190,24 @@ fn receive<T: 'static>(
                 this.update(cx, |this, cx| apply(this, value, cx)).ok();
             })
             .detach(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn startup_window_background_matches_transparency_preference() {
+        let mut settings = DesktopSettings::default();
+        assert_eq!(
+            super::super::appearance::window_background_appearance(settings.transparent),
+            WindowBackgroundAppearance::Opaque,
+        );
+        settings.transparent = true;
+        assert_eq!(
+            super::super::appearance::window_background_appearance(settings.transparent),
+            WindowBackgroundAppearance::Blurred,
+        );
     }
 }
