@@ -61,7 +61,7 @@ BoxBox is a self-hosted file manager for homelabs and NAS servers — a single D
 - **Preview & edit:** Quick Look (`Space`) for media, PDFs, and documents, plus a built-in Monaco code editor.
 - **Share links:** Expiring, revocable links (view, upload, or full access) that work without a recipient account ([guide](docs/share-nas-folder.md)).
 - **NAS users & auth:** Map accounts to real [NAS users and groups](docs/nas.md), configure read-only mounts, and sign in with OpenID Connect.
-- **Background jobs & desktop sync:** Copy, move, delete, ZIP downloads, and direct transfers with the native desktop app.
+- **Background jobs & desktop transfers:** Copy, move, delete, ZIP downloads, and direct transfers with the native desktop app.
 
 ## Quick Start
 
