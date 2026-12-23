@@ -19,17 +19,66 @@ pub struct FileInfo {
     pub path: String,
     pub size: u64,
     pub is_dir: bool,
-    #[serde(default)]
-    pub hidden: bool,
+    /// A server sends `"hidden": true` for an entry its folder's `.hidden` names.
+    #[serde(default, deserialize_with = "hidden_flag")]
+    pub hidden: Hidden,
     /// Milliseconds since the Unix epoch. A number, not the server's RFC 3339
     /// text: a 20,000-entry folder sorted by date parsed every one of them.
     #[serde(default, deserialize_with = "rfc3339_millis")]
     pub mod_time: Option<i64>,
 }
 
+/// How an entry is hidden besides by a dot name.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Hidden {
+    #[default]
+    No,
+    /// Named in its folder's `.hidden` file, or carrying Windows' hidden
+    /// attribute: what Hide sets and Unhide clears.
+    Marked,
+    /// A Windows system file, hidden whatever its hidden attribute says.
+    #[cfg_attr(not(windows), allow(dead_code))]
+    System,
+}
+
 impl FileInfo {
     pub fn is_hidden(&self) -> bool {
-        self.hidden || self.name.starts_with('.')
+        self.hidden != Hidden::No || self.name.starts_with('.')
+    }
+
+    /// Whether Unhide shows it again; a dot name stays hidden until it is renamed.
+    pub fn can_unhide(&self) -> bool {
+        self.hidden == Hidden::Marked && !self.name.starts_with('.')
+    }
+}
+
+fn hidden_flag<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Hidden, D::Error> {
+    Ok(if bool::deserialize(deserializer)? { Hidden::Marked } else { Hidden::No })
+}
+
+/// What the item menu's Hide or Unhide does to a selection: Hide while any item
+/// is shown, as Pin does for a folder, else Unhide; with the paths it changes.
+#[derive(Debug, PartialEq, Eq)]
+pub enum HiddenChange {
+    Hide(Vec<String>),
+    Unhide(Vec<String>),
+}
+
+impl HiddenChange {
+    pub fn of(items: &[FileInfo]) -> Self {
+        let paths = |keep: fn(&FileInfo) -> bool| items.iter().filter(|item| keep(item)).map(|item| item.path.clone()).collect::<Vec<_>>();
+        let shown = paths(|item| !item.is_hidden());
+        if shown.is_empty() {
+            Self::Unhide(paths(FileInfo::can_unhide))
+        } else {
+            Self::Hide(shown)
+        }
+    }
+
+    pub fn paths(&self) -> &[String] {
+        match self {
+            Self::Hide(paths) | Self::Unhide(paths) => paths,
+        }
     }
 }
 
@@ -430,6 +479,16 @@ impl Api {
         }
     }
 
+    /// Hides or shows entries without renaming them: by their folder's `.hidden`
+    /// on Linux and on a server, by the hidden attribute on Windows.
+    pub fn set_hidden(&self, paths: &[String], hidden: bool) -> Result<()> {
+        let _span = crate::profile::span("api.set_hidden").with(|| paths.len().to_string());
+        match &self.provider {
+            Provider::Local(local) => local.set_hidden(paths, hidden),
+            Provider::Remote(remote) => paths.iter().try_for_each(|path| remote.set_hidden(path, hidden)),
+        }
+    }
+
     pub fn delete(&self, path: &str, confirm: bool) -> Result<()> {
         let _span = crate::profile::span("api.delete").with(|| path.to_string());
         match &self.provider {
@@ -652,7 +711,7 @@ mod tests {
             path: String::new(),
             size: 12,
             is_dir: false,
-            hidden: false,
+            hidden: Hidden::No,
             mod_time: None,
         }
     }
@@ -676,6 +735,19 @@ mod tests {
         let item: FileInfo = serde_json::from_str(r#"{"name":"a","size":1,"isDir":false}"#).unwrap();
         assert_eq!(item.mod_time, None);
         assert_eq!(mod_time(std::time::UNIX_EPOCH - std::time::Duration::from_millis(5)), Some(-5));
+    }
+
+    #[test]
+    fn a_servers_hidden_flag_is_a_mark_unhide_takes_back() {
+        let listed: FileInfo = serde_json::from_str(r#"{"name":"a","size":1,"isDir":false,"hidden":true}"#).unwrap();
+        let plain: FileInfo = serde_json::from_str(r#"{"name":"b","size":1,"isDir":false}"#).unwrap();
+        assert_eq!((listed.hidden, plain.hidden), (Hidden::Marked, Hidden::No));
+        let item = |name: &str, hidden| FileInfo { path: format!("home/{name}"), hidden, ..entry(name) };
+        let (shown, marked, dotted, system) = (item("a", Hidden::No), item("b", Hidden::Marked), item(".c", Hidden::Marked), item("d", Hidden::System));
+        assert_eq!(HiddenChange::of(&[shown.clone(), marked.clone()]), HiddenChange::Hide(vec!["home/a".into()]));
+        // A dot name and a system file stay hidden whatever Unhide does, so it leaves them alone.
+        assert_eq!(HiddenChange::of(&[marked, dotted.clone(), system.clone()]), HiddenChange::Unhide(vec!["home/b".into()]));
+        assert_eq!(HiddenChange::of(&[dotted, system]), HiddenChange::Unhide(Vec::new()));
     }
 
     #[test]

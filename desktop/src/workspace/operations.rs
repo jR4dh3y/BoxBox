@@ -1298,6 +1298,17 @@ impl Workspace {
         self.paste_into(target, cx);
     }
 
+    /// Hide or Unhide, as the item menu names it for the selection.
+    pub(crate) fn context_change_hidden(&mut self, cx: &mut Context<Self>) {
+        let Some((target, items)) = self.context_selection() else {
+            return;
+        };
+        self.context_menu = None;
+        if self.ensure_writable(target, cx) {
+            self.change_hidden(target, crate::api::HiddenChange::of(&items), cx);
+        }
+    }
+
     pub(crate) fn context_rename(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some((target, items)) = self.context_selection() else {
             return;

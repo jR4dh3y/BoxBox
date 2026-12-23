@@ -270,8 +270,8 @@ func TestPatchChangesTheModeOrSavesContent(t *testing.T) {
 	if rec := patch(router, `{"content":"new"}`); rec.Code != http.StatusOK {
 		t.Fatalf("save: %d %s", rec.Code, rec.Body.String())
 	}
-	// A body must hold exactly one of content and mode: none of these may empty the file.
-	for _, body := range []string{`{}`, `{"mode":null}`, `{"content":null}`, `{"content":"","mode":null}`, `{"mode":0,"content":null}`, `{"mode":420,"content":"x"}`, `{"mode":512}`, `{"mode":-1}`} {
+	// A body must hold exactly one of content, mode and hidden: none of these may empty the file.
+	for _, body := range []string{`{}`, `{"mode":null}`, `{"content":null}`, `{"content":"","mode":null}`, `{"mode":0,"content":null}`, `{"mode":420,"content":"x"}`, `{"mode":512}`, `{"mode":-1}`, `{"hidden":null}`, `{"hidden":"yes"}`, `{"hidden":true,"content":""}`, `{"hidden":false,"mode":420}`} {
 		rec := patch(router, body)
 		var response model.ErrorResponse
 		if err := json.Unmarshal(rec.Body.Bytes(), &response); err != nil || rec.Code != http.StatusBadRequest || response.Code != model.ErrCodeValidationError {
@@ -283,6 +283,15 @@ func TestPatchChangesTheModeOrSavesContent(t *testing.T) {
 	}
 	if info, err := os.Stat(notes); err != nil || info.Mode().Perm() != 0o644 {
 		t.Fatalf("a refused body changed the mode to %v, %v", info.Mode(), err)
+	}
+	if rec := patch(router, `{"hidden":true}`); rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"hidden":true`) {
+		t.Fatalf("hide: %d %s", rec.Code, rec.Body.String())
+	}
+	if content, err := os.ReadFile(filepath.Join(home, ".hidden")); err != nil || string(content) != "notes.txt\n" {
+		t.Fatalf(".hidden = %q, %v", content, err)
+	}
+	if rec := patch(router, `{"hidden":false}`); rec.Code != http.StatusOK || strings.Contains(rec.Body.String(), `"hidden"`) {
+		t.Fatalf("unhide: %d %s", rec.Code, rec.Body.String())
 	}
 
 	for _, refusal := range []struct {

@@ -33,6 +33,7 @@ import { browseRequests } from './requests.svelte';
 import { rememberUse } from './recentUse';
 import { parseTemplateAction } from './templates';
 import { parentFolder } from './details';
+import { hiddenChange, type HiddenChange } from './hiddenChange';
 
 function errorMessage(error: unknown, fallback: string): string {
 	return error instanceof Error ? error.message : fallback;
@@ -229,6 +230,27 @@ export function useBrowseActions(
 		}
 	}
 
+	/** Hide or Unhide, then the folders that hold the items list them again. */
+	async function changeHidden(change: HiddenChange) {
+		const signal = browseRequests.sessionSignal;
+		try {
+			const { setItemsHidden } = await import('./mutations.js');
+			await setItemsHidden(change.items, change.kind === 'hide', signal);
+		} catch (error) {
+			if (signal.aborted) return;
+			const fallback = change.kind === 'hide' ? 'Could not hide it' : 'Could not unhide it';
+			toastStore.error(errorMessage(error, fallback));
+		}
+		// Some may have changed before a failure.
+		if (signal.aborted) return;
+		const folders = [location.path, ...change.items.map((item) => parentFolder(item.path))];
+		await Promise.all(
+			folders
+				.filter((folder, index) => folders.indexOf(folder) === index)
+				.map((folder) => browseRequests.changed(folder))
+		);
+	}
+
 	async function clearRecent() {
 		// Only the sign-in that chose Clear may clear, even after a slow load or a token refresh.
 		const signal = browseRequests.sessionSignal;
@@ -423,6 +445,8 @@ export function useBrowseActions(
 						'cut',
 						'paste',
 						'rename',
+						'hide',
+						'unhide',
 						'delete',
 						'compress',
 						'create-link'
@@ -499,6 +523,12 @@ export function useBrowseActions(
 				case 'rename':
 					if (only) startRename(only);
 					break;
+				case 'hide':
+				case 'unhide': {
+					const change = hiddenChange(items);
+					if (change.kind === action && change.items.length > 0) await changeHidden(change);
+					break;
+				}
 				case 'compress':
 					// The job may run for minutes; the menu does not wait for it.
 					if (supportsServerTransfer(items)) void compress(items);

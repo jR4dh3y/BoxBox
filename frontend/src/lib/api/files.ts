@@ -32,6 +32,11 @@ export interface FileInfo {
 	mimeType?: string;
 	/** Set on a symlink whose target is inside its mount; the other fields describe the link. */
 	link?: LinkTarget;
+	/**
+	 * Set when the folder's .hidden file names the item, which Unhide takes back. A dot name
+	 * hides an item without it; `isHidden` in `browse/hidden.ts` tests both.
+	 */
+	hidden?: true;
 }
 
 /** What a symlink points to. */
@@ -136,7 +141,7 @@ interface MessageResponse {
 export function parseFile(value: unknown, source: PathReference): FileInfo {
 	const file = record(value, 'file');
 	const link = parseLinkTarget(file.link);
-	return {
+	const info: FileInfo = {
 		name: string(file.name, 'file name'),
 		path: qualifyPath(source, string(file.path, 'file path')),
 		size: number(file.size, 'file size'),
@@ -146,6 +151,9 @@ export function parseFile(value: unknown, source: PathReference): FileInfo {
 		mimeType: optionalString(file.mimeType, 'MIME type'),
 		...(link ? { link } : {})
 	};
+	// Left out unless the folder's .hidden names the item.
+	if (file.hidden !== undefined && boolean(file.hidden, 'hidden flag')) info.hidden = true;
+	return info;
 }
 
 function parseRoots(

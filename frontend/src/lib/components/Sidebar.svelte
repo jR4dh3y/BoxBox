@@ -25,7 +25,7 @@
 	import type { MountPoint } from '#lib/api/files.js';
 	import { draggedSources, type FileDropTarget } from '#lib/browse/fileDrag.js';
 	import type { Place } from '#lib/browse/placeMenu.js';
-	import { hoverPoint, type HoverPoint } from '#lib/browse/hoverPoint.js';
+	import { hoverPoint, type SidebarHover } from '#lib/browse/hoverPoint.js';
 
 	interface Props {
 		currentPath?: string;
@@ -36,8 +36,8 @@
 		onNavigate?: (path: string) => void;
 		/** Path of the folder under the pointer, or null once it leaves */
 		onFolderHover?: (path: string | null) => void;
-		/** The pointer is on a drive's row, or null once it leaves or presses; its card waits for it to rest. */
-		onDriveHover?: (drive: { path: string; name: string; at: HoverPoint } | null) => void;
+		/** The pointer is on a drive, place or favorite, or null once it leaves or presses; its card waits for it to rest. */
+		onRowHover?: (row: SidebarHover | null) => void;
 		/** On narrow windows the sidebar is a drawer, shown only while this is true. */
 		open?: boolean;
 		onClose?: () => void;
@@ -58,7 +58,7 @@
 		roots = [],
 		onNavigate,
 		onFolderHover,
-		onDriveHover,
+		onRowHover,
 		open = false,
 		onClose,
 		dropTarget,
@@ -127,9 +127,24 @@
 		return list;
 	});
 
-	/** Overview's row is the drives page, which shows every card already. */
-	function restOnDrive(drive: { path: string; name: string }, event: PointerEvent) {
-		if (drive.path) onDriveHover?.({ path: drive.path, name: drive.name, at: hoverPoint(event) });
+	function rest(
+		kind: 'drive' | 'place' | 'favorite',
+		{ path, name }: { path: string; name: string },
+		event: PointerEvent
+	) {
+		const at = hoverPoint(event);
+		onRowHover?.(
+			kind !== 'drive'
+				? { kind: 'folder', folder: { kind, path, name }, at }
+				: // Overview's row is the drives page, which shows every card already.
+					path
+					? { kind: 'drive', path, name, at }
+					: null
+		);
+	}
+
+	function restOnRecent(event: PointerEvent) {
+		onRowHover?.({ kind: 'folder', folder: { kind: 'recent' }, at: hoverPoint(event) });
 	}
 
 	function isActive(path: string): boolean {
@@ -200,14 +215,14 @@
 		}}
 		onpointerenter={(event) => {
 			if (item.path) onFolderHover?.(item.path);
-			if (kind === 'drive') restOnDrive(item, event);
+			rest(kind, item, event);
 		}}
-		onpointermove={(event) => kind === 'drive' && restOnDrive(item, event)}
+		onpointermove={(event) => rest(kind, item, event)}
 		onpointerleave={() => {
 			onFolderHover?.(null);
-			if (kind === 'drive') onDriveHover?.(null);
+			onRowHover?.(null);
 		}}
-		onpointerdown={() => kind === 'drive' && onDriveHover?.(null)}
+		onpointerdown={() => onRowHover?.(null)}
 	>
 		{#if item.serverIcon}<DeploymentIcon icon={item.serverIcon} />{:else}<Icon
 				size={16}
@@ -273,6 +288,10 @@
 								onRecent?.();
 								onClose?.();
 							}}
+							onpointerenter={restOnRecent}
+							onpointermove={restOnRecent}
+							onpointerleave={() => onRowHover?.(null)}
+							onpointerdown={() => onRowHover?.(null)}
 						>
 							<Clock size={16} class="shrink-0 opacity-80" />Recent
 						</button>

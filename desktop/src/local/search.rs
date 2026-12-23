@@ -1,7 +1,7 @@
 //! Searching local folders by name: a breadth-first walk, so near results come
 //! first, that reports its best matches while it runs and stops when told to.
 
-use std::collections::VecDeque;
+use std::collections::{HashSet, VecDeque};
 use std::fs;
 use std::path::PathBuf;
 use std::sync::atomic::Ordering;
@@ -25,6 +25,8 @@ struct Found {
     real: PathBuf,
     parent: String,
     inspected: bool,
+    /// Named in its folder's `.hidden`, which inspecting the entry alone does not tell.
+    listed: bool,
 }
 
 impl LocalFiles {
@@ -34,7 +36,10 @@ impl LocalFiles {
         best_by(found, |found| &found.hit);
         found.retain_mut(|found| {
             if !found.inspected {
-                let Ok(item) = self.info_for_path(mount, &found.parent, &found.real) else { return false };
+                let Ok(mut item) = self.info_for_path(mount, &found.parent, &found.real) else { return false };
+                if found.listed {
+                    item.hidden = crate::api::Hidden::Marked;
+                }
                 (found.hit.item, found.inspected) = (item, true);
             }
             true
@@ -60,21 +65,30 @@ impl LocalFiles {
                 break;
             }
             let entries = match fs::read_dir(&directory) {
-                Ok(entries) => entries,
+                Ok(entries) => entries.flatten().collect::<Vec<_>>(),
                 Err(error) if directory == start => {
                     return Err(error).with_context(|| format!("cannot search {}", request.path));
                 }
                 // A folder this user cannot read hides its contents, not the search.
                 Err(_) => continue,
             };
-            for entry in entries.flatten() {
+            // The folder's `.hidden`, read only when it has one.
+            #[cfg(unix)]
+            let listed = match entries.iter().any(|entry| entry.file_name() == super::hidden_list::NAME) {
+                true => super::hidden_list::names(&directory),
+                false => HashSet::new(),
+            };
+            #[cfg(not(unix))]
+            let listed = HashSet::<String>::new();
+            for entry in entries {
                 let name = entry.file_name();
                 let Some(name) = name.to_str() else { continue };
-                if !request.hidden && name.starts_with('.') {
+                let is_listed = listed.contains(name);
+                if !request.hidden && (name.starts_with('.') || is_listed) {
                     continue;
                 }
                 #[cfg(windows)]
-                if !request.hidden && entry.metadata().is_ok_and(|metadata| super::hidden_attribute(&metadata)) {
+                if !request.hidden && entry.metadata().is_ok_and(|metadata| super::hidden_attribute(&metadata) != crate::api::Hidden::No) {
                     continue;
                 }
                 let is_folder = entry.file_type().is_ok_and(|kind| kind.is_dir());
@@ -88,8 +102,8 @@ impl LocalFiles {
                 virtual_path.push('/');
                 virtual_path.push_str(name);
                 if let Some(rank) = rank {
-                    let item = FileInfo { name: name.to_owned(), path: virtual_path.clone(), size: 0, is_dir: is_folder, hidden: false, mod_time: None };
-                    hits.push(Found { hit: Hit { item, rank, depth }, real: path.clone(), parent: virtual_directory.clone(), inspected: false });
+                    let item = FileInfo { name: name.to_owned(), path: virtual_path.clone(), size: 0, is_dir: is_folder, hidden: crate::api::Hidden::No, mod_time: None };
+                    hits.push(Found { hit: Hit { item, rank, depth }, real: path.clone(), parent: virtual_directory.clone(), inspected: false, listed: is_listed });
                     unreported = true;
                 }
                 if is_folder && !skip_search_directory(&mount, &path) {
@@ -160,6 +174,20 @@ mod tests {
         assert_eq!(find(&local, "home", "report", false), ["home/docs/report.pdf"]);
         // Exact names lead, by name when equally deep; `.report` only holds the word.
         assert_eq!(find(&local, "home", "report", true), ["home/docs/report.pdf", "home/.cache/report.tmp", "home/.report"]);
+    }
+
+    #[test]
+    fn what_a_folders_hidden_list_names_is_hidden_from_search_too() {
+        let (fixture, local) = Fixture::new("listed", &["kept/report.tmp", "docs/report.pdf", "docs/report.txt"]);
+        fs::write(fixture.0.join(".hidden"), "kept\n").unwrap();
+        fs::write(fixture.0.join("docs/.hidden"), "report.txt\n").unwrap();
+        assert_eq!(find(&local, "home", "report", false), ["home/docs/report.pdf"]);
+        let (query, cancel) = (Query::parse("report"), AtomicBool::new(false));
+        let request = Request { path: "home", query: &query, hidden: true, cancel: &cancel };
+        let found = local.search(&request, &mut |_| {}).unwrap();
+        let marked: Vec<&str> = found.iter().filter(|item| item.can_unhide()).map(|item| item.path.as_str()).collect();
+        assert_eq!(marked, ["home/docs/report.txt"]);
+        assert_eq!(found.len(), 3);
     }
 
     #[test]

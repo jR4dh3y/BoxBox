@@ -206,7 +206,7 @@ fn read_folder(path: &Path) -> anyhow::Result<Vec<FileInfo>> {
             path: text,
             size: if metadata.is_dir() { 0 } else { metadata.len() },
             is_dir: metadata.is_dir(),
-            hidden: false,
+            hidden: crate::api::Hidden::No,
             mod_time: metadata.modified().ok().and_then(crate::api::mod_time),
         });
     }
@@ -537,7 +537,7 @@ impl Chooser {
                         Location::Server { api, path, .. } if path.is_empty() => Ok(api
                             .drives()?
                             .into_iter()
-                            .map(|drive| FileInfo { name: drive.label.clone().unwrap_or_else(|| drive.name.clone()), path: drive.name, size: 0, is_dir: true, hidden: false, mod_time: None })
+                            .map(|drive| FileInfo { name: drive.label.clone().unwrap_or_else(|| drive.name.clone()), path: drive.name, size: 0, is_dir: true, hidden: crate::api::Hidden::No, mod_time: None })
                             .collect()),
                         Location::Server { api, path, .. } => api.list(&path),
                     }
@@ -716,7 +716,7 @@ impl Chooser {
         let mut shown: Vec<FileInfo> = Vec::new();
         let mut index_of: HashMap<String, usize> = HashMap::new();
         for (index, item) in self.items.iter().enumerate() {
-            if !self.show_hidden && item.name.starts_with('.') {
+            if !self.show_hidden && item.is_hidden() {
                 continue;
             }
             if !query.is_empty() && !item.name.to_lowercase().contains(&query) {
@@ -1180,6 +1180,7 @@ impl Chooser {
                 .selected(self.selected.contains(&index))
                 .active(self.active == Some(row))
                 .cut(self.dimmed(item))
+                .hidden(item.is_hidden())
                 .zoom(self.list_zoom)
                 .decorate(Self::clickable("chooser-row", row, cx)),
         )
@@ -1197,6 +1198,7 @@ impl Chooser {
                 .selected(self.selected.contains(&index))
                 .active(self.active == Some(row))
                 .cut(self.dimmed(item))
+                .hidden(item.is_hidden())
                 .zoom(self.grid_zoom)
                 .width(width)
                 .decorate(Self::clickable("chooser-tile", row, cx)),

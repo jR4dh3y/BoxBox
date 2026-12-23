@@ -152,17 +152,7 @@ impl HoverCard {
 fn read_extra(api: &Api, item: &FileInfo, cancel: &AtomicBool) -> Extra {
     let real = api.local_path(&item.path).ok().flatten();
     if item.is_dir {
-        let totals = match &real {
-            Some(real) => crate::workspace::properties::local_totals(std::slice::from_ref(real), cancel),
-            // A server's folder: its own listing only, one request.
-            None => api.list(&item.path).ok().map(|items| Totals {
-                files: items.iter().filter(|item| !item.is_dir).count() as u64,
-                folders: items.iter().filter(|item| item.is_dir).count() as u64,
-                bytes: items.iter().map(|item| item.size).sum(),
-            }),
-        };
-        // The walk counts the folder itself.
-        let totals = totals.map(|totals| Totals { folders: totals.folders.saturating_sub(u64::from(real.is_some())), ..totals });
+        let totals = folder_totals(api, &item.path, real.as_deref(), cancel);
         return Extra { contents: Some(totals.map_or_else(|| Load::Failed("Could not read it".into()), Load::Loaded)), ..Extra::default() };
     }
     let Some(real) = real else { return Extra::default() };
@@ -177,6 +167,25 @@ fn read_extra(api: &Api, item: &FileInfo, cancel: &AtomicBool) -> Extra {
     Extra { contents: None, dimensions, opens_with }
 }
 
+/// What a folder holds: all the way down on this computer (`real`), a server's
+/// own listing in one request. `None` when it cannot be read.
+fn folder_totals(api: &Api, path: &str, real: Option<&std::path::Path>, cancel: &AtomicBool) -> Option<Totals> {
+    let totals = match real {
+        Some(real) => crate::workspace::properties::local_totals(&[real.to_path_buf()], cancel),
+        None => api.list(path).ok().map(|items| listing_totals(&items)),
+    };
+    // The walk counts the folder itself.
+    totals.map(|totals| Totals { folders: totals.folders.saturating_sub(u64::from(real.is_some())), ..totals })
+}
+
+fn listing_totals(items: &[FileInfo]) -> Totals {
+    Totals {
+        files: items.iter().filter(|item| !item.is_dir).count() as u64,
+        folders: items.iter().filter(|item| item.is_dir).count() as u64,
+        bytes: items.iter().map(|item| item.size).sum(),
+    }
+}
+
 /// The label in its column and the value beside it, wrapping under itself.
 fn row(label: &'static str, value: impl Into<SharedString>) -> gpui::Div {
     div()
@@ -189,6 +198,26 @@ fn row(label: &'static str, value: impl Into<SharedString>) -> gpui::Div {
 
 fn plural(count: u64, one: &str, many: &str) -> String {
     format!("{count} {}", if count == 1 { one } else { many })
+}
+
+/// Contains, and Size once counted when `sized`; a listing such as Recent has no size of its own.
+fn contents_rows(contents: &Load<Totals>, sized: bool) -> Vec<gpui::Div> {
+    match contents {
+        Load::Loaded(totals) => {
+            let mut parts = Vec::new();
+            if totals.folders > 0 {
+                parts.push(plural(totals.folders, "folder", "folders"));
+            }
+            parts.push(plural(totals.files, "file", "files"));
+            let mut rows = vec![row("Contains", parts.join(", "))];
+            if sized {
+                rows.push(row("Size", file_size(totals.bytes)));
+            }
+            rows
+        }
+        Load::Loading => vec![row("Contains", "Counting…")],
+        Load::Failed(error) => vec![row("Contains", error.clone())],
+    }
 }
 
 impl Render for HoverCard {
@@ -211,17 +240,7 @@ impl Render for HoverCard {
         };
         let mut rows = Vec::new();
         match &self.extra.contents {
-            Some(Load::Loaded(totals)) => {
-                let mut parts = Vec::new();
-                if totals.folders > 0 {
-                    parts.push(plural(totals.folders, "folder", "folders"));
-                }
-                parts.push(plural(totals.files, "file", "files"));
-                rows.push(row("Contains", parts.join(", ")));
-                rows.push(row("Size", file_size(totals.bytes)));
-            }
-            Some(Load::Loading) => rows.push(row("Contains", "Counting…")),
-            Some(Load::Failed(error)) => rows.push(row("Contains", error.clone())),
+            Some(contents) => rows.extend(contents_rows(contents, true)),
             None => rows.push(row("Size", file_size(self.item.size))),
         }
         if let Some((width, height)) = self.extra.dimensions {
@@ -410,5 +429,188 @@ impl Render for DriveHover {
                     .child(div().flex().flex_col().gap(px(4.)).children(self.details.iter().map(|(label, value)| drive_row(label, value.clone()))))
             });
         motion::enter_from("drive-hover-enter", card, motion::POPOVER, (-6., 0.), cx)
+    }
+}
+
+/// What a sidebar card for a place or favorite describes.
+#[derive(Clone)]
+pub(crate) enum SidebarFolder {
+    /// A place of the window's own provider, such as Downloads or Recent.
+    Place(String),
+    /// A favorite, by its place in the list.
+    Favorite(usize),
+}
+
+/// A sidebar folder's path, the provider that reads it, and where that is.
+struct PlaceSource {
+    path: String,
+    /// None for a server that is not connected, whose folder cannot be read now.
+    api: Option<Arc<Api>>,
+    origin: SharedString,
+}
+
+/// A place's or favorite's card in the sidebar: where the folder is and what
+/// it holds, since the row shows only its name. It counts as a row's card
+/// does, off the UI thread, and stops when it closes. No date: a folder's own
+/// changes only when an entry directly in it comes or goes.
+pub(crate) struct PlaceHover {
+    name: SharedString,
+    origin: SharedString,
+    /// The folder's full path, or a network address; Recent has none.
+    location: Option<String>,
+    /// Recent is a listing, whose size says nothing.
+    listing: bool,
+    contents: Option<Load<Totals>>,
+    cancel: Arc<AtomicBool>,
+    workspace: WeakEntity<Workspace>,
+    dismissed: bool,
+    due: bool,
+}
+
+impl Drop for PlaceHover {
+    fn drop(&mut self) {
+        self.cancel.store(true, Ordering::Relaxed);
+    }
+}
+
+impl Workspace {
+    /// The card for a sidebar place or favorite, unless Settings turn hover details off.
+    pub(crate) fn place_hover(&self, folder: SidebarFolder, name: SharedString, cx: &mut Context<Self>) -> Option<impl Fn(&mut Window, &mut App) -> AnyView + 'static> {
+        if !self.preferences.hover_details {
+            return None;
+        }
+        let workspace = cx.entity().downgrade();
+        // Worked out when the card opens, not each time the sidebar is drawn.
+        Some(move |_: &mut Window, cx: &mut App| -> AnyView {
+            let source = workspace.upgrade().and_then(|workspace| workspace.read(cx).place_source(&folder));
+            let (workspace, name) = (workspace.clone(), name.clone());
+            cx.new(|cx| PlaceHover::new(workspace, name, source, cx)).into()
+        })
+    }
+
+    fn place_source(&self, folder: &SidebarFolder) -> Option<PlaceSource> {
+        use crate::workspace::favorites::FavoriteProvider;
+        match folder {
+            SidebarFolder::Place(path) => Some(PlaceSource { path: path.clone(), api: Some(self.home.api.clone()), origin: self.provider_name(&self.home.api) }),
+            SidebarFolder::Favorite(index) => {
+                let favorite = self.favorites.entries.get(*index)?;
+                let (api, origin) = match &favorite.provider {
+                    FavoriteProvider::Local => (self.local_api().or_else(|| self.home.api.is_local().then(|| self.home.api.clone())), "This computer".into()),
+                    FavoriteProvider::Remote(url) => {
+                        let connection = self.desktop_settings.connections.iter().find(|connection| {
+                            favorite.connection_id.as_deref() == Some(connection.id.as_str()) || connection.url.trim_end_matches('/') == url.trim_end_matches('/')
+                        });
+                        let ready = connection.and_then(|connection| match self.servers.state(&connection.id) {
+                            Some(crate::workspace::servers::ServerState::Ready { api, .. }) => Some(api.clone()),
+                            _ => None,
+                        });
+                        let open = || self.tabs.iter().chain(self.split_panes.values()).map(|pane| pane.api.clone()).find(|api| api.server_url() == Some(url.as_str()));
+                        (ready.or_else(open), connection.map_or_else(|| url.clone(), |connection| connection.name.clone()).into())
+                    }
+                };
+                Some(PlaceSource { path: favorite.path.clone(), api, origin })
+            }
+        }
+    }
+
+    /// "This computer", or the saved name of the server `api` reaches.
+    fn provider_name(&self, api: &Api) -> SharedString {
+        let Some(url) = api.server_url() else { return "This computer".into() };
+        let saved = self.desktop_settings.connections.iter().find(|connection| connection.url.trim_end_matches('/') == url.trim_end_matches('/'));
+        saved.map_or_else(|| url.to_string(), |connection| connection.name.clone()).into()
+    }
+}
+
+impl PlaceHover {
+    fn new(workspace: WeakEntity<Workspace>, name: SharedString, source: Option<PlaceSource>, cx: &mut Context<Self>) -> Self {
+        let cancel = Arc::new(AtomicBool::new(false));
+        if let Some(workspace) = workspace.upgrade() {
+            cx.observe(&workspace, |_, _, cx| cx.notify()).detach();
+        }
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(EXTRA_DELAY).await;
+            this.update(cx, |card, cx| {
+                card.due = true;
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+        let Some(PlaceSource { path, api, origin }) = source else {
+            return Self { name, origin: SharedString::default(), location: None, listing: false, contents: None, cancel, workspace, dismissed: false, due: false };
+        };
+        let listing = path == crate::local::RECENT;
+        // A bookmark of a network share holds its address, which only GVfs reads.
+        let address = path.contains("://");
+        let location = match &api {
+            _ if listing => None,
+            _ if address => Some(path.clone()),
+            Some(api) if api.is_local() => api.lexical_path(&path).map(|real| crate::local::display_location(&real)),
+            _ => Some(path.clone()),
+        };
+        let mut card = Self { name, origin, location, listing, contents: None, cancel: cancel.clone(), workspace, dismissed: false, due: false };
+        let Some(api) = api.filter(|_| !address) else { return card };
+        card.contents = Some(Load::Loading);
+        cx.spawn(async move |this, cx| {
+            let totals = cx
+                .background_executor()
+                .spawn(async move {
+                    match listing {
+                        true => api.list(&path).ok().map(|items| listing_totals(&items)),
+                        false => folder_totals(&api, &path, api.local_path(&path).ok().flatten().as_deref(), &cancel),
+                    }
+                })
+                .await;
+            this.update(cx, |card, cx| {
+                card.contents = Some(totals.map_or_else(|| Load::Failed("Could not read it".into()), Load::Loaded));
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+        card
+    }
+}
+
+impl Render for PlaceHover {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let covered = cx.has_active_drag() || self.workspace.upgrade().is_none_or(|workspace| workspace.read(cx).covers_hover_cards());
+        if covered && !self.dismissed {
+            self.dismissed = true;
+            self.cancel.store(true, Ordering::Relaxed);
+        }
+        if self.dismissed || !self.due {
+            return div().into_any_element();
+        }
+        let mut rows = Vec::new();
+        if let Some(location) = &self.location {
+            rows.push(row("Location", location.clone()));
+        }
+        if let Some(contents) = &self.contents {
+            rows.extend(contents_rows(contents, !self.listing));
+        }
+        let card = div()
+            .when_some(cx.try_global::<UiFont>(), |card, font| card.font_family(font.0.clone()))
+            .w(px(WIDTH))
+            .flex()
+            .flex_col()
+            .gap(px(10.))
+            .p(px(12.))
+            .rounded(px(ROUNDED_LG))
+            .border_1()
+            .border_color(c(BORDER_PRIMARY))
+            .bg(c(SURFACE_ELEVATED))
+            .shadow_lg()
+            .text_xs_tw()
+            .child(
+                div()
+                    .flex()
+                    .items_baseline()
+                    .gap(px(8.))
+                    .child(div().flex_1().min_w_0().truncate().text_sm_tw().text_color(c(TEXT_PRIMARY)).child(self.name.clone()))
+                    .child(div().flex_none().max_w(px(WIDTH / 2.)).truncate().text_color(c(TEXT_MUTED)).child(self.origin.clone())),
+            )
+            .when(!rows.is_empty(), |card| card.child(div().h(px(1.)).bg(c(BORDER_SECONDARY))).child(div().flex().flex_col().gap(px(4.)).children(rows)));
+        motion::enter_from("place-hover-enter", card, motion::POPOVER, (-6., 0.), cx).into_any_element()
     }
 }

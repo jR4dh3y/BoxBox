@@ -1,5 +1,5 @@
-//! Context-menu actions on selected items: Open in New Tab,
-//! Compress and Send To (a removable drive, the Desktop, or an email).
+//! Context-menu actions on selected items: Open in New Tab, Compress, Hide and
+//! Unhide, and Send To (a removable drive, the Desktop, or an email).
 
 use std::collections::HashSet;
 #[cfg(target_os = "linux")]
@@ -13,7 +13,7 @@ use gpui::{Context, SharedString, Window};
 
 use super::operations::{ClipboardEntry, ClipboardMode, FileClipboard, PaneTarget};
 use super::Workspace;
-use crate::api::{Api, FileInfo};
+use crate::api::{Api, FileInfo, HiddenChange};
 use crate::components::MenuItem;
 
 /// Where Send To can copy items: a label, an icon and a folder on the local provider.
@@ -59,6 +59,31 @@ impl Workspace {
                 if result.is_ok() {
                     this.pending_rename = Some((target, destination));
                 }
+                this.refresh_provider(api, cx);
+                this.finish_operation(generation, result, cx);
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Hides or shows the items without renaming them (`Api::set_hidden`); the
+    /// folders that hold them list again, where hidden items go unless shown.
+    pub(crate) fn change_hidden(&mut self, target: PaneTarget, change: HiddenChange, cx: &mut Context<Self>) {
+        let Some(pane) = self.pane_by_id(target.0) else { return };
+        let (hide, paths) = match change {
+            HiddenChange::Hide(paths) => (true, paths),
+            HiddenChange::Unhide(paths) => (false, paths),
+        };
+        if paths.is_empty() {
+            return;
+        }
+        let api = pane.api.clone();
+        let generation = self.begin_operation(if hide { "Hiding…" } else { "Unhiding…" });
+        let request_api = api.clone();
+        cx.spawn(async move |this, cx| {
+            let result = cx.background_executor().spawn(async move { request_api.set_hidden(&paths, hide) }).await;
+            this.update(cx, |this, cx| {
                 this.refresh_provider(api, cx);
                 this.finish_operation(generation, result, cx);
             })

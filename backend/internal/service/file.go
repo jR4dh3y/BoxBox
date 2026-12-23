@@ -8,6 +8,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"sync"
 	"syscall"
 	"uuid"
 
@@ -91,6 +92,8 @@ type FileCommander interface {
 	SetMode(ctx context.Context, path string, perm fs.FileMode) (fs.FileMode, error)
 	// CreateLink makes a symlink in folder to target, at name or the first free numbered name
 	CreateLink(ctx context.Context, folder, name, target string) (*model.FileInfo, error)
+	// SetHidden lists an item in its folder's .hidden file, or takes it out, and returns the item
+	SetHidden(ctx context.Context, path string, hidden bool) (*model.FileInfo, error)
 }
 
 // FileStreamer contains streaming-oriented filesystem operations.
@@ -122,6 +125,8 @@ type fileService struct {
 	// identity is whom the kernel checks file access against; nil where unknown.
 	identity     *Identity
 	archiveTemps *ArchiveTemps
+	// hiddenLists serializes edits of .hidden files, which are read, changed and written back.
+	hiddenLists sync.Mutex
 }
 
 // FileServiceConfig holds configuration for the file service
@@ -249,6 +254,7 @@ func (s *fileService) List(ctx context.Context, path string) (*model.FileList, e
 	modeStrings := make(map[fs.FileMode]string)
 	parentPath := filepath.Clean(path)
 	links := linkResolver{fs: s.fs, mount: mount}
+	hasHiddenList := false
 	for _, entry := range entries {
 		if err := ctx.Err(); err != nil {
 			return nil, err
@@ -268,13 +274,27 @@ func (s *fileService) List(ctx context.Context, path string) (*model.FileList, e
 		if mode&fs.ModeSymlink != 0 {
 			item.Link = links.target(joinListingPath(fsPath, entry.Name()))
 		}
+		hasHiddenList = hasHiddenList || (mode.IsRegular() && entry.Name() == filesystem.HiddenListName)
 		items = append(items, item)
+	}
+	// Read only when the folder has one, so other listings cost nothing more.
+	if hasHiddenList {
+		markHidden(items, filesystem.HiddenNames(s.fs, fsPath))
 	}
 
 	return &model.FileList{
 		Path:  path,
 		Items: items,
 	}, nil
+}
+
+func markHidden(items []model.FileInfo, listed map[string]struct{}) {
+	if len(listed) == 0 {
+		return
+	}
+	for index := range items {
+		_, items[index].Hidden = listed[items[index].Name]
+	}
 }
 
 // Peek returns up to three entries of a directory, pictures first and then by name,
@@ -651,9 +671,14 @@ func (s *fileService) WriteFile(ctx context.Context, path string, content []byte
 	if info.IsDir() {
 		return ErrNotFile
 	}
+	return replaceFile(s.fs, fsPath, content, info.Mode().Perm())
+}
 
-	temporary := fsPath + ".saving." + uuid.New().String()
-	file, err := s.fs.OpenFile(temporary, os.O_WRONLY|os.O_CREATE|os.O_EXCL, info.Mode().Perm())
+// replaceFile writes content beside path and renames it over path, so a reader sees the old
+// file or the new one, never a part.
+func replaceFile(fsys filesystem.FS, path string, content []byte, perm fs.FileMode) error {
+	temporary := path + ".saving." + uuid.New().String()
+	file, err := fsys.OpenFile(temporary, os.O_WRONLY|os.O_CREATE|os.O_EXCL, perm)
 	if err != nil {
 		return err
 	}
@@ -661,7 +686,7 @@ func (s *fileService) WriteFile(ctx context.Context, path string, content []byte
 	defer func() {
 		_ = file.Close()
 		if !complete {
-			_ = s.fs.Remove(temporary)
+			_ = fsys.Remove(temporary)
 		}
 	}()
 	if _, err := file.Write(content); err != nil {
@@ -670,7 +695,7 @@ func (s *fileService) WriteFile(ctx context.Context, path string, content []byte
 	if err := file.Close(); err != nil {
 		return err
 	}
-	if err := s.fs.Rename(temporary, fsPath); err != nil {
+	if err := fsys.Rename(temporary, path); err != nil {
 		return err
 	}
 	complete = true

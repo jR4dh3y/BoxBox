@@ -45,6 +45,8 @@ var serviceErrorMappings = []ErrorMapping{
 	{service.ErrCrossMountLink, "A link must point to an item on the same mount", model.ErrCodeValidationError, http.StatusBadRequest},
 	{service.ErrLinkLeavesMount, "The link would point outside its mount from there", model.ErrCodePermissionDenied, http.StatusForbidden},
 	{service.ErrLinkNamesItself, "The link would point to itself from there", model.ErrCodeValidationError, http.StatusBadRequest},
+	{filesystem.ErrHiddenListUnusable, "This folder's .hidden file cannot be changed: it is not a regular file, or it is larger than 1 MB", model.ErrCodeConflict, http.StatusConflict},
+	{service.ErrUnlistableName, "A name with a line break cannot be hidden. Rename it first.", model.ErrCodeValidationError, http.StatusBadRequest},
 	{service.ErrDirectoryTooLarge, "Directory exceeds server entry limit", model.ErrCodeValidationError, http.StatusRequestEntityTooLarge},
 	{service.ErrUploadChunkRange, "startChunk is outside the upload", model.ErrCodeValidationError, http.StatusBadRequest},
 	{service.ErrThumbnailTooLarge, "Image exceeds thumbnail limits", model.ErrCodeValidationError, http.StatusRequestEntityTooLarge},

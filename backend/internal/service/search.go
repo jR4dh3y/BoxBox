@@ -73,6 +73,8 @@ func (s *searchService) Search(ctx context.Context, path, query string) ([]model
 	queryLower := strings.ToLower(query)
 	results := make([]model.FileInfo, 0, 64)
 	const maxSearchResults = 1000
+	// Each folder's .hidden, read once for the first match in it.
+	var listed map[string]map[string]struct{}
 
 	for entry, err := range s.walker.WalkSeq(ctx, fsPath, WalkOptions{
 		IncludeHidden:  true,
@@ -92,7 +94,18 @@ func (s *searchService) Search(ctx context.Context, path, query string) ([]model
 			continue
 		}
 		virtualPath := filepath.ToSlash(filepath.Join(path, entry.RelativePath))
-		results = append(results, fileutil.ToFileInfo(info.Name(), virtualPath, info))
+		item := fileutil.ToFileInfo(info.Name(), virtualPath, info)
+		folder := filepath.Dir(entry.Path)
+		names, read := listed[folder]
+		if !read {
+			names = filesystem.HiddenNames(s.fs, folder)
+			if listed == nil {
+				listed = make(map[string]map[string]struct{})
+			}
+			listed[folder] = names
+		}
+		_, item.Hidden = names[item.Name]
+		results = append(results, item)
 	}
 
 	return results, nil
