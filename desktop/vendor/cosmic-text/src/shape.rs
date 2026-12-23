@@ -300,6 +300,31 @@ fn shape_run(
     log::trace!("      Run {:?}: '{}'", &scripts, &line[start_run..end_run],);
 
     let attrs = attrs_list.get_span(start_run);
+    let glyph_start = glyphs.len();
+
+    // Fast path: resolve and shape with the primary font alone before scoring
+    // and sorting the entire font database. If all glyphs are covered, fallback
+    // matching is never needed.
+    let (primary_id, mut missing) = match font_system.get_primary_font(&attrs) {
+        Some(primary) => {
+            let missing = shape_fallback(
+                &mut font_system.shape_buffer,
+                glyphs,
+                &primary,
+                line,
+                attrs_list,
+                start_run,
+                end_run,
+                span_rtl,
+            );
+            if missing.is_empty() {
+                font_system.shape_buffer.scripts = scripts;
+                return;
+            }
+            (Some(primary.id()), missing)
+        }
+        None => (None, Vec::new()),
+    };
 
     let fonts = font_system.get_font_matches(&attrs);
 
@@ -313,21 +338,22 @@ fn shape_run(
         attrs.weight,
     );
 
-    let font = font_iter.next().expect("no default font found");
-
-    let glyph_start = glyphs.len();
-    let mut missing = {
+    if primary_id.is_none() {
+        let font = font_iter.next().expect("no default font found");
         let scratch = font_iter.shape_caches();
-        shape_fallback(
+        missing = shape_fallback(
             scratch, glyphs, &font, line, attrs_list, start_run, end_run, span_rtl,
-        )
-    };
+        );
+    }
 
     //TODO: improve performance!
     while !missing.is_empty() {
         let Some(font) = font_iter.next() else {
             break;
         };
+        if Some(font.id()) == primary_id {
+            continue;
+        }
 
         log::trace!(
             "Evaluating fallback with font '{}'",
@@ -483,19 +509,22 @@ fn shape_skip(
     end_run: usize,
 ) {
     let attrs = attrs_list.get_span(start_run);
-    let fonts = font_system.get_font_matches(&attrs);
-
-    let default_families = [&attrs.family];
-    let mut font_iter = FontFallbackIter::new(
-        font_system,
-        &fonts,
-        &default_families,
-        &[],
-        "",
-        attrs.weight,
-    );
-
-    let font = font_iter.next().expect("no default font found");
+    let font = match font_system.get_primary_font(&attrs) {
+        Some(primary) => primary,
+        None => {
+            let fonts = font_system.get_font_matches(&attrs);
+            let default_families = [&attrs.family];
+            let mut font_iter = FontFallbackIter::new(
+                font_system,
+                &fonts,
+                &default_families,
+                &[],
+                "",
+                attrs.weight,
+            );
+            font_iter.next().expect("no default font found")
+        }
+    };
     let glyph_start = glyphs.len();
 
     shape_skip_glyphs(glyphs, &font, line, attrs_list, start_run, end_run);

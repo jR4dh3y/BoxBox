@@ -162,6 +162,10 @@ pub struct FontSystem {
     /// Cache for font matches.
     font_matches_cache: HashMap<FontMatchAttrs, Arc<Vec<FontMatchKey>>>,
 
+    /// Cache for the primary font face matching `attrs`, avoiding a full DB scan/sort
+    /// when the primary font covers every glyph in a run.
+    primary_font_cache: HashMap<FontMatchAttrs, Option<fontdb::ID>>,
+
     /// Scratch buffer for shaping and laying out.
     pub(crate) shape_buffer: ShapeBuffer,
 
@@ -271,6 +275,7 @@ impl FontSystem {
             per_script_monospace_font_ids,
             font_cache: HashMap::default(),
             font_matches_cache: HashMap::default(),
+            primary_font_cache: HashMap::default(),
             font_codepoint_support_info_cache: HashMap::default(),
             monospace_fallbacks_buffer: BTreeSet::default(),
             #[cfg(feature = "shape-run-cache")]
@@ -299,6 +304,7 @@ impl FontSystem {
     /// Get a mutable reference to the database.
     pub fn db_mut(&mut self) -> &mut fontdb::Database {
         self.font_matches_cache.clear();
+        self.primary_font_cache.clear();
         &mut self.db
     }
 
@@ -363,6 +369,44 @@ impl FontSystem {
                 .filter(|ch| cache.has_codepoint(code_points, u32::from(*ch)))
                 .count()
         })
+    }
+
+    /// Resolves only the primary matching font for `attrs` without scoring and
+    /// sorting every face in the font database. Returns `None` for `Family::Monospace`
+    /// (which uses monospace fallback scoring) or when the matched face does not
+    /// directly match the requested weight (static or variable range).
+    pub(crate) fn get_primary_font(&mut self, attrs: &Attrs<'_>) -> Option<Arc<Font>> {
+        if attrs.family == fontdb::Family::Monospace {
+            return None;
+        }
+        if self.primary_font_cache.len() >= Self::FONT_MATCHES_CACHE_SIZE_LIMIT {
+            self.primary_font_cache.clear();
+        }
+        let id = *self
+            .primary_font_cache
+            .entry(attrs.into())
+            .or_insert_with(|| {
+                let query = Query {
+                    families: &[attrs.family],
+                    weight: attrs.weight,
+                    stretch: attrs.stretch,
+                    style: attrs.style,
+                };
+                let id = self.db.query(&query)?;
+                let face = self.db.face(id)?;
+                let family_name = self.db.family_name(&attrs.family);
+                if !face.families.iter().any(|(name, _)| name == family_name) {
+                    return None;
+                }
+                let weight_match = face.weight == attrs.weight
+                    || matches!(
+                        self.db.weight_axis_range(id),
+                        Some(Some((min, max)))
+                            if (attrs.weight.0 as f32) >= min && (attrs.weight.0 as f32) <= max
+                    );
+                weight_match.then_some(id)
+            });
+        self.get_font(id?, attrs.weight)
     }
 
     pub fn get_font_matches(&mut self, attrs: &Attrs<'_>) -> Arc<Vec<FontMatchKey>> {
@@ -484,5 +528,70 @@ impl<T> Deref for BorrowedWithFontSystem<'_, T> {
 impl<T> DerefMut for BorrowedWithFontSystem<'_, T> {
     fn deref_mut(&mut self) -> &mut Self::Target {
         self.inner
+    }
+}
+
+#[cfg(all(test, feature = "std"))]
+mod tests {
+    use super::*;
+    use crate::{AttrsList, ShapeLine, Shaping};
+
+    #[test]
+    fn primary_font_fast_path_skips_full_scan_until_fallback_needed() {
+        let mut fs = FontSystem::new();
+        let Some(face) = fs
+            .db()
+            .faces()
+            .find(|face| {
+                face.style == fontdb::Style::Normal
+                    && face.stretch == fontdb::Stretch::Normal
+                    && face.weight == fontdb::Weight::NORMAL
+                    && !face.families.is_empty()
+            })
+            .cloned()
+        else {
+            return;
+        };
+        let family_name = face.families[0].0.clone();
+        let attrs = Attrs::new().family(fontdb::Family::Name(&family_name));
+        let attrs_list = AttrsList::new(&attrs);
+
+        // Verify the selected primary font covers basic ASCII before asserting the fast path.
+        let Some(primary) = fs.get_primary_font(&attrs) else {
+            return;
+        };
+        if primary.as_swash().charmap().map('A') == 0 {
+            return;
+        }
+
+        let line = ShapeLine::new(&mut fs, "ABC", &attrs_list, Shaping::Advanced, 4);
+        assert!(
+            fs.font_matches_cache.is_empty(),
+            "covered run should not trigger a full font_matches scan"
+        );
+        assert!(
+            !fs.primary_font_cache.is_empty(),
+            "primary_font_cache should record the matched primary face"
+        );
+        assert!(
+            line.spans
+                .iter()
+                .flat_map(|s| s.words.iter())
+                .flat_map(|w| w.glyphs.iter())
+                .all(|g| g.glyph_id != 0)
+        );
+
+        // A private-use character is absent from normal fonts, so fallback scanning must run.
+        let _ = ShapeLine::new(&mut fs, "A\u{E000}", &attrs_list, Shaping::Advanced, 4);
+        assert!(
+            !fs.font_matches_cache.is_empty(),
+            "missing glyph must fall back to full font_matches"
+        );
+
+        let _ = fs.db_mut();
+        assert!(
+            fs.primary_font_cache.is_empty(),
+            "db_mut must invalidate primary_font_cache"
+        );
     }
 }

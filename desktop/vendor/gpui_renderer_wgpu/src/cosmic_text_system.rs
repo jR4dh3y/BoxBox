@@ -16,8 +16,8 @@ use parking_lot::RwLock;
 use smallvec::SmallVec;
 use std::{borrow::Cow, ops::Range, sync::Arc};
 use swash::{
-    scale::{Render, ScaleContext, Source, StrikeWith},
-    zeno::{Format, Vector},
+    scale::{Render, ScaleContext, Source, StrikeWith, outline::Outline},
+    zeno::{Format, Mask, Origin, Scratch, Vector},
 };
 use unicode_segmentation::UnicodeSegmentation;
 
@@ -46,10 +46,24 @@ struct LoadedFontKey {
     font: FontKey,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+struct OutlineCacheKey {
+    font_id: FontId,
+    ppem_bits: u32,
+    glyph_id: u16,
+}
+
+const MAX_CACHED_OUTLINES: usize = 2048;
+
 struct CosmicTextSystemState {
     font_system: FontSystem,
     scratch: ShapeBuffer,
     swash_scale_context: ScaleContext,
+    zeno_scratch: Scratch,
+    /// Caches hinted glyph outlines across subpixel variants so TrueType
+    /// bytecode hinting runs once per `(font_id, ppem, glyph_id)` instead of
+    /// once per subpixel phase.
+    outline_cache: FxHashMap<OutlineCacheKey, Option<Outline>>,
     pending_glyph_images: FxHashMap<RenderGlyphParams, swash::scale::image::Image>,
     /// Contains all already loaded fonts, including all faces. Indexed by `FontId`.
     loaded_fonts: Vec<LoadedFont>,
@@ -65,6 +79,8 @@ struct LoadedFont {
     font: Arc<CosmicTextFont>,
     features: CosmicFontFeatures,
     has_color_glyphs: bool,
+    has_bitmap_strikes: bool,
+    swash_id: [u64; 2],
     /// resolved at load time so `layout_line` shares one chain across faces.
     /// `Arc` keeps clone cheap on the per-run hot path.
     user_fallback_chain: Arc<[(FontId, SharedString)]>,
@@ -129,12 +145,16 @@ impl CosmicTextSystem {
     }
 
     pub fn new(system_font_fallback: &str) -> Self {
+        #[cfg(all(target_os = "linux", not(test)))]
+        crate::prewarm_vulkan();
         let font_system = FontSystem::new();
 
         Self(RwLock::new(CosmicTextSystemState {
             font_system,
             scratch: ShapeBuffer::default(),
             swash_scale_context: ScaleContext::new(),
+            zeno_scratch: Scratch::new(),
+            outline_cache: FxHashMap::default(),
             pending_glyph_images: FxHashMap::default(),
             loaded_fonts: Vec::new(),
             loaded_font_ids_by_key: FxHashMap::default(),
@@ -154,6 +174,8 @@ impl CosmicTextSystem {
             font_system,
             scratch: ShapeBuffer::default(),
             swash_scale_context: ScaleContext::new(),
+            zeno_scratch: Scratch::new(),
+            outline_cache: FxHashMap::default(),
             pending_glyph_images: FxHashMap::default(),
             loaded_fonts: Vec::new(),
             loaded_font_ids_by_key: FxHashMap::default(),
@@ -316,12 +338,16 @@ impl CosmicTextSystemState {
             };
             let primary_attributes =
                 properties.attributes(font_id, &properties.primary_family_name);
-            self.font_system.get_font_matches(&primary_attributes);
-
-            for (fallback_id, fallback_name) in &*properties.fallback_chain {
-                let fallback_attributes = properties.attributes(*fallback_id, fallback_name);
-                self.font_system.get_font_matches(&fallback_attributes);
-            }
+            let attrs_list = AttrsList::new(&primary_attributes);
+            // Warm primary-font lookup and harfrust shaper data without scanning
+            // the full font database.
+            let _ = ShapeLine::new(
+                &mut self.font_system,
+                "a",
+                &attrs_list,
+                cosmic_text::Shaping::Advanced,
+                4,
+            );
         }
     }
 
@@ -432,11 +458,19 @@ impl CosmicTextSystemState {
             };
 
             let font_id = FontId(self.loaded_fonts.len());
+            let swash_id = [font_id.0 as u64 + 1, 0];
+            let has_bitmap_strikes = self
+                .swash_scale_context
+                .builder_with_id(font.as_swash(), swash_id)
+                .build()
+                .has_bitmaps();
             loaded_font_ids.push(font_id);
             self.loaded_fonts.push(LoadedFont {
                 font,
                 features: cosmic_features.clone(),
                 has_color_glyphs: has_color_glyphs(self.font_system.db(), database_id),
+                has_bitmap_strikes,
+                swash_id,
                 user_fallback_chain: Arc::clone(&user_fallback_chain),
             });
             self.loaded_font_ids_by_key.insert(key, font_id);
@@ -517,19 +551,73 @@ impl CosmicTextSystemState {
         &mut self,
         params: &RenderGlyphParams,
     ) -> Result<Option<swash::scale::image::Image>> {
-        let loaded_font = &self.loaded_fonts[params.font_id.0];
-        let font_ref = loaded_font.font.as_swash();
         let pixel_size = f32::from(params.font_size);
+        let ppem = pixel_size * params.scale_factor;
+        let glyph_id: u16 = params.glyph_id.0.try_into()?;
 
         let subpixel_offset = Vector::new(
             params.subpixel_variant.x as f32 / SUBPIXEL_VARIANTS_X as f32 / params.scale_factor,
             params.subpixel_variant.y as f32 / SUBPIXEL_VARIANTS_Y as f32 / params.scale_factor,
         );
 
+        // Outline hinting does not depend on subpixel phase; cache the hinted
+        // outline so repeated subpixel variants only re-run zeno rasterization.
+        if !params.is_emoji && !self.loaded_fonts[params.font_id.0].has_bitmap_strikes {
+            let cache_key = OutlineCacheKey {
+                font_id: params.font_id,
+                ppem_bits: ppem.to_bits(),
+                glyph_id,
+            };
+            if !self.outline_cache.contains_key(&cache_key) {
+                if self.outline_cache.len() >= MAX_CACHED_OUTLINES {
+                    self.outline_cache.clear();
+                }
+                let loaded_font = &self.loaded_fonts[params.font_id.0];
+                let mut scaler = self
+                    .swash_scale_context
+                    .builder_with_id(loaded_font.font.as_swash(), loaded_font.swash_id)
+                    .size(ppem)
+                    .hint(true)
+                    .build();
+                let outline = scaler.scale_outline(glyph_id);
+                self.outline_cache.insert(cache_key, outline);
+            }
+            let Some(outline) = self.outline_cache.get(&cache_key).and_then(Option::as_ref) else {
+                return Ok(None);
+            };
+            // Matches swash's `Render` with `Source::Outline`: `Format::subpixel_bgra()`
+            // compensates for swash's swapped B/R subpixel channels.
+            let format = if params.subpixel_rendering {
+                Format::subpixel_bgra()
+            } else {
+                Format::Alpha
+            };
+            let mut image = swash::scale::image::Image::new();
+            image.placement = Mask::with_scratch(outline.path(), &mut self.zeno_scratch)
+                .format(format)
+                .origin(Origin::BottomLeft)
+                .offset(subpixel_offset)
+                .render_offset(subpixel_offset)
+                .inspect(|fmt, w, h| {
+                    image.data.resize(fmt.buffer_size(w, h), 0);
+                })
+                .render_into(&mut image.data[..], None);
+            image.content = if params.subpixel_rendering {
+                swash::scale::image::Content::SubpixelMask
+            } else {
+                swash::scale::image::Content::Mask
+            };
+            image.source = Source::Outline;
+            return Ok(Some(image));
+        }
+
+        let loaded_font = &self.loaded_fonts[params.font_id.0];
+        let font_ref = loaded_font.font.as_swash();
+
         let mut scaler = self
             .swash_scale_context
-            .builder(font_ref)
-            .size(pixel_size * params.scale_factor)
+            .builder_with_id(font_ref, loaded_font.swash_id)
+            .size(ppem)
             .hint(true)
             .build();
 
@@ -553,7 +641,6 @@ impl CosmicTextSystemState {
             renderer.format(Format::Alpha).offset(subpixel_offset);
         }
 
-        let glyph_id: u16 = params.glyph_id.0.try_into()?;
         Ok(renderer.render(&mut scaler, glyph_id))
     }
 
@@ -578,10 +665,18 @@ impl CosmicTextSystemState {
                 .get_font(id, cosmic_text::Weight::NORMAL)
                 .context("failed to get fallback font from cosmic-text font system")?;
             let font_id = FontId(self.loaded_fonts.len());
+            let swash_id = [font_id.0 as u64 + 1, 0];
+            let has_bitmap_strikes = self
+                .swash_scale_context
+                .builder_with_id(font.as_swash(), swash_id)
+                .build()
+                .has_bitmaps();
             self.loaded_fonts.push(LoadedFont {
                 font,
                 features: CosmicFontFeatures::new(),
                 has_color_glyphs: has_color_glyphs(self.font_system.db(), id),
+                has_bitmap_strikes,
+                swash_id,
                 user_fallback_chain: Arc::from(Vec::new()),
             });
 
