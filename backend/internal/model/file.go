@@ -18,10 +18,13 @@ type FileInfo struct {
 	Link LinkTarget `json:"link,omitempty"`
 	// Hidden is set on an entry its folder's .hidden file names. A dot name is hidden
 	// without it; clients test the name themselves. Also in IsDir's padding.
-	Hidden      bool      `json:"hidden,omitempty"`
-	ModTime     time.Time `json:"modTime"`
-	Permissions string    `json:"permissions"`
-	MimeType    string    `json:"mimeType,omitempty"`
+	Hidden bool `json:"hidden,omitempty"`
+	// InsideHidden is set on a search result inside a folder that is hidden, by a dot name
+	// or its folder's .hidden, below the one searched: it shows and hides with that folder.
+	InsideHidden bool      `json:"insideHidden,omitempty"`
+	ModTime      time.Time `json:"modTime"`
+	Permissions  string    `json:"permissions"`
+	MimeType     string    `json:"mimeType,omitempty"`
 }
 
 // LinkTarget says what a symlink points to. On the wire it is {"isDir": bool},

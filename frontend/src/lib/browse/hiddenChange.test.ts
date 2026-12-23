@@ -38,3 +38,11 @@ test('Hide changes the shown items while any is selected, else Unhide the listed
 	const dotted = hiddenChange([item('.c')]);
 	assert.deepEqual([dotted.kind, dotted.items], ['unhide', []]);
 });
+
+test('a search result inside a hidden folder is hidden with it, and Unhide leaves it', () => {
+	const inside: FileInfo = { ...item('report.txt'), insideHidden: true };
+	assert.equal(isHidden(inside), true);
+	// Listed in its own folder's .hidden too, it stays hidden however that list changes.
+	const listed: FileInfo = { ...item('report.txt', true), insideHidden: true };
+	assert.deepEqual(hiddenChange([listed]), { kind: 'unhide', items: [] });
+});

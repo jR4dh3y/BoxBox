@@ -54,7 +54,7 @@ The response holds every entry of the directory, hidden entries included, in no 
 
 A symbolic link is listed as the link itself: `isDir` is `false`, and `size`, `modTime` and `permissions` (which start with `L`) are the link's own. A link whose target resolves inside its mount also carries `"link": {"isDir": true}` or `{"isDir": false}`, saying whether it points to a folder; clients can open such a link as a folder. A link that is broken or points outside its mount has no `link` field. Clients that do not know the field keep treating every link as a non-folder entry.
 
-An entry the directory's `.hidden` file names carries `"hidden": true`. That file holds one name per line, as Nautilus, Thunar, Nemo and Dolphin read it, and [Hide and Unhide](#hide-or-unhide-an-item) edit it. A dot name is hidden without the field, so clients test `hidden` or a leading dot. Search results carry the field too. A `.hidden` that is a link, not a regular file, or larger than 1 MiB is ignored.
+An entry the directory's `.hidden` file names carries `"hidden": true`. That file holds one name per line, as Nautilus, Thunar, Nemo and Dolphin read it, and [Hide and Unhide](#hide-or-unhide-an-item) edit it. A dot name is hidden without the field, so clients test `hidden` or a leading dot. [Search](#search) results carry it too. A `.hidden` that is a link, not a regular file, or larger than 1 MiB is ignored.
 
 BoxBox's file views default to folders first, then files, ordered by newest `modTime` within each group with natural filename ties. Saved preferences and explicit sorts override the default field and direction. The metadata exposes modification time, not creation time. Public shared-folder listings apply the default order on the server.
 
@@ -274,6 +274,8 @@ GET /api/v1/search?path=home&q=invoice
 ```
 
 Both `path` and `q` are required.
+
+Results include hidden entries. Each carries `"hidden": true` when its folder's `.hidden` names it, and `"insideHidden": true` when a folder between `path` and the result is hidden, by a dot name or its folder's `.hidden`. A client that hides hidden files leaves out both, along with dot names.
 
 
 ## Recent Files

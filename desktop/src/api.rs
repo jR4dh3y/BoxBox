@@ -11,20 +11,15 @@ mod http;
 use http::RemoteApi;
 
 #[derive(Clone, Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(from = "WireFileInfo")]
 pub struct FileInfo {
     pub name: String,
-    /// Not sent by the list endpoint; `list` joins it from the directory path.
-    #[serde(default)]
     pub path: String,
     pub size: u64,
     pub is_dir: bool,
-    /// A server sends `"hidden": true` for an entry its folder's `.hidden` names.
-    #[serde(default, deserialize_with = "hidden_flag")]
     pub hidden: Hidden,
     /// Milliseconds since the Unix epoch. A number, not the server's RFC 3339
     /// text: a 20,000-entry folder sorted by date parsed every one of them.
-    #[serde(default, deserialize_with = "rfc3339_millis")]
     pub mod_time: Option<i64>,
 }
 
@@ -39,6 +34,38 @@ pub enum Hidden {
     /// A Windows system file, hidden whatever its hidden attribute says.
     #[cfg_attr(not(windows), allow(dead_code))]
     System,
+    /// A search result inside a hidden folder below the one searched, which
+    /// shows and hides with that folder.
+    Inside,
+}
+
+/// An entry as a server sends it, with a flag for each way it is hidden.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct WireFileInfo {
+    name: String,
+    /// Not sent by the list endpoint; `list` joins it from the directory path.
+    #[serde(default)]
+    path: String,
+    size: u64,
+    is_dir: bool,
+    #[serde(default)]
+    hidden: bool,
+    #[serde(default)]
+    inside_hidden: bool,
+    #[serde(default, deserialize_with = "rfc3339_millis")]
+    mod_time: Option<i64>,
+}
+
+impl From<WireFileInfo> for FileInfo {
+    fn from(wire: WireFileInfo) -> Self {
+        let hidden = match (wire.inside_hidden, wire.hidden) {
+            (true, _) => Hidden::Inside,
+            (false, true) => Hidden::Marked,
+            (false, false) => Hidden::No,
+        };
+        Self { name: wire.name, path: wire.path, size: wire.size, is_dir: wire.is_dir, hidden, mod_time: wire.mod_time }
+    }
 }
 
 impl FileInfo {
@@ -50,10 +77,6 @@ impl FileInfo {
     pub fn can_unhide(&self) -> bool {
         self.hidden == Hidden::Marked && !self.name.starts_with('.')
     }
-}
-
-fn hidden_flag<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Hidden, D::Error> {
-    Ok(if bool::deserialize(deserializer)? { Hidden::Marked } else { Hidden::No })
 }
 
 /// What the item menu's Hide or Unhide does to a selection: Hide while any item
@@ -741,7 +764,9 @@ mod tests {
     fn a_servers_hidden_flag_is_a_mark_unhide_takes_back() {
         let listed: FileInfo = serde_json::from_str(r#"{"name":"a","size":1,"isDir":false,"hidden":true}"#).unwrap();
         let plain: FileInfo = serde_json::from_str(r#"{"name":"b","size":1,"isDir":false}"#).unwrap();
-        assert_eq!((listed.hidden, plain.hidden), (Hidden::Marked, Hidden::No));
+        let inside: FileInfo = serde_json::from_str(r#"{"name":"c","size":1,"isDir":false,"hidden":true,"insideHidden":true}"#).unwrap();
+        assert_eq!((listed.hidden, plain.hidden, inside.hidden), (Hidden::Marked, Hidden::No, Hidden::Inside));
+        assert!(inside.is_hidden() && !inside.can_unhide());
         let item = |name: &str, hidden| FileInfo { path: format!("home/{name}"), hidden, ..entry(name) };
         let (shown, marked, dotted, system) = (item("a", Hidden::No), item("b", Hidden::Marked), item(".c", Hidden::Marked), item("d", Hidden::System));
         assert_eq!(HiddenChange::of(&[shown.clone(), marked.clone()]), HiddenChange::Hide(vec!["home/a".into()]));

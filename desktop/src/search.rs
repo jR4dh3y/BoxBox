@@ -220,7 +220,8 @@ pub fn rank_listed(items: Vec<FileInfo>, request: &Request) -> Vec<FileInfo> {
         .into_iter()
         .filter_map(|item| {
             let inside = item.path.strip_prefix(&below).unwrap_or(&item.path);
-            // The server marks what its folder's `.hidden` names, but not what such a folder holds.
+            // The server marks what `.hidden` names and what hidden folders hold; one from
+            // before that marks neither, so dot names in the path still count.
             if !request.hidden && (item.is_hidden() || inside.split('/').any(|part| part.starts_with('.'))) {
                 return None;
             }

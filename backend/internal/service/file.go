@@ -8,7 +8,6 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
-	"sync"
 	"syscall"
 	"uuid"
 
@@ -125,8 +124,6 @@ type fileService struct {
 	// identity is whom the kernel checks file access against; nil where unknown.
 	identity     *Identity
 	archiveTemps *ArchiveTemps
-	// hiddenLists serializes edits of .hidden files, which are read, changed and written back.
-	hiddenLists sync.Mutex
 }
 
 // FileServiceConfig holds configuration for the file service

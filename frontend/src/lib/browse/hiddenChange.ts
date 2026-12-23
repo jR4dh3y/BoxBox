@@ -3,8 +3,8 @@ import type { FileInfo } from '#lib/api/files.js';
 import { isHidden } from './hidden.js';
 
 /** Hidden by its folder's .hidden alone, so Unhide shows it again. */
-export function canUnhide(item: Pick<FileInfo, 'name' | 'hidden'>): boolean {
-	return item.hidden === true && !item.name.startsWith('.');
+export function canUnhide(item: Pick<FileInfo, 'name' | 'hidden' | 'insideHidden'>): boolean {
+	return item.hidden === true && !item.insideHidden && !item.name.startsWith('.');
 }
 
 /** The menu's Hide or Unhide for a selection, and the items it changes. */

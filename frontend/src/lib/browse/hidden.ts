@@ -5,6 +5,7 @@
  */
 import type { FileInfo } from '#lib/api/files.js';
 
-export function isHidden(item: Pick<FileInfo, 'name' | 'hidden'>): boolean {
-	return item.hidden === true || item.name.startsWith('.');
+/** Also a search result inside a hidden folder, which shows and hides with it. */
+export function isHidden(item: Pick<FileInfo, 'name' | 'hidden' | 'insideHidden'>): boolean {
+	return item.hidden || item.insideHidden || item.name.startsWith('.');
 }

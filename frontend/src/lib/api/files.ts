@@ -37,6 +37,8 @@ export interface FileInfo {
 	 * hides an item without it; `isHidden` in `browse/hidden.ts` tests both.
 	 */
 	hidden?: true;
+	/** Set on a search result inside a hidden folder below the one searched. */
+	insideHidden?: true;
 }
 
 /** What a symlink points to. */
@@ -138,6 +140,9 @@ interface MessageResponse {
 	message: string;
 }
 
+/** The flags the server leaves out unless they are true. */
+const FLAGS: readonly ('hidden' | 'insideHidden')[] = ['hidden', 'insideHidden'];
+
 export function parseFile(value: unknown, source: PathReference): FileInfo {
 	const file = record(value, 'file');
 	const link = parseLinkTarget(file.link);
@@ -151,8 +156,8 @@ export function parseFile(value: unknown, source: PathReference): FileInfo {
 		mimeType: optionalString(file.mimeType, 'MIME type'),
 		...(link ? { link } : {})
 	};
-	// Left out unless the folder's .hidden names the item.
-	if (file.hidden !== undefined && boolean(file.hidden, 'hidden flag')) info.hidden = true;
+	for (const flag of FLAGS)
+		if (file[flag] !== undefined && boolean(file[flag], flag)) info[flag] = true;
 	return info;
 }
 

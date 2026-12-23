@@ -143,6 +143,9 @@
 		);
 	}
 
+	/** The pointer left a row or pressed it, so its card goes. */
+	const unrest = () => onRowHover?.(null);
+
 	function restOnRecent(event: PointerEvent) {
 		onRowHover?.({ kind: 'folder', folder: { kind: 'recent' }, at: hoverPoint(event) });
 	}
@@ -220,9 +223,9 @@
 		onpointermove={(event) => rest(kind, item, event)}
 		onpointerleave={() => {
 			onFolderHover?.(null);
-			onRowHover?.(null);
+			unrest();
 		}}
-		onpointerdown={() => onRowHover?.(null)}
+		onpointerdown={unrest}
 	>
 		{#if item.serverIcon}<DeploymentIcon icon={item.serverIcon} />{:else}<Icon
 				size={16}
@@ -290,8 +293,8 @@
 							}}
 							onpointerenter={restOnRecent}
 							onpointermove={restOnRecent}
-							onpointerleave={() => onRowHover?.(null)}
-							onpointerdown={() => onRowHover?.(null)}
+							onpointerleave={unrest}
+							onpointerdown={unrest}
 						>
 							<Clock size={16} class="shrink-0 opacity-80" />Recent
 						</button>

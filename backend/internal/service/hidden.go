@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 
 	"github.com/jR4dh3y/BoxBox/backend/internal/model"
 	"github.com/jR4dh3y/BoxBox/backend/internal/pkg/filesystem"
@@ -16,6 +17,10 @@ import (
 // ErrUnlistableName is a name a .hidden line cannot hold: it has a line break in it, or
 // ends in a carriage return, which reading drops.
 var ErrUnlistableName = errors.New("a name with a line break cannot be hidden")
+
+// hiddenLists serializes edits of .hidden files, which are read, changed and written back,
+// across every account's file service: NAS accounts can share a folder.
+var hiddenLists sync.Mutex
 
 // SetHidden lists the item in its folder's .hidden file, or takes it out, so file managers
 // hide it without a rename. A dot name is hidden already and is not listed. An emptied
@@ -33,9 +38,9 @@ func (s *fileService) SetHidden(ctx context.Context, path string, hidden bool) (
 	if err != nil {
 		return nil, err
 	}
-	// A mount's root has no folder on the mount to be listed in.
+	// A mount's root has no folder on the mount to be listed in; a mount of / is its own parent.
 	folder := filepath.Dir(fsPath)
-	if !pathWithinRoot(root, folder) {
+	if filepath.Clean(fsPath) == root || !pathWithinRoot(root, folder) {
 		return nil, ErrInvalidOperation
 	}
 	name := filepath.Base(fsPath)
@@ -46,8 +51,8 @@ func (s *fileService) SetHidden(ctx context.Context, path string, hidden bool) (
 		return nil, err
 	}
 
-	s.hiddenLists.Lock()
-	defer s.hiddenLists.Unlock()
+	hiddenLists.Lock()
+	defer hiddenLists.Unlock()
 	list, err := filesystem.ReadHiddenList(s.fs, folder)
 	if err != nil {
 		return nil, err

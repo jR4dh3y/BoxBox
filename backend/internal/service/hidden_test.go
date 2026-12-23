@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"errors"
+	"maps"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -111,6 +112,11 @@ func TestSetHiddenRefusesWhatCannotBeListed(t *testing.T) {
 	if _, err := svc.SetHidden(ctx, "home", true); !errors.Is(err, ErrInvalidOperation) {
 		t.Fatalf("hide the mount root = %v, want ErrInvalidOperation", err)
 	}
+	// A mount of / is its own parent, so its root would otherwise be listed in /.hidden.
+	system := NewFileService(filesystem.NewMemMapFS(), FileServiceConfig{MountPoints: []model.MountPoint{{Name: "system", Path: "/"}}})
+	if _, err := system.SetHidden(ctx, "system", true); !errors.Is(err, ErrInvalidOperation) {
+		t.Fatalf("hide a mount of / = %v, want ErrInvalidOperation", err)
+	}
 
 	readOnly := NewFileService(filesystem.NewOsFS(), FileServiceConfig{MountPoints: []model.MountPoint{{Name: "home", Path: home, ReadOnly: true}}})
 	if _, err := readOnly.SetHidden(ctx, "home/a.txt", true); !errors.Is(err, ErrPermissionDenied) {
@@ -178,5 +184,41 @@ func TestPeekAndSearchHonourTheHiddenList(t *testing.T) {
 	slices.Sort(hidden)
 	if want := []string{"a.png", "c.txt"}; !slices.Equal(hidden, want) {
 		t.Fatalf("hidden search results = %v, want %v", hidden, want)
+	}
+}
+
+func TestSearchMarksWhatHiddenFoldersHold(t *testing.T) {
+	fsys := filesystem.NewMemMapFS()
+	for _, file := range []string{"/data/media/private/deep/report.txt", "/data/media/.cache/report.txt", "/data/media/docs/report.txt"} {
+		if err := fsys.MkdirAll(filepath.Dir(file), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := fsys.WriteFile(file, []byte("x"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := fsys.WriteFile("/data/media/.hidden", []byte("private\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	search := NewSearchService(fsys, SearchServiceConfig{MountPoints: []model.MountPoint{{Name: "media", Path: "/data/media"}}})
+	inside := func(path string) map[string]bool {
+		t.Helper()
+		results, err := search.Search(context.Background(), path, "report")
+		if err != nil {
+			t.Fatal(err)
+		}
+		marks := make(map[string]bool, len(results))
+		for _, result := range results {
+			marks[result.Path] = result.InsideHidden
+		}
+		return marks
+	}
+	want := map[string]bool{"media/private/deep/report.txt": true, "media/.cache/report.txt": true, "media/docs/report.txt": false}
+	if got := inside("media"); !maps.Equal(got, want) {
+		t.Fatalf("inside hidden = %v, want %v", got, want)
+	}
+	// Searched from inside the hidden folder, nothing below it is hidden.
+	if got := inside("media/private"); !maps.Equal(got, map[string]bool{"media/private/deep/report.txt": false}) {
+		t.Fatalf("searched inside the hidden folder = %v", got)
 	}
 }
