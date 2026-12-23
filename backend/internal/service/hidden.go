@@ -18,9 +18,42 @@ import (
 // ends in a carriage return, which reading drops.
 var ErrUnlistableName = errors.New("a name with a line break cannot be hidden")
 
-// hiddenLists serializes edits of .hidden files, which are read, changed and written back,
-// across every account's file service: NAS accounts can share a folder.
-var hiddenLists sync.Mutex
+// hiddenLists serializes edits of each folder's .hidden, which is read, changed and written
+// back, across every account's file service, as NAS accounts can share a folder. Edits of
+// other folders do not wait, so one stalled worker holds up only its own folder.
+var hiddenLists = folderLocks{held: make(map[string]*folderLock)}
+
+type folderLocks struct {
+	mu   sync.Mutex
+	held map[string]*folderLock
+}
+
+type folderLock struct {
+	sync.Mutex
+	// users counts the holder and the waiters, so the entry goes with the last of them.
+	users int
+}
+
+// lock waits for folder's lock and returns its release.
+func (l *folderLocks) lock(folder string) func() {
+	l.mu.Lock()
+	entry := l.held[folder]
+	if entry == nil {
+		entry = &folderLock{}
+		l.held[folder] = entry
+	}
+	entry.users++
+	l.mu.Unlock()
+	entry.Lock()
+	return func() {
+		entry.Unlock()
+		l.mu.Lock()
+		if entry.users--; entry.users == 0 {
+			delete(l.held, folder)
+		}
+		l.mu.Unlock()
+	}
+}
 
 // SetHidden lists the item in its folder's .hidden file, or takes it out, so file managers
 // hide it without a rename. A dot name is hidden already and is not listed. An emptied
@@ -51,8 +84,7 @@ func (s *fileService) SetHidden(ctx context.Context, path string, hidden bool) (
 		return nil, err
 	}
 
-	hiddenLists.Lock()
-	defer hiddenLists.Unlock()
+	defer hiddenLists.lock(folder)()
 	list, err := filesystem.ReadHiddenList(s.fs, folder)
 	if err != nil {
 		return nil, err

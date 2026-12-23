@@ -8,7 +8,9 @@ import (
 	"path/filepath"
 	"runtime"
 	"slices"
+	"sync"
 	"testing"
+	"time"
 
 	"github.com/jR4dh3y/BoxBox/backend/internal/model"
 	"github.com/jR4dh3y/BoxBox/backend/internal/pkg/filesystem"
@@ -220,5 +222,42 @@ func TestSearchMarksWhatHiddenFoldersHold(t *testing.T) {
 	// Searched from inside the hidden folder, nothing below it is hidden.
 	if got := inside("media/private"); !maps.Equal(got, map[string]bool{"media/private/deep/report.txt": false}) {
 		t.Fatalf("searched inside the hidden folder = %v", got)
+	}
+}
+
+func TestHiddenListLocksHoldOnlyTheirFolder(t *testing.T) {
+	releaseA := hiddenLists.lock("/data/a")
+	otherFolder := make(chan struct{})
+	go func() {
+		defer close(otherFolder)
+		hiddenLists.lock("/data/b")()
+	}()
+	select {
+	case <-otherFolder:
+	case <-time.After(5 * time.Second):
+		t.Fatal("an edit of another folder waited for /data/a")
+	}
+
+	var wg sync.WaitGroup
+	sameFolder := make(chan struct{})
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		release := hiddenLists.lock("/data/a")
+		close(sameFolder)
+		release()
+	}()
+	select {
+	case <-sameFolder:
+		t.Fatal("a second edit of /data/a did not wait")
+	case <-time.After(50 * time.Millisecond):
+	}
+	releaseA()
+	wg.Wait()
+	hiddenLists.mu.Lock()
+	left := len(hiddenLists.held)
+	hiddenLists.mu.Unlock()
+	if left != 0 {
+		t.Fatalf("%d folder locks kept after their last user", left)
 	}
 }
