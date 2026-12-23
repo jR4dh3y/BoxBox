@@ -80,7 +80,7 @@ $EDITOR .env
 docker compose pull && docker compose up -d
 ```
 
-Open `http://localhost:8080` and create your admin account using the setup token printed in the container logs. BoxBox runs non-root (`10001:10001`) by default — see [changing the runtime user](docs/docker-without-root.md#changing-the-runtime-user) if your mounted folders use another UID, or [docs/docker.md](docs/docker.md) for reverse proxies and [ZopDay deploys](docs/docker.md#deploy-to-zopday).
+Generate the bcrypt value requested by `.env`, then open `http://localhost:8080` and sign in as `admin` with the plaintext password you hashed. On `v0.4.1` and later (including `latest`), you can leave the hash unset and choose the username and password on the first visit, with the setup token from the server log. BoxBox runs non-root (`10001:10001`) by default — see [changing the runtime user](docs/docker-without-root.md#changing-the-runtime-user) if your mounted folders use another UID, or [docs/docker.md](docs/docker.md) for reverse proxies and [ZopDay deploys](docs/docker.md#deploy-to-zopday).
 
 ## Desktop App
 
