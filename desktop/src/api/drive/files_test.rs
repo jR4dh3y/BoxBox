@@ -8,7 +8,9 @@ use std::sync::{Arc, OnceLock};
 use super::tests::drive;
 use super::*;
 use crate::api::WebOnly;
-use crate::google::fake::{Delivery, Reply, Request};
+use crate::google::fake::{Delivery, FakeServer, Reply, Request};
+use crate::google::session::Session;
+use crate::google::{Refused, SIGN_IN_AGAIN};
 
 const DOC: &str = "application/vnd.google-apps.document";
 const DOCX: &str = "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
@@ -66,6 +68,25 @@ fn fetch(drive: &DriveApi, item: &FileInfo, purpose: Purpose, dir: &Path, limit:
 
 fn media(request: &Request) -> bool {
     request.query("alt").as_deref() == Some("media")
+}
+
+/// Waits for the first bytes of a download to land at `partial`.
+fn arriving(partial: &Path) {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while !std::fs::metadata(partial).is_ok_and(|metadata| metadata.len() > 0) {
+        assert!(std::time::Instant::now() < deadline, "the download started");
+        std::thread::sleep(std::time::Duration::from_millis(2));
+    }
+}
+
+/// A drive whose files come from `files` and whose sign-in renews at
+/// `accounts`, so one answers while the other is busy. It holds `token`.
+fn split(files: &FakeServer, accounts: &FakeServer) -> (Arc<Session>, Arc<DriveApi>) {
+    let endpoints = crate::google::Endpoints { authorize: String::new(), token: format!("{}/token", accounts.url), revoke: String::new(), drive: format!("{}/drive/v3", files.url) };
+    let access = crate::google::oauth::AccessToken { value: "token".into(), expires: std::time::Instant::now() + std::time::Duration::from_secs(3600) };
+    let session = Arc::new(crate::google::session::signed_in(endpoints, "refresh", Some(access)));
+    let drive = Arc::new(DriveApi::new("drive-1".into(), "ann@example.com".into(), Box::new(crate::google::drive::DriveV3::new(session.clone()))));
+    (session, drive)
 }
 
 #[test]
@@ -235,12 +256,7 @@ fn an_interrupted_download_leaves_nothing_behind() {
         let (drive, progress, slow) = downloading;
         progress.scope(|| fetch(&drive, &slow, Purpose::Copy, &folder, None))
     });
-    let partial = dir.0.join("slow.bin");
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
-    while !std::fs::metadata(&partial).is_ok_and(|metadata| metadata.len() > 0) {
-        assert!(std::time::Instant::now() < deadline, "the download started");
-        std::thread::sleep(std::time::Duration::from_millis(2));
-    }
+    arriving(&dir.0.join("slow.bin"));
     progress.cancel();
     let error = worker.join().unwrap().unwrap_err();
     assert!(format!("{error:#}").contains("Cancelled"), "{error:#}");
@@ -262,16 +278,84 @@ fn a_disconnect_stops_a_download_part_way_and_leaves_nothing() {
     let dir = Scratch::new();
     let (downloading, folder) = (drive.clone(), dir.0.clone());
     let worker = std::thread::spawn(move || fetch(&downloading, &slow, Purpose::Copy, &folder, None));
-    let partial = dir.0.join("slow.bin");
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
-    while !std::fs::metadata(&partial).is_ok_and(|metadata| metadata.len() > 0) {
-        assert!(std::time::Instant::now() < deadline, "the download started");
-        std::thread::sleep(std::time::Duration::from_millis(2));
-    }
+    arriving(&dir.0.join("slow.bin"));
     session.end();
     let error = worker.join().unwrap().unwrap_err();
     assert!(crate::api::stopped(&error), "{error:#}");
     assert!(dir.entries().is_empty(), "the part that came is removed");
+}
+
+#[test]
+fn a_refused_sign_in_stops_a_download_part_way_and_every_one_after() {
+    let files = FakeServer::start(|request| match request.path() {
+        "/drive/v3/files" => listing(&[entry("slow", "slow.bin", "application/octet-stream", r#","size":"16777216""#)]),
+        "/drive/v3/files/slow" => Reply::bytes("application/octet-stream", vec![9; 16 << 20]).delivered(Delivery::Trickle),
+        _ => not_found(),
+    });
+    // The sign-in was revoked: Google refuses its token and its renewal.
+    let accounts = FakeServer::start(|request| match request.path() {
+        "/token" => Reply::status(400, r#"{"error":"invalid_grant","error_description":"Token has been expired or revoked."}"#),
+        _ => Reply::status(401, r#"{"error":{"code":401,"message":"Invalid Credentials"}}"#),
+    });
+    let (session, drive) = split(&files, &accounts);
+    let slow = listed(&drive, MY_DRIVE, "slow");
+    let dir = Scratch::new();
+    let (downloading, item, folder) = (drive.clone(), slow.clone(), dir.0.clone());
+    let worker = std::thread::spawn(move || fetch(&downloading, &item, Purpose::Copy, &folder, None));
+    arriving(&dir.0.join("slow.bin"));
+    // Another request for the account, as another pane sends, is refused.
+    let agent = crate::google::agent();
+    let refused = session.send(|| agent.get(&format!("{}/drive/v3/about", accounts.url))).unwrap_err();
+    assert!(refused.downcast_ref::<Refused>().is_some(), "{refused:#}");
+    let error = worker.join().unwrap().unwrap_err();
+    assert!(crate::api::stopped(&error) && format!("{error:#}").contains(SIGN_IN_AGAIN), "{error:#}");
+    assert!(dir.entries().is_empty(), "the part that came is removed");
+    // The next download asks to sign in again at once, and sends nothing.
+    let sent = (files.lines().len(), accounts.lines().len());
+    let error = fetch(&drive, &slow, Purpose::Copy, &dir.0, None).unwrap_err();
+    assert!(crate::api::stopped(&error) && format!("{error:#}").contains(SIGN_IN_AGAIN), "{error:#}");
+    assert_eq!((files.lines().len(), accounts.lines().len()), sent, "nothing more reached Google");
+    assert!(dir.entries().is_empty());
+}
+
+#[test]
+fn a_disconnect_while_a_download_waits_for_a_new_token_stops_it_before_it_sends() {
+    let files = FakeServer::start(|request| match (request.path(), request.header("authorization")) {
+        ("/drive/v3/files", _) => listing(&[entry("notes", "notes.txt", "text/plain", r#","size":"5""#)]),
+        // The token held has expired at Google.
+        ("/drive/v3/files/notes", Some("Bearer token")) => Reply::status(401, r#"{"error":{"code":401,"message":"Invalid Credentials"}}"#),
+        ("/drive/v3/files/notes", _) => Reply::bytes("text/plain", &b"notes"[..]),
+        _ => not_found(),
+    });
+    // Renews slowly: says when it is asked, then answers once released.
+    let (asked, heard) = std::sync::mpsc::channel();
+    let (release, released) = std::sync::mpsc::channel::<()>();
+    let accounts = FakeServer::start(move |_| {
+        asked.send(()).unwrap();
+        let _ = released.recv_timeout(std::time::Duration::from_secs(10));
+        Reply::json(r#"{"access_token":"late","expires_in":3600}"#)
+    });
+    let (session, drive) = split(&files, &accounts);
+    let notes = listed(&drive, MY_DRIVE, "notes");
+    let dir = Scratch::new();
+    let (downloading, item, folder) = (drive.clone(), notes.clone(), dir.0.clone());
+    let worker = std::thread::spawn(move || fetch(&downloading, &item, Purpose::Copy, &folder, None));
+    heard.recv().unwrap();
+    // Disconnect does not wait for Google's answer, which then goes unused.
+    assert!(session.end().is_some());
+    release.send(()).unwrap();
+    let error = worker.join().unwrap().unwrap_err();
+    assert!(crate::api::stopped(&error) && error.to_string().contains("disconnected"), "{error:#}");
+    assert!(dir.entries().is_empty(), "nothing was written");
+    files.with_requests(|requests| {
+        assert_eq!(requests.iter().filter(|request| request.path() == "/drive/v3/files/notes").count(), 1, "only the try Google refused");
+        assert!(requests.iter().all(|request| request.header("authorization") != Some("Bearer late")), "the late token was not sent");
+    });
+    // The next download stops at once, and sends nothing.
+    let sent = (files.lines().len(), accounts.lines().len());
+    let error = fetch(&drive, &notes, Purpose::Copy, &dir.0, None).unwrap_err();
+    assert!(crate::api::stopped(&error), "{error:#}");
+    assert_eq!((files.lines().len(), accounts.lines().len()), sent, "nothing more reached Google");
 }
 
 #[test]

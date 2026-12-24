@@ -2,8 +2,9 @@
 //! and lists by ID while a paired BoxBox server hears nothing of it; a
 //! sign-in waiting on the browser can be cancelled, and one is kept even
 //! when Google cannot report the space; a sign-in Google stops accepting
-//! signs the account out; Disconnect stops the account everywhere; and
-//! Refresh asks for the space again.
+//! signs the account out; a connect that ends after a new sign-in changes
+//! nothing; Disconnect stops the account everywhere; and Refresh asks for
+//! the space again.
 
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
@@ -370,6 +371,74 @@ fn a_refresh_google_refuses_signs_the_account_out_until_it_signs_in_again(cx: &m
     assert_eq!(*keyring.log.lock().unwrap(), ["store drive-1"]);
     // Places from before the refusal open again with the new sign-in.
     assert_eq!(api.list("my-drive/docs").unwrap().into_iter().map(|item| item.name).collect::<Vec<_>>(), ["notes.txt"]);
+
+    view.update(cx, |workspace, cx| workspace.disconnect_google_drive("drive-1", cx));
+    settle(cx);
+}
+
+#[gpui::test]
+fn a_slow_connect_that_ends_after_a_new_sign_in_changes_nothing(cx: &mut TestAppContext) {
+    let (view, cx, _fixture) = open(cx, &["a.txt"]);
+    // The sign-in kept from before still works, with its own token and a fuller Drive.
+    let google = FakeServer::start(|request| {
+        let bearer = request.header("authorization");
+        match request.path() {
+            "/token" if request.form("code").as_deref() == Some("the-code") => tokens(),
+            "/token" if request.form("refresh_token").as_deref() == Some("refresh-old") && request.form("client_id").as_deref() == Some("own-client") => {
+                Reply::json(r#"{"access_token":"access-old","expires_in":3600}"#)
+            }
+            "/revoke" => Reply::json("{}"),
+            "/drive/v3/about" if bearer == Some("Bearer access-old") => Reply::json(r#"{"storageQuota":{"limit":"1000","usage":"999"}}"#),
+            "/drive/v3/about" if bearer == Some("Bearer access-1") => Reply::json(r#"{"storageQuota":{"limit":"1000","usage":"100"}}"#),
+            "/drive/v3/files" if bearer == Some("Bearer access-1") => listing(request.query("q").as_deref()).unwrap_or_else(|| Reply::status(404, NOT_FOUND)),
+            _ => Reply::status(401, REFUSED),
+        }
+    });
+    let keyring = fake_google(&view, cx, endpoints(&google), Some(built_in()));
+    // Saved with the person's own client, which the keyring is slow to hand over.
+    keyring.items.lock().unwrap().insert("drive-1".into(), r#"{"refresh_token":"refresh-old","client_secret":"own-secret"}"#.into());
+    let (waiting, unlocking) = std::sync::mpsc::channel();
+    *keyring.stall.lock().unwrap() = Some(("drive-1".into(), waiting));
+    view.update(cx, |workspace, _| workspace.desktop_settings.google_drives.push(DriveConnection { client_id: "own-client".into(), ..ann() }));
+
+    // Sign in with Google waits on the browser when the startup connect begins.
+    cx.simulate_keystrokes("ctrl-shift-o");
+    settle(cx);
+    click(cx, "google-add");
+    settle(cx);
+    click(cx, "google-sign-in");
+    settle(cx);
+    let url = cx.opened_url().expect("Google's consent page opened in the browser");
+    view.update(cx, |workspace, cx| workspace.connect_google_drives(cx));
+    // The browser answers while the connect waits on the keyring.
+    let browser = std::thread::spawn(move || {
+        unlocking.recv().unwrap();
+        consent(&url).join().unwrap();
+    });
+    wait_for(&view, cx, "the sign-in", |workspace| workspace.settings_panel.dialog.is_none());
+    settle(cx);
+    browser.join().unwrap();
+    google.with_requests(|requests| {
+        let grants: Vec<_> = requests.iter().filter(|request| request.path() == "/token").filter_map(|request| request.form("grant_type")).collect();
+        assert_eq!(grants, ["authorization_code", "refresh_token"], "the connect asked Google after the new sign-in was kept");
+        assert!(requests.iter().any(|request| request.path() == "/drive/v3/about" && request.header("authorization") == Some("Bearer access-old")), "and got its answer");
+    });
+
+    // The new sign-in's state, account and keyring entry stay.
+    view.read_with(cx, |workspace, _| {
+        let Some(DriveState::Ready { api, drive }) = workspace.google_drives.state("drive-1") else { panic!("still signed in") };
+        assert!(Arc::ptr_eq(api, &workspace.pane().api), "the Api the sign-in opened My Drive with");
+        assert_eq!(drive.as_ref().map(|drive| drive.used_bytes), Some(100), "the space the new sign-in reported");
+        assert_eq!(workspace.desktop_settings.google_drives, [DriveConnection { client_id: BUILT_IN.into(), ..ann() }]);
+    });
+    assert_eq!(keyring.kept("drive-1"), Some(("refresh-1".into(), "boxbox-secret".into())));
+    // Its session sends with the new sign-in.
+    let api = view.read_with(cx, |workspace, _| workspace.pane().api.clone());
+    assert_eq!(api.list("my-drive/docs").unwrap().into_iter().map(|item| item.name).collect::<Vec<_>>(), ["notes.txt"]);
+    google.with_requests(|requests| {
+        assert_eq!(requests.last().unwrap().header("authorization"), Some("Bearer access-1"));
+        assert_eq!(requests.iter().filter(|request| request.header("authorization") == Some("Bearer access-old")).count(), 1, "only the connect's own question");
+    });
 
     view.update(cx, |workspace, cx| workspace.disconnect_google_drive("drive-1", cx));
     settle(cx);
