@@ -22,6 +22,12 @@ fn icon_blob() -> &'static [u8] {
     })
 }
 
+/// Decompresses the embedded icon atlas ahead of the first frame.
+#[cfg(target_os = "linux")]
+pub(crate) fn warm_icons() {
+    let _ = icon_blob();
+}
+
 /// Full colour, so it is rasterized (`file_icons::svg_image`) and drawn with `img`.
 pub const LOGO: &[u8] = include_bytes!("../../frontend/static/logo-boxbox-3d.svg");
 

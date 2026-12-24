@@ -124,13 +124,25 @@ fn main() {
         }
     };
     profile::init();
-    env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("warn")).init();
-    // Sets environment variables, so it runs before the threads below read theirs.
-    #[cfg(target_os = "linux")]
-    let vulkan_drivers = {
-        let _span = profile::span("follow compositor GPU");
-        render_gpu::follow_compositor()
+    // Claim single-instance ownership before initializing logging, Vulkan, or
+    // fontconfig so a forwarded second launch exits immediately.
+    let claimed = if gallery {
+        None
+    } else {
+        let _span = profile::span("single-instance claim");
+        Some(instance::claim(&initial_path))
     };
+    if let Some(Ok(instance::Instance::Forwarded)) = claimed {
+        return;
+    }
+    env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("warn")).init();
+    // Sets environment variables, so it runs before any background thread starts.
+    #[cfg(target_os = "linux")]
+    {
+        let _span = profile::span("follow compositor GPU");
+        render_gpu::follow_compositor();
+        gpui_renderer_wgpu::prewarm_vulkan();
+    }
     // Overlaps GPUI's own start-up; the window needs the result only once it opens.
     let fonts = std::thread::Builder::new().name("fonts".into()).spawn(system_fonts::resolve).expect("cannot start a thread");
     let token = std::env::var("BOXBOX_TOKEN")
@@ -155,14 +167,8 @@ fn main() {
         run_gallery(fonts.join().expect("font lookup panicked").sans);
         return;
     }
-    // A second launch opens its location in the running window instead.
-    let claimed = {
-        let _span = profile::span("single-instance claim");
-        instance::claim(&initial_path)
-    };
     let launches = match claimed {
-        Ok(instance::Instance::Forwarded) => return,
-        Ok(instance::Instance::Primary(launches, sender)) => {
+        Some(Ok(instance::Instance::Primary(launches, sender))) => {
             // "Show in folder" from other apps, when no other file manager answers it.
             #[cfg(windows)]
             drop(sender);
@@ -179,17 +185,15 @@ fn main() {
                 .ok();
             Some(launches)
         }
-        Err(error) => {
+        Some(Err(error)) => {
             log::warn!("Running without single-instance handoff: {error:#}");
             None
         }
+        _ => None,
     };
 
     // Reads the launch folder and drives during GPUI's start-up, ready for the first frame.
     let start = workspace::startup::Startup::prefetch(api, &initial_path);
-    // Last of the threads: it holds the dynamic loader's lock while it works.
-    #[cfg(target_os = "linux")]
-    render_gpu::preload(vulkan_drivers);
     let platform_init = profile::span("GPUI platform init");
     gpui_platform::application()
         .with_assets(assets::Assets)
@@ -200,6 +204,17 @@ fn main() {
             workspace::bind_keys(cx);
             cx.set_global(components::UiFont(fonts.sans.clone()));
             components::text_field_bind_keys(cx);
+            // If background Vulkan init is still running, use the idle UI thread
+            // for lightweight icon decompression and primary UI font loading.
+            #[cfg(target_os = "linux")]
+            if !gpui_renderer_wgpu::is_vulkan_prewarm_done() {
+                assets::warm_icons();
+                let _ = cx.text_system().resolve_font(&gpui::Font {
+                    family: fonts.sans.clone(),
+                    weight: gpui::FontWeight::NORMAL,
+                    ..Default::default()
+                });
+            }
             let bounds = Bounds::centered(None, size(px(1280.), px(800.)), cx);
             let opening = cx.open_window(
                 WindowOptions {
@@ -211,6 +226,7 @@ fn main() {
                     }),
                     app_id: Some("dev.radhey.BoxBox".into()),
                     window_min_size: Some(size(px(640.), px(400.))),
+                    window_background: start.window_background(),
                     window_decorations: Some(WindowDecorations::Server),
                     ..Default::default()
                 },

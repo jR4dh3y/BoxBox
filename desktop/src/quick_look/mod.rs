@@ -72,9 +72,9 @@ pub(crate) const MARGIN_Y: f32 = 36.;
 const TEXT_SIZE: f32 = 13.;
 const TEXT_SIZES: (f32, f32) = (9., 32.);
 
-/// GPUI Kit's bindings first, so Escape in the text reaches Quick Look.
+/// Quick Look's bindings. Re-run after GPUI Kit installs lazily for text files
+/// so Escape in the text still reaches Quick Look.
 pub fn bind_keys(cx: &mut App) {
-    reader::install(cx);
     // In the text, the editor keeps its keys: letters search, arrows move the cursor.
     let context = Some("QuickLook && !Input");
     cx.bind_keys([

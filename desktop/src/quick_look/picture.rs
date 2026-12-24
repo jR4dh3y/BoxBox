@@ -197,8 +197,7 @@ pub(crate) fn turned(image: &gpui::RenderImage, clockwise: bool) -> Option<Pictu
 }
 
 /// The system's fonts, read once, for text in SVGs, with the generic
-/// families `sans-serif` and `monospace` as the desktop resolves them, and the
-/// family text without one takes. `serif` keeps fontdb's own choice.
+/// families resolved by the desktop and a default for unstyled text.
 fn fonts() -> (std::sync::Arc<resvg::usvg::fontdb::Database>, String) {
     static FONTS: std::sync::OnceLock<(std::sync::Arc<resvg::usvg::fontdb::Database>, String)> = std::sync::OnceLock::new();
     FONTS
@@ -209,6 +208,10 @@ fn fonts() -> (std::sync::Arc<resvg::usvg::fontdb::Database>, String) {
             let sans = system.sans.to_string();
             fonts.set_sans_serif_family(sans.clone());
             fonts.set_monospace_family(system.mono.to_string());
+            #[cfg(target_os = "linux")]
+            if let Some(serif) = crate::system_fonts::family(c"serif") {
+                fonts.set_serif_family(serif.to_string());
+            }
             (std::sync::Arc::new(fonts), sans)
         })
         .clone()
@@ -302,6 +305,14 @@ mod tests {
         let refused = decode(&path, MAX_EDGE).err().map(|error| format!("{error:#}"));
         std::fs::remove_file(&path).unwrap();
         assert!(refused.is_some_and(|error| error.contains("too large") || error.contains("limit")), "a huge canvas is refused");
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn svg_serif_uses_the_desktop_family() {
+        if let Some(serif) = crate::system_fonts::family(c"serif") {
+            assert_eq!(fonts().0.family_name(&resvg::usvg::fontdb::Family::Serif), serif.as_ref());
+        }
     }
 
     #[test]

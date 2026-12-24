@@ -46,14 +46,36 @@ impl TextView {
     /// Makes the editor once there is a window to make it in.
     pub(super) fn follow(&mut self, window: &mut Window, cx: &mut App) {
         let Some(text) = self.pending.take() else { return };
+        ensure_installed(cx);
         self.editor = Some(cx.new(|cx| EditorState::new(window, cx).soft_wrap(false).default_value(text)));
     }
 
 }
 
+struct ReaderFonts {
+    sans: SharedString,
+    mono: SharedString,
+}
+
+impl gpui::Global for ReaderFonts {}
+
+/// Installs GPUI Kit on first text preview instead of at app launch, then
+/// reapplies Quick Look's keys so Escape still leaves the editor.
+fn ensure_installed(cx: &mut App) {
+    if cx.has_global::<gpui_component::Theme>() {
+        return;
+    }
+    install(cx);
+    if let Some(fonts) = cx.try_global::<ReaderFonts>() {
+        let (sans, mono) = (fonts.sans.clone(), fonts.mono.clone());
+        apply_fonts(sans, mono, cx);
+    }
+    super::bind_keys(cx);
+}
+
 /// GPUI Kit with its look made BoxBox's: its dark theme with this app's
 /// surfaces and text colours, so the editor sits in Quick Look like the rest.
-pub(crate) fn install(cx: &mut App) {
+fn install(cx: &mut App) {
     gpui_component::init(cx);
     gpui_component::Theme::change(gpui_component::ThemeMode::Dark, None, cx);
     let color = |hex: u32| Hsla::from(c(hex));
@@ -72,14 +94,18 @@ pub(crate) fn install(cx: &mut App) {
     theme.highlight_theme = std::sync::Arc::new(highlight);
 }
 
-/// The fonts the desktop resolves, for the editor too, once `install` ran.
-pub(crate) fn use_fonts(sans: SharedString, mono: SharedString, cx: &mut App) {
-    if !cx.has_global::<gpui_component::Theme>() {
-        return;
-    }
+fn apply_fonts(sans: SharedString, mono: SharedString, cx: &mut App) {
     let theme = gpui_component::Theme::global_mut(cx);
     theme.font_family = sans;
     theme.mono_font_family = mono;
+}
+
+/// The fonts the desktop resolves, kept for the editor once Quick Look installs it.
+pub(crate) fn use_fonts(sans: SharedString, mono: SharedString, cx: &mut App) {
+    cx.set_global(ReaderFonts { sans: sans.clone(), mono: mono.clone() });
+    if cx.has_global::<gpui_component::Theme>() {
+        apply_fonts(sans, mono, cx);
+    }
 }
 
 impl QuickLook {
