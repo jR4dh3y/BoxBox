@@ -2046,21 +2046,208 @@ mod tests {
         assert!(spans.is_empty());
     }
 
+    /// Builds a self-contained TrueType font containing a sloped quadrilateral
+    /// outline for `'e'` so outline-cache tests do not depend on installed fonts.
+    fn synthetic_outline_ttf(family: &str) -> Vec<u8> {
+        fn sfnt_checksum(data: &[u8]) -> u32 {
+            let mut sum = 0u32;
+            for chunk in data.chunks(4) {
+                let mut bytes = [0u8; 4];
+                bytes[..chunk.len()].copy_from_slice(chunk);
+                sum = sum.wrapping_add(u32::from_be_bytes(bytes));
+            }
+            sum
+        }
+
+        // head (54 bytes, indexToLocFormat = 0 short offsets)
+        let mut head = vec![0u8; 54];
+        head[0..4].copy_from_slice(&0x0001_0000u32.to_be_bytes());
+        head[12..16].copy_from_slice(&0x5F0F_3CF5u32.to_be_bytes());
+        head[18..20].copy_from_slice(&1000u16.to_be_bytes()); // unitsPerEm
+        head[36..38].copy_from_slice(&50i16.to_be_bytes()); // xMin
+        head[38..40].copy_from_slice(&0i16.to_be_bytes()); // yMin
+        head[40..42].copy_from_slice(&550i16.to_be_bytes()); // xMax
+        head[42..44].copy_from_slice(&700i16.to_be_bytes()); // yMax
+        head[46..48].copy_from_slice(&8u16.to_be_bytes()); // lowestRecPPEM
+        head[48..50].copy_from_slice(&2i16.to_be_bytes()); // fontDirectionHint
+
+        // hhea (36 bytes)
+        let mut hhea = vec![0u8; 36];
+        hhea[0..4].copy_from_slice(&0x0001_0000u32.to_be_bytes());
+        hhea[4..6].copy_from_slice(&800i16.to_be_bytes()); // ascender
+        hhea[6..8].copy_from_slice(&(-200i16).to_be_bytes()); // descender
+        hhea[10..12].copy_from_slice(&600u16.to_be_bytes()); // advanceWidthMax
+        hhea[34..36].copy_from_slice(&2u16.to_be_bytes()); // numberOfHMetrics
+
+        // maxp (32 bytes, version 1.0)
+        let mut maxp = vec![0u8; 32];
+        maxp[0..4].copy_from_slice(&0x0001_0000u32.to_be_bytes());
+        maxp[4..6].copy_from_slice(&2u16.to_be_bytes()); // numGlyphs (.notdef, 'e')
+        maxp[6..8].copy_from_slice(&4u16.to_be_bytes()); // maxPoints
+        maxp[8..10].copy_from_slice(&1u16.to_be_bytes()); // maxContours
+
+        // OS/2 (78 bytes, version 0)
+        let mut os2 = vec![0u8; 78];
+        os2[4..6].copy_from_slice(&400u16.to_be_bytes()); // usWeightClass
+        os2[6..8].copy_from_slice(&5u16.to_be_bytes()); // usWidthClass
+        os2[62..64].copy_from_slice(&0x0040u16.to_be_bytes()); // fsSelection = REGULAR
+        os2[64..66].copy_from_slice(&0x0065u16.to_be_bytes()); // usFirstCharIndex = 'e'
+        os2[66..68].copy_from_slice(&0x006Du16.to_be_bytes()); // usLastCharIndex = 'm'
+        os2[68..70].copy_from_slice(&800i16.to_be_bytes()); // sTypoAscender
+        os2[70..72].copy_from_slice(&(-200i16).to_be_bytes()); // sTypoDescender
+        os2[74..76].copy_from_slice(&800u16.to_be_bytes()); // usWinAscent
+        os2[76..78].copy_from_slice(&200u16.to_be_bytes()); // usWinDescent
+
+        // hmtx (2 glyphs * 4 bytes)
+        let mut hmtx = Vec::with_capacity(8);
+        for _ in 0..2 {
+            hmtx.extend_from_slice(&600u16.to_be_bytes());
+            hmtx.extend_from_slice(&50i16.to_be_bytes());
+        }
+
+        // glyf: glyph 0 empty; glyph 1 is a 4-point trapezoid outline
+        // (50,0) -> (550,0) -> (450,700) -> (150,700) so sloped edges exercise
+        // antialiasing across subpixel phases and non-unit scale factors.
+        let mut glyf = Vec::with_capacity(34);
+        glyf.extend_from_slice(&1i16.to_be_bytes()); // numberOfContours
+        glyf.extend_from_slice(&50i16.to_be_bytes()); // xMin
+        glyf.extend_from_slice(&0i16.to_be_bytes()); // yMin
+        glyf.extend_from_slice(&550i16.to_be_bytes()); // xMax
+        glyf.extend_from_slice(&700i16.to_be_bytes()); // yMax
+        glyf.extend_from_slice(&3u16.to_be_bytes()); // endPtsOfContours[0]
+        glyf.extend_from_slice(&0u16.to_be_bytes()); // instructionLength
+        glyf.extend_from_slice(&[0x01, 0x01, 0x01, 0x01]); // on-curve, 16-bit deltas
+        for dx in [50i16, 500, -100, -300] {
+            glyf.extend_from_slice(&dx.to_be_bytes());
+        }
+        for dy in [0i16, 0, 700, 0] {
+            glyf.extend_from_slice(&dy.to_be_bytes());
+        }
+        assert_eq!(glyf.len(), 34);
+
+        // loca (short format: 3 u16 offsets -> glyph 0 [0..0], glyph 1 [0..34])
+        let mut loca = Vec::with_capacity(6);
+        loca.extend_from_slice(&0u16.to_be_bytes());
+        loca.extend_from_slice(&0u16.to_be_bytes());
+        loca.extend_from_slice(&((glyf.len() / 2) as u16).to_be_bytes());
+
+        // post (32 bytes, version 3.0)
+        let mut post = vec![0u8; 32];
+        post[0..4].copy_from_slice(&0x0003_0000u32.to_be_bytes());
+
+        // cmap: format 4 mapping 'e' (0x0065) and 'm' (0x006D, required by load_family) -> glyph 1
+        let mut cmap_sub = Vec::new();
+        cmap_sub.extend_from_slice(&4u16.to_be_bytes()); // format
+        cmap_sub.extend_from_slice(&40u16.to_be_bytes()); // length (14 + 3*8 + 2)
+        cmap_sub.extend_from_slice(&0u16.to_be_bytes()); // language
+        cmap_sub.extend_from_slice(&6u16.to_be_bytes()); // segCountX2 (3 segments)
+        cmap_sub.extend_from_slice(&4u16.to_be_bytes()); // searchRange
+        cmap_sub.extend_from_slice(&1u16.to_be_bytes()); // entrySelector
+        cmap_sub.extend_from_slice(&2u16.to_be_bytes()); // rangeShift
+        cmap_sub.extend_from_slice(&0x0065u16.to_be_bytes()); // endCode[0] = 'e'
+        cmap_sub.extend_from_slice(&0x006Du16.to_be_bytes()); // endCode[1] = 'm'
+        cmap_sub.extend_from_slice(&0xFFFFu16.to_be_bytes()); // endCode[2]
+        cmap_sub.extend_from_slice(&0u16.to_be_bytes()); // reservedPad
+        cmap_sub.extend_from_slice(&0x0065u16.to_be_bytes()); // startCode[0] = 'e'
+        cmap_sub.extend_from_slice(&0x006Du16.to_be_bytes()); // startCode[1] = 'm'
+        cmap_sub.extend_from_slice(&0xFFFFu16.to_be_bytes()); // startCode[2]
+        cmap_sub.extend_from_slice(&((1i16 - 0x0065i16) as u16).to_be_bytes()); // idDelta[0]
+        cmap_sub.extend_from_slice(&((1i16 - 0x006Di16) as u16).to_be_bytes()); // idDelta[1]
+        cmap_sub.extend_from_slice(&1u16.to_be_bytes()); // idDelta[2]
+        cmap_sub.extend_from_slice(&0u16.to_be_bytes()); // idRangeOffset[0]
+        cmap_sub.extend_from_slice(&0u16.to_be_bytes()); // idRangeOffset[1]
+        cmap_sub.extend_from_slice(&0u16.to_be_bytes()); // idRangeOffset[2]
+        let mut cmap = Vec::new();
+        cmap.extend_from_slice(&0u16.to_be_bytes()); // version
+        cmap.extend_from_slice(&1u16.to_be_bytes()); // numTables
+        cmap.extend_from_slice(&3u16.to_be_bytes()); // platformID = Windows
+        cmap.extend_from_slice(&1u16.to_be_bytes()); // encodingID = Unicode BMP
+        cmap.extend_from_slice(&12u32.to_be_bytes()); // subtable offset
+        cmap.extend_from_slice(&cmap_sub);
+
+        // name: family (1), subfamily (2), full name (4), PostScript name (6)
+        let records = [
+            (1u16, family.to_string()),
+            (2u16, "Regular".to_string()),
+            (4u16, format!("{family} Regular")),
+            (6u16, family.replace(' ', "")),
+        ];
+        let mut string_storage = Vec::new();
+        let mut name_records = Vec::new();
+        for (name_id, value) in &records {
+            let offset = string_storage.len() as u16;
+            for unit in value.encode_utf16() {
+                string_storage.extend_from_slice(&unit.to_be_bytes());
+            }
+            let len = (string_storage.len() as u16) - offset;
+            name_records.extend_from_slice(&3u16.to_be_bytes()); // platformID = Windows
+            name_records.extend_from_slice(&1u16.to_be_bytes()); // encodingID = Unicode BMP
+            name_records.extend_from_slice(&0x0409u16.to_be_bytes()); // languageID = en-US
+            name_records.extend_from_slice(&name_id.to_be_bytes());
+            name_records.extend_from_slice(&len.to_be_bytes());
+            name_records.extend_from_slice(&offset.to_be_bytes());
+        }
+        let string_offset = (6 + records.len() * 12) as u16;
+        let mut name = Vec::new();
+        name.extend_from_slice(&0u16.to_be_bytes());
+        name.extend_from_slice(&(records.len() as u16).to_be_bytes());
+        name.extend_from_slice(&string_offset.to_be_bytes());
+        name.extend_from_slice(&name_records);
+        name.extend_from_slice(&string_storage);
+
+        let mut tables: Vec<([u8; 4], Vec<u8>)> = vec![
+            (*b"OS/2", os2),
+            (*b"cmap", cmap),
+            (*b"glyf", glyf),
+            (*b"head", head),
+            (*b"hhea", hhea),
+            (*b"hmtx", hmtx),
+            (*b"loca", loca),
+            (*b"maxp", maxp),
+            (*b"name", name),
+            (*b"post", post),
+        ];
+        tables.sort_by_key(|(tag, _)| *tag);
+
+        let num_tables = tables.len() as u16;
+        let mut font = Vec::new();
+        font.extend_from_slice(&0x0001_0000u32.to_be_bytes());
+        font.extend_from_slice(&num_tables.to_be_bytes());
+        font.extend_from_slice(&128u16.to_be_bytes());
+        font.extend_from_slice(&3u16.to_be_bytes());
+        font.extend_from_slice(&32u16.to_be_bytes());
+
+        let mut offset = 12 + tables.len() * 16;
+        let mut head_offset = 0usize;
+        for (tag, data) in &tables {
+            if tag == b"head" {
+                head_offset = offset;
+            }
+            font.extend_from_slice(tag);
+            font.extend_from_slice(&sfnt_checksum(data).to_be_bytes());
+            font.extend_from_slice(&(offset as u32).to_be_bytes());
+            font.extend_from_slice(&(data.len() as u32).to_be_bytes());
+            offset += (data.len() + 3) & !3;
+        }
+        for (_, data) in &tables {
+            font.extend_from_slice(data);
+            while font.len() % 4 != 0 {
+                font.push(0);
+            }
+        }
+        let adjustment = 0xB1B0_AFBAu32.wrapping_sub(sfnt_checksum(&font));
+        font[head_offset + 8..head_offset + 12].copy_from_slice(&adjustment.to_be_bytes());
+        font
+    }
+
     #[test]
     fn outline_cache_matches_swash_render_across_modes_phases_and_scale() -> Result<()> {
-        let text_system = CosmicTextSystem::new("sans-serif");
-        let (font_id, glyph_id) = text_system
-            .all_font_names()
-            .into_iter()
-            .find_map(|family| {
-                let font_id = text_system.font_id(&gpui::font(family)).ok()?;
-                if text_system.0.read().loaded_fonts[font_id.0].has_bitmap_strikes {
-                    return None;
-                }
-                let glyph_id = text_system.glyph_for_char(font_id, 'e')?;
-                Some((font_id, glyph_id))
-            })
-            .context("no outline system font covering 'e' found")?;
+        let text_system = CosmicTextSystem::new_without_system_fonts("OutlineTest");
+        text_system.add_fonts(vec![Cow::Owned(synthetic_outline_ttf("OutlineTest"))])?;
+        let font_id = text_system.font_id(&gpui::font("OutlineTest"))?;
+        let glyph_id = text_system
+            .glyph_for_char(font_id, 'e')
+            .context("synthetic outline font missing 'e'")?;
 
         let mut state = text_system.0.write();
         assert!(
@@ -2086,6 +2273,10 @@ mod tests {
                     let actual = state
                         .render_glyph_image(&params)?
                         .context("cached outline path returned None")?;
+                    assert!(
+                        actual.data.iter().any(|&byte| byte != 0),
+                        "expected non-empty rasterized outline glyph",
+                    );
 
                     let font_ref = state.loaded_fonts[font_id.0].font.as_swash();
                     let subpixel_offset = Vector::new(

@@ -199,25 +199,6 @@ static VULKAN_PREWARM: Mutex<Option<std::thread::JoinHandle<Option<PrewarmedVulk
 static VULKAN_PREWARM_STARTED: AtomicBool = AtomicBool::new(false);
 #[cfg(not(target_family = "wasm"))]
 static VULKAN_PREWARM_DONE: AtomicBool = AtomicBool::new(false);
-#[cfg(not(target_family = "wasm"))]
-static VULKAN_DRIVER_FILTER_RESET: Mutex<Option<fn()>> = Mutex::new(None);
-
-/// Registers a one-shot callback that clears an application-applied Vulkan ICD
-/// filter if hardware Vulkan initialization fails and software Vulkan fallback
-/// needs access to unfiltered drivers (such as lavapipe).
-#[cfg(not(target_family = "wasm"))]
-pub fn set_vulkan_driver_filter_reset(reset: fn()) {
-    *VULKAN_DRIVER_FILTER_RESET.lock() = Some(reset);
-}
-
-#[cfg(not(target_family = "wasm"))]
-pub(crate) fn reset_vulkan_driver_filter() -> bool {
-    let Some(reset) = VULKAN_DRIVER_FILTER_RESET.lock().take() else {
-        return false;
-    };
-    reset();
-    true
-}
 
 /// Returns `true` when background Vulkan prewarming was not started or has
 /// already finished, so callers can avoid delaying window opening.
@@ -1374,21 +1355,5 @@ mod tests {
             parse_pci_id(&format!("{:#x}", 0x1234)).unwrap(),
             parse_pci_id(&format!("{:#X}", 0x1234)).unwrap(),
         );
-    }
-
-    #[cfg(not(target_family = "wasm"))]
-    #[test]
-    fn vulkan_driver_filter_reset_runs_once() {
-        use std::sync::atomic::{AtomicUsize, Ordering};
-        static CALLS: AtomicUsize = AtomicUsize::new(0);
-        fn mark_reset() {
-            CALLS.fetch_add(1, Ordering::SeqCst);
-        }
-
-        super::set_vulkan_driver_filter_reset(mark_reset);
-        assert!(super::reset_vulkan_driver_filter());
-        assert_eq!(CALLS.load(Ordering::SeqCst), 1);
-        assert!(!super::reset_vulkan_driver_filter());
-        assert_eq!(CALLS.load(Ordering::SeqCst), 1);
     }
 }

@@ -3,7 +3,7 @@ use crate::{
     WgpuBackend, WgpuContext,
 };
 #[cfg(not(target_family = "wasm"))]
-use crate::{PersistentPipelineCache, reset_vulkan_driver_filter, take_prewarmed_vulkan};
+use crate::{PersistentPipelineCache, take_prewarmed_vulkan};
 use anyhow::{Context as _, Result};
 use bytemuck::{Pod, Zeroable};
 use gpui::{
@@ -3613,21 +3613,7 @@ where
         {
             return Ok((context, surface));
         }
-        return match try_fresh_backends(backends, reject_software) {
-            Ok(result) => Ok(result),
-            Err(error) => {
-                // If an automatic hardware-only ICD filter excluded lavapipe and
-                // hardware Vulkan failed, retry unfiltered so software Vulkan remains usable.
-                if !reject_software
-                    && backends.contains(wgpu::Backends::VULKAN)
-                    && reset_vulkan_driver_filter()
-                {
-                    try_fresh_backends(backends, false)
-                } else {
-                    Err(error)
-                }
-            }
-        };
+        return try_fresh_backends(backends, reject_software);
     }
 
     // Step 1: Vulkan instance (reusing prewarmed instance/adapters/device when available).
@@ -3710,19 +3696,6 @@ where
             Ok(context) => return Ok((context, surface)),
             Err((_, _, _, error)) => {
                 log::info!("Software Vulkan initialization failed ({error:#})");
-            }
-        }
-    }
-
-    // If an automatic hardware-only Vulkan driver filter excluded software drivers
-    // (such as lavapipe) and hardware Vulkan failed, clear the filter and retry Vulkan.
-    if reset_vulkan_driver_filter() {
-        match try_fresh_backends(wgpu::Backends::VULKAN, false) {
-            Ok(result) => return Ok(result),
-            Err(error) => {
-                log::info!(
-                    "Unfiltered software Vulkan fallback failed ({error:#}); falling back to GL"
-                );
             }
         }
     }

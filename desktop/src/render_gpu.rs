@@ -138,14 +138,15 @@ fn driver_select(kernel_driver: &str, manifests: &[std::path::PathBuf]) -> Optio
 ///
 /// - When no DRM render nodes (and no NVIDIA driver) exist, selects `lvp` if
 ///   installed so software-only machines skip probing absent hardware ICDs.
-/// - When any unrecognized hardware DRM render driver is present, returns `None`
-///   so the loader keeps its full default search.
+/// - When hardware DRM render drivers are present, selects those drivers plus
+///   `lvp` (when installed) so absent hardware ICDs are skipped while software
+///   Vulkan fallback stays available without mutating process env vars later.
+/// - When any present hardware DRM render driver is unrecognized or has no
+///   installed manifest, returns `None` so the loader keeps its default search.
 fn system_driver_select(present_drivers: &[String], manifests: &[std::path::PathBuf]) -> Option<String> {
+    let has_lvp = manifests.iter().any(|manifest| is_driver_of(manifest, &["lvp"]));
     if present_drivers.is_empty() {
-        return manifests
-            .iter()
-            .any(|manifest| is_driver_of(manifest, &["lvp"]))
-            .then(|| "*lvp*".to_string());
+        return has_lvp.then(|| "*lvp*".to_string());
     }
     let mut globs = Vec::new();
     for driver in present_drivers {
@@ -153,14 +154,22 @@ fn system_driver_select(present_drivers: &[String], manifests: &[std::path::Path
         if fragments.is_empty() {
             return None;
         }
+        let mut matched_driver = false;
         for fragment in fragments {
             if manifests.iter().any(|manifest| is_driver_of(manifest, &[fragment])) {
+                matched_driver = true;
                 let glob = format!("*{fragment}*");
                 if !globs.contains(&glob) {
                     globs.push(glob);
                 }
             }
         }
+        if !matched_driver {
+            return None;
+        }
+    }
+    if has_lvp {
+        globs.push("*lvp*".to_string());
     }
     (!globs.is_empty()).then(|| globs.join(","))
 }
@@ -209,25 +218,11 @@ fn matching_manifest_files(manifests: &[std::path::PathBuf], fragments: &[&str])
     (!joined.is_empty()).then_some(joined)
 }
 
-fn clear_driver_filter() {
-    log::info!("Hardware Vulkan unavailable; clearing automatic Vulkan driver filter for fallback");
-    std::env::remove_var("VK_DRIVER_FILES");
-    std::env::remove_var("VK_LOADER_DRIVERS_SELECT");
-}
-
-fn apply_driver_filter(
-    manifests: &[std::path::PathBuf],
-    fragments: &[&str],
-    select: &str,
-    allow_fallback_reset: bool,
-) {
+fn apply_driver_filter(manifests: &[std::path::PathBuf], fragments: &[&str], select: &str) {
     if let Some(files) = matching_manifest_files(manifests, fragments) {
         std::env::set_var("VK_DRIVER_FILES", files);
     }
     std::env::set_var("VK_LOADER_DRIVERS_SELECT", select);
-    if allow_fallback_reset {
-        gpui_renderer_wgpu::set_vulkan_driver_filter_reset(clear_driver_filter);
-    }
 }
 
 fn load_only_drivers_for(sysfs: &std::path::Path) -> bool {
@@ -240,7 +235,7 @@ fn load_only_drivers_for(sysfs: &std::path::Path) -> bool {
     let manifests = installed_manifests();
     let Some(select) = driver_select(&kernel_driver, &manifests) else { return false };
     log::info!("Loading only the {kernel_driver} Vulkan drivers ({select})");
-    apply_driver_filter(&manifests, vulkan_drivers(&kernel_driver), &select, true);
+    apply_driver_filter(&manifests, vulkan_drivers(&kernel_driver), &select);
     true
 }
 
@@ -252,14 +247,14 @@ fn load_only_present_drivers() {
     let manifests = installed_manifests();
     let Some(select) = system_driver_select(&present, &manifests) else { return };
     log::info!("Loading only present Linux Vulkan drivers ({select})");
-    let fragments: Vec<&str> = if present.is_empty() {
-        vec!["lvp"]
-    } else {
-        present.iter().flat_map(|driver| vulkan_drivers(driver).iter().copied()).collect()
-    };
-    // When hardware drivers were selected, allow fallback to clear the filter
-    // if hardware Vulkan cannot initialize (e.g., virtio-gpu without host Vulkan).
-    apply_driver_filter(&manifests, &fragments, &select, !present.is_empty());
+    let mut fragments: Vec<&str> = present
+        .iter()
+        .flat_map(|driver| vulkan_drivers(driver).iter().copied())
+        .collect();
+    if manifests.iter().any(|manifest| is_driver_of(manifest, &["lvp"])) {
+        fragments.push("lvp");
+    }
+    apply_driver_filter(&manifests, &fragments, &select);
 }
 
 fn parse_id(text: &str) -> Result<u32> {
@@ -327,17 +322,30 @@ mod tests {
             "/usr/share/vulkan/icd.d/radeon_icd.json".into(),
             "/usr/share/vulkan/icd.d/intel_icd.json".into(),
             "/usr/share/vulkan/icd.d/nvidia_icd.json".into(),
+            "/usr/share/vulkan/icd.d/virtio_icd.json".into(),
             "/usr/share/vulkan/icd.d/lvp_icd.json".into(),
         ];
         assert_eq!(system_driver_select(&[], &manifests).as_deref(), Some("*lvp*"));
         assert_eq!(
             system_driver_select(&["amdgpu".into()], &manifests).as_deref(),
-            Some("*radeon*"),
+            Some("*radeon*,*lvp*"),
+        );
+        assert_eq!(
+            system_driver_select(&["virtio-pci".into()], &manifests).as_deref(),
+            Some("*virtio*,*lvp*"),
         );
         assert_eq!(
             system_driver_select(&["i915".into(), "nvidia".into()], &manifests).as_deref(),
-            Some("*intel*,*nvidia*"),
+            Some("*intel*,*nvidia*,*lvp*"),
         );
+        // Without lavapipe installed, keep only the present hardware driver.
+        let hw_only = ["/usr/share/vulkan/icd.d/radeon_icd.json".into()];
+        assert_eq!(
+            system_driver_select(&["amdgpu".into()], &hw_only).as_deref(),
+            Some("*radeon*"),
+        );
+        // A present hardware driver with no installed manifest disables filtering.
+        assert_eq!(system_driver_select(&["i915".into()], &hw_only), None);
         // Any unrecognized hardware driver disables filtering.
         assert_eq!(system_driver_select(&["panfrost".into()], &manifests), None);
         assert_eq!(system_driver_select(&["amdgpu".into(), "panfrost".into()], &manifests), None);
