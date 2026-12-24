@@ -66,10 +66,18 @@ Read the code that runs before you change it. Prefer the smallest complete chang
 
 ## Code review
 
-- Classify findings with contrived preconditions and no credible real-world impact as "just for the sake of it bugs", and ask the user to review them before acting on them.
-- List those items separately as nonblocking notes, each with a short reason and a direct question, so actionable issues keep moving.
-- Judge findings by realistic reachability, cost and actual user consequences, not by rarity or whether an AI raised them.
-- Odd behaviour in a deliberately unsafe test mode may qualify, while a cheap denial of service via normal authenticated inputs is actionable.
+- Before raising a finding, trace who can trigger it, what it costs them and what happens to users. Apply the same standard to Greptile, other bots and human reviewers.
+- Skip "just for the sake of it bugs" that require contrived conditions and have no credible user impact. Do not open a review comment, change code or ask the user to decide.
+- When handling existing PR feedback, resolve those threads and keep going. Briefly explain the unlikely precondition and missing impact in the user summary or, when authorized to post, in the GitHub thread. If you cannot resolve a thread, say so.
+- Investigate plausible harm even when rare. A cheap denial of service through ordinary authenticated inputs, data loss or a permissions bypass warrants action.
+
+### Examples to skip and why
+
+- **BoxBox search retaining gigabytes of hidden names.** A folder with thousands of files can have no `.hidden` list at all. Reaching 1 GiB of raw list data at the 1 MiB cap would require reading 1,024 full lists in one search. That calculation says little about actual heap use. Check parsed maps, cached paths and empty entries before dismissing memory pressure on large trees or a cheap way to trigger it.
+- **SQLite CLI memory error under `--unsafe-testing`.** A user has to launch the CLI with a flag that deliberately enables unsafe tests. Ordinary queries cannot turn that flag on. Investigate if the same failure occurs with default settings.
+- **Stack overflow from 4,000 chained generated columns.** In a trusted schema, a developer would have to define thousands of columns that each depend on the previous one. Adding millions of rows never deepens that chain. Reconsider if users can supply schemas.
+- **End-of-month calculation fails in December 9999.** A file manager working with ordinary file dates would need a timestamp in the last month of year 9999 to hit this path. Check whether the application uses that date to mean “never expires” since that could make it common.
+- **`abs(-0.0)` returns negative zero.** Both zeros compare equal, so a caller checking whether a value is zero gets the same answer. Investigate if the sign affects displayed output, serialization or a later calculation.
 
 ## Pull requests
 
