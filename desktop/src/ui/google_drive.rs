@@ -20,7 +20,7 @@ impl Workspace {
         let rows = self.desktop_settings.google_drives.clone().into_iter().map(|account| {
             let status = match self.google_drives.state(&account.id) {
                 Some(DriveState::Ready { .. }) => DIRECT_ROUTE.to_string(),
-                Some(DriveState::Connecting) | None => "Connecting…".to_string(),
+                Some(DriveState::Connecting(_)) | None => "Connecting…".to_string(),
                 Some(DriveState::SignedOut(_)) => "Signed out. Open it to sign in again.".to_string(),
                 Some(DriveState::Offline(reason)) => format!("Can’t reach Google: {reason}"),
             };
