@@ -1,6 +1,8 @@
 //! Google's Drive API v3 as a Drive engine: the requests, and Drive's JSON
 //! parsed into `DriveFile`s at the boundary.
 
+use std::sync::Arc;
+
 use anyhow::{Context as _, Result};
 use serde::Deserialize;
 
@@ -15,12 +17,13 @@ const PAGE_SIZE: &str = "1000";
 const MAX_PAGES: usize = 1000;
 
 pub(crate) struct DriveV3 {
-    session: Session,
+    /// The account's one sign-in, which every engine for it shares.
+    session: Arc<Session>,
     agent: ureq::Agent,
 }
 
 impl DriveV3 {
-    pub(crate) fn new(session: Session) -> Self {
+    pub(crate) fn new(session: Arc<Session>) -> Self {
         Self { session, agent: super::agent() }
     }
 

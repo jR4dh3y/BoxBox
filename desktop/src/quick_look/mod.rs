@@ -281,6 +281,11 @@ impl QuickLook {
         quick_look
     }
 
+    /// Who holds the file shown, so a disconnected provider's preview closes.
+    pub(crate) fn provider(&self) -> crate::api::ProviderId {
+        self.subject.api.identity()
+    }
+
     /// What the overlay shows, in words, for the workspace's tests.
     #[cfg(all(test, target_os = "linux"))]
     pub(crate) fn shown(&self) -> String {

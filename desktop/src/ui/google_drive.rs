@@ -17,7 +17,7 @@ const PROMISE: &str = "BoxBox can view and download your Drive files. Your Googl
 impl Workspace {
     /// The section: a button to add an account, then a row per account.
     pub(crate) fn render_google_drives(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let rows = self.desktop_settings.google_drives().cloned().collect::<Vec<_>>().into_iter().map(|account| {
+        let rows = self.desktop_settings.google_drives.clone().into_iter().map(|account| {
             let status = match self.google_drives.state(&account.id) {
                 Some(DriveState::Ready { .. }) => DIRECT_ROUTE.to_string(),
                 Some(DriveState::Connecting) | None => "Connecting…".to_string(),

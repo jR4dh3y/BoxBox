@@ -1222,8 +1222,9 @@ impl Workspace {
             self.folder_looks.invalidate_paths();
             if self.pane().is_at_root() {
                 self.load_drives(target, cx);
-                // The Overview lists every server's drives too.
+                // The Overview lists every server's drives and every Google account's space too.
                 self.refresh_servers(cx);
+                self.refresh_google_drives(cx);
             } else {
                 self.load_pane(target, cx);
                 // Now rather than on the next tick, so Refresh's icon sees it start.

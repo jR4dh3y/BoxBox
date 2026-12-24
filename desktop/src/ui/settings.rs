@@ -13,7 +13,7 @@ use crate::pane::ViewMode;
 use crate::sort::{SortDir, SortField};
 use crate::api::{Api, SharePermissions, ShareSummary};
 use crate::settings_state::{
-    validate_connection, AccentColor, DesktopSettings, SavedConnection, ServerConnection, SettingsDialog, ShareExpiry,
+    validate_connection, AccentColor, DesktopSettings, ServerConnection, SettingsDialog, ShareExpiry,
     ShareListState, WallpaperFit,
 };
 use crate::theme::*;
@@ -73,7 +73,8 @@ impl Workspace {
                 this.preferences = Preferences::default();
                 this.commit_preferences(cx);
                 let connections = std::mem::take(&mut this.desktop_settings.connections);
-                this.desktop_settings = DesktopSettings { connections, ..DesktopSettings::default() };
+                let google_drives = std::mem::take(&mut this.desktop_settings.google_drives);
+                this.desktop_settings = DesktopSettings { connections, google_drives, ..DesktopSettings::default() };
                 this.favorites.entries.retain(|favorite| favorite.provider == crate::workspace::favorites::FavoriteProvider::Local);
                 this.save_favorites(false, cx);
                 this.reload_wallpaper(cx);
@@ -583,10 +584,6 @@ impl Workspace {
             .connections
             .iter()
             .enumerate()
-            .filter_map(|(index, connection)| match connection {
-                SavedConnection::Server(server) => Some((index, server)),
-                SavedConnection::GoogleDrive(_) => None,
-            })
             .map(|(index, connection)| {
                 let connection_id = connection.id.clone();
                 let name = connection.name.clone();
@@ -693,7 +690,7 @@ impl Workspace {
     }
 
     fn edit_saved_connection(&mut self, index: usize, cx: &mut Context<Self>) {
-        let Some(connection) = self.desktop_settings.server_at(index) else {
+        let Some(connection) = self.desktop_settings.connections.get(index) else {
             return;
         };
         let texts = [(SettingsField::First, connection.name.clone()), (SettingsField::Second, connection.url.clone()), (SettingsField::Code, String::new())];
@@ -701,7 +698,7 @@ impl Workspace {
     }
 
     fn connect_saved_connection(&mut self, index: usize, cx: &mut Context<Self>) {
-        if let Some(connection) = self.desktop_settings.server_at(index).cloned() {
+        if let Some(connection) = self.desktop_settings.connections.get(index).cloned() {
             self.settings_panel.error = None;
             self.connect_server(connection, true, cx);
         }
@@ -742,7 +739,7 @@ impl Workspace {
     }
 
     fn confirm_remove_connection(&mut self, index: usize, cx: &mut Context<Self>) {
-        let Some(connection) = self.desktop_settings.server_at(index) else {
+        let Some(connection) = self.desktop_settings.connections.get(index) else {
             return;
         };
         self.settings_panel.dialog = Some(SettingsDialog::RemoveConnection {
@@ -753,10 +750,12 @@ impl Workspace {
     }
 
     fn remove_saved_connection(&mut self, index: usize, cx: &mut Context<Self>) {
-        self.settings_panel.dialog = None;
-        if self.desktop_settings.server_at(index).is_none() {
+        if index >= self.desktop_settings.connections.len() {
+            self.settings_panel.dialog = None;
             self.settings_panel.error = Some("That saved connection no longer exists.".into());
-        } else if let SavedConnection::Server(connection) = self.desktop_settings.connections.remove(index) {
+        } else {
+            let connection = self.desktop_settings.connections.remove(index);
+            self.settings_panel.dialog = None;
             self.save_desktop_settings(cx);
             self.forget_server(connection, cx);
         }
@@ -778,7 +777,7 @@ impl Workspace {
         if self.desktop_settings.connections.iter().enumerate().any(
             |(existing_index, existing)| {
                 Some(existing_index) != index
-                    && matches!(existing, SavedConnection::Server(existing) if existing.name.eq_ignore_ascii_case(&connection.name))
+                    && existing.name.eq_ignore_ascii_case(&connection.name)
             },
         ) {
             self.settings_panel.error =
@@ -788,7 +787,7 @@ impl Workspace {
             return;
         }
 
-        let existing = index.and_then(|index| self.desktop_settings.server_at(index).cloned());
+        let existing = index.and_then(|index| self.desktop_settings.connections.get(index).cloned());
         if index.is_some() && existing.is_none() {
             self.settings_panel.error = Some("That saved connection no longer exists.".into());
             self.settings_panel.dialog = Some(SettingsDialog::EditConnection { index });
@@ -821,9 +820,9 @@ impl Workspace {
 
     /// Saves a connection over the one with its id, or as a new one.
     fn keep_connection(&mut self, connection: ServerConnection, cx: &mut Context<Self>) {
-        match self.desktop_settings.connections.iter_mut().find(|existing| existing.id() == connection.id) {
-            Some(existing) => *existing = SavedConnection::Server(connection),
-            None => self.desktop_settings.connections.push(SavedConnection::Server(connection)),
+        match self.desktop_settings.connections.iter_mut().find(|existing| existing.id == connection.id) {
+            Some(existing) => *existing = connection,
+            None => self.desktop_settings.connections.push(connection),
         }
         self.save_desktop_settings(cx);
     }

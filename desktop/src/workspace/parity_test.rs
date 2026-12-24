@@ -281,9 +281,9 @@ fn desktop_workflow(cx: &mut TestAppContext) {
     view.read_with(cx, |workspace, _| assert!(workspace.settings_section == SettingsSection::Connections));
     click(cx, "settings-appearance");
     cx.update(|_, app| view.update(app, |workspace, _| {
-        workspace.desktop_settings.connections.push(crate::settings_state::SavedConnection::Server(crate::settings_state::ServerConnection {
+        workspace.desktop_settings.connections.push(crate::settings_state::ServerConnection {
             id: "kept".into(), name: "Kept server".into(), url: "http://127.0.0.1:1234".into(),
-        }));
+        });
     }));
     click(cx, "settings-reset-button");
     click(cx, "confirm-cancel");

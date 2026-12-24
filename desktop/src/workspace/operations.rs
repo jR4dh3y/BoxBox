@@ -1119,7 +1119,8 @@ impl Workspace {
         };
         let connection_id = self
             .desktop_settings
-            .servers()
+            .connections
+            .iter()
             .find(|connection| api.server_url() == Some(connection.url.as_str()))
             .map(|connection| connection.id.clone());
         self.favorites.add(Favorite { name, path, provider, connection_id, uri: None });
@@ -1181,7 +1182,7 @@ impl Workspace {
                 }
                 // The saved connection carries the credential; a bare address has none.
                 let normalized = Api::new(&url, None).server_url().map(str::to_string);
-                let connection = self.desktop_settings.servers().find(|connection| {
+                let connection = self.desktop_settings.connections.iter().find(|connection| {
                     favorite.connection_id.as_deref() == Some(connection.id.as_str())
                         || Api::new(&connection.url, None).server_url().map(str::to_string) == normalized
                 });

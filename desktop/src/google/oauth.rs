@@ -12,7 +12,7 @@ use anyhow::{anyhow, bail, Context as _, Result};
 use serde::Deserialize;
 use sha2::{Digest as _, Sha256};
 
-use super::{agent, read_json, Client, Endpoints, Failure, Refused, DRIVE_READONLY, SCOPES};
+use super::{agent, read_json, Client, Endpoints, Failure, Refused, DRIVE_READONLY, SCOPES, SIGN_IN_AGAIN};
 
 /// How long the browser has to finish signing in.
 pub(crate) const SIGN_IN_TIMEOUT: Duration = Duration::from_secs(5 * 60);
@@ -271,7 +271,10 @@ fn token_failure(error: ureq::Error) -> anyhow::Error {
     let ureq::Error::Status(status, response) = error else { return super::failure(error) };
     let failure = Failure::of(status, response);
     match failure.code.as_deref() {
-        Some("invalid_grant") => Refused(format!("Google no longer accepts this sign-in ({}). Sign in again.", failure.message)).into(),
+        Some("invalid_grant") => {
+            log::info!("Google refused the refresh token: {}", failure.message);
+            Refused(SIGN_IN_AGAIN.into()).into()
+        }
         Some("invalid_client" | "unauthorized_client") => {
             Refused(format!("Google does not accept the OAuth client ({}). Check its ID and secret, then sign in again.", failure.message)).into()
         }
@@ -479,8 +482,7 @@ mod tests {
         let access = refresh(&endpoints(&google), &client(), "refresh-1").unwrap();
         assert_eq!(access.value, "access-2");
         let error = refresh(&endpoints(&google), &client(), "revoked").unwrap_err();
-        assert!(error.downcast_ref::<Refused>().is_some(), "{error}");
-        assert!(error.to_string().contains("Token has been expired or revoked."), "{error}");
+        assert_eq!(error.downcast_ref::<Refused>().map(|refused| refused.0.as_str()), Some(SIGN_IN_AGAIN), "{error}");
     }
 
     #[test]

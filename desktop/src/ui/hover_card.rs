@@ -505,7 +505,7 @@ impl Workspace {
                 let (api, origin) = match &favorite.provider {
                     FavoriteProvider::Local => (self.local_api().or_else(|| self.home.api.is_local().then(|| self.home.api.clone())), "This computer".into()),
                     FavoriteProvider::Remote(url) => {
-                        let connection = self.desktop_settings.servers().find(|connection| {
+                        let connection = self.desktop_settings.connections.iter().find(|connection| {
                             favorite.connection_id.as_deref() == Some(connection.id.as_str()) || connection.url.trim_end_matches('/') == url.trim_end_matches('/')
                         });
                         let ready = connection.and_then(|connection| match self.servers.state(&connection.id) {
@@ -529,7 +529,7 @@ impl Workspace {
             crate::api::ProviderId::GoogleDrive { .. } => return crate::workspace::google_drive::DIRECT_LABEL.into(),
             crate::api::ProviderId::Server { url } => url,
         };
-        let saved = self.desktop_settings.servers().find(|connection| connection.url.trim_end_matches('/') == url.trim_end_matches('/'));
+        let saved = self.desktop_settings.connections.iter().find(|connection| connection.url.trim_end_matches('/') == url.trim_end_matches('/'));
         saved.map_or_else(|| url.clone(), |connection| connection.name.clone()).into()
     }
 }

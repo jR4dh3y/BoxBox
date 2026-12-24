@@ -57,6 +57,9 @@ pub(crate) struct Client {
     pub secret: String,
 }
 
+/// What a person reads when Google stops accepting the sign-in.
+pub(crate) const SIGN_IN_AGAIN: &str = "Google needs you to sign in again.";
+
 /// Google no longer accepts this device's sign-in: it was revoked, it
 /// expired (after seven days while the OAuth client is in Testing), or the
 /// client changed. Signing in again fixes it.

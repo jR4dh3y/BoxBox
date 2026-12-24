@@ -50,13 +50,21 @@ impl Workspace {
     }
 
     pub(crate) fn close_quick_look(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.quick_look.take().is_some() {
-            for crop in self.strip_tiles.clear() {
-                cx.drop_image(crop, None);
-            }
+        if self.drop_quick_look(cx) {
             self.focus_handle.focus(window, cx);
-            cx.notify();
         }
+    }
+
+    /// Closes Quick Look and leaves the focus where it is; false when it was not open.
+    pub(crate) fn drop_quick_look(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.quick_look.take().is_none() {
+            return false;
+        }
+        for crop in self.strip_tiles.clear() {
+            cx.drop_image(crop, None);
+        }
+        cx.notify();
+        true
     }
 
     /// The item menu's Quick Look: the item the menu is for.

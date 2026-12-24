@@ -168,7 +168,7 @@ impl Workspace {
     /// Connects every saved server in the background, so their drives appear
     /// once each answers.
     pub(crate) fn connect_servers(&mut self, cx: &mut Context<Self>) {
-        for connection in self.desktop_settings.servers().cloned().collect::<Vec<_>>() {
+        for connection in self.desktop_settings.connections.clone() {
             self.connect_server(connection, false, cx);
         }
     }
@@ -210,7 +210,7 @@ impl Workspace {
     /// connected opens now; a failure they were waiting on is shown.
     fn connected(&mut self, connection: ServerConnection, result: Result<Connected>, cx: &mut Context<Self>) {
         // Removed while it connected.
-        if !self.desktop_settings.servers().any(|saved| saved.id == connection.id) {
+        if !self.desktop_settings.connections.iter().any(|saved| saved.id == connection.id) {
             self.servers.states.remove(&connection.id);
             return;
         }
@@ -252,7 +252,7 @@ impl Workspace {
     /// connected server keeps its `Api`, which open panes compare by identity;
     /// one that failed or needs pairing is tried from scratch.
     pub(crate) fn refresh_servers(&mut self, cx: &mut Context<Self>) {
-        for connection in self.desktop_settings.servers().cloned().collect::<Vec<_>>() {
+        for connection in self.desktop_settings.connections.clone() {
             let api = match self.servers.states.get(&connection.id) {
                 Some(ServerState::Connecting { .. }) => continue,
                 Some(ServerState::Ready { .. }) if self.servers.refreshing.contains(&connection.id) => continue,

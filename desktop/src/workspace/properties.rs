@@ -12,10 +12,12 @@ use gpui::Context;
 
 use super::operations::PaneTarget;
 use super::{Load, Workspace};
-use crate::api::{Api, FileInfo};
+use crate::api::{Api, FileInfo, ProviderId};
 
 pub(crate) struct PropertiesState {
     pub items: Vec<FileInfo>,
+    /// Who holds the items, so a disconnected provider's dialog closes.
+    pub provider: ProviderId,
     /// Where the items are kept, when it is not this computer: a server's
     /// address, a Google account.
     pub origin: Option<(&'static str, String)>,
@@ -108,6 +110,7 @@ impl Workspace {
         let parent = |path: &str| path.rsplit_once('/').map_or_else(|| "/".to_string(), |(parent, _)| api.display_path(parent));
         let location = parent(&items[0].path);
         self.properties = Some(PropertiesState {
+            provider: api.identity(),
             origin: api.origin(),
             location: items.iter().all(|item| parent(&item.path) == location).then_some(location),
             facts: match items.as_slice() {

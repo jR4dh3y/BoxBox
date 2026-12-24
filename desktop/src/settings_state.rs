@@ -58,24 +58,6 @@ impl AccentColor {
     }
 }
 
-/// A place this computer browses beside its own files.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(untagged)]
-pub(crate) enum SavedConnection {
-    /// Written as `{id, name, url}`, as every settings file held before.
-    Server(ServerConnection),
-    GoogleDrive(DriveConnection),
-}
-
-impl SavedConnection {
-    pub(crate) fn id(&self) -> &str {
-        match self {
-            Self::Server(server) => &server.id,
-            Self::GoogleDrive(drive) => &drive.id,
-        }
-    }
-}
-
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct ServerConnection {
     #[serde(default = "new_connection_id")]
@@ -104,7 +86,11 @@ pub(crate) struct DesktopSettings {
     pub(crate) accent: AccentColor,
     pub(crate) custom_accent: Option<u32>,
     pub(crate) accent_from_wallpaper: bool,
-    pub(crate) connections: Vec<SavedConnection>,
+    /// Paired servers, in the shape every BoxBox build reads.
+    pub(crate) connections: Vec<ServerConnection>,
+    /// Google accounts signed in on this computer. A field of their own, which
+    /// builds without Google Drive skip, so they still read every server.
+    pub(crate) google_drives: Vec<DriveConnection>,
     #[serde(skip)]
     pub(crate) load_error: Option<String>,
 }
@@ -119,6 +105,7 @@ impl Default for DesktopSettings {
             custom_accent: None,
             accent_from_wallpaper: true,
             connections: Vec::new(),
+            google_drives: Vec::new(),
             load_error: None,
         }
     }
@@ -148,25 +135,23 @@ impl DesktopSettings {
             }
         };
 
-        let original_len = settings.connections.len();
-        settings.connections.retain_mut(|connection| match connection {
-            SavedConnection::Server(connection) => {
-                if connection.id.is_empty() {
-                    return false;
-                }
-                let Ok(name) = validate_connection_name(&connection.name) else {
-                    return false;
-                };
-                let Ok(url) = validate_server_url(&connection.url) else {
-                    return false;
-                };
-                connection.name = name.to_string();
-                connection.url = url;
-                true
+        let original_len = settings.connections.len() + settings.google_drives.len();
+        settings.connections.retain_mut(|connection| {
+            if connection.id.is_empty() {
+                return false;
             }
-            SavedConnection::GoogleDrive(drive) => validate_drive_connection(drive).is_ok(),
+            let Ok(name) = validate_connection_name(&connection.name) else {
+                return false;
+            };
+            let Ok(url) = validate_server_url(&connection.url) else {
+                return false;
+            };
+            connection.name = name.to_string();
+            connection.url = url;
+            true
         });
-        if settings.connections.len() != original_len {
+        settings.google_drives.retain(|drive| validate_drive_connection(drive).is_ok());
+        if settings.connections.len() + settings.google_drives.len() != original_len {
             settings.load_error = Some(
                 "Some saved connections were invalid and have been omitted.".to_string(),
             );
@@ -177,44 +162,18 @@ impl DesktopSettings {
     /// Validates and serialises the settings for `persist::DESKTOP_SETTINGS`.
     pub(crate) fn encode(&self) -> Result<Vec<u8>, String> {
         for connection in &self.connections {
-            if connection.id().is_empty() {
+            if connection.id.is_empty() {
                 return Err("Could not save desktop settings: saved connection has no id.".into());
             }
-            match connection {
-                SavedConnection::Server(connection) => {
-                    validate_connection_name(&connection.name)
-                        .map_err(|error| format!("Could not save desktop settings: {error}"))?;
-                    validate_server_url(&connection.url)
-                        .map_err(|error| format!("Could not save desktop settings: {error}"))?;
-                }
-                SavedConnection::GoogleDrive(drive) => {
-                    validate_drive_connection(drive).map_err(|error| format!("Could not save desktop settings: {error}"))?;
-                }
-            }
+            validate_connection_name(&connection.name)
+                .map_err(|error| format!("Could not save desktop settings: {error}"))?;
+            validate_server_url(&connection.url)
+                .map_err(|error| format!("Could not save desktop settings: {error}"))?;
+        }
+        for drive in &self.google_drives {
+            validate_drive_connection(drive).map_err(|error| format!("Could not save desktop settings: {error}"))?;
         }
         serde_json::to_vec_pretty(self).map_err(|error| format!("Could not encode desktop settings: {error}"))
-    }
-
-    pub(crate) fn servers(&self) -> impl Iterator<Item = &ServerConnection> {
-        self.connections.iter().filter_map(|connection| match connection {
-            SavedConnection::Server(server) => Some(server),
-            SavedConnection::GoogleDrive(_) => None,
-        })
-    }
-
-    pub(crate) fn google_drives(&self) -> impl Iterator<Item = &DriveConnection> {
-        self.connections.iter().filter_map(|connection| match connection {
-            SavedConnection::GoogleDrive(drive) => Some(drive),
-            SavedConnection::Server(_) => None,
-        })
-    }
-
-    /// The saved server at `index` in `connections`.
-    pub(crate) fn server_at(&self, index: usize) -> Option<&ServerConnection> {
-        match self.connections.get(index)? {
-            SavedConnection::Server(server) => Some(server),
-            SavedConnection::GoogleDrive(_) => None,
-        }
     }
 }
 
@@ -479,20 +438,55 @@ fn settings_path() -> PathBuf {
 mod tests {
     use super::*;
 
+    /// `SavedConnection` and `DesktopSettings` as builds before Google Drive have them.
+    #[derive(Deserialize)]
+    struct OldSavedConnection {
+        #[serde(default = "new_connection_id")]
+        id: String,
+        name: String,
+        url: String,
+    }
+
+    #[derive(Default, Deserialize)]
+    #[serde(default)]
+    struct OldDesktopSettings {
+        wallpaper: Option<PathBuf>,
+        wallpaper_fit: WallpaperFit,
+        transparent: bool,
+        accent: AccentColor,
+        custom_accent: Option<u32>,
+        accent_from_wallpaper: bool,
+        connections: Vec<OldSavedConnection>,
+    }
+
+    fn with_a_google_drive() -> DesktopSettings {
+        DesktopSettings {
+            wallpaper_fit: WallpaperFit::Tile,
+            accent: AccentColor::Rose,
+            connections: vec![ServerConnection { id: "a1".into(), name: "nas".into(), url: "http://nas:8080".into() }],
+            google_drives: vec![DriveConnection { id: "g1".into(), account_email: "ann@example.com".into(), client_id: "123.apps.googleusercontent.com".into() }],
+            ..DesktopSettings::default()
+        }
+    }
+
     #[test]
-    fn saved_servers_load_as_before_beside_google_drives() {
-        let text = r#"{"connections":[
-            {"id":"a1","name":"nas","url":"http://nas:8080"},
-            {"id":"g1","account_email":"ann@example.com","client_id":"123.apps.googleusercontent.com"}]}"#;
-        let settings: DesktopSettings = serde_json::from_str(text).unwrap();
-        assert_eq!(settings.servers().map(|server| (server.id.as_str(), server.url.as_str())).collect::<Vec<_>>(), [("a1", "http://nas:8080")]);
-        assert_eq!(settings.google_drives().map(|drive| drive.account_email.as_str()).collect::<Vec<_>>(), ["ann@example.com"]);
-        assert!(settings.server_at(0).is_some() && settings.server_at(1).is_none());
-        // A server is written as it always was, so an older BoxBox still reads it.
-        let written: serde_json::Value = serde_json::from_slice(&settings.encode().unwrap()).unwrap();
-        assert_eq!(written["connections"][0], serde_json::json!({"id": "a1", "name": "nas", "url": "http://nas:8080"}));
-        let again: DesktopSettings = serde_json::from_value(written).unwrap();
-        assert_eq!(again.connections, settings.connections);
+    fn an_older_build_reads_every_server_and_setting_beside_a_google_drive() {
+        let written = with_a_google_drive().encode().unwrap();
+        let OldDesktopSettings { wallpaper, wallpaper_fit, transparent, accent, custom_accent, accent_from_wallpaper, connections } =
+            serde_json::from_slice(&written).expect("an older build reads the whole file");
+        assert_eq!(connections.iter().map(|server| (server.id.as_str(), server.name.as_str(), server.url.as_str())).collect::<Vec<_>>(), [("a1", "nas", "http://nas:8080")]);
+        assert_eq!((wallpaper, wallpaper_fit, transparent, accent, custom_accent, accent_from_wallpaper), (None, WallpaperFit::Tile, false, AccentColor::Rose, None, true));
+        let json: serde_json::Value = serde_json::from_slice(&written).unwrap();
+        assert_eq!(json["connections"], serde_json::json!([{"id": "a1", "name": "nas", "url": "http://nas:8080"}]), "servers only, in the old shape");
+    }
+
+    #[test]
+    fn google_drives_round_trip_and_files_from_before_load_unchanged() {
+        let settings = with_a_google_drive();
+        let again: DesktopSettings = serde_json::from_slice(&settings.encode().unwrap()).unwrap();
+        assert_eq!((&again.connections, &again.google_drives, again.accent), (&settings.connections, &settings.google_drives, AccentColor::Rose));
+        let before: DesktopSettings = serde_json::from_str(r#"{"accent":"green","connections":[{"id":"a1","name":"nas","url":"http://nas:8080"}]}"#).unwrap();
+        assert_eq!((before.connections, before.google_drives, before.accent), (settings.connections, Vec::new(), AccentColor::Green));
     }
 
     #[test]

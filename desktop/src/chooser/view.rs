@@ -282,7 +282,7 @@ impl Chooser {
             places,
             drives,
             bookmarks,
-            servers: settings.servers().cloned().collect(),
+            servers: settings.connections.clone(),
             server_states: HashMap::new(),
             location: Location::Local(start.clone()),
             items: Vec::new(),

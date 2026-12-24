@@ -258,13 +258,13 @@ fn google_kind(mime_type: &str) -> Option<&'static str> {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
     use std::time::{Duration, Instant};
 
     use super::*;
     use crate::google::fake::{FakeServer, Reply};
     use crate::google::oauth::AccessToken;
-    use crate::google::session::Session;
-    use crate::google::{Client, Endpoints};
+    use crate::google::Endpoints;
 
     pub(crate) fn file(id: &str, name: &str, folder: bool) -> String {
         let mime = if folder { FOLDER } else { "application/pdf" };
@@ -277,8 +277,7 @@ mod tests {
         let server = FakeServer::start(reply);
         let endpoints = Endpoints { authorize: String::new(), token: format!("{}/token", server.url), revoke: String::new(), drive: format!("{}/drive/v3", server.url) };
         let access = AccessToken { value: "token".into(), expires: Instant::now() + Duration::from_secs(3600) };
-        let session = Session::new(endpoints, Client { id: "id".into(), secret: "secret".into() }, "refresh".into(), Some(access));
-        let engine = crate::google::drive::DriveV3::new(session);
+        let engine = crate::google::drive::DriveV3::new(Arc::new(crate::google::session::signed_in(endpoints, "refresh", Some(access))));
         (server, DriveApi::new("drive-1".into(), "ann@example.com".into(), Box::new(engine)))
     }
 
