@@ -668,12 +668,12 @@ func (s *fileService) WriteFile(ctx context.Context, path string, content []byte
 	if info.IsDir() {
 		return ErrNotFile
 	}
-	return replaceFile(s.fs, fsPath, content, info.Mode().Perm())
+	return replaceFile(s.fs, fsPath, content, info.Mode().Perm(), true)
 }
 
 // replaceFile writes content beside path and renames it over path, so a reader sees the old
 // file or the new one, never a part.
-func replaceFile(fsys filesystem.FS, path string, content []byte, perm fs.FileMode) error {
+func replaceFile(fsys filesystem.FS, path string, content []byte, perm fs.FileMode, preserveMode bool) error {
 	temporary := path + ".saving." + uuid.New().String()
 	file, err := fsys.OpenFile(temporary, os.O_WRONLY|os.O_CREATE|os.O_EXCL, perm)
 	if err != nil {
@@ -688,6 +688,12 @@ func replaceFile(fsys filesystem.FS, path string, content []byte, perm fs.FileMo
 	}()
 	if _, err := file.Write(content); err != nil {
 		return err
+	}
+	// Creation honors umask. An existing file may also be writable by its group.
+	if preserveMode {
+		if err := fsys.ChmodFile(file, perm); err != nil {
+			return err
+		}
 	}
 	if err := file.Close(); err != nil {
 		return err

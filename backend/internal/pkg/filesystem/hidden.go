@@ -51,7 +51,7 @@ func ReadHiddenList(fsys FS, dir string) (HiddenList, error) {
 	if err != nil {
 		return HiddenList{}, err
 	}
-	if !opened.Mode().IsRegular() {
+	if !opened.Mode().IsRegular() || !SameFile(info, opened) {
 		return HiddenList{}, ErrHiddenListUnusable
 	}
 	data, err := io.ReadAll(io.LimitReader(file, MaxHiddenListBytes+1))

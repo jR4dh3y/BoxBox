@@ -94,10 +94,17 @@ func (s *fileService) SetHidden(ctx context.Context, path string, hidden bool) (
 		listPath := filepath.Join(folder, filesystem.HiddenListName)
 		if len(names) == 0 {
 			err = s.fs.Remove(listPath)
+			if errors.Is(err, fs.ErrNotExist) {
+				err = nil
+			}
 		} else {
-			err = replaceFile(s.fs, listPath, filesystem.FormatHiddenNames(names), list.Perm)
+			data := filesystem.FormatHiddenNames(names)
+			if len(data) > filesystem.MaxHiddenListBytes {
+				return nil, filesystem.ErrHiddenListUnusable
+			}
+			err = replaceFile(s.fs, listPath, data, list.Perm, list.Exists)
 		}
-		if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		if err != nil {
 			return nil, err
 		}
 	}

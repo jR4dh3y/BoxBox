@@ -1,6 +1,7 @@
 package service
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"maps"
@@ -259,5 +260,29 @@ func TestHiddenListLocksHoldOnlyTheirFolder(t *testing.T) {
 	hiddenLists.mu.Unlock()
 	if left != 0 {
 		t.Fatalf("%d folder locks kept after their last user", left)
+	}
+}
+
+func TestSetHiddenKeepsSharedModeAndRefusesOversizedEdit(t *testing.T) {
+	svc, home := hiddenFixture(t, "a", "b")
+	path := filepath.Join(home, ".hidden")
+	data := bytes.Repeat([]byte("x"), filesystem.MaxHiddenListBytes-3)
+	if err := os.WriteFile(path, data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(path, 0o664); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.SetHidden(t.Context(), "home/a", true); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.SetHidden(t.Context(), "home/b", true); !errors.Is(err, filesystem.ErrHiddenListUnusable) {
+		t.Fatalf("oversized edit: %v", err)
+	}
+	if got, err := os.ReadFile(path); err != nil || !bytes.Equal(got, append(data, '\n', 'a', '\n')) {
+		t.Fatalf("last valid list changed: %d bytes, %v", len(got), err)
+	}
+	if info, err := os.Stat(path); err != nil || runtime.GOOS != "windows" && info.Mode().Perm() != 0o664 {
+		t.Fatalf("shared mode lost: %v, %v", info, err)
 	}
 }

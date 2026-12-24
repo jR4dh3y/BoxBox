@@ -80,21 +80,26 @@ pub(crate) fn set(folder: &Path, names: &[&str], hidden: bool) -> Result<()> {
     match (lines.len() == before, lines.is_empty()) {
         (true, _) => Ok(()),
         (false, true) if existed => fs::remove_file(&path).or_else(|error| if error.kind() == ErrorKind::NotFound { Ok(()) } else { Err(error) }).with_context(|| format!("cannot remove {}", path.display())),
-        (false, _) => replace(folder, &lines, mode),
+        (false, _) => replace(folder, &lines, existed.then_some(mode)),
     }
 }
 
-fn replace(folder: &Path, lines: &[Vec<u8>], mode: u32) -> Result<()> {
-    let mut data = Vec::with_capacity(lines.iter().map(|line| line.len() + 1).sum());
+fn replace(folder: &Path, lines: &[Vec<u8>], mode: Option<u32>) -> Result<()> {
+    let size: usize = lines.iter().map(|line| line.len() + 1).sum();
+    ensure!(size as u64 <= LIMIT, "The updated .hidden would exceed 1 MiB");
+    let mut data = Vec::with_capacity(size);
     for line in lines {
         data.extend_from_slice(line);
         data.push(b'\n');
     }
     // A dot name, so the file in flight is hidden too.
     let temporary = folder.join(format!("{NAME}.boxbox-{}", std::process::id()));
+    let mut file: File = OpenOptions::new().write(true).create_new(true).mode(mode.unwrap_or(0o644)).open(&temporary)?;
     let written = (|| -> std::io::Result<()> {
-        let mut file: File = OpenOptions::new().write(true).create_new(true).mode(mode).open(&temporary)?;
         file.write_all(&data)?;
+        if let Some(mode) = mode {
+            file.set_permissions(fs::Permissions::from_mode(mode))?;
+        }
         file.sync_all()?;
         fs::rename(&temporary, folder.join(NAME))
     })();
@@ -133,10 +138,10 @@ mod tests {
     fn hide_and_unhide_edit_the_list_and_keep_other_apps_lines() {
         let folder = Folder::new("edit");
         fs::write(folder.0.join(NAME), b"kept\r\n\n\xffbytes\nb\n").unwrap();
-        fs::set_permissions(folder.0.join(NAME), fs::Permissions::from_mode(0o600)).unwrap();
+        fs::set_permissions(folder.0.join(NAME), fs::Permissions::from_mode(0o664)).unwrap();
         set(&folder.0, &["a", "b", ".profile"], true).unwrap();
         assert_eq!(fs::read(folder.0.join(NAME)).unwrap(), b"kept\n\xffbytes\nb\na\n");
-        assert_eq!(fs::metadata(folder.0.join(NAME)).unwrap().permissions().mode() & 0o777, 0o600);
+        assert_eq!(fs::metadata(folder.0.join(NAME)).unwrap().permissions().mode() & 0o777, 0o664);
         assert_eq!(names(&folder.0), HashSet::from(["kept".to_string(), "b".to_string(), "a".to_string()]));
 
         set(&folder.0, &["a", "kept"], false).unwrap();
@@ -156,6 +161,18 @@ mod tests {
         set(&folder.0, &["a"], false).unwrap();
         assert_eq!(folder.list(), None);
         assert!(fs::read_dir(&folder.0).unwrap().next().is_none(), "no temporary file is left");
+    }
+
+    #[test]
+    fn an_oversized_edit_leaves_the_last_valid_list_intact() {
+        let folder = Folder::new("limit");
+        let path = folder.0.join(NAME);
+        fs::write(&path, vec![b'x'; LIMIT as usize - 3]).unwrap();
+        set(&folder.0, &["a"], true).unwrap();
+        let full = fs::read(&path).unwrap();
+        assert_eq!(full.len() as u64, LIMIT);
+        assert!(set(&folder.0, &["b"], true).is_err());
+        assert_eq!(fs::read(path).unwrap(), full);
     }
 
     #[test]

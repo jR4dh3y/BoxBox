@@ -600,9 +600,28 @@ impl LocalFiles {
         let recent = recent::files(&self.trash_data_home, 200);
         #[cfg(windows)]
         let recent = if self.host_filesystem { crate::windows::recent::files(200) } else { Vec::new() };
-        recent.into_iter()
-            .filter_map(|real| self.stat(&self.virtual_path(&real)?).ok())
-            .collect()
+        #[cfg(unix)]
+        let mut folders = std::collections::HashMap::<PathBuf, Vec<usize>>::new();
+        let mut files = Vec::new();
+        for real in recent {
+            let Some(path) = self.virtual_path(&real) else { continue };
+            let Ok(file) = self.stat(&path) else { continue };
+            #[cfg(unix)]
+            if let Some(parent) = real.parent() {
+                folders.entry(parent.to_owned()).or_default().push(files.len());
+            }
+            files.push(file);
+        }
+        #[cfg(unix)]
+        for (parent, indices) in folders {
+            let listed = hidden_list::names(&parent);
+            for i in indices {
+                if listed.contains(&files[i].name) {
+                    files[i].hidden = Hidden::Marked;
+                }
+            }
+        }
+        files
     }
 
     pub fn trash_has_items(&self) -> bool {

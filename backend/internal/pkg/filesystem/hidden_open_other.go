@@ -2,5 +2,5 @@
 
 package filesystem
 
-// openHiddenListFlags has no flags to add here; ReadHiddenList's Lstat refuses a link.
+// ReadHiddenList also checks the opened file's identity before reading.
 const openHiddenListFlags = 0
