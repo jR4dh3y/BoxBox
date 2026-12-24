@@ -5,7 +5,6 @@ use alloc::string::String;
 use alloc::sync::Arc;
 use alloc::vec::Vec;
 use core::fmt;
-use core::ops::{Deref, DerefMut};
 use fontdb::{FaceInfo, Query, Style};
 use skrifa::raw::{ReadError, TableProvider as _};
 use skrifa::MetadataProvider;
@@ -463,26 +462,5 @@ impl FontSystem {
         for source in fonts {
             db.load_font_source(source);
         }
-    }
-}
-
-/// A value borrowed together with an [`FontSystem`]
-#[derive(Debug)]
-pub struct BorrowedWithFontSystem<'a, T> {
-    pub(crate) inner: &'a mut T,
-    pub(crate) font_system: &'a mut FontSystem,
-}
-
-impl<T> Deref for BorrowedWithFontSystem<'_, T> {
-    type Target = T;
-
-    fn deref(&self) -> &Self::Target {
-        self.inner
-    }
-}
-
-impl<T> DerefMut for BorrowedWithFontSystem<'_, T> {
-    fn deref_mut(&mut self) -> &mut Self::Target {
-        self.inner
     }
 }

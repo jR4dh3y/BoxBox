@@ -136,29 +136,13 @@ default-features = false
 [dependencies.unicode-segmentation]
 version = "1.10"
 
-[dev-dependencies.criterion]
-version = "0.8.2"
-features = ["html_reports"]
+[dev-dependencies.gpui]
+version = "=0.3.0"
+default-features = false
+features = ["test-support"]
 
 [dev-dependencies.image]
 version = "0.25.1"
-features = [
-    "bmp",
-    "dds",
-    "exr",
-    "ff",
-    "gif",
-    "hdr",
-    "ico",
-    "jpeg",
-    "png",
-    "pnm",
-    "qoi",
-    "rayon",
-    "tga",
-    "tiff",
-    "webp",
-]
 default-features = false
 
 [dev-dependencies.naga]
