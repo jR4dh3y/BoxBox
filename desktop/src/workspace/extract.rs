@@ -109,7 +109,7 @@ mod tests {
     use super::*;
 
     fn file(name: &str) -> FileInfo {
-        FileInfo { name: name.into(), path: format!("home/{name}"), size: 1, is_dir: false, hidden: false, mod_time: None }
+        FileInfo { name: name.into(), path: format!("home/{name}"), size: 1, is_dir: false, hidden: crate::api::Hidden::No, mod_time: None }
     }
 
     #[test]

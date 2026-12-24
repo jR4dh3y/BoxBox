@@ -4,6 +4,7 @@ import { array, boolean, record, string } from '#lib/api/parse.js';
 import { listRoots, type FileInfo, type MountPoint } from '#lib/api/files.js';
 import { parseDirectory } from '#lib/api/directory.js';
 import { sortFiles } from '#lib/browse/sortFiles.js';
+import { isHidden } from '#lib/browse/hidden.js';
 import type { SortDir, SortField } from '#lib/types/files.js';
 import type { DesktopVolume } from '#lib/api/desktopVolumes.js';
 import type { ChooserServers } from './chooserServers.svelte.js';
@@ -94,7 +95,7 @@ export class FileChooser {
 		return sortFiles(
 			this.items.filter((item) => {
 				if (!item.name.toLocaleLowerCase().includes(query)) return false;
-				if (!this.hidden && item.name.startsWith('.')) return false;
+				if (!this.hidden && isHidden(item)) return false;
 				if (item.isDir) return true;
 				if (this.request?.directory) return false;
 				return (

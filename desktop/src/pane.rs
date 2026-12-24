@@ -888,7 +888,7 @@ mod tests {
             path: format!("d/{name}"),
             size: 10,
             is_dir: false,
-            hidden: false,
+            hidden: crate::api::Hidden::No,
             mod_time: None,
         }
     }

@@ -80,6 +80,14 @@ func handle(fsys filesystem.FS, payload []byte, sent *os.File) (response, *os.Fi
 			return fail(err), nil
 		}
 		return response{Infos: entryInfos(entries), Truncated: truncated}, nil
+	case opReadHiddenList:
+		data, err := fsys.ReadHiddenList(path)
+		if err != nil {
+			return fail(err), nil
+		}
+		return response{Data: data}, nil
+	case opSetHidden:
+		return boolReply(fsys.SetHidden(path, path2, req.Hidden)), nil
 	case opReadDirPreview:
 		infos, err := filesystem.ReadDirectoryPreview(fsys, path, req.IncludeHidden)
 		return infosReply(infos, false, err), nil

@@ -32,6 +32,13 @@ export interface FileInfo {
 	mimeType?: string;
 	/** Set on a symlink whose target is inside its mount; the other fields describe the link. */
 	link?: LinkTarget;
+	/**
+	 * Set when the folder's .hidden file names the item, which Unhide takes back. A dot name
+	 * hides an item without it; `isHidden` in `browse/hidden.ts` tests both.
+	 */
+	hidden?: true;
+	/** Set on a search result inside a hidden folder below the one searched. */
+	insideHidden?: true;
 }
 
 /** What a symlink points to. */
@@ -133,10 +140,13 @@ interface MessageResponse {
 	message: string;
 }
 
+/** The flags the server leaves out unless they are true. */
+const FLAGS: readonly ('hidden' | 'insideHidden')[] = ['hidden', 'insideHidden'];
+
 export function parseFile(value: unknown, source: PathReference): FileInfo {
 	const file = record(value, 'file');
 	const link = parseLinkTarget(file.link);
-	return {
+	const info: FileInfo = {
 		name: string(file.name, 'file name'),
 		path: qualifyPath(source, string(file.path, 'file path')),
 		size: number(file.size, 'file size'),
@@ -146,6 +156,9 @@ export function parseFile(value: unknown, source: PathReference): FileInfo {
 		mimeType: optionalString(file.mimeType, 'MIME type'),
 		...(link ? { link } : {})
 	};
+	for (const flag of FLAGS)
+		if (file[flag] !== undefined && boolean(file[flag], flag)) info[flag] = true;
+	return info;
 }
 
 function parseRoots(

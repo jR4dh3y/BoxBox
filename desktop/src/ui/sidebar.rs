@@ -13,6 +13,7 @@ use crate::workspace::bookmarks::FavoriteDrag;
 use crate::workspace::drive_names::DriveKey;
 use crate::workspace::place_menu::Place;
 use crate::workspace::Workspace;
+use super::hover_card::SidebarFolder;
 
 struct NavItem {
     name: SharedString,
@@ -70,10 +71,18 @@ impl Workspace {
     fn nav_item(&self, id: String, item: NavItem, current: &str, cx: &mut Context<Self>) -> impl IntoElement {
         let path = item.path;
         let home = std::sync::Arc::ptr_eq(&self.pane().api, &self.home.api);
-        let card = item.storage.as_ref().and_then(|storage| self.drive_hover(storage));
-        let row = components::NavItem::new(SharedString::from(id.clone()), item.name, item.icon).active(home && is_active(current, &path));
-        let row = match card {
-            Some(card) => row.hover_card(card),
+        let row = components::NavItem::new(SharedString::from(id.clone()), item.name.clone(), item.icon).active(home && is_active(current, &path));
+        let row = match &item.storage {
+            Some(storage) => match self.drive_hover(storage) {
+                Some(card) => row.hover_card(card),
+                None => row,
+            },
+            // A place's own card. The Overview is the page of every drive's card, and
+            // counting Network's servers would browse the network on each hover.
+            None if item.own.is_none() && !path.is_empty() && path != crate::local::NETWORK => match self.place_hover(SidebarFolder::Place(path.clone()), item.name, cx) {
+                Some(card) => row.hover_card(card),
+                None => row,
+            },
             None => row,
         };
         let row = row.on_click({
@@ -220,6 +229,10 @@ impl Workspace {
                 let row = components::NavItem::new(SharedString::from(format!("favorite-{index}")), favorite.name.clone(), "star")
                     .trailing("x", format!("Unpin {}", favorite.name), cx.listener(move |this, _, _, cx| this.remove_favorite(index, cx)))
                     .on_click(cx.listener(move |this, _, _, cx| this.open_favorite(index, cx)));
+                let row = match self.place_hover(SidebarFolder::Favorite(index), favorite.name.clone().into(), cx) {
+                    Some(card) => row.hover_card(card),
+                    None => row,
+                };
                 // A favorite on another provider is not a folder this pane can write to.
                 let folder = (favorite.provider == provider).then(|| DropTarget::Place { provider: Provider(pane.api.clone()), path: favorite.path.clone() });
                 let row = self.sidebar_row(row, folder, Place::Favorite(index), cx);

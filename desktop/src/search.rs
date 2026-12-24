@@ -220,7 +220,9 @@ pub fn rank_listed(items: Vec<FileInfo>, request: &Request) -> Vec<FileInfo> {
         .into_iter()
         .filter_map(|item| {
             let inside = item.path.strip_prefix(&below).unwrap_or(&item.path);
-            if !request.hidden && inside.split('/').any(|part| part.starts_with('.')) {
+            // The server marks what `.hidden` names and what hidden folders hold; one from
+            // before that marks neither, so dot names in the path still count.
+            if !request.hidden && (item.is_hidden() || inside.split('/').any(|part| part.starts_with('.'))) {
                 return None;
             }
             let (rank, depth) = (request.query.rank(&item.name)?, inside.matches('/').count());
@@ -301,7 +303,7 @@ mod tests {
 
     fn hit(path: &str, rank: Rank) -> Hit {
         let name = path.rsplit('/').next().unwrap().to_string();
-        Hit { item: FileInfo { name, path: path.into(), size: 0, is_dir: false, hidden: false, mod_time: None }, rank, depth: path.matches('/').count() }
+        Hit { item: FileInfo { name, path: path.into(), size: 0, is_dir: false, hidden: crate::api::Hidden::No, mod_time: None }, rank, depth: path.matches('/').count() }
     }
 
     #[test]

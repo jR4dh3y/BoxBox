@@ -137,6 +137,13 @@ impl RemoteApi {
         self.mutate_json("PUT", &endpoint, json!({ "newPath": new_path }))
     }
 
+    /// Lists the entry in its folder's `.hidden` on the server, or takes it out.
+    pub(super) fn set_hidden(&self, path: &str, hidden: bool) -> Result<()> {
+        validate_remote_path(path)?;
+        let endpoint = format!("/files/{}", encode_path(path));
+        self.mutate_json::<FileInfo>("PATCH", &endpoint, json!({ "hidden": hidden })).map(|_| ())
+    }
+
     pub(super) fn delete(&self, path: &str, confirm: bool) -> Result<()> {
         validate_remote_path(path)?;
         let endpoint = format!(
@@ -709,7 +716,7 @@ fn file_info_from_metadata(name: &str, path: &str, metadata: &fs::Metadata) -> F
         path: path.to_owned(),
         size: if metadata.is_file() { metadata.len() } else { 0 },
         is_dir: metadata.is_dir(),
-        hidden: false,
+        hidden: crate::api::Hidden::No,
         mod_time,
     }
 }

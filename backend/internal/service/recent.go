@@ -208,6 +208,25 @@ func (r *RecentFiles) List(ctx context.Context, username string) ([]model.Recent
 			return nil, err
 		}
 	}
+	// Read each folder's list once, without keeping all lists in memory.
+	folders := make(map[string][]int)
+	for i, file := range files {
+		parent := virtualParent(file.Path)
+		folders[parent] = append(folders[parent], i)
+	}
+	for parent, indices := range folders {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		_, dir, err := r.mounts.resolve(parent, readExisting)
+		if err != nil {
+			continue
+		}
+		listed := filesystem.HiddenNames(r.fs, dir)
+		for _, i := range indices {
+			_, files[i].Hidden = listed[files[i].Name]
+		}
+	}
 	return files, nil
 }
 

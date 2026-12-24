@@ -113,7 +113,8 @@
 			await stats.load();
 			if (stats.error) throw stats.error;
 			return stats.value?.drives ?? [];
-		}
+		},
+		roots: () => data.roots
 	});
 	// A press, scroll, key, drag or new folder covers or moves what the card describes.
 	$effect(() => {
@@ -480,8 +481,7 @@
 			roots={data.roots}
 			onNavigate={location.navigate}
 			{onFolderHover}
-			onDriveHover={(drive) =>
-				drive ? hover.drive(drive.path, drive.name, drive.at) : hover.hide()}
+			onRowHover={hover.point}
 			dropTarget={drop}
 			onPlaceMenu={openPlaceMenu}
 			{renamingDrive}
@@ -630,7 +630,7 @@
 	</div>
 </div>
 
-{#if (actions?.previewFile && focused) || hasOpenDialog || actions?.openWithFile || actions?.customizeFolder || actions?.shareItem || dropQuestion || placeMenu || historyMenu || shortcutsOpen || patternOpen || settingsOpen || hover.cards?.drive.state.kind === 'shown' || hover.cards?.file.state.kind === 'shown'}
+{#if (actions?.previewFile && focused) || hasOpenDialog || actions?.openWithFile || actions?.customizeFolder || actions?.shareItem || dropQuestion || placeMenu || historyMenu || shortcutsOpen || patternOpen || settingsOpen || hover.cards?.shown}
 	{#await import('./BrowseOverlays.svelte') then { default: BrowseOverlays }}
 		<BrowseOverlays
 			{actions}

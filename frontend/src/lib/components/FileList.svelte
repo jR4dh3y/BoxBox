@@ -28,6 +28,8 @@
 	import { RubberBand } from '#lib/browse/rubberBand.svelte.js';
 	import { isMiddleButton, openInNewTab } from '#lib/browse/newTab.js';
 	import { opensAsFolder } from '#lib/browse/links.js';
+	// A hidden item's contents are greyed, not its row, so its selection shows as strongly.
+	import { isHidden } from '#lib/browse/hidden.js';
 	import { dragScrollStep } from '#lib/browse/springLoad.js';
 	import { DEFAULT_ZOOM, listMetrics, narrowListMetrics } from '#lib/browse/zoom.js';
 	import type { FolderAppearance } from '#lib/browse/folderLooks.js';
@@ -550,6 +552,7 @@
 					{@const secondaryText = isSelected(item.path)
 						? 'text-text-primary'
 						: 'text-text-secondary'}
+					{@const greyed = isHidden(item) && renameEditor?.path !== item.path ? 'opacity-60' : ''}
 					<tr
 						style={`height: ${metrics.rowHeight}px`}
 						class="cursor-default transition-colors duration-50 pointer-coarse:select-none pointer-coarse:[-webkit-touch-callout:none] {isSelected(
@@ -615,7 +618,7 @@
 						{#each columns.specs as spec (spec.column)}
 							{#if spec.column === 'name'}
 								<td id={`file-list-cell-${itemIndex}`} class={tdClass}>
-									<div class="flex min-w-0 items-center gap-2">
+									<div class="flex min-w-0 items-center gap-2 {greyed}">
 										<span
 											style:width="{metrics.icon + 4}px"
 											style:height="{metrics.icon + 4}px"
@@ -714,7 +717,7 @@
 										? 'text-right tabular-nums'
 										: ''}"
 								>
-									<span class={clippedCellClass} title={cell.title}>{cell.text}</span>
+									<span class="{clippedCellClass} {greyed}" title={cell.title}>{cell.text}</span>
 								</td>
 							{/if}
 						{/each}

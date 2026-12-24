@@ -554,7 +554,7 @@ mod tests {
     use super::*;
 
     fn item(path: &str, is_dir: bool) -> FileInfo {
-        FileInfo { name: path.rsplit('/').next().unwrap().into(), path: path.into(), size: 0, is_dir, hidden: false, mod_time: None }
+        FileInfo { name: path.rsplit('/').next().unwrap().into(), path: path.into(), size: 0, is_dir, hidden: crate::api::Hidden::No, mod_time: None }
     }
 
     #[test]

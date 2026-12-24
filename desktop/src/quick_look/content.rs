@@ -303,7 +303,7 @@ mod tests {
                 drop(reader);
             }
         });
-        let item = FileInfo { name: "photos.zip".into(), path: "media/photos.zip".into(), size: 100 << 20, is_dir: false, hidden: false, mod_time: None };
+        let item = FileInfo { name: "photos.zip".into(), path: "media/photos.zip".into(), size: 100 << 20, is_dir: false, hidden: crate::api::Hidden::No, mod_time: None };
         let subject = Subject { pane: 0, index: 0, api: Arc::new(Api::new(&url, None)), item };
         let room = Room { page_width: 600, picture_edge: 512, video: (64, 64) };
         let load = load(&subject, room, &Progress::default());
@@ -317,7 +317,7 @@ mod tests {
     fn a_cancelled_load_stops_copying_the_server_file() {
         use std::time::Duration;
         let (url, events) = endless_download();
-        let item = FileInfo { name: "big.bin".into(), path: "media/big.bin".into(), size: 100 << 20, is_dir: false, hidden: false, mod_time: None };
+        let item = FileInfo { name: "big.bin".into(), path: "media/big.bin".into(), size: 100 << 20, is_dir: false, hidden: crate::api::Hidden::No, mod_time: None };
         let subject = Subject { pane: 0, index: 0, api: Arc::new(Api::new(&url, None)), item };
         let room = Room { page_width: 600, picture_edge: 512, video: (64, 64) };
         let progress = Progress::default();

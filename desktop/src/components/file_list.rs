@@ -274,6 +274,8 @@ pub struct FileRow {
     selected: bool,
     active: bool,
     cut: bool,
+    /// Hidden by a dot name, its folder's `.hidden` or Windows' attribute: its content is greyed.
+    hidden: bool,
     drop_target: bool,
     metrics: ListMetrics,
     specs: Option<Rc<[ColumnSpec]>>,
@@ -317,6 +319,7 @@ impl FileRow {
             selected: false,
             active: false,
             cut: false,
+            hidden: false,
             drop_target: false,
             metrics: ListMetrics::new(1),
             specs: None,
@@ -381,6 +384,12 @@ impl FileRow {
 
     pub fn cut(mut self, cut: bool) -> Self {
         self.cut = cut;
+        self
+    }
+
+    /// Greys the icon and text, not the row, so a selection shows as strongly.
+    pub fn hidden(mut self, hidden: bool) -> Self {
+        self.hidden = hidden;
         self
     }
 
@@ -462,9 +471,15 @@ impl RenderOnce for FileRow {
             .unwrap_or_else(|| Rc::from(ColumnLayout::new(Table::Files).specs(Table::Files)));
         let name_width = specs.first().map_or(Width::Fill(0.), |spec| spec.width);
         let values = self.values;
+        let greyed = self.hidden && self.editor.is_none();
         let cells = specs.iter().skip(1).copied().map(move |ColumnSpec { column, width }| {
             let value = values.iter().find(|(key, _)| *key == column).map(|(_, value)| value.clone()).unwrap_or_default();
-            cell(width).overflow_hidden().when(column.right_aligned(), |cell| cell.justify_end()).text_color(secondary).child(text(value))
+            cell(width)
+                .overflow_hidden()
+                .when(column.right_aligned(), |cell| cell.justify_end())
+                .when(greyed, |cell| cell.opacity(HIDDEN_OPACITY))
+                .text_color(secondary)
+                .child(text(value))
         });
         let feedback_id = self.id.clone();
         // The cursor row and a drop target keep their own fill; the others ease in a
@@ -491,6 +506,7 @@ impl RenderOnce for FileRow {
                 cell(name_width)
                     .overflow_hidden()
                     .gap(px(8.))
+                    .when(greyed, |cell| cell.opacity(HIDDEN_OPACITY))
                     .child(slot)
                     .map(|cell| match self.editor {
                         Some(editor) => cell.child(div().flex_1().min_w_0().child(editor)),
@@ -516,6 +532,9 @@ impl RenderOnce for FileRow {
 pub(super) fn checkbox(checked: bool, accent: Rgba, size: f32) -> Stateful<Div> {
     super::check::checkbox(checked, accent, size).id("check").cursor_pointer()
 }
+
+/// How strongly a hidden item's icon and name are drawn, as the web's `opacity-60`.
+pub(super) const HIDDEN_OPACITY: f32 = 0.6;
 
 /// A row's checkbox, which covers its icon, grows with the zoom from 16px.
 fn list_checkbox(slot: f32) -> f32 {

@@ -6,6 +6,7 @@ import type { BrowseSelection } from './selection.svelte';
 import type { FileInfo } from '#lib/api/files.js';
 import { settingsStore } from '#lib/stores/settings.svelte.js';
 import { sortFiles } from './sortFiles';
+import { isHidden } from './hidden';
 import { mountOf } from './mounts';
 import type { BrowseLocation } from './location.svelte';
 
@@ -101,9 +102,7 @@ export function useBrowseData(
 				: directoryItems;
 		// Recent's were each opened by hand, hidden or not.
 		const visible =
-			settings.showHiddenFiles || inRecent
-				? items
-				: items.filter((item) => !item.name.startsWith('.'));
+			settings.showHiddenFiles || inRecent ? items : items.filter((item) => !isHidden(item));
 		const sort = location.listSort;
 		return sort ? sortFiles(visible, sort.by, sort.dir) : visible;
 	});
