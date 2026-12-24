@@ -16,7 +16,7 @@ pub fn resolve() -> Fonts {
 }
 
 #[cfg(target_os = "linux")]
-fn family(generic: &std::ffi::CStr) -> Option<SharedString> {
+pub(crate) fn family(generic: &std::ffi::CStr) -> Option<SharedString> {
     use fontconfig_sys::{constants::FC_FAMILY, statics::LIB_RESULT, FcMatchPattern, FcResultMatch, FcResultNoMatch};
     // GPUI's font loader opens the same library at run time; share its handle.
     let fc = LIB_RESULT.as_ref().ok()?;

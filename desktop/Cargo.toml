@@ -6,7 +6,7 @@ publish = false
 description = "BoxBox: a native file manager for local files and BoxBox servers"
 
 [workspace]
-members = [".", "thumbnail"]
+members = [".", "thumbnail", "vendor/cosmic-text", "vendor/gpui_renderer_wgpu"]
 
 [dependencies]
 anyhow = "1"
@@ -67,6 +67,7 @@ windows-sys = { version = "0.61", features = [
 ashpd = { version = "0.11", default-features = false, features = ["async-std"] }
 async-io = "2"
 backhand = { version = "0.25.5", default-features = false, features = ["gzip", "xz", "zstd"] }
+gpui_renderer_wgpu = "0.3.0"
 liblzma = { version = "0.4", default-features = false }
 md-5 = "0.10.6"
 oo7 = { version = "0.5", default-features = false, features = ["async-std", "native_crypto"] }
@@ -99,3 +100,14 @@ panic = "abort"
 
 [dev-dependencies]
 gpui = { version = "0.3.0", features = ["test-support"] }
+
+# GPUI builds its font list on the UI thread at launch, and cosmic-text checks
+# variable-font axes across every face on each weight lookup. This fontdb reads
+# fontconfig's cache and caches variable weight ranges per face.
+[patch.crates-io]
+fontdb = { path = "vendor/fontdb" }
+cosmic-text = { path = "vendor/cosmic-text" }
+# Try hardware Vulkan before loading EGL/GL drivers (with full GL fallback), and
+# defer pipeline compilation until first draw so startup mode updates do not
+# rebuild pipelines repeatedly.
+gpui_renderer_wgpu = { path = "vendor/gpui_renderer_wgpu" }
