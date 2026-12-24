@@ -26,13 +26,18 @@ pub(crate) const DIRECT_ROUTE: &str = "This computer connects to Google. Your ho
 pub(crate) const DIRECT_LABEL: &str = "Google Drive · Direct";
 
 pub(crate) enum DriveState {
-    Connecting,
+    Connecting(Attempt),
     /// `drive` is My Drive's space, once Google has reported it.
     Ready { api: Arc<Api>, drive: Option<DriveStats> },
     /// No sign-in is saved here, or Google refused it; signing in again fixes both.
     SignedOut(String),
     Offline(String),
 }
+
+/// One connect from the keyring. Its answer counts only while the account
+/// is still connecting with it: a sign-in or Disconnect since replaces it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Attempt(u64);
 
 /// Where each account's sign-in is kept: the system keyring, or a test's stand-in.
 pub(crate) trait Keyring: Send + Sync {
@@ -92,11 +97,12 @@ pub(crate) struct GoogleDrives {
     /// Accounts whose space Refresh asked for and has not arrived. One at a
     /// time per account, so an older answer cannot land after a newer one.
     refreshing: HashSet<String>,
+    attempts: u64,
 }
 
 impl Default for GoogleDrives {
     fn default() -> Self {
-        Self { states: HashMap::new(), sessions: HashMap::new(), refused: async_channel::unbounded(), config: OAuthConfig::default(), wanted: None, refreshing: HashSet::new() }
+        Self { states: HashMap::new(), sessions: HashMap::new(), refused: async_channel::unbounded(), config: OAuthConfig::default(), wanted: None, refreshing: HashSet::new(), attempts: 0 }
     }
 }
 
@@ -107,7 +113,7 @@ impl GoogleDrives {
 
     /// Whether any account is connecting or reporting its space again.
     pub fn busy(&self) -> bool {
-        !self.refreshing.is_empty() || self.states.values().any(|state| matches!(state, DriveState::Connecting))
+        !self.refreshing.is_empty() || self.states.values().any(|state| matches!(state, DriveState::Connecting(_)))
     }
 
     /// Drops a waiting open: the user went elsewhere.
@@ -135,7 +141,12 @@ impl GoogleDrives {
         self.states.remove(id);
         self.refreshing.remove(id);
         self.wanted.take_if(|(wanted, _)| wanted == id);
-        self.sessions.remove(id).and_then(|session| session.end())
+        self.sessions.remove(id).and_then(|session| session.end()).map(|credentials| credentials.refresh_token)
+    }
+
+    fn attempt(&mut self) -> Attempt {
+        self.attempts += 1;
+        Attempt(self.attempts)
     }
 
     #[cfg(test)]
@@ -162,7 +173,8 @@ struct Saved {
 }
 
 enum Connected {
-    Ready(Arc<Api>, DriveStats),
+    /// The sign-in the keyring holds works; the account's session has not taken it yet.
+    Ready(Box<Credentials>, DriveStats),
     SignedOut(String),
 }
 
@@ -176,17 +188,18 @@ fn my_drive(api: &Api) -> Result<DriveStats> {
     api.drives()?.into_iter().next().context("Google Drive listed no drive")
 }
 
-/// Gives the account's session the sign-in the keyring holds, then asks for
-/// My Drive once Google accepts it.
-fn connect(connection: &DriveConnection, session: Arc<Session>, keyring: &dyn Keyring) -> Result<Connected> {
+/// Reads the sign-in the keyring holds and asks for My Drive with it, on a
+/// session of its own: the account's session takes it only if nothing
+/// newer came while this waited on the keyring and Google.
+fn connect(connection: &DriveConnection, endpoints: &Endpoints, keyring: &dyn Keyring) -> Result<Connected> {
     let Some(saved) = keyring.lookup(&connection.id)? else {
         return Ok(Connected::SignedOut(format!("This computer is not signed in to {} any more.", connection.account_email)));
     };
     let saved: Saved = serde_json::from_str(&saved).context("the keyring holds a Google sign-in BoxBox cannot read")?;
-    session.sign_in(Credentials { client: Client { id: connection.client_id.clone(), secret: saved.client_secret }, refresh_token: saved.refresh_token, access: None });
-    let api = Arc::new(drive_api(connection, session));
-    match my_drive(&api) {
-        Ok(drive) => Ok(Connected::Ready(api, drive)),
+    let trying = Arc::new(Session::new(endpoints.clone(), || {}));
+    trying.sign_in(Credentials { client: Client { id: connection.client_id.clone(), secret: saved.client_secret }, refresh_token: saved.refresh_token, access: None });
+    match my_drive(&drive_api(connection, trying.clone())) {
+        Ok(drive) => Ok(Connected::Ready(Box::new(trying.end().context("Google accepted a sign-in BoxBox then lost")?), drive)),
         Err(error) => match error.downcast_ref::<Refused>() {
             Some(Refused(message)) => Ok(Connected::SignedOut(message.clone())),
             None => Err(error),
@@ -273,30 +286,34 @@ impl Workspace {
     }
 
     fn connect_google_drive(&mut self, connection: DriveConnection, cx: &mut Context<Self>) {
-        if let Some(DriveState::Connecting) = self.google_drives.states.get(&connection.id) {
+        if let Some(DriveState::Connecting(_)) = self.google_drives.states.get(&connection.id) {
             return;
         }
-        self.google_drives.states.insert(connection.id.clone(), DriveState::Connecting);
+        let attempt = self.google_drives.attempt();
+        self.google_drives.states.insert(connection.id.clone(), DriveState::Connecting(attempt));
         cx.notify();
-        let session = self.google_drives.session(&connection.id);
-        let keyring = self.google_drives.config.keyring.clone();
+        let (endpoints, keyring) = (self.google_drives.config.endpoints.clone(), self.google_drives.config.keyring.clone());
         cx.spawn(async move |this, cx| {
             let connecting = connection.clone();
-            let result = cx.background_executor().spawn(async move { connect(&connecting, session, keyring.as_ref()) }).await;
-            this.update(cx, |this, cx| this.google_drive_connected(connection, result, cx)).ok();
+            let result = cx.background_executor().spawn(async move { connect(&connecting, &endpoints, keyring.as_ref()) }).await;
+            this.update(cx, |this, cx| this.google_drive_connected(connection, attempt, result, cx)).ok();
         })
         .detach();
     }
 
-    fn google_drive_connected(&mut self, connection: DriveConnection, result: Result<Connected>, cx: &mut Context<Self>) {
-        // Disconnected while it connected.
-        if !self.desktop_settings.google_drives.iter().any(|saved| saved.id == connection.id) {
-            self.google_drives.end(&connection.id);
+    fn google_drive_connected(&mut self, connection: DriveConnection, attempt: Attempt, result: Result<Connected>, cx: &mut Context<Self>) {
+        // Disconnected or signed in since: what it read from the keyring may
+        // be an earlier sign-in, with an earlier client, so none of it is used.
+        if !matches!(self.google_drives.states.get(&connection.id), Some(DriveState::Connecting(current)) if *current == attempt) {
             return;
         }
         let wanted = self.google_drives.wanted.take_if(|(id, _)| *id == connection.id).map(|(_, pane)| pane);
         let state = match result {
-            Ok(Connected::Ready(api, drive)) => {
+            Ok(Connected::Ready(credentials, drive)) => {
+                // Every `Api` made for the account before sends with this sign-in too.
+                let session = self.google_drives.session(&connection.id);
+                session.sign_in(*credentials);
+                let api = Arc::new(drive_api(&connection, session));
                 if let Some(pane) = wanted {
                     self.navigate_to(pane, api.clone(), MY_DRIVE.to_string(), cx);
                 }
@@ -334,7 +351,7 @@ impl Workspace {
                 let reason = reason.clone();
                 self.open_google_sign_in(Some(reason), cx);
             }
-            Some(DriveState::Connecting) => self.google_drives.wanted = Some((connection.id, self.active_pane)),
+            Some(DriveState::Connecting(_)) => self.google_drives.wanted = Some((connection.id, self.active_pane)),
             Some(DriveState::Offline(_)) | None => {
                 self.google_drives.wanted = Some((connection.id.clone(), self.active_pane));
                 self.google_drives.states.remove(&connection.id);
@@ -434,7 +451,7 @@ impl Workspace {
             match self.google_drives.states.get(&connection.id) {
                 Some(DriveState::Ready { .. }) => self.refresh_google_space(connection.id, cx),
                 Some(DriveState::Offline(_)) | None => self.connect_google_drive(connection, cx),
-                Some(DriveState::Connecting | DriveState::SignedOut(_)) => {}
+                Some(DriveState::Connecting(_) | DriveState::SignedOut(_)) => {}
             }
         }
     }
@@ -531,7 +548,7 @@ impl Workspace {
 #[cfg(test)]
 pub(crate) mod tests {
     use std::io::{Read as _, Write as _};
-    use std::sync::Mutex;
+    use std::sync::{mpsc, Condvar, Mutex};
 
     use super::*;
     use crate::google::fake::{FakeServer, Reply};
@@ -547,6 +564,10 @@ pub(crate) mod tests {
         pub log: Mutex<Vec<String>>,
         /// Refuses to store, as with no keyring service running.
         pub locked: bool,
+        /// The next lookup of this id says so on the channel, then waits
+        /// until a sign-in is stored, as an unlock prompt might.
+        pub stall: Mutex<Option<(String, mpsc::Sender<()>)>>,
+        stored: Condvar,
     }
 
     impl Keyring for FakeKeyring {
@@ -554,11 +575,21 @@ pub(crate) mod tests {
             anyhow::ensure!(!self.locked, "no keyring service is running");
             self.log.lock().unwrap().push(format!("store {}", connection.id));
             self.items.lock().unwrap().insert(connection.id.clone(), secret.into());
+            self.stored.notify_all();
             Ok(())
         }
 
         fn lookup(&self, id: &str) -> Result<Option<String>> {
-            Ok(self.items.lock().unwrap().get(id).cloned())
+            let found = self.items.lock().unwrap().get(id).cloned();
+            let stalled = self.stall.lock().unwrap().take_if(|(stalled, _)| stalled == id);
+            if let Some((_, waiting)) = stalled {
+                let log = self.log.lock().unwrap();
+                let before = log.len();
+                waiting.send(()).unwrap();
+                let (_log, waited) = self.stored.wait_timeout_while(log, std::time::Duration::from_secs(10), |log| log.len() == before).unwrap();
+                assert!(!waited.timed_out(), "a sign-in was stored while the lookup waited");
+            }
+            Ok(found)
         }
 
         fn delete(&self, id: &str) -> Result<()> {

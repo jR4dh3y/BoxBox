@@ -237,7 +237,7 @@ impl Workspace {
                     storage.push(Storage::GoogleDrive { account: account.clone(), api: api.clone(), drive: drive.clone() });
                     continue;
                 }
-                Some(google_drive::DriveState::Connecting) | None => ("Connecting…", None),
+                Some(google_drive::DriveState::Connecting(_)) | None => ("Connecting…", None),
                 Some(google_drive::DriveState::SignedOut(reason)) => ("Signed out", Some(reason.clone())),
                 Some(google_drive::DriveState::Offline(reason)) => ("Can’t reach Google", Some(reason.clone())),
             };
