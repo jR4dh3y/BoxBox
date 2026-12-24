@@ -65,9 +65,14 @@ export class StartingPoint {
 
 	get view(): StartingPointView {
 		const { user, signal } = this.#session();
-		if (this.#request.session === signal) return 'choices';
+		if (this.requested) return 'choices';
 		if (this.#chosen?.signal === signal) return this.#chosen.view;
 		return this.#dismissals.has(user) ? 'hidden' : 'choices';
+	}
+
+	/** Add location or Back to choices asked for the choices during this sign-in. */
+	get requested(): boolean {
+		return this.#request.session === this.#session().signal;
 	}
 
 	/** Back to choices on the desktop screen; Add location asks the same way. */
