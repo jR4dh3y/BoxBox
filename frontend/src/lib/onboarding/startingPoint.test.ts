@@ -44,13 +44,16 @@ describe('Choose a starting point', () => {
 		dismissals.add('dev');
 		const card = new StartingPoint(dismissals);
 		assert.equal(card.view, 'hidden');
+		assert.equal(card.requested, false);
 
 		// The sidebar asks through the shared request, here in a development session.
 		requestStartingPoint();
 		assert.equal(startingPointRequest.session, settingsStore.sessionSignal);
 		assert.equal(card.view, 'choices');
+		assert.equal(card.requested, true, 'a card someone asked for takes focus when it shows');
 		card.dismiss();
 		assert.equal(card.view, 'hidden');
+		assert.equal(card.requested, false);
 		assert.equal(startingPointRequest.session, null);
 	});
 
@@ -66,6 +69,7 @@ describe('Choose a starting point', () => {
 
 		card.reopen();
 		assert.equal(card.view, 'choices', 'Back returns to the choices');
+		assert.equal(card.requested, true);
 		card.connectOnComputer();
 		assert.equal(card.view, 'desktop');
 		card.dismiss();
