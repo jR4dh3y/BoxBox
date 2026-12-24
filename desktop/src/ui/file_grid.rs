@@ -25,6 +25,7 @@ impl Workspace {
                 .gap(px(8.))
                 .child(icon(glyph, 32., alpha(TEXT_MUTED, 0.5)))
                 .child(div().text_13().text_color(c(TEXT_MUTED)).child(message))
+                .children(self.search_action(target, cx))
                 .into_any_element();
         }
         let width = self.pane_width(target, window);
@@ -42,6 +43,7 @@ impl Workspace {
                     cx.processor(move |this, range: std::ops::Range<usize>, _window, cx| {
                         let _span = crate::profile::span("grid rows").with(|| format!("{} rows", range.len()));
                         let count = this.pane_by_id(target.0).map_or(0, |pane| pane.items.len());
+                        this.request_more_results(target, (range.end * columns).min(count), cx);
                         range
                             .map(|row| {
                                 let start = row * columns;
@@ -124,7 +126,7 @@ impl Workspace {
         .image(image)
         .detail(match (pane.shows_locations(), is_dir) {
             // A search result says where it is; a file in its folder, how big.
-            (true, _) => crate::search::location(&pane.path, &item.path).to_string().into(),
+            (true, _) => pane.api.result_location(&pane.path, &item.path).into(),
             (false, true) => gpui::SharedString::default(),
             (false, false) => file_size(item.size).into(),
         })

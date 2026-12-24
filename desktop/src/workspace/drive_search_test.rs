@@ -1,0 +1,224 @@
+//! Google Drive's own search through the rendered window: typing searches
+//! Drive by name and contents, pages follow as the list shows its end, the
+//! filters change the query Drive gets, a same-named result opens itself,
+//! and a paired BoxBox server hears none of it.
+
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::Arc;
+
+use gpui::{Entity, TestAppContext, VisualTestContext};
+
+use super::features_test::{names, open, settle};
+use super::google_drive::DriveState;
+use super::parity_test::click;
+use super::servers::ServerState;
+use super::{PaneTarget, Workspace};
+use crate::api::drive::search::{Filters, Kind, Scope};
+use crate::google::fake::{FakeServer, Reply};
+use crate::google::{Endpoints, SIGN_IN_AGAIN};
+use crate::pane::Search;
+use crate::settings_state::{DriveConnection, ServerConnection};
+use crate::transfer::server_moves_test::{Behaviour, FakeServer as BoxBoxServer};
+
+fn file(id: &str, name: &str, folder: bool, parent: &str) -> String {
+    let mime = if folder { "application/vnd.google-apps.folder" } else { "text/plain" };
+    format!(r#"{{"id":"{id}","name":"{name}","mimeType":"{mime}","size":"5","modifiedTime":"2026-01-02T03:04:05Z","webViewLink":"https://drive.google.com/file/d/{id}/view","parents":["{parent}"]}}"#)
+}
+
+const SEARCH: &str = "(name contains 'report' or fullText contains 'report') and trashed = false";
+
+/// My Drive (`0Aroot`) holds Docs and a report.txt; Docs holds another
+/// report.txt and, on Drive's second page of results, a report plan.
+fn google(broken: Arc<AtomicUsize>) -> FakeServer {
+    FakeServer::start(move |request| {
+        let q = request.query("q").unwrap_or_default();
+        match (request.path(), request.query("pageToken").as_deref()) {
+            ("/drive/v3/about", _) => Reply::json(r#"{"storageQuota":{"limit":"1000","usage":"100"}}"#),
+            ("/drive/v3/files/root", _) => Reply::json(file("0Aroot", "My Drive", true, "none")),
+            ("/drive/v3/files/docs", _) => Reply::json(file("docs", "Docs", true, "0Aroot")),
+            ("/drive/v3/files", _) if q == "'root' in parents and trashed = false" => Reply::json(format!(r#"{{"files":[{},{}]}}"#, file("docs", "Docs", true, "0Aroot"), file("report-b", "report.txt", false, "0Aroot"))),
+            ("/drive/v3/files", None) if q.contains("'broken'") && broken.fetch_add(1, Ordering::SeqCst) == 0 => Reply::status(500, r#"{"error":{"code":500,"message":"Backend Error"}}"#),
+            ("/drive/v3/files", None) if q.contains("'broken'") => Reply::json(format!(r#"{{"files":[{}]}}"#, file("fixed", "broken.txt", false, "0Aroot"))),
+            ("/drive/v3/files", None) if q.contains("'old'") => Reply::json(format!(r#"{{"files":[{}]}}"#, file("old", "old.txt", false, "0Aroot"))),
+            ("/drive/v3/files", None) if q.contains("'new'") => Reply::json(format!(r#"{{"files":[{}]}}"#, file("new", "new.txt", false, "0Aroot"))),
+            // Only the plain search has a second page.
+            ("/drive/v3/files", None) if q.contains("'report'") => Reply::json(format!(
+                r#"{{{}"files":[{},{}]}}"#,
+                if q == SEARCH { r#""nextPageToken":"p2","# } else { "" },
+                file("report-a", "report.txt", false, "docs"),
+                file("report-b", "report.txt", false, "0Aroot")
+            )),
+            ("/drive/v3/files", Some("p2")) if q == SEARCH => Reply::json(format!(r#"{{"files":[{}]}}"#, file("plan", "report plan.txt", false, "docs"))),
+            _ => Reply::status(404, r#"{"error":{"code":404,"message":"File not found."}}"#),
+        }
+    })
+}
+
+fn endpoints(google: &FakeServer) -> Endpoints {
+    Endpoints { authorize: format!("{}/auth", google.url), token: format!("{}/token", google.url), revoke: format!("{}/revoke", google.url), drive: format!("{}/drive/v3", google.url) }
+}
+
+fn paths(view: &Entity<Workspace>, cx: &mut VisualTestContext) -> Vec<String> {
+    view.read_with(cx, |workspace, _| workspace.pane().items.iter().map(|item| item.path.clone()).collect())
+}
+
+/// The `q` of every search Google was sent, oldest first.
+fn searches(google: &FakeServer) -> Vec<String> {
+    google.with_requests(|requests| {
+        requests.iter().filter(|request| request.path() == "/drive/v3/files").filter_map(|request| request.query("q")).filter(|q| q.contains(" contains ")).collect()
+    })
+}
+
+/// My Drive open in the window, with a paired BoxBox server that records every request.
+fn my_drive<'a>(cx: &'a mut TestAppContext, google: &FakeServer, boxbox: &BoxBoxServer) -> (Entity<Workspace>, &'a mut VisualTestContext, super::features_test::Fixture) {
+    let (view, cx, fixture) = open(cx, &["a.txt"]);
+    let account = DriveConnection { id: "drive-1".into(), account_email: "ann@example.com".into(), client_id: "id".into() };
+    let api = view.update(cx, |workspace, _| {
+        workspace.google_drives.config.endpoints = endpoints(google);
+        workspace.desktop_settings.connections.push(ServerConnection { id: "nas".into(), name: "nas".into(), url: boxbox.url.clone() });
+        workspace.servers.set("nas", ServerState::Ready { api: boxbox.api(), drives: Vec::new() });
+        workspace.desktop_settings.google_drives.push(account.clone());
+        workspace.google_drives.test_sign_in(&account)
+    });
+    let drive = api.drives().unwrap().remove(0);
+    view.update(cx, |workspace, cx| {
+        workspace.google_drives.set("drive-1", DriveState::Ready { api: api.clone(), drive: Some(drive) });
+        workspace.navigate_to(workspace.active_pane, api, "my-drive".into(), cx);
+    });
+    settle(cx);
+    (view, cx, fixture)
+}
+
+/// Types `text` in the search field and sends it at once with Enter.
+fn search_for(cx: &mut VisualTestContext, text: &str) {
+    let letters: Vec<String> = text.chars().map(String::from).collect();
+    cx.simulate_keystrokes(&format!("ctrl-f {} enter", letters.join(" ")));
+    settle(cx);
+    // The rows on screen ask for the next page, which then comes in.
+    settle(cx);
+}
+
+#[gpui::test]
+fn typing_in_my_drive_searches_google_drive_and_never_the_server(cx: &mut TestAppContext) {
+    let boxbox = BoxBoxServer::start(&[], Behaviour::Works);
+    let google = google(Arc::default());
+    let (view, cx, _fixture) = my_drive(cx, &google, &boxbox);
+    assert_eq!(names(&view, cx), ["Docs", "report.txt"]);
+    assert!(cx.debug_bounds("search-filter-scope").is_none(), "no filters until a search");
+
+    search_for(cx, "report");
+    // Drive's order; two files with one name stay two results, and the second page follows.
+    assert_eq!(paths(&view, cx), ["my-drive/docs/report-a", "my-drive/report-b", "my-drive/docs/plan"]);
+    assert_eq!(names(&view, cx), ["report.txt", "report.txt", "report plan.txt"]);
+    assert_eq!(searches(&google), [SEARCH, SEARCH], "the first page, then the next");
+    google.with_requests(|requests| assert!(requests.iter().any(|request| request.query("pageToken").as_deref() == Some("p2"))));
+    view.read_with(cx, |workspace, _| {
+        let pane = workspace.pane();
+        assert!(matches!(pane.search, Search::Done) && pane.more == crate::pane::More::None);
+        let location = |index: usize| pane.api.result_location(&pane.path, &pane.items[index].path);
+        assert_eq!((location(0), location(1)), ("Docs".to_string(), String::new()), "each says where it is");
+    });
+    assert!(cx.debug_bounds("search-filter-scope").is_some() && cx.debug_bounds("search-filter-kind").is_some());
+
+    // Each same-named result opens itself, as from its folder.
+    for (index, id) in [(1, "report-b"), (0, "report-a")] {
+        view.update(cx, |workspace, cx| {
+            let item = workspace.pane().items[index].clone();
+            workspace.activate_item(PaneTarget(workspace.pane().id), item, cx);
+        });
+        settle(cx);
+        assert_eq!(cx.opened_url(), Some(format!("https://drive.google.com/file/d/{id}/view")));
+    }
+
+    // A type from its chip's menu; Drive gets the type in its query, and × takes it off.
+    click(cx, "search-filter-kind");
+    settle(cx);
+    click(cx, "search-filter-kind-5");
+    settle(cx);
+    view.read_with(cx, |workspace, _| assert_eq!(workspace.pane().filters.kind, Some(Kind::Pdfs)));
+    assert_eq!(searches(&google).last().map(String::as_str), Some("(name contains 'report' or fullText contains 'report') and mimeType = 'application/pdf' and trashed = false"));
+    click(cx, "search-filter-kind-clear");
+    settle(cx);
+    assert_eq!(view.read_with(cx, |workspace, _| workspace.pane().filters), Filters::default());
+
+    // This folder only: My Drive's own items, and Drive is told so.
+    click(cx, "search-filter-scope");
+    settle(cx);
+    click(cx, "search-filter-scope-1");
+    settle(cx);
+    view.read_with(cx, |workspace, _| assert_eq!(workspace.pane().filters.scope, Scope::ThisFolder));
+    assert_eq!(searches(&google).last().map(String::as_str), Some("(name contains 'report' or fullText contains 'report') and 'root' in parents and trashed = false"));
+
+    assert!(boxbox.requests().is_empty(), "the BoxBox server heard: {:?}", boxbox.requests());
+    assert!(google.lines().iter().all(|line| line.starts_with("GET /drive/v3/")), "{:?}", google.lines());
+}
+
+#[gpui::test]
+fn a_failed_search_retries_and_an_answer_for_older_text_is_dropped(cx: &mut TestAppContext) {
+    let boxbox = BoxBoxServer::start(&[], Behaviour::Works);
+    let google = google(Arc::default());
+    let (view, cx, _fixture) = my_drive(cx, &google, &boxbox);
+
+    search_for(cx, "broken");
+    view.read_with(cx, |workspace, _| {
+        assert_eq!(workspace.pane().placeholder().unwrap().1, "Could not search Google Drive: Google refused the request: Backend Error");
+    });
+    click(cx, "search-retry");
+    settle(cx);
+    assert_eq!(names(&view, cx), ["broken.txt"]);
+
+    // Two searches out at once: whichever answers last, the newer text's results show.
+    view.update(cx, |workspace, cx| {
+        let id = workspace.pane().id;
+        for text in ["old", "new"] {
+            workspace.pane_mut().set_search_input(text.into());
+            workspace.run_search(id, cx);
+        }
+    });
+    settle(cx);
+    assert_eq!(names(&view, cx), ["new.txt"]);
+    let asked = searches(&google);
+    assert!(asked.iter().any(|q| q.contains("'old'")) && asked.iter().any(|q| q.contains("'new'")), "both were sent: {asked:?}");
+    assert!(boxbox.requests().is_empty(), "the BoxBox server heard: {:?}", boxbox.requests());
+}
+
+#[gpui::test]
+fn a_search_google_refuses_signs_the_account_out_and_sends_nothing_more(cx: &mut TestAppContext) {
+    let boxbox = BoxBoxServer::start(&[], Behaviour::Works);
+    // My Drive lists with the first token; the search's is refused, and so is its renewal.
+    let google = FakeServer::start(|request| match (request.path(), request.query("q").as_deref()) {
+        ("/drive/v3/about", _) => Reply::json(r#"{"storageQuota":{"limit":"1000","usage":"100"}}"#),
+        ("/drive/v3/files", Some("'root' in parents and trashed = false")) => Reply::json(format!(r#"{{"files":[{}]}}"#, file("docs", "Docs", true, "0Aroot"))),
+        ("/token", _) => Reply::status(400, r#"{"error":"invalid_grant","error_description":"Token has been expired or revoked."}"#),
+        _ => Reply::status(401, r#"{"error":{"code":401,"message":"Invalid Credentials"}}"#),
+    });
+    let (view, cx, _fixture) = my_drive(cx, &google, &boxbox);
+    search_for(cx, "report");
+    view.read_with(cx, |workspace, _| {
+        assert!(matches!(&workspace.pane().search, Search::SignedOut(reason) if reason == SIGN_IN_AGAIN));
+        assert_eq!(workspace.pane().placeholder().unwrap().1, SIGN_IN_AGAIN, "it says to sign in again, not that the search failed");
+        assert!(matches!(workspace.google_drives.state("drive-1"), Some(DriveState::SignedOut(reason)) if reason == SIGN_IN_AGAIN), "the account is signed out, as after a refused listing");
+    });
+    assert!(cx.debug_bounds("search-retry").is_none());
+    let asked = google.lines().len();
+    assert_eq!(google.lines()[asked - 1], "POST /token", "one renewal was tried");
+
+    // Another search fails at once, without asking Google.
+    view.update(cx, |workspace, cx| {
+        let id = workspace.pane().id;
+        workspace.pane_mut().set_search_input("plans".into());
+        workspace.run_search(id, cx);
+    });
+    settle(cx);
+    assert!(view.read_with(cx, |workspace, _| matches!(workspace.pane().search, Search::SignedOut(_))));
+    assert_eq!(google.lines().len(), asked, "nothing more went to Google");
+
+    // The list offers to sign in again.
+    click(cx, "search-sign-in");
+    settle(cx);
+    view.read_with(cx, |workspace, _| {
+        assert!(workspace.settings_open);
+        assert_eq!(workspace.settings_panel.error.as_deref(), Some(SIGN_IN_AGAIN));
+    });
+    assert!(boxbox.requests().is_empty(), "the BoxBox server heard: {:?}", boxbox.requests());
+}

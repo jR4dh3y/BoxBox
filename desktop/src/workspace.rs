@@ -22,6 +22,7 @@ pub(crate) mod confirm;
 pub(crate) mod devices;
 pub(crate) mod servers;
 pub(crate) mod google_drive;
+pub(crate) mod drive_search;
 pub(crate) mod overview;
 pub(crate) mod drag_drop;
 pub(crate) mod jobs;
@@ -1370,6 +1371,9 @@ impl Workspace {
     }
 
     fn run_search(&mut self, pane_id: usize, cx: &mut Context<Self>) {
+        if self.pane_by_id(pane_id).is_some_and(|pane| pane.api.capabilities().filters) {
+            return self.run_drive_search(pane_id, cx);
+        }
         let Some(pane) = self.pane_mut_by_id(pane_id) else {
             return;
         };
@@ -1823,3 +1827,5 @@ mod features_test;
 mod move_to_test;
 #[cfg(all(test, target_os = "linux"))]
 mod google_drive_test;
+#[cfg(all(test, target_os = "linux"))]
+mod drive_search_test;
