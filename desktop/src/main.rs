@@ -211,6 +211,7 @@ fn main() {
                     }),
                     app_id: Some("dev.radhey.BoxBox".into()),
                     window_min_size: Some(size(px(640.), px(400.))),
+                    window_background: start.window_background(),
                     window_decorations: Some(WindowDecorations::Server),
                     ..Default::default()
                 },

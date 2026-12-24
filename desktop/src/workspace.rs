@@ -493,7 +493,7 @@ impl Workspace {
         crate::quick_look::use_fonts(fonts.sans.clone(), fonts.mono.clone(), cx);
         let focus_handle = cx.focus_handle();
         window.focus(&focus_handle, cx);
-        let startup::Startup { api, preferences, folder_views, drive_names, path: initial_path, fallback, prefetch } = start;
+        let startup::Startup { api, preferences, desktop_settings, folder_views, drive_names, path: initial_path, fallback, prefetch } = start;
         let last_location = Some(initial_path.clone());
         let mono = fonts.mono.clone();
         let details_preview = cx.new(|_| crate::quick_look::panel::PanelPreview::new(crate::theme::BORDER_FOCUS, mono));
@@ -569,7 +569,7 @@ impl Workspace {
             preferences,
             desktop_motion: None,
             first_new_pane: usize::MAX,
-            desktop_settings: DesktopSettings::load(),
+            desktop_settings,
             settings_panel: SettingsPanelState::default(),
             operation_status: OperationStatus::Idle,
             operation_dialog: None,
