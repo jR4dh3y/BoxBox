@@ -7,6 +7,10 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
+	"strings"
+
+	"github.com/spf13/afero"
 )
 
 // HiddenListName is the file whose lines name the entries of its folder that file managers
@@ -19,60 +23,124 @@ const MaxHiddenListBytes = 1 << 20
 // ErrHiddenListUnusable is a .hidden that is not a regular file of at most MaxHiddenListBytes.
 var ErrHiddenListUnusable = errors.New("the folder's .hidden file is not a regular file of at most 1 MiB")
 
-// HiddenList is a folder's .hidden file: its names in file order, and its permissions.
-type HiddenList struct {
-	Names []string
-	// Exists is false when the folder has no .hidden file.
-	Exists bool
-	Perm   fs.FileMode
+// rootFiles keeps every operation relative to the same open directory.
+type rootFiles struct{ *os.Root }
+
+func (r rootFiles) OpenFile(name string, flags int, perm fs.FileMode) (afero.File, error) {
+	return r.Root.OpenFile(name, flags, perm)
 }
 
-// ReadHiddenList reads dir's .hidden without following a link at its name, so a link
-// cannot make the server read another file.
-func ReadHiddenList(fsys FS, dir string) (HiddenList, error) {
-	path := filepath.Join(dir, HiddenListName)
+func (r rootFiles) ChmodFile(file afero.File, perm fs.FileMode) error {
+	opened, ok := file.(*os.File)
+	if !ok {
+		return errors.ErrUnsupported
+	}
+	return opened.Chmod(perm)
+}
+
+func (a *AferoFS) hiddenFolder(dir string) (fileOps, string, func(), error) {
+	if err := validateFilesystemPath(dir); err != nil {
+		return nil, "", nil, err
+	}
+	if _, ok := a.fs.(*afero.OsFs); !ok {
+		// MemMapFs has no symlinks.
+		return a, filepath.Join(dir, HiddenListName), func() {}, nil
+	}
+	root, err := openResolvedFolder(dir)
+	if err != nil {
+		return nil, "", nil, err
+	}
+	return rootFiles{root}, HiddenListName, func() { root.Close() }, nil
+}
+
+func (a *AferoFS) ReadHiddenList(dir string) ([]byte, error) {
+	folder, path, close, err := a.hiddenFolder(dir)
+	if err != nil {
+		return nil, err
+	}
+	defer close()
+	data, _, err := readHiddenList(folder, path)
+	return data, err
+}
+
+func (a *AferoFS) SetHidden(dir, name string, hidden bool) (bool, error) {
+	folder, path, close, err := a.hiddenFolder(dir)
+	if err != nil {
+		return false, err
+	}
+	defer close()
+	data, info, err := readHiddenList(folder, path)
+	if err != nil {
+		return false, err
+	}
+	names := ParseHiddenNames(data)
+	listed := slices.Contains(names, name)
+	if listed == hidden || (hidden && strings.HasPrefix(name, ".")) {
+		return listed, nil
+	}
+	if hidden {
+		names = append(names, name)
+	} else {
+		names = slices.DeleteFunc(names, func(entry string) bool { return entry == name })
+	}
+	if len(names) == 0 {
+		err := folder.Remove(path)
+		if errors.Is(err, fs.ErrNotExist) {
+			err = nil
+		}
+		return false, err
+	}
+	data = FormatHiddenNames(names)
+	if len(data) > MaxHiddenListBytes {
+		return false, ErrHiddenListUnusable
+	}
+	return hidden, ReplaceFile(folder, path, data, info)
+}
+
+func readHiddenList(fsys fileOps, path string) ([]byte, fs.FileInfo, error) {
 	info, err := fsys.Lstat(path)
 	if errors.Is(err, fs.ErrNotExist) {
-		return HiddenList{Perm: 0o644}, nil
+		return nil, nil, nil
 	}
 	if err != nil {
-		return HiddenList{}, err
+		return nil, nil, err
 	}
 	if !info.Mode().IsRegular() || info.Size() > MaxHiddenListBytes {
-		return HiddenList{}, ErrHiddenListUnusable
+		return nil, nil, ErrHiddenListUnusable
 	}
 	file, err := fsys.OpenFile(path, os.O_RDONLY|openHiddenListFlags, 0)
 	if err != nil {
-		return HiddenList{}, err
+		return nil, nil, err
 	}
 	defer file.Close()
 	// Checked again on the open file, which a swap after Lstat cannot change.
 	opened, err := file.Stat()
 	if err != nil {
-		return HiddenList{}, err
+		return nil, nil, err
 	}
 	if !opened.Mode().IsRegular() || !SameFile(info, opened) {
-		return HiddenList{}, ErrHiddenListUnusable
+		return nil, nil, ErrHiddenListUnusable
 	}
 	data, err := io.ReadAll(io.LimitReader(file, MaxHiddenListBytes+1))
 	if err != nil {
-		return HiddenList{}, err
+		return nil, nil, err
 	}
 	if len(data) > MaxHiddenListBytes {
-		return HiddenList{}, ErrHiddenListUnusable
+		return nil, nil, ErrHiddenListUnusable
 	}
-	return HiddenList{Names: ParseHiddenNames(data), Exists: true, Perm: opened.Mode().Perm()}, nil
+	return data, opened, nil
 }
 
 // HiddenNames is the set of names dir's .hidden lists. A missing or unusable file lists
 // nothing, so a listing never fails because of it.
 func HiddenNames(fsys FS, dir string) map[string]struct{} {
-	list, err := ReadHiddenList(fsys, dir)
-	if err != nil || len(list.Names) == 0 {
+	data, err := fsys.ReadHiddenList(dir)
+	if err != nil || len(data) == 0 {
 		return nil
 	}
-	names := make(map[string]struct{}, len(list.Names))
-	for _, name := range list.Names {
+	list := ParseHiddenNames(data)
+	names := make(map[string]struct{}, len(list))
+	for _, name := range list {
 		names[name] = struct{}{}
 	}
 	return names

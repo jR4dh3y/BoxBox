@@ -5,12 +5,10 @@ import (
 	"errors"
 	"io/fs"
 	"path/filepath"
-	"slices"
 	"strings"
 	"sync"
 
 	"github.com/jR4dh3y/BoxBox/backend/internal/model"
-	"github.com/jR4dh3y/BoxBox/backend/internal/pkg/filesystem"
 	"github.com/jR4dh3y/BoxBox/backend/internal/pkg/fileutil"
 )
 
@@ -85,28 +83,9 @@ func (s *fileService) SetHidden(ctx context.Context, path string, hidden bool) (
 	}
 
 	defer hiddenLists.lock(folder)()
-	list, err := filesystem.ReadHiddenList(s.fs, folder)
+	listed, err := s.fs.SetHidden(folder, name, hidden)
 	if err != nil {
 		return nil, err
-	}
-	names, changed := withHidden(list.Names, name, hidden)
-	if changed {
-		listPath := filepath.Join(folder, filesystem.HiddenListName)
-		if len(names) == 0 {
-			err = s.fs.Remove(listPath)
-			if errors.Is(err, fs.ErrNotExist) {
-				err = nil
-			}
-		} else {
-			data := filesystem.FormatHiddenNames(names)
-			if len(data) > filesystem.MaxHiddenListBytes {
-				return nil, filesystem.ErrHiddenListUnusable
-			}
-			err = replaceFile(s.fs, listPath, data, list.Perm, list.Exists)
-		}
-		if err != nil {
-			return nil, err
-		}
 	}
 
 	info, err := s.fs.Lstat(fsPath)
@@ -117,18 +96,6 @@ func (s *fileService) SetHidden(ctx context.Context, path string, hidden bool) (
 		return nil, err
 	}
 	item := fileutil.ToFileInfo(info.Name(), path, info)
-	item.Hidden = slices.Contains(names, name)
+	item.Hidden = listed
 	return &item, nil
-}
-
-// withHidden is names with name listed or not, in file order, and whether that changed them.
-func withHidden(names []string, name string, hidden bool) ([]string, bool) {
-	if hidden {
-		if strings.HasPrefix(name, ".") || slices.Contains(names, name) {
-			return names, false
-		}
-		return append(slices.Clone(names), name), true
-	}
-	kept := slices.DeleteFunc(slices.Clone(names), func(listed string) bool { return listed == name })
-	return kept, len(kept) != len(names)
 }
