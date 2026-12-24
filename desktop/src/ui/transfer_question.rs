@@ -1,5 +1,5 @@
-//! What a running transfer asks: a name already taken, an item that failed, or
-//! too little space. Rows put the label left and the value right; the choices
+//! What a running transfer asks: a name already taken, an item that failed,
+//! a shortcut to a folder, an item that cannot be copied, or too little space. Rows put the label left and the value right; the choices
 //! are the footer's buttons, and the ✕ cancels the transfer.
 
 use gpui::{div, prelude::*, px, AnyElement, Context, MouseButton};
@@ -22,9 +22,10 @@ fn row(label: &'static str, value: impl IntoElement) -> gpui::Div {
 }
 
 fn describe(side: &Side) -> String {
-    match side.is_dir {
-        true => format!("Folder · {}", full_date(side.mod_time)),
-        false => format!("{} · {}", file_size(side.size), full_date(side.mod_time)),
+    match (side.is_dir, side.size) {
+        (true, _) => format!("Folder · {}", full_date(side.mod_time)),
+        (false, Some(size)) => format!("{} · {}", file_size(size), full_date(side.mod_time)),
+        (false, None) => format!("Converted by Google · {}", full_date(side.mod_time)),
     }
 }
 
@@ -66,6 +67,22 @@ impl Workspace {
                     self.answer_button("transfer-skip", "Skip", Answer::Skip, false, cx),
                     self.answer_button("transfer-retry", "Retry", Answer::Retry, true, cx),
                 ],
+            ),
+            Question::Shortcut { name, target } => (
+                format!("“{name}” is a shortcut to a folder"),
+                vec![div().pb(px(6.)).text_color(c(TEXT_SECONDARY)).child(match target {
+                    Some(target) => format!("Copying it copies the folder “{target}” and everything in it."),
+                    None => "Copying it copies the folder it leads to and everything in it.".to_string(),
+                })],
+                vec![
+                    self.answer_button("transfer-skip", "Skip", Answer::Skip, false, cx),
+                    self.answer_button("transfer-follow", "Copy the Folder", Answer::Follow, true, cx),
+                ],
+            ),
+            Question::Unavailable { name, reason } => (
+                format!("“{name}” cannot be copied"),
+                vec![div().pb(px(6.)).text_color(c(TEXT_SECONDARY)).child(reason.clone())],
+                vec![self.answer_button("transfer-skip", "Skip", Answer::Skip, true, cx)],
             ),
             Question::NoSpace { needed, free } => (
                 "Not enough space".to_string(),

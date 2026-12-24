@@ -193,7 +193,7 @@ pub fn moved(event: &DragMoveEvent<DraggedItem>, window: &mut Window, cx: &mut A
 const STAGE_PREFIX: &str = "boxbox-gpui-drag-";
 
 /// Remote files are staged for other apps; local files keep their original filesystem paths.
-fn stage(api: &Api, files: &[FileInfo]) -> Result<Vec<PathBuf>> {
+fn stage(api: &Arc<Api>, files: &[FileInfo]) -> Result<Vec<PathBuf>> {
     if api.is_local() {
         return files
             .iter()
@@ -215,7 +215,19 @@ fn stage(api: &Api, files: &[FileInfo]) -> Result<Vec<PathBuf>> {
         builder
     };
     builder.create(&dir).with_context(|| format!("cannot create {}", dir.display()))?;
-    let files: Result<Vec<_>> = files.iter().map(|item| api.download(item, &dir)).collect();
+    let files: Result<Vec<_>> = match api.capabilities().unique_names {
+        true => files.iter().map(|item| api.download(item, &dir)).collect(),
+        // Each in a folder of its own, since two may share a name: Docs
+        // converted, folders walked, and what gives no bytes left out.
+        false => files
+            .iter()
+            .enumerate()
+            .filter_map(|(index, item)| {
+                let folder = dir.join(index.to_string());
+                std::fs::create_dir(&folder).map_err(anyhow::Error::from).and_then(|()| crate::transfer::copy_out(api, item, &folder)).transpose()
+            })
+            .collect(),
+    };
     if files.is_err() {
         let _ = std::fs::remove_dir_all(dir);
     }

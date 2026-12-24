@@ -1462,15 +1462,24 @@ impl Workspace {
         let Some((_, api, _)) = self.operation_target(target) else {
             return;
         };
-        let generation = self.begin_operation(format!("Opening {}…", item.name));
+        let generation = self.begin_operation(format!("Opening {}…", api.representation(&item, crate::api::Purpose::Copy).name));
         cx.spawn(async move |this, cx| {
+            let (opened, shown) = (api.clone(), item.clone());
             let result = cx
                 .background_executor()
                 .spawn(async move {
-                    crate::media::open_file(&api, &item).map(|_| ())
+                    crate::media::open_file(&opened, &shown).map(|_| ())
                 })
                 .await;
-            let _ = this.update(cx, |this, cx| this.finish_operation(generation, result, cx));
+            let _ = this.update(cx, |this, cx| match result.as_ref().err().and_then(crate::api::unavailable) {
+                // Google would not convert it after all: its page opens instead.
+                Some(crate::api::Unavailable::WebOnly(reason)) => {
+                    this.finish_operation(generation, Ok(()), cx);
+                    this.notify(crate::components::ToastKind::Info, format!("“{}”: {}", item.name, crate::api::Unavailable::WebOnly(reason)), cx);
+                    this.open_on_web(&api, &item, cx);
+                }
+                _ => this.finish_operation(generation, result, cx),
+            });
         })
         .detach();
     }

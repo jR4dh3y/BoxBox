@@ -2,7 +2,8 @@
 //! volumes, and every paired server's drives, as Dolphin's Move To lists them.
 //! Picking one moves the selection there through the normal transfer, so a
 //! taken name asks, the job shows progress, and an original leaves only once
-//! its copy is in place.
+//! its copy is in place. Items of a read-only provider, such as Google Drive,
+//! get Copy To instead, which lists the same places.
 
 use std::sync::Arc;
 
@@ -94,26 +95,34 @@ impl Workspace {
         destinations
     }
 
-    /// The "Move To" submenu for the selected items, or `None` when they cannot move.
+    /// The "Move To" submenu for the selected items, or "Copy To" when their
+    /// provider keeps its originals; `None` when they can go nowhere.
     pub(crate) fn move_to_menu(&self, target: PaneTarget, items: &[FileInfo], read_only: bool, cx: &mut Context<Self>) -> Option<MenuItem> {
         let source = self.pane_by_id(target.0)?.api.clone();
         if items.is_empty() {
             return None;
         }
+        let moving = source.capabilities().writable;
+        let (label, glyph, mode) = match moving {
+            true => ("Move To", "folder-input", ClipboardMode::Cut),
+            false => ("Copy To", "copy", ClipboardMode::Copy),
+        };
+        // A copy leaves the read-only folder as it is.
+        let blocked = if moving { read_only } else { self.operation_status.is_busy() };
         let entries: Vec<MenuItem> = self
             .move_destinations()
             .into_iter()
             .enumerate()
             .map(|(index, destination)| {
-                let allowed = accepts(items, same_provider(&source, &destination.api), &destination.folder, true);
+                let allowed = accepts(items, same_provider(&source, &destination.api), &destination.folder, moving);
                 let (items, source) = (items.to_vec(), source.clone());
                 MenuItem::action(("move-to", index), destination.label)
                     .icon(destination.icon)
-                    .disabled(read_only || !allowed)
+                    .disabled(blocked || !allowed)
                     .on_select(cx.listener(move |this, _, _, cx| {
                         this.close_menus();
                         let entries = items.iter().map(|item| ClipboardEntry { api: source.clone(), item: item.clone() }).collect();
-                        let clipboard = FileClipboard { mode: ClipboardMode::Cut, entries };
+                        let clipboard = FileClipboard { mode, entries };
                         this.start_transfer(target, clipboard, destination.api.clone(), destination.folder.clone(), cx);
                     }))
             })
@@ -123,6 +132,6 @@ impl Workspace {
         }
         let id: SharedString = "move-to".into();
         let open = self.open_submenu.as_ref() == Some(&id);
-        Some(MenuItem::submenu(id, "Move To", entries, open).icon("folder-input"))
+        Some(MenuItem::submenu(id, label, entries, open).icon(glyph))
     }
 }

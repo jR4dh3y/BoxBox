@@ -177,15 +177,10 @@ fn my_drive_opens_and_lists_by_id_without_asking_the_server(cx: &mut TestAppCont
     let back = view.read_with(cx, |workspace, _| workspace.pane().history().0.remove(0));
     assert_eq!(view.read_with(cx, |workspace, _| workspace.place_label(PaneTarget(workspace.pane().id), &back)), "My Drive");
 
-    // Read-only: nothing is created, and a file opens in Google Drive.
+    // Read-only: nothing is created.
     cx.simulate_keystrokes("ctrl-shift-n");
     view.read_with(cx, |workspace, _| assert!(workspace.operation_dialog.is_none()));
     assert!(notices(&view, cx).contains(&"This location is read-only or unavailable".to_string()));
-    cx.simulate_keystrokes("down enter");
-    settle(cx);
-    assert_eq!(cx.opened_url().as_deref(), Some("https://drive.google.com/file/d/notes/view"));
-    cx.simulate_keystrokes("ctrl-c");
-    assert!(notices(&view, cx).contains(&"Items here can be opened, but not copied".to_string()));
 
     assert!(boxbox.requests().is_empty(), "the BoxBox server heard: {:?}", boxbox.requests());
     assert!(google.lines().iter().all(|line| line.starts_with("GET /drive/v3/")), "{:?}", google.lines());

@@ -1,0 +1,163 @@
+//! Drive items as files: what Google's own types convert to for a preview
+//! and for a copy, and the names their files get here.
+
+use crate::api::{Form, Purpose, Representation, WebOnly};
+
+pub(super) const FOLDER: &str = "application/vnd.google-apps.folder";
+pub(super) const SHORTCUT: &str = "application/vnd.google-apps.shortcut";
+const GOOGLE: &str = "application/vnd.google-apps.";
+const PDF: (&str, &str) = ("application/pdf", "pdf");
+/// Room for " (copy 12)" under the usual 255-byte limit of a file name.
+const MAX_NAME_BYTES: usize = 240;
+
+/// What a Google type converts to, with the extension of the result, or
+/// `None` for a type that has no file form, such as Forms or Sites.
+fn export(mime_type: &str, purpose: Purpose) -> Option<(&'static str, &'static str)> {
+    Some(match (mime_type.strip_prefix(GOOGLE)?, purpose) {
+        ("document" | "spreadsheet" | "presentation", Purpose::Preview) => PDF,
+        ("document", Purpose::Copy) => ("application/vnd.openxmlformats-officedocument.wordprocessingml.document", "docx"),
+        ("spreadsheet", Purpose::Copy) => ("application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", "xlsx"),
+        ("presentation", Purpose::Copy) => ("application/vnd.openxmlformats-officedocument.presentationml.presentation", "pptx"),
+        ("drawing", _) => ("image/png", "png"),
+        _ => return None,
+    })
+}
+
+/// The facts a representation is worked out from.
+pub(super) struct Facts<'a> {
+    /// The name Drive shows, made safe to display.
+    pub name: &'a str,
+    pub mime_type: &'a str,
+    pub can_download: bool,
+    /// Google refused to convert it for its size.
+    pub too_large: bool,
+}
+
+/// What an item gives for `purpose`: its own bytes, a conversion, or only its page in Drive.
+pub(super) fn represent(facts: &Facts<'_>, purpose: Purpose) -> Representation {
+    let own = |form| Representation { name: file_name(facts.name, None), mime_type: facts.mime_type.to_string(), form };
+    if facts.mime_type == FOLDER {
+        return own(Form::Own);
+    }
+    if !facts.can_download {
+        return own(Form::WebOnly(WebOnly::DownloadOff));
+    }
+    if !facts.mime_type.starts_with(GOOGLE) {
+        return own(Form::Own);
+    }
+    if facts.too_large {
+        return own(Form::WebOnly(WebOnly::TooLargeToExport));
+    }
+    match export(facts.mime_type, purpose) {
+        Some((mime_type, extension)) => Representation { name: file_name(facts.name, Some(extension)), mime_type: mime_type.into(), form: Form::Export },
+        None => own(Form::WebOnly(WebOnly::NoFileForm)),
+    }
+}
+
+/// A display name as a file name that is safe on this computer and on a
+/// BoxBox server, ending in `.extension` when one is given and missing.
+/// The display name already has no slashes or control characters.
+pub(super) fn file_name(display: &str, extension: Option<&str>) -> String {
+    let name: String = display.chars().map(|letter| if letter == '\\' { '\u{2216}' } else { letter }).collect();
+    #[cfg(windows)]
+    let name = windows_safe(&name);
+    let name = if matches!(name.as_str(), "." | "..") || name.trim().is_empty() { "Untitled".to_string() } else { name };
+    match extension.filter(|extension| !has_extension(&name, extension)) {
+        Some(extension) => format!("{}.{extension}", shortened(&name, MAX_NAME_BYTES - extension.len() - 1)),
+        None => shortened(&name, MAX_NAME_BYTES),
+    }
+}
+
+fn has_extension(name: &str, extension: &str) -> bool {
+    name.rsplit_once('.').is_some_and(|(stem, own)| !stem.is_empty() && own.eq_ignore_ascii_case(extension))
+}
+
+/// `name` cut to `max` bytes on a character boundary, keeping a short extension.
+fn shortened(name: &str, max: usize) -> String {
+    if name.len() <= max {
+        return name.to_string();
+    }
+    let (stem, extension) = match name.rfind('.') {
+        Some(dot) if dot > 0 && name.len() - dot <= 17 => name.split_at(dot),
+        _ => (name, ""),
+    };
+    let mut end = max.saturating_sub(extension.len()).min(stem.len());
+    while !stem.is_char_boundary(end) {
+        end -= 1;
+    }
+    format!("{}{extension}", &stem[..end])
+}
+
+/// What Windows refuses in a name becomes `_`, and a device name such as
+/// `CON` gets a `_` in front.
+#[cfg(windows)]
+fn windows_safe(name: &str) -> String {
+    let name = crate::transfer::fat_safe(name);
+    match crate::windows::validate_name(&name) {
+        Ok(()) => name,
+        Err(_) => format!("_{name}"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn facts<'a>(name: &'a str, mime_type: &'a str) -> Facts<'a> {
+        Facts { name, mime_type, can_download: true, too_large: false }
+    }
+
+    #[test]
+    fn docs_sheets_and_slides_convert_with_the_right_types_and_extensions() {
+        let cases = [
+            ("application/vnd.google-apps.document", "Report.docx", "application/vnd.openxmlformats-officedocument.wordprocessingml.document"),
+            ("application/vnd.google-apps.spreadsheet", "Report.xlsx", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"),
+            ("application/vnd.google-apps.presentation", "Report.pptx", "application/vnd.openxmlformats-officedocument.presentationml.presentation"),
+            ("application/vnd.google-apps.drawing", "Report.png", "image/png"),
+        ];
+        for (google, name, mime_type) in cases {
+            let copy = represent(&facts("Report", google), Purpose::Copy);
+            assert_eq!((copy.name.as_str(), copy.mime_type.as_str(), copy.form), (name, mime_type, Form::Export), "{google}");
+        }
+        for google in ["document", "spreadsheet", "presentation"].map(|kind| format!("{GOOGLE}{kind}")) {
+            let preview = represent(&facts("Report", &google), Purpose::Preview);
+            assert_eq!((preview.name.as_str(), preview.mime_type.as_str(), preview.form), ("Report.pdf", "application/pdf", Form::Export), "{google}");
+        }
+        // A Word file converted to a Doc keeps its one extension.
+        assert_eq!(represent(&facts("Plan.DOCX", "application/vnd.google-apps.document"), Purpose::Copy).name, "Plan.DOCX");
+    }
+
+    #[test]
+    fn files_keep_their_bytes_and_the_rest_open_in_google_drive() {
+        let photo = represent(&facts("photo.jpg", "image/jpeg"), Purpose::Preview);
+        assert_eq!((photo.name.as_str(), photo.mime_type.as_str(), photo.form), ("photo.jpg", "image/jpeg", Form::Own));
+        for kind in ["form", "site", "map", "jam", "unknown"] {
+            let form = represent(&facts("Survey", &format!("{GOOGLE}{kind}")), Purpose::Copy);
+            assert_eq!((form.name.as_str(), form.form), ("Survey", Form::WebOnly(WebOnly::NoFileForm)), "{kind}");
+        }
+        let locked = Facts { can_download: false, ..facts("paper.pdf", "application/pdf") };
+        assert_eq!(represent(&locked, Purpose::Copy).form, Form::WebOnly(WebOnly::DownloadOff));
+        let big = Facts { too_large: true, ..facts("Plan", "application/vnd.google-apps.document") };
+        assert_eq!(represent(&big, Purpose::Preview).form, Form::WebOnly(WebOnly::TooLargeToExport));
+        assert_eq!(represent(&facts("Docs", FOLDER), Purpose::Copy).form, Form::Own);
+    }
+
+    #[test]
+    fn hostile_names_become_safe_file_names() {
+        assert_eq!(file_name("..", None), "Untitled");
+        assert_eq!(file_name(".", Some("docx")), "Untitled.docx");
+        assert_eq!(file_name("   ", None), "Untitled");
+        assert_eq!(file_name("a\\b", None), "a\u{2216}b");
+        assert_eq!(file_name("..\u{2215}..\u{2215}etc", None), "..\u{2215}..\u{2215}etc");
+        let long = format!("{}.pdf", "é".repeat(300));
+        let cut = file_name(&long, None);
+        assert!(cut.len() <= MAX_NAME_BYTES && cut.ends_with(".pdf"), "{cut}");
+        let exported = file_name(&"x".repeat(400), Some("pptx"));
+        assert!(exported.len() <= MAX_NAME_BYTES && exported.ends_with(".pptx"));
+        #[cfg(windows)]
+        {
+            assert_eq!(file_name("a:b?", None), "a_b_");
+            assert_eq!(file_name("CON", Some("docx")), "_CON.docx");
+        }
+    }
+}

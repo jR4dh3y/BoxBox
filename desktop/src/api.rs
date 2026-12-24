@@ -10,8 +10,11 @@ use crate::local::LocalFiles;
 
 pub(crate) mod drive;
 mod http;
+mod representation;
 use drive::{DriveApi, DriveEngine};
 use http::RemoteApi;
+pub(crate) use drive::Twin;
+pub use representation::{unavailable, Form, Purpose, Representation, ShortcutTo, Unavailable, WebOnly};
 
 #[derive(Clone, Debug, Deserialize)]
 #[serde(from = "WireFileInfo")]
@@ -264,6 +267,15 @@ impl ProviderId {
     }
 }
 
+/// Whether `error` says the provider stopped serving this computer: Google
+/// refused its sign-in, or the account was disconnected. Nothing after it
+/// can work, so a transfer ends rather than asking about each item.
+/// A download cut off part way carries it inside its read error.
+pub fn stopped(error: &anyhow::Error) -> bool {
+    let ended = |cause: &(dyn std::error::Error + 'static)| cause.is::<crate::google::Refused>() || cause.is::<crate::google::Disconnected>();
+    error.chain().any(|cause| ended(cause) || cause.downcast_ref::<std::io::Error>().and_then(std::io::Error::get_ref).is_some_and(|inner| ended(inner)))
+}
+
 /// What a provider can do, so the window offers only that.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Capabilities {
@@ -278,6 +290,9 @@ pub struct Capabilities {
     pub download: bool,
     /// Name search below a folder.
     pub search: bool,
+    /// Two items in one folder never share a name. Drive's can, so a copy
+    /// out of it walks folders item by item and asks where names meet.
+    pub unique_names: bool,
 }
 
 enum Provider {
@@ -337,10 +352,10 @@ impl Api {
 
     pub fn capabilities(&self) -> Capabilities {
         match &self.provider {
-            Provider::Local(_) => Capabilities { writable: true, trash: true, shares: false, thumbnails: true, download: true, search: true },
-            Provider::Remote(_) => Capabilities { writable: true, trash: false, shares: true, thumbnails: true, download: true, search: true },
-            // Read-only browsing; copies out and search come with their own engines' support.
-            Provider::Drive(_) => Capabilities { writable: false, trash: false, shares: false, thumbnails: false, download: false, search: false },
+            Provider::Local(_) => Capabilities { writable: true, trash: true, shares: false, thumbnails: true, download: true, search: true, unique_names: true },
+            Provider::Remote(_) => Capabilities { writable: true, trash: false, shares: true, thumbnails: true, download: true, search: true, unique_names: true },
+            // Read-only: files are looked at and copied out, nothing is changed.
+            Provider::Drive(_) => Capabilities { writable: false, trash: false, shares: false, thumbnails: true, download: true, search: false, unique_names: false },
         }
     }
 
@@ -396,6 +411,49 @@ impl Api {
         match &self.provider {
             Provider::Local(_) | Provider::Remote(_) => Vec::new(),
             Provider::Drive(drive) => drive.facts(path),
+        }
+    }
+
+    /// What `item` gives when it is previewed or copied out, from what is
+    /// known already; nothing is fetched.
+    pub fn representation(&self, item: &FileInfo, purpose: Purpose) -> Representation {
+        match &self.provider {
+            Provider::Local(_) | Provider::Remote(_) => Representation::own(&item.name, item.is_dir),
+            Provider::Drive(drive) => drive.representation(item, purpose),
+        }
+    }
+
+    /// The shortcut `path` is, if it is one.
+    pub fn shortcut(&self, path: &str) -> Option<ShortcutTo> {
+        match &self.provider {
+            Provider::Local(_) | Provider::Remote(_) => None,
+            Provider::Drive(drive) => drive.shortcut(path),
+        }
+    }
+
+    /// `item` as what it stands for: a shortcut's target, fetched by ID,
+    /// under the shortcut's name. Blocks on the network.
+    pub fn resolve(&self, item: &FileInfo) -> Result<FileInfo> {
+        match &self.provider {
+            Provider::Local(_) | Provider::Remote(_) => Ok(item.clone()),
+            Provider::Drive(drive) => drive.resolve(item),
+        }
+    }
+
+    /// What names the folder at `path` whichever way it was reached, so a
+    /// walk that meets it again knows; `None` where paths alone say it.
+    pub fn folder_identity(&self, path: &str) -> Option<String> {
+        match &self.provider {
+            Provider::Local(_) | Provider::Remote(_) => None,
+            Provider::Drive(drive) => drive.folder_identity(path),
+        }
+    }
+
+    /// What tells the item apart from others with its name in its folder.
+    pub(crate) fn twin(&self, path: &str) -> Option<Twin> {
+        match &self.provider {
+            Provider::Local(_) | Provider::Remote(_) => None,
+            Provider::Drive(drive) => drive.twin(path),
         }
     }
 
@@ -664,17 +722,18 @@ impl Api {
         }
     }
 
+    /// Writes the item into `dir` as `item.name`, for a copy.
     pub fn download(&self, item: &FileInfo, dir: &Path) -> Result<PathBuf> {
-        self.download_at_most(item, dir, None)
+        self.download_at_most(item, Purpose::Copy, dir, None)
     }
 
-    /// As `download`, stopping a server's file at `limit` bytes.
-    pub fn download_at_most(&self, item: &FileInfo, dir: &Path, limit: Option<u64>) -> Result<PathBuf> {
+    /// As `download`, for `purpose`, stopping a provider's file at `limit` bytes.
+    pub fn download_at_most(&self, item: &FileInfo, purpose: Purpose, dir: &Path, limit: Option<u64>) -> Result<PathBuf> {
         let _span = crate::profile::span("api.download").with(|| item.path.to_string());
         match &self.provider {
             Provider::Local(local) => local.download(item, dir),
             Provider::Remote(remote) => remote.download(item, dir, limit),
-            Provider::Drive(_) => anyhow::bail!(DRIVE_CANNOT),
+            Provider::Drive(drive) => drive.download(item, purpose, dir, limit),
         }
     }
 
@@ -706,7 +765,7 @@ impl Api {
                     .map_err(anyhow::Error::new)
             }
             Provider::Remote(remote) => remote.thumbnail(path, width, height),
-            Provider::Drive(_) => anyhow::bail!(DRIVE_CANNOT),
+            Provider::Drive(drive) => drive.thumbnail(path, width.max(height)),
         }
     }
 
@@ -1012,6 +1071,12 @@ mod tests {
         fn quota(&self) -> Result<drive::Quota> {
             anyhow::bail!("offline")
         }
+        fn open(&self, _: &str, _: Option<&str>) -> Result<Box<dyn std::io::Read + Send>> {
+            anyhow::bail!("offline")
+        }
+        fn thumbnail(&self, _: &str, _: u32) -> Result<Vec<u8>> {
+            anyhow::bail!("offline")
+        }
     }
 
     fn google(connection: &str) -> Api {
@@ -1039,7 +1104,9 @@ mod tests {
         let server = Api::new("http://nas:8080", None).capabilities();
         assert!(server.writable && !server.trash && server.shares && server.download);
         let drive = google("a").capabilities();
-        assert!(!drive.writable && !drive.trash && !drive.shares && !drive.download && !drive.thumbnails && !drive.search, "read-only browsing");
+        assert!(!drive.writable && !drive.trash && !drive.shares && !drive.search, "read-only");
+        assert!(drive.download && drive.thumbnails && !drive.unique_names, "files are looked at and copied out");
+        assert!(local.unique_names && server.unique_names);
         assert!(google("a").create_directory("my-drive", "x").is_err());
     }
 

@@ -1,29 +1,61 @@
 //! Google Drive as a read-only provider, by ID: `my-drive/<folderId>/…/<fileId>`,
 //! so two files with one name are two paths. An engine does the talking
 //! (`DriveEngine`; Drive's own API in `google::drive`). This side keeps the
-//! paths, the names listings bring for this account, and what BoxBox shows.
+//! paths, the names listings bring for this account, and what BoxBox shows:
+//! shortcuts stand for their targets, Google's own documents are converted
+//! (`formats`), and items that share a name are told apart (`twins`).
+
+mod formats;
+mod twins;
+#[cfg(test)]
+pub(crate) mod files_test;
 
 use std::collections::HashMap;
+use std::fs::{self, OpenOptions};
+use std::io::{Read, Write as _};
+use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
-use anyhow::Result;
+use anyhow::{Context as _, Result};
 
-use super::{DriveStats, FileInfo, Hidden, MountPoint, RootKind};
+use formats::FOLDER;
+pub(crate) use twins::Twin;
+
+use super::{DriveStats, FileInfo, Form, Hidden, MountPoint, Purpose, Representation, RootKind, ShortcutTo, Unavailable};
 
 /// The one drive a Google account has here.
 pub(crate) const MY_DRIVE: &str = "my-drive";
 const MY_DRIVE_LABEL: &str = "My Drive";
 /// Drive's own name for the top of My Drive.
 const ROOT_ID: &str = "root";
-const FOLDER: &str = "application/vnd.google-apps.folder";
+/// Bytes are read in chunks this large, so memory stays flat and a cancel lands between chunks.
+const CHUNK: usize = 1024 * 1024;
 
 /// What BoxBox asks of a Drive engine, by Drive ID.
 pub(crate) trait DriveEngine: Send + Sync {
     /// Every item in the folder that is not in the trash, across all pages.
     fn list(&self, folder: &str) -> Result<Vec<DriveFile>>;
+    /// One item. One that is gone, or not shared with this account, fails with `Gone`.
     fn get(&self, id: &str) -> Result<DriveFile>;
     fn quota(&self) -> Result<Quota>;
+    /// The item's bytes as they stream in: its own, or converted to the
+    /// `export` type. A refusal that a retry does not change is an `Unavailable`.
+    fn open(&self, id: &str, export: Option<&str>) -> Result<Box<dyn Read + Send>>;
+    /// The picture Drive keeps of an item at its thumbnail link, about `edge` pixels across.
+    fn thumbnail(&self, link: &str, edge: u32) -> Result<Vec<u8>>;
 }
+
+/// Drive has no such item for this account: deleted, or no longer shared.
+#[derive(Debug)]
+pub(crate) struct Gone(pub String);
+
+impl std::fmt::Display for Gone {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for Gone {}
 
 /// An item as an engine reports it, before BoxBox checks it.
 pub(crate) struct DriveFile {
@@ -34,6 +66,7 @@ pub(crate) struct DriveFile {
     /// Milliseconds since the Unix epoch.
     pub modified: Option<i64>,
     pub web_view_link: Option<String>,
+    pub thumbnail_link: Option<String>,
     pub owners: Vec<String>,
     pub can_download: bool,
     pub shortcut: Option<Shortcut>,
@@ -56,11 +89,28 @@ pub(crate) struct Quota {
 struct Known {
     name: String,
     mime_type: String,
+    size: Option<u64>,
+    modified: Option<i64>,
     /// Always https.
     web_view_link: Option<String>,
+    thumbnail_link: Option<String>,
     owners: Vec<String>,
     can_download: bool,
     shortcut: Option<Shortcut>,
+    /// Google refused to convert it for its size, so it opens in Drive from now on.
+    too_large: bool,
+    /// Set when another item in its folder has its name.
+    twin: Option<Twin>,
+}
+
+impl Known {
+    fn is_shortcut(&self) -> bool {
+        self.mime_type == formats::SHORTCUT
+    }
+
+    fn facts(&self) -> formats::Facts<'_> {
+        formats::Facts { name: &self.name, mime_type: &self.mime_type, can_download: self.can_download, too_large: self.too_large }
+    }
 }
 
 pub(super) struct DriveApi {
@@ -104,9 +154,10 @@ impl DriveApi {
         }])
     }
 
+    /// A folder's items; a folder shortcut lists its target's.
     pub(super) fn list(&self, path: &str) -> Result<Vec<FileInfo>> {
-        let folder = item_id(path)?;
-        let listed = self.engine.list(folder)?;
+        let folder = self.folder(item_id(path)?)?;
+        let listed = self.engine.list(&folder)?;
         let mut items = Vec::with_capacity(listed.len());
         let mut known = Vec::with_capacity(listed.len());
         for file in listed {
@@ -114,7 +165,17 @@ impl DriveApi {
             items.push(item);
             known.push((id, entry));
         }
-        self.known().extend(known);
+        let entries: Vec<twins::Entry<'_>> = known
+            .iter()
+            .zip(&items)
+            .map(|((id, entry), item)| twins::Entry { id, name: &item.name, modified: item.mod_time, size: item.size, owner: entry.owners.first().map_or("", String::as_str) })
+            .collect();
+        let mut twins = twins::twins(&entries);
+        let mut cache = self.known();
+        for (id, mut entry) in known {
+            entry.twin = twins.remove(&id);
+            cache.insert(id, entry);
+        }
         Ok(items)
     }
 
@@ -142,8 +203,7 @@ impl DriveApi {
             if self.known().contains_key(id) {
                 continue;
             }
-            let (id, _, entry) = check("", self.engine.get(id)?)?;
-            self.known().insert(id, entry);
+            self.lookup(id)?;
         }
         Ok(())
     }
@@ -171,7 +231,179 @@ impl DriveApi {
         if !known.can_download {
             facts.push(("Download", "Turned off by its owner".into()));
         }
+        if known.twin.is_some() {
+            facts.push(("Drive ID", path.rsplit('/').next().unwrap_or_default().to_string()));
+        }
         facts
+    }
+
+    /// What the item gives for `purpose`, from what listings brought. A
+    /// shortcut gives its target, under its own name.
+    pub(super) fn representation(&self, item: &FileInfo, purpose: Purpose) -> Representation {
+        let Some(known) = self.known_at(&item.path) else {
+            let mime_type = if item.is_dir { FOLDER } else { "application/octet-stream" };
+            return formats::represent(&formats::Facts { name: &item.name, mime_type, can_download: true, too_large: false }, purpose);
+        };
+        let Some(shortcut) = &known.shortcut else { return formats::represent(&known.facts(), purpose) };
+        match self.known().get(&shortcut.target_id) {
+            Some(target) => formats::represent(&formats::Facts { name: &known.name, ..target.facts() }, purpose),
+            None => {
+                let mime_type = shortcut.target_mime_type.as_deref().unwrap_or("application/octet-stream");
+                formats::represent(&formats::Facts { name: &known.name, mime_type, can_download: true, too_large: false }, purpose)
+            }
+        }
+    }
+
+    pub(super) fn shortcut(&self, path: &str) -> Option<ShortcutTo> {
+        let known = self.known_at(path).filter(Known::is_shortcut)?;
+        let Some(shortcut) = known.shortcut else { return Some(ShortcutTo { folder: false, target: None }) };
+        let target = self.known().get(&shortcut.target_id).map(|target| target.name.clone());
+        Some(ShortcutTo { folder: shortcut.target_mime_type.as_deref() == Some(FOLDER), target })
+    }
+
+    /// `item` as its shortcut's target, fetched by ID; any other item as it is.
+    pub(super) fn resolve(&self, item: &FileInfo) -> Result<FileInfo> {
+        let id = item_id(&item.path)?;
+        if !self.known_at(&item.path).is_some_and(|known| known.is_shortcut()) {
+            return Ok(item.clone());
+        }
+        let (_, target) = self.source(id)?;
+        Ok(FileInfo { size: target.size.unwrap_or(0), is_dir: target.mime_type == FOLDER, mod_time: target.modified, ..item.clone() })
+    }
+
+    /// The Drive ID of the folder `path` shows: a shortcut's target's, `root` for My Drive.
+    pub(super) fn folder_identity(&self, path: &str) -> Option<String> {
+        let id = item_id(path).ok()?;
+        let known = self.known().get(id).cloned();
+        Some(known.and_then(|known| known.shortcut).map_or_else(|| id.to_string(), |shortcut| shortcut.target_id))
+    }
+
+    pub(super) fn twin(&self, path: &str) -> Option<Twin> {
+        self.known_at(path)?.twin
+    }
+
+    /// Writes the item's bytes for `purpose` into `dir` under `item.name`,
+    /// which the caller has made its representation's name. At most `limit`
+    /// bytes are taken, in chunks, stopping when the transfer is cancelled;
+    /// a file not wholly written is removed.
+    pub(super) fn download(&self, item: &FileInfo, purpose: Purpose, dir: &Path, limit: Option<u64>) -> Result<PathBuf> {
+        anyhow::ensure!(!item.is_dir, "a Google Drive folder is copied item by item");
+        anyhow::ensure!(!matches!(item.name.as_str(), "" | "." | "..") && !item.name.contains(['/', '\\', '\0']), "{:?} is not a safe file name", item.name);
+        let (id, known) = self.source(item_id(&item.path)?)?;
+        let representation = formats::represent(&known.facts(), purpose);
+        let export = match representation.form {
+            Form::Own => None,
+            Form::Export => Some(representation.mime_type.as_str()),
+            Form::WebOnly(reason) => return Err(Unavailable::WebOnly(reason).into()),
+        };
+        let mut reader = match self.engine.open(&id, export) {
+            Ok(reader) => reader,
+            Err(error) => {
+                if super::unavailable(&error) == Some(Unavailable::WebOnly(super::WebOnly::TooLargeToExport)) {
+                    if let Some(known) = self.known().get_mut(&id) {
+                        known.too_large = true;
+                    }
+                }
+                return Err(error);
+            }
+        };
+        let target = dir.join(&item.name);
+        let mut options = OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+        let mut file = options.open(&target).with_context(|| format!("cannot create {} without overwriting an existing file", target.display()))?;
+        // A conversion's size is known only as it arrives, so it is counted as it comes.
+        let converted = export.is_some();
+        let copied = crate::progress::attempt(|| -> Result<()> {
+            let mut buffer = vec![0u8; CHUNK];
+            let mut written = 0u64;
+            loop {
+                crate::progress::check()?;
+                let read = reader.read(&mut buffer).context("the download from Google Drive stopped")?;
+                if read == 0 {
+                    return Ok(());
+                }
+                written += read as u64;
+                if let Some(limit) = limit.filter(|limit| written > *limit) {
+                    anyhow::bail!("the file is larger than {}", crate::format::file_size(limit));
+                }
+                file.write_all(&buffer[..read])?;
+                if converted {
+                    crate::progress::add_total(read as u64);
+                }
+                crate::progress::advance(read as u64);
+            }
+        });
+        if let Err(error) = copied {
+            drop(file);
+            let _ = fs::remove_file(&target);
+            return Err(error).with_context(|| format!("cannot download {}", item.name));
+        }
+        Ok(target)
+    }
+
+    /// The thumbnail Drive made of the item, or of a shortcut's target.
+    pub(super) fn thumbnail(&self, path: &str, edge: u32) -> Result<Vec<u8>> {
+        let known = self.known_at(path).context("Google Drive has not listed this item")?;
+        let link = match &known.shortcut {
+            Some(shortcut) => self.known().get(&shortcut.target_id).and_then(|target| target.thumbnail_link.clone()),
+            None => known.thumbnail_link,
+        };
+        self.engine.thumbnail(&link.context("Google Drive has no thumbnail of this item")?, edge)
+    }
+
+    /// The folder a path's last ID lists: a folder shortcut's target.
+    fn folder(&self, id: &str) -> Result<String> {
+        if id == ROOT_ID {
+            return Ok(id.to_string());
+        }
+        // Not in the match: its lock would be held while the lookup takes it again.
+        let cached = self.known().get(id).cloned();
+        let known = match cached {
+            Some(known) => known,
+            None => self.lookup(id)?,
+        };
+        if !known.is_shortcut() {
+            return Ok(id.to_string());
+        }
+        Ok(self.source(id)?.0)
+    }
+
+    /// The item whose bytes `id` stands for, by ID: itself, or a shortcut's
+    /// target, looked up once. A target that is gone or no longer shared is
+    /// a `BrokenShortcut`.
+    fn source(&self, id: &str) -> Result<(String, Known)> {
+        // Not in the match: its lock would be held while the lookup takes it again.
+        let cached = self.known().get(id).cloned();
+        let known = match cached {
+            Some(known) => known,
+            None => self.lookup(id)?,
+        };
+        if !known.is_shortcut() {
+            return Ok((id.to_string(), known));
+        }
+        let Some(shortcut) = known.shortcut else { return Err(Unavailable::BrokenShortcut.into()) };
+        if let Some(target) = self.known().get(&shortcut.target_id).cloned() {
+            return Ok((shortcut.target_id, target));
+        }
+        match self.engine.get(&shortcut.target_id) {
+            Ok(file) => {
+                let (target_id, _, target) = check("", file)?;
+                anyhow::ensure!(target_id == shortcut.target_id, "Google Drive answered with another item");
+                self.known().insert(target_id.clone(), target.clone());
+                Ok((target_id, target))
+            }
+            Err(error) if error.downcast_ref::<Gone>().is_some() => Err(Unavailable::BrokenShortcut.into()),
+            Err(error) => Err(error),
+        }
+    }
+
+    /// Fetches one item and keeps what it says.
+    fn lookup(&self, id: &str) -> Result<Known> {
+        let (id, _, entry) = check("", self.engine.get(id)?)?;
+        self.known().insert(id, entry.clone());
+        Ok(entry)
     }
 
     fn known_at(&self, path: &str) -> Option<Known> {
@@ -202,24 +434,33 @@ fn valid_id(id: &str) -> bool {
     (1..=256).contains(&id.len()) && id.bytes().all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
 }
 
-/// An engine's item as BoxBox lists it under `parent`.
+/// An engine's item as BoxBox lists it under `parent`. A folder shortcut
+/// lists as a folder, which opens its target.
 fn check(parent: &str, file: DriveFile) -> Result<(String, FileInfo, Known)> {
     anyhow::ensure!(valid_id(&file.id), "Google Drive sent an item with the ID {:?}", file.id);
     let name = display_name(&file.name);
+    let shortcut = file.shortcut.filter(|shortcut| valid_id(&shortcut.target_id));
+    let to_folder = shortcut.as_ref().is_some_and(|shortcut| shortcut.target_mime_type.as_deref() == Some(FOLDER));
     let item = FileInfo {
         name: name.clone(),
         path: format!("{parent}/{}", file.id),
         size: file.size.unwrap_or(0),
-        is_dir: file.mime_type == FOLDER,
+        is_dir: file.mime_type == FOLDER || (file.mime_type == formats::SHORTCUT && to_folder),
         hidden: Hidden::No,
         mod_time: file.modified,
     };
+    let https = |link: Option<String>| link.filter(|link| link.starts_with("https://") && !link.chars().any(|letter| letter.is_control() || letter.is_whitespace()));
     let known = Known {
         name,
-        web_view_link: file.web_view_link.filter(|link| link.starts_with("https://") && !link.chars().any(|letter| letter.is_control() || letter.is_whitespace())),
+        size: file.size,
+        modified: file.modified,
+        web_view_link: https(file.web_view_link),
+        thumbnail_link: file.thumbnail_link.filter(|link| !link.chars().any(|letter| letter.is_control() || letter.is_whitespace())),
         owners: file.owners.iter().map(|owner| display_name(owner)).collect(),
         can_download: file.can_download,
-        shortcut: file.shortcut.filter(|shortcut| valid_id(&shortcut.target_id)),
+        shortcut,
+        too_large: false,
+        twin: None,
         mime_type: file.mime_type,
     };
     Ok((file.id, item, known))

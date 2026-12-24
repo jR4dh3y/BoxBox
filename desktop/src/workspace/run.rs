@@ -16,7 +16,7 @@ impl Workspace {
     pub(crate) fn open_item(&mut self, target: PaneTarget, item: FileInfo, cx: &mut Context<Self>) {
         let Some(api) = self.pane_by_id(target.0).map(|pane| pane.api.clone()) else { return };
         // A file BoxBox cannot fetch opens where it lives.
-        if !api.capabilities().download {
+        if !api.capabilities().download || api.representation(&item, crate::api::Purpose::Copy).unavailable().is_some() {
             self.open_on_web(&api, &item, cx);
             return;
         }

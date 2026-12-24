@@ -1823,3 +1823,5 @@ mod features_test;
 mod move_to_test;
 #[cfg(all(test, target_os = "linux"))]
 mod google_drive_test;
+#[cfg(all(test, target_os = "linux"))]
+mod google_drive_files_test;

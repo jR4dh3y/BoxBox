@@ -212,13 +212,28 @@ impl Workspace {
     }
 
     fn single_details(&self, item: &FileInfo, width: f32, window: &Window, cx: &mut Context<Self>) -> gpui::Div {
-        let kind = if item.is_dir { "Folder".to_string() } else { type_description(&item.name).into_owned() };
+        let api = self.pane().api.clone();
+        let mut facts = api.facts(&item.path);
+        let google_kind = facts.iter().position(|(label, _)| *label == "Kind").map(|index| facts.remove(index).1);
+        let kind = google_kind.unwrap_or_else(|| if item.is_dir { "Folder".to_string() } else { type_description(&item.name).into_owned() });
+        let representation = api.representation(item, crate::api::Purpose::Copy);
         let mut details = vec![row("Type", self.selectable("details-type", kind, cx))];
-        if !item.is_dir {
+        // A Google Doc has no size until it is converted.
+        if !item.is_dir && representation.form != crate::api::Form::Export {
             details.push(row("Size", self.selectable("details-size", file_size(item.size), cx)));
         }
         details.push(row("Location", self.selectable("details-location", self.location_label(&parent(&item.path)), cx)));
         details.push(row("Modified", self.selectable("details-modified", full_date(item.mod_time), cx)));
+        details.extend(facts.into_iter().map(|(label, value)| row(label, value)));
+        // One that gives no bytes opens on its provider's website.
+        let web = (!item.is_dir && representation.unavailable().is_some() && api.web_link(&item.path).is_some()).then(|| {
+            let (api, item) = (api.clone(), item.clone());
+            div().mt(px(12.)).child(
+                crate::components::Button::new("details-open-web")
+                    .label("Open in Google Drive")
+                    .on_click(cx.listener(move |this, _, _, cx| this.open_on_web(&api, &item, cx))),
+            )
+        });
         let name = self.selectable("details-name", item.name.clone(), cx);
         let preview = if item.is_dir {
             self.preview(item)
@@ -226,13 +241,12 @@ impl Workspace {
             // Hidden behind Quick Look, which loads the file itself; closing it renders this again.
             self.preview(item)
         } else {
-            let api = self.pane().api.clone();
             let panel = crate::quick_look::panel::Panel { width, scale_factor: window.scale_factor(), accent: self.accent_hex() };
             let thumbnail = self.thumbnail(&api, item);
             self.details_preview.update(cx, |preview, cx| preview.show(&api, item, thumbnail, panel, cx));
             if self.details_preview.read(cx).claims() { div().child(self.details_preview.clone()) } else { self.preview(item) }
         };
-        div().flex().flex_col().child(preview).child(div().mt(px(12.)).child(title(name, ""))).child(rows(details))
+        div().flex().flex_col().child(preview).child(div().mt(px(12.)).child(title(name, ""))).children(web).child(rows(details))
     }
 
     fn folder_details(&self, cx: &mut Context<Self>) -> gpui::Div {

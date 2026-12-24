@@ -122,11 +122,13 @@ impl Workspace {
         .icon(style.glyph)
         .tint(style.tint, style.emblem)
         .image(image)
-        .detail(match (pane.shows_locations(), is_dir) {
-            // A search result says where it is; a file in its folder, how big.
-            (true, _) => crate::search::location(&pane.path, &item.path).to_string().into(),
-            (false, true) => gpui::SharedString::default(),
-            (false, false) => file_size(item.size).into(),
+        .detail(match (pane.shows_locations(), pane.api.twin(&item.path), is_dir) {
+            // A search result says where it is; one sharing its name with another,
+            // what sets it apart; a file in its folder, how big.
+            (true, _, _) => crate::search::location(&pane.path, &item.path).to_string().into(),
+            (false, Some(twin), _) => twin.hint(&item).into(),
+            (false, None, true) => gpui::SharedString::default(),
+            (false, None, false) => file_size(item.size).into(),
         })
         .badge(thumbnail.as_ref().and_then(|_| self.app_badge(&pane.api, &item, metrics.theme_icon())))
         .peek(self.peek_cards(&pane.api, &item, style.emblem, metrics.peek_icon()))

@@ -9,7 +9,7 @@ use std::time::Instant;
 use anyhow::Result;
 
 use super::oauth::{self, AccessToken};
-use super::{failure, Client, Endpoints, Refused, SIGN_IN_AGAIN};
+use super::{failure, Client, Disconnected, Endpoints, Refused, SIGN_IN_AGAIN};
 
 /// What a sign-in leaves to send with.
 pub(crate) struct Credentials {
@@ -61,6 +61,16 @@ impl Session {
         }
     }
 
+    /// Why nothing more can be sent: Google refused the sign-in, or the
+    /// account was disconnected. A download in flight checks it between chunks.
+    pub(crate) fn stopped(&self) -> Option<Box<dyn std::error::Error + Send + Sync>> {
+        match &*self.state() {
+            State::SignedIn(_) => None,
+            State::SignedOut(reason) => Some(Box::new(Refused(reason.clone()))),
+            State::Ended => Some(Box::new(Disconnected)),
+        }
+    }
+
     /// Drops the tokens, so every `Api` holding this session refuses without
     /// a request. Returns the refresh token, for Google to revoke.
     pub(crate) fn end(&self) -> Option<String> {
@@ -97,7 +107,7 @@ impl Session {
         let credentials = match &mut *state {
             State::SignedIn(credentials) => credentials,
             State::SignedOut(reason) => return Err(Refused(reason.clone()).into()),
-            State::Ended => anyhow::bail!("This Google account was disconnected on this computer."),
+            State::Ended => return Err(Disconnected.into()),
         };
         if let Some(held) = credentials.access.as_ref().filter(|held| held.expires > Instant::now() && Some(held.value.as_str()) != stale) {
             return Ok(held.value.clone());
