@@ -209,6 +209,27 @@ fn matching_manifest_files(manifests: &[std::path::PathBuf], fragments: &[&str])
     (!joined.is_empty()).then_some(joined)
 }
 
+fn clear_driver_filter() {
+    log::info!("Hardware Vulkan unavailable; clearing automatic Vulkan driver filter for fallback");
+    std::env::remove_var("VK_DRIVER_FILES");
+    std::env::remove_var("VK_LOADER_DRIVERS_SELECT");
+}
+
+fn apply_driver_filter(
+    manifests: &[std::path::PathBuf],
+    fragments: &[&str],
+    select: &str,
+    allow_fallback_reset: bool,
+) {
+    if let Some(files) = matching_manifest_files(manifests, fragments) {
+        std::env::set_var("VK_DRIVER_FILES", files);
+    }
+    std::env::set_var("VK_LOADER_DRIVERS_SELECT", select);
+    if allow_fallback_reset {
+        gpui_renderer_wgpu::set_vulkan_driver_filter_reset(clear_driver_filter);
+    }
+}
+
 fn load_only_drivers_for(sysfs: &std::path::Path) -> bool {
     if DRIVER_CHOICES.iter().any(|name| std::env::var_os(name).is_some()) {
         return true;
@@ -219,10 +240,7 @@ fn load_only_drivers_for(sysfs: &std::path::Path) -> bool {
     let manifests = installed_manifests();
     let Some(select) = driver_select(&kernel_driver, &manifests) else { return false };
     log::info!("Loading only the {kernel_driver} Vulkan drivers ({select})");
-    if let Some(files) = matching_manifest_files(&manifests, vulkan_drivers(&kernel_driver)) {
-        std::env::set_var("VK_DRIVER_FILES", files);
-    }
-    std::env::set_var("VK_LOADER_DRIVERS_SELECT", select);
+    apply_driver_filter(&manifests, vulkan_drivers(&kernel_driver), &select, true);
     true
 }
 
@@ -239,10 +257,9 @@ fn load_only_present_drivers() {
     } else {
         present.iter().flat_map(|driver| vulkan_drivers(driver).iter().copied()).collect()
     };
-    if let Some(files) = matching_manifest_files(&manifests, &fragments) {
-        std::env::set_var("VK_DRIVER_FILES", files);
-    }
-    std::env::set_var("VK_LOADER_DRIVERS_SELECT", select);
+    // When hardware drivers were selected, allow fallback to clear the filter
+    // if hardware Vulkan cannot initialize (e.g., virtio-gpu without host Vulkan).
+    apply_driver_filter(&manifests, &fragments, &select, !present.is_empty());
 }
 
 fn parse_id(text: &str) -> Result<u32> {

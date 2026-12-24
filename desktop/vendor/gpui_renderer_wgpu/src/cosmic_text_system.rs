@@ -2045,4 +2045,91 @@ mod tests {
         let spans = compute_run_spans("anything", 3, 0, primary, &fb, &covers);
         assert!(spans.is_empty());
     }
+
+    #[test]
+    fn outline_cache_matches_swash_render_across_modes_phases_and_scale() -> Result<()> {
+        let text_system = CosmicTextSystem::new("sans-serif");
+        let (font_id, glyph_id) = text_system
+            .all_font_names()
+            .into_iter()
+            .find_map(|family| {
+                let font_id = text_system.font_id(&gpui::font(family)).ok()?;
+                if text_system.0.read().loaded_fonts[font_id.0].has_bitmap_strikes {
+                    return None;
+                }
+                let glyph_id = text_system.glyph_for_char(font_id, 'e')?;
+                Some((font_id, glyph_id))
+            })
+            .context("no outline system font covering 'e' found")?;
+
+        let mut state = text_system.0.write();
+        assert!(
+            !state.loaded_fonts[font_id.0].has_bitmap_strikes,
+            "expected an outline font"
+        );
+
+        let mut ref_ctx = ScaleContext::new();
+        for scale_factor in [1.0_f32, 1.5_f32] {
+            let font_size = gpui::px(13.0);
+            for subpixel_rendering in [false, true] {
+                for phase_x in 0..SUBPIXEL_VARIANTS_X {
+                    let params = RenderGlyphParams {
+                        font_id,
+                        glyph_id,
+                        font_size,
+                        subpixel_variant: point(phase_x, 0),
+                        scale_factor,
+                        is_emoji: false,
+                        subpixel_rendering,
+                        dilation: 0,
+                    };
+                    let actual = state
+                        .render_glyph_image(&params)?
+                        .context("cached outline path returned None")?;
+
+                    let font_ref = state.loaded_fonts[font_id.0].font.as_swash();
+                    let subpixel_offset = Vector::new(
+                        phase_x as f32 / SUBPIXEL_VARIANTS_X as f32 / scale_factor,
+                        0.0,
+                    );
+                    let mut scaler = ref_ctx
+                        .builder(font_ref)
+                        .size(f32::from(font_size) * scale_factor)
+                        .hint(true)
+                        .build();
+                    let mut renderer = Render::new(&[Source::Outline]);
+                    if subpixel_rendering {
+                        renderer
+                            .format(Format::subpixel_bgra())
+                            .offset(subpixel_offset);
+                    } else {
+                        renderer.format(Format::Alpha).offset(subpixel_offset);
+                    }
+                    let expected = renderer
+                        .render(&mut scaler, glyph_id.0 as u16)
+                        .context("reference swash Render returned None")?;
+
+                    assert_eq!(
+                        (
+                            actual.placement.left,
+                            actual.placement.top,
+                            actual.placement.width,
+                            actual.placement.height,
+                        ),
+                        (
+                            expected.placement.left,
+                            expected.placement.top,
+                            expected.placement.width,
+                            expected.placement.height,
+                        ),
+                    );
+                    assert_eq!(actual.content, expected.content);
+                    assert_eq!(actual.data, expected.data);
+                }
+            }
+        }
+        // 2 scale factors x 1 glyph = 2 cached outlines reused across 16 renders.
+        assert_eq!(state.outline_cache.len(), 2);
+        Ok(())
+    }
 }

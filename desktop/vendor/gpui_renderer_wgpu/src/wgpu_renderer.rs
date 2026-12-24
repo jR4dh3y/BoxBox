@@ -3,7 +3,7 @@ use crate::{
     WgpuBackend, WgpuContext,
 };
 #[cfg(not(target_family = "wasm"))]
-use crate::{PersistentPipelineCache, take_prewarmed_vulkan};
+use crate::{PersistentPipelineCache, reset_vulkan_driver_filter, take_prewarmed_vulkan};
 use anyhow::{Context as _, Result};
 use bytemuck::{Pod, Zeroable};
 use gpui::{
@@ -333,6 +333,7 @@ struct WgpuRendererCore {
     dual_source_blending: bool,
     transient_attachments: bool,
     adapter_info: wgpu::AdapterInfo,
+    #[cfg(not(target_family = "wasm"))]
     parallel_pipeline_compile: bool,
     pipeline_format: wgpu::TextureFormat,
     pipeline_alpha_mode: wgpu::CompositeAlphaMode,
@@ -1443,13 +1444,13 @@ impl WgpuRendererCore {
         };
         #[cfg(not(target_family = "wasm"))]
         let pipeline_cache = context.pipeline_cache();
-        let parallel_pipeline_compile = !cfg!(target_family = "wasm")
-            && matches!(
-                context.backend(),
-                WgpuBackend::Native(
-                    wgpu::Backend::Vulkan | wgpu::Backend::Metal | wgpu::Backend::Dx12
-                )
-            );
+        #[cfg(not(target_family = "wasm"))]
+        let parallel_pipeline_compile = matches!(
+            context.backend(),
+            WgpuBackend::Native(
+                wgpu::Backend::Vulkan | wgpu::Backend::Metal | wgpu::Backend::Dx12
+            )
+        );
 
         #[cfg(not(target_family = "wasm"))]
         let desired_alpha_mode = Arc::new(AtomicU8::new(alpha_mode_to_u8(alpha_mode)));
@@ -1597,6 +1598,7 @@ impl WgpuRendererCore {
             dual_source_blending,
             transient_attachments: context.supports_transient_attachments(),
             adapter_info: context.adapter.get_info(),
+            #[cfg(not(target_family = "wasm"))]
             parallel_pipeline_compile,
             pipeline_format: target_format,
             pipeline_alpha_mode: alpha_mode,
@@ -1745,9 +1747,10 @@ impl WgpuRendererCore {
 
         let shader_ref: &wgpu::ShaderModule = &shader_module;
         let extra_ref: &wgpu::ShaderModule = extra_shader_module.as_deref().unwrap_or(shader_ref);
-        let subpixel_ref: Option<&wgpu::ShaderModule> = subpixel_module.as_deref();
 
-        if self.parallel_pipeline_compile && missing_count >= 2 {
+        #[cfg(not(target_family = "wasm"))]
+        let compiled_in_parallel = if self.parallel_pipeline_compile && missing_count >= 2 {
+            let subpixel_ref: Option<&wgpu::ShaderModule> = subpixel_module.as_deref();
             let (
                 simple_quads,
                 quads,
@@ -1903,7 +1906,14 @@ impl WgpuRendererCore {
             if let Some(p) = poly_sprites {
                 self.resources.pipelines.poly_sprites = Some(p);
             }
+            true
         } else {
+            false
+        };
+        #[cfg(target_family = "wasm")]
+        let compiled_in_parallel = false;
+
+        if !compiled_in_parallel {
             if miss_simple_quads {
                 self.resources.pipelines.simple_quads = Some(Self::create_simple_quads_pipeline(
                     device,
@@ -3603,7 +3613,21 @@ where
         {
             return Ok((context, surface));
         }
-        return try_fresh_backends(backends, reject_software);
+        return match try_fresh_backends(backends, reject_software) {
+            Ok(result) => Ok(result),
+            Err(error) => {
+                // If an automatic hardware-only ICD filter excluded lavapipe and
+                // hardware Vulkan failed, retry unfiltered so software Vulkan remains usable.
+                if !reject_software
+                    && backends.contains(wgpu::Backends::VULKAN)
+                    && reset_vulkan_driver_filter()
+                {
+                    try_fresh_backends(backends, false)
+                } else {
+                    Err(error)
+                }
+            }
+        };
     }
 
     // Step 1: Vulkan instance (reusing prewarmed instance/adapters/device when available).
@@ -3685,7 +3709,20 @@ where
         ) {
             Ok(context) => return Ok((context, surface)),
             Err((_, _, _, error)) => {
-                log::info!("Software Vulkan initialization failed ({error:#}); falling back to GL");
+                log::info!("Software Vulkan initialization failed ({error:#})");
+            }
+        }
+    }
+
+    // If an automatic hardware-only Vulkan driver filter excluded software drivers
+    // (such as lavapipe) and hardware Vulkan failed, clear the filter and retry Vulkan.
+    if reset_vulkan_driver_filter() {
+        match try_fresh_backends(wgpu::Backends::VULKAN, false) {
+            Ok(result) => return Ok(result),
+            Err(error) => {
+                log::info!(
+                    "Unfiltered software Vulkan fallback failed ({error:#}); falling back to GL"
+                );
             }
         }
     }

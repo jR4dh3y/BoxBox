@@ -536,53 +536,208 @@ mod tests {
     use super::*;
     use crate::{AttrsList, ShapeLine, Shaping};
 
+    /// Builds a minimal valid TrueType font for `family` covering `'A'..='C'`
+    /// (glyphs 1..=3) and `'…'` (U+2026, glyph 4, used by `ShapeLine`'s ellipsis
+    /// span), so tests do not depend on system fonts or optional `swash` APIs.
+    fn minimal_test_ttf(family: &str) -> Vec<u8> {
+        fn sfnt_checksum(data: &[u8]) -> u32 {
+            let mut sum = 0u32;
+            for chunk in data.chunks(4) {
+                let mut bytes = [0u8; 4];
+                bytes[..chunk.len()].copy_from_slice(chunk);
+                sum = sum.wrapping_add(u32::from_be_bytes(bytes));
+            }
+            sum
+        }
+
+        // head (54 bytes)
+        let mut head = vec![0u8; 54];
+        head[0..4].copy_from_slice(&0x0001_0000u32.to_be_bytes()); // major/minor
+        head[12..16].copy_from_slice(&0x5F0F_3CF5u32.to_be_bytes()); // magicNumber
+        head[18..20].copy_from_slice(&1000u16.to_be_bytes()); // unitsPerEm
+        head[40..42].copy_from_slice(&600i16.to_be_bytes()); // xMax
+        head[42..44].copy_from_slice(&800i16.to_be_bytes()); // yMax
+        head[46..48].copy_from_slice(&8u16.to_be_bytes()); // lowestRecPPEM
+        head[48..50].copy_from_slice(&2i16.to_be_bytes()); // fontDirectionHint
+
+        // hhea (36 bytes)
+        let mut hhea = vec![0u8; 36];
+        hhea[0..4].copy_from_slice(&0x0001_0000u32.to_be_bytes());
+        hhea[4..6].copy_from_slice(&800i16.to_be_bytes()); // ascender
+        hhea[6..8].copy_from_slice(&(-200i16).to_be_bytes()); // descender
+        hhea[10..12].copy_from_slice(&600u16.to_be_bytes()); // advanceWidthMax
+        hhea[34..36].copy_from_slice(&5u16.to_be_bytes()); // numberOfHMetrics
+
+        // maxp (32 bytes, version 1.0)
+        let mut maxp = vec![0u8; 32];
+        maxp[0..4].copy_from_slice(&0x0001_0000u32.to_be_bytes());
+        maxp[4..6].copy_from_slice(&5u16.to_be_bytes()); // numGlyphs (.notdef, A, B, C, …)
+
+        // OS/2 (78 bytes, version 0)
+        let mut os2 = vec![0u8; 78];
+        os2[4..6].copy_from_slice(&400u16.to_be_bytes()); // usWeightClass = Normal
+        os2[6..8].copy_from_slice(&5u16.to_be_bytes()); // usWidthClass = Normal
+        os2[62..64].copy_from_slice(&0x0040u16.to_be_bytes()); // fsSelection = REGULAR
+        os2[64..66].copy_from_slice(&0x0041u16.to_be_bytes()); // usFirstCharIndex = 'A'
+        os2[66..68].copy_from_slice(&0x2026u16.to_be_bytes()); // usLastCharIndex = '…'
+        os2[68..70].copy_from_slice(&800i16.to_be_bytes()); // sTypoAscender
+        os2[70..72].copy_from_slice(&(-200i16).to_be_bytes()); // sTypoDescender
+        os2[74..76].copy_from_slice(&800u16.to_be_bytes()); // usWinAscent
+        os2[76..78].copy_from_slice(&200u16.to_be_bytes()); // usWinDescent
+
+        // hmtx (5 glyphs * 4 bytes)
+        let mut hmtx = Vec::with_capacity(20);
+        for _ in 0..5 {
+            hmtx.extend_from_slice(&600u16.to_be_bytes());
+            hmtx.extend_from_slice(&0i16.to_be_bytes());
+        }
+
+        // loca (short format: 6 u16 offsets) and empty glyf
+        let loca = vec![0u8; 12];
+        let glyf = vec![0u8; 4];
+
+        // post (32 bytes, version 3.0)
+        let mut post = vec![0u8; 32];
+        post[0..4].copy_from_slice(&0x0003_0000u32.to_be_bytes());
+
+        // cmap: 1 subtable (platform 3, encoding 1, format 4) mapping 'A'..='C' -> 1..=3, '…' -> 4
+        let mut cmap_sub = Vec::new();
+        cmap_sub.extend_from_slice(&4u16.to_be_bytes()); // format
+        cmap_sub.extend_from_slice(&40u16.to_be_bytes()); // length (14 + 3*8 + 2)
+        cmap_sub.extend_from_slice(&0u16.to_be_bytes()); // language
+        cmap_sub.extend_from_slice(&6u16.to_be_bytes()); // segCountX2 (3 segments)
+        cmap_sub.extend_from_slice(&4u16.to_be_bytes()); // searchRange
+        cmap_sub.extend_from_slice(&1u16.to_be_bytes()); // entrySelector
+        cmap_sub.extend_from_slice(&2u16.to_be_bytes()); // rangeShift
+        cmap_sub.extend_from_slice(&0x0043u16.to_be_bytes()); // endCode[0] = 'C'
+        cmap_sub.extend_from_slice(&0x2026u16.to_be_bytes()); // endCode[1] = '…'
+        cmap_sub.extend_from_slice(&0xFFFFu16.to_be_bytes()); // endCode[2]
+        cmap_sub.extend_from_slice(&0u16.to_be_bytes()); // reservedPad
+        cmap_sub.extend_from_slice(&0x0041u16.to_be_bytes()); // startCode[0] = 'A'
+        cmap_sub.extend_from_slice(&0x2026u16.to_be_bytes()); // startCode[1] = '…'
+        cmap_sub.extend_from_slice(&0xFFFFu16.to_be_bytes()); // startCode[2]
+        cmap_sub.extend_from_slice(&((-0x0040i16) as u16).to_be_bytes()); // idDelta[0]: 'A'->1
+        cmap_sub.extend_from_slice(&((4i16 - 0x2026i16) as u16).to_be_bytes()); // idDelta[1]: '…'->4
+        cmap_sub.extend_from_slice(&1u16.to_be_bytes()); // idDelta[2]: 0xFFFF->0
+        cmap_sub.extend_from_slice(&0u16.to_be_bytes()); // idRangeOffset[0]
+        cmap_sub.extend_from_slice(&0u16.to_be_bytes()); // idRangeOffset[1]
+        cmap_sub.extend_from_slice(&0u16.to_be_bytes()); // idRangeOffset[2]
+        let mut cmap = Vec::new();
+        cmap.extend_from_slice(&0u16.to_be_bytes()); // version
+        cmap.extend_from_slice(&1u16.to_be_bytes()); // numTables
+        cmap.extend_from_slice(&3u16.to_be_bytes()); // platformID = Windows
+        cmap.extend_from_slice(&1u16.to_be_bytes()); // encodingID = Unicode BMP
+        cmap.extend_from_slice(&12u32.to_be_bytes()); // subtable offset
+        cmap.extend_from_slice(&cmap_sub);
+
+        // name (format 0, UTF-16BE records for family, subfamily, full, PostScript)
+        let records = [
+            (1u16, family.to_string()),
+            (2u16, "Regular".to_string()),
+            (4u16, format!("{family} Regular")),
+            (6u16, format!("{family}-Regular")),
+        ];
+        let mut str_storage = Vec::new();
+        let mut name_records = Vec::new();
+        for (name_id, text) in &records {
+            let offset = str_storage.len() as u16;
+            for unit in text.encode_utf16() {
+                str_storage.extend_from_slice(&unit.to_be_bytes());
+            }
+            let len = (str_storage.len() as u16) - offset;
+            name_records.push((*name_id, len, offset));
+        }
+        let string_offset = (6 + name_records.len() * 12) as u16;
+        let mut name = Vec::new();
+        name.extend_from_slice(&0u16.to_be_bytes()); // format
+        name.extend_from_slice(&(name_records.len() as u16).to_be_bytes());
+        name.extend_from_slice(&string_offset.to_be_bytes());
+        for (name_id, len, offset) in name_records {
+            name.extend_from_slice(&3u16.to_be_bytes()); // platformID = Windows
+            name.extend_from_slice(&1u16.to_be_bytes()); // encodingID = Unicode BMP
+            name.extend_from_slice(&0x0409u16.to_be_bytes()); // languageID = en-US
+            name.extend_from_slice(&name_id.to_be_bytes());
+            name.extend_from_slice(&len.to_be_bytes());
+            name.extend_from_slice(&offset.to_be_bytes());
+        }
+        name.extend_from_slice(&str_storage);
+
+        // Tables MUST be sorted alphabetically by 4-byte tag.
+        let tables: [([u8; 4], Vec<u8>); 10] = [
+            (*b"OS/2", os2),
+            (*b"cmap", cmap),
+            (*b"glyf", glyf),
+            (*b"head", head),
+            (*b"hhea", hhea),
+            (*b"hmtx", hmtx),
+            (*b"loca", loca),
+            (*b"maxp", maxp),
+            (*b"name", name),
+            (*b"post", post),
+        ];
+
+        let num_tables = tables.len() as u16;
+        let mut out = Vec::new();
+        out.extend_from_slice(&0x0001_0000u32.to_be_bytes());
+        out.extend_from_slice(&num_tables.to_be_bytes());
+        out.extend_from_slice(&128u16.to_be_bytes()); // searchRange = 8 * 16
+        out.extend_from_slice(&3u16.to_be_bytes()); // entrySelector = log2(8)
+        out.extend_from_slice(&((num_tables - 8) * 16).to_be_bytes()); // rangeShift
+
+        let mut offset = 12 + tables.len() * 16;
+        for (tag, data) in &tables {
+            let len = data.len();
+            let padded = (len + 3) & !3;
+            out.extend_from_slice(tag);
+            out.extend_from_slice(&sfnt_checksum(data).to_be_bytes());
+            out.extend_from_slice(&(offset as u32).to_be_bytes());
+            out.extend_from_slice(&(len as u32).to_be_bytes());
+            offset += padded;
+        }
+        for (_, data) in &tables {
+            out.extend_from_slice(data);
+            while out.len() % 4 != 0 {
+                out.push(0);
+            }
+        }
+        out
+    }
+
     #[test]
     fn primary_font_fast_path_skips_full_scan_until_fallback_needed() {
-        let mut fs = FontSystem::new();
-        let Some(face) = fs
-            .db()
-            .faces()
-            .find(|face| {
-                face.style == fontdb::Style::Normal
-                    && face.stretch == fontdb::Stretch::Normal
-                    && face.weight == fontdb::Weight::NORMAL
-                    && !face.families.is_empty()
-            })
-            .cloned()
-        else {
-            return;
-        };
-        let family_name = face.families[0].0.clone();
-        let attrs = Attrs::new().family(fontdb::Family::Name(&family_name));
+        let mut db = fontdb::Database::new();
+        db.load_font_data(minimal_test_ttf("TestFastPath"));
+        assert_eq!(db.len(), 1, "synthetic test font must load into fontdb");
+
+        let mut fs = FontSystem::new_with_locale_and_db("en-US".to_string(), db);
+        let attrs = Attrs::new().family(fontdb::Family::Name("TestFastPath"));
         let attrs_list = AttrsList::new(&attrs);
 
-        // Verify the selected primary font covers basic ASCII before asserting the fast path.
-        let Some(primary) = fs.get_primary_font(&attrs) else {
-            return;
-        };
-        if primary.as_swash().charmap().map('A') == 0 {
-            return;
-        }
+        assert!(
+            fs.get_primary_font(&attrs).is_some(),
+            "get_primary_font must resolve the loaded TestFastPath face"
+        );
 
         let line = ShapeLine::new(&mut fs, "ABC", &attrs_list, Shaping::Advanced, 4);
         assert!(
             fs.font_matches_cache.is_empty(),
-            "covered run should not trigger a full font_matches scan"
+            "covered run must not trigger a full font_matches scan"
         );
         assert!(
             !fs.primary_font_cache.is_empty(),
             "primary_font_cache should record the matched primary face"
         );
-        assert!(
-            line.spans
-                .iter()
-                .flat_map(|s| s.words.iter())
-                .flat_map(|w| w.glyphs.iter())
-                .all(|g| g.glyph_id != 0)
-        );
+        let glyphs: Vec<_> = line
+            .spans
+            .iter()
+            .flat_map(|s| s.words.iter())
+            .flat_map(|w| w.glyphs.iter())
+            .collect();
+        assert_eq!(glyphs.len(), 3);
+        assert!(glyphs.iter().all(|g| g.glyph_id != 0));
 
-        // A private-use character is absent from normal fonts, so fallback scanning must run.
-        let _ = ShapeLine::new(&mut fs, "A\u{E000}", &attrs_list, Shaping::Advanced, 4);
+        // 'Z' is absent from our synthetic font's cmap ('A'..='C'), so fallback scanning must run.
+        let _ = ShapeLine::new(&mut fs, "AZ", &attrs_list, Shaping::Advanced, 4);
         assert!(
             !fs.font_matches_cache.is_empty(),
             "missing glyph must fall back to full font_matches"
