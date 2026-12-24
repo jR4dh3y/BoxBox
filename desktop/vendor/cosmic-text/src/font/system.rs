@@ -9,6 +9,9 @@ use fontdb::{FaceInfo, Query, Style};
 use skrifa::raw::{ReadError, TableProvider as _};
 use skrifa::MetadataProvider;
 
+#[cfg(all(test, feature = "std"))]
+mod tests;
+
 // re-export fontdb and harfrust
 pub use fontdb;
 pub use harfrust;
@@ -161,6 +164,10 @@ pub struct FontSystem {
     /// Cache for font matches.
     font_matches_cache: HashMap<FontMatchAttrs, Arc<Vec<FontMatchKey>>>,
 
+    /// Cache for the primary font face matching `attrs`, avoiding a full DB scan/sort
+    /// when the primary font covers every glyph in a run.
+    primary_font_cache: HashMap<FontMatchAttrs, Option<fontdb::ID>>,
+
     /// Scratch buffer for shaping and laying out.
     pub(crate) shape_buffer: ShapeBuffer,
 
@@ -270,6 +277,7 @@ impl FontSystem {
             per_script_monospace_font_ids,
             font_cache: HashMap::default(),
             font_matches_cache: HashMap::default(),
+            primary_font_cache: HashMap::default(),
             font_codepoint_support_info_cache: HashMap::default(),
             monospace_fallbacks_buffer: BTreeSet::default(),
             #[cfg(feature = "shape-run-cache")]
@@ -298,6 +306,7 @@ impl FontSystem {
     /// Get a mutable reference to the database.
     pub fn db_mut(&mut self) -> &mut fontdb::Database {
         self.font_matches_cache.clear();
+        self.primary_font_cache.clear();
         &mut self.db
     }
 
@@ -362,6 +371,44 @@ impl FontSystem {
                 .filter(|ch| cache.has_codepoint(code_points, u32::from(*ch)))
                 .count()
         })
+    }
+
+    /// Resolves only the primary matching font for `attrs` without scoring and
+    /// sorting every face in the font database. Returns `None` for `Family::Monospace`
+    /// (which uses monospace fallback scoring) or when the matched face does not
+    /// directly match the requested weight (static or variable range).
+    pub(crate) fn get_primary_font(&mut self, attrs: &Attrs<'_>) -> Option<Arc<Font>> {
+        if attrs.family == fontdb::Family::Monospace {
+            return None;
+        }
+        if self.primary_font_cache.len() >= Self::FONT_MATCHES_CACHE_SIZE_LIMIT {
+            self.primary_font_cache.clear();
+        }
+        let id = *self
+            .primary_font_cache
+            .entry(attrs.into())
+            .or_insert_with(|| {
+                let query = Query {
+                    families: &[attrs.family],
+                    weight: attrs.weight,
+                    stretch: attrs.stretch,
+                    style: attrs.style,
+                };
+                let id = self.db.query(&query)?;
+                let face = self.db.face(id)?;
+                let family_name = self.db.family_name(&attrs.family);
+                if !face.families.iter().any(|(name, _)| name == family_name) {
+                    return None;
+                }
+                let weight_match = face.weight == attrs.weight
+                    || matches!(
+                        self.db.weight_axis_range(id),
+                        Some(Some((min, max)))
+                            if (attrs.weight.0 as f32) >= min && (attrs.weight.0 as f32) <= max
+                    );
+                weight_match.then_some(id)
+            });
+        self.get_font(id?, attrs.weight)
     }
 
     pub fn get_font_matches(&mut self, attrs: &Attrs<'_>) -> Arc<Vec<FontMatchKey>> {

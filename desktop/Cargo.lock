@@ -865,6 +865,7 @@ dependencies = [
  "gpui",
  "gpui-component",
  "gpui_platform",
+ "gpui_renderer_wgpu",
  "hex",
  "image",
  "libc",

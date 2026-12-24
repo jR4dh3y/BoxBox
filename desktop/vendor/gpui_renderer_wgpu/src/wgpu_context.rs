@@ -7,7 +7,310 @@ use gpui_util::ResultExt;
 use parking_lot::Mutex;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+#[cfg(not(target_family = "wasm"))]
+use std::sync::atomic::AtomicUsize;
 use wgpu::TextureFormat;
+
+#[cfg(not(target_family = "wasm"))]
+pub(crate) struct PersistentPipelineCache {
+    cache: wgpu::PipelineCache,
+    path: Option<std::path::PathBuf>,
+    persisted_len: AtomicUsize,
+    save_lock: Mutex<()>,
+}
+
+#[cfg(not(target_family = "wasm"))]
+impl PersistentPipelineCache {
+    const MAX_CACHE_BYTES: u64 = 32 * 1024 * 1024;
+
+    pub(crate) fn load(device: &wgpu::Device, adapter_info: &wgpu::AdapterInfo) -> Option<Arc<Self>> {
+        if !device.features().contains(wgpu::Features::PIPELINE_CACHE) {
+            return None;
+        }
+        let path = Self::cache_path(adapter_info);
+        let initial_data = path.as_ref().and_then(|path| {
+            let meta = std::fs::metadata(path).ok()?;
+            if meta.len() == 0 || meta.len() > Self::MAX_CACHE_BYTES {
+                return None;
+            }
+            std::fs::read(path).ok()
+        });
+        let persisted_len = initial_data.as_ref().map_or(0, Vec::len);
+        // SAFETY: `fallback: true` instructs wgpu/Vulkan to discard corrupt or
+        // driver-mismatched cache bytes and start an empty cache cleanly.
+        let cache = unsafe {
+            device.create_pipeline_cache(&wgpu::PipelineCacheDescriptor {
+                label: Some("gpui_pipeline_cache"),
+                data: initial_data.as_deref(),
+                fallback: true,
+            })
+        };
+        Some(Arc::new(Self {
+            cache,
+            path,
+            persisted_len: AtomicUsize::new(persisted_len),
+            save_lock: Mutex::new(()),
+        }))
+    }
+
+    pub(crate) fn cache(&self) -> &wgpu::PipelineCache {
+        &self.cache
+    }
+
+    pub(crate) fn persist_async(self: &Arc<Self>) {
+        if self.path.is_none() {
+            return;
+        }
+        let this = Arc::clone(self);
+        let _ = std::thread::Builder::new()
+            .name("wgpu cache save".into())
+            .spawn(move || this.persist_now());
+    }
+
+    fn persist_now(&self) {
+        let Some(path) = self.path.as_ref() else {
+            return;
+        };
+        // Serialize concurrent saves so writers never contend on the temporary
+        // file or overwrite a newer, larger cache with an older snapshot.
+        let _guard = self.save_lock.lock();
+        let Some(data) = self.cache.get_data() else {
+            return;
+        };
+        if data.is_empty() {
+            return;
+        }
+        let previous = self.persisted_len.load(Ordering::Acquire);
+        if data.len() <= previous && path.exists() {
+            return;
+        }
+        if let Some(parent) = path.parent()
+            && std::fs::create_dir_all(parent).is_err()
+        {
+            return;
+        }
+        let tmp = path.with_extension(format!("tmp.{}", std::process::id()));
+        if std::fs::write(&tmp, &data).is_ok() && std::fs::rename(&tmp, path).is_ok() {
+            self.persisted_len.store(data.len(), Ordering::Release);
+        } else {
+            let _ = std::fs::remove_file(&tmp);
+        }
+    }
+
+    fn cache_path(adapter_info: &wgpu::AdapterInfo) -> Option<std::path::PathBuf> {
+        let key = wgpu::util::pipeline_cache_key(adapter_info)?;
+        let base = Self::cache_dir()?;
+        Some(base.join(format!("{key}-v1.bin")))
+    }
+
+    fn cache_dir() -> Option<std::path::PathBuf> {
+        #[cfg(target_os = "linux")]
+        {
+            if let Some(dir) = std::env::var_os("XDG_CACHE_HOME").filter(|v| !v.is_empty()) {
+                return Some(std::path::PathBuf::from(dir).join("boxbox-gpui"));
+            }
+            let home = std::env::var_os("HOME").filter(|v| !v.is_empty())?;
+            Some(std::path::PathBuf::from(home).join(".cache/boxbox-gpui"))
+        }
+        #[cfg(target_os = "windows")]
+        {
+            let local = std::env::var_os("LOCALAPPDATA").filter(|v| !v.is_empty())?;
+            Some(std::path::PathBuf::from(local).join("boxbox-gpui").join("cache"))
+        }
+        #[cfg(target_os = "macos")]
+        {
+            let home = std::env::var_os("HOME").filter(|v| !v.is_empty())?;
+            Some(std::path::PathBuf::from(home).join("Library/Caches/boxbox-gpui"))
+        }
+        #[cfg(not(any(target_os = "linux", target_os = "windows", target_os = "macos")))]
+        {
+            None
+        }
+    }
+}
+
+#[derive(Clone)]
+pub(crate) struct PrecompiledShaders {
+    pub(crate) main: Arc<wgpu::ShaderModule>,
+    pub(crate) subpixel: Option<Arc<wgpu::ShaderModule>>,
+}
+
+pub(crate) struct PendingShaders {
+    ready: std::sync::OnceLock<PrecompiledShaders>,
+    #[cfg(not(target_family = "wasm"))]
+    handle: Mutex<Option<std::thread::JoinHandle<PrecompiledShaders>>>,
+}
+
+impl PendingShaders {
+    #[cfg(not(target_family = "wasm"))]
+    pub(crate) fn spawn(device: Arc<wgpu::Device>, dual_source_blending: bool) -> Arc<Self> {
+        let handle = std::thread::Builder::new()
+            .name("wgpu shaders".into())
+            .spawn(move || {
+                crate::wgpu_renderer::compile_storage_shaders(&device, dual_source_blending)
+            })
+            .ok();
+        Arc::new(Self {
+            ready: std::sync::OnceLock::new(),
+            handle: Mutex::new(handle),
+        })
+    }
+
+    pub(crate) fn get(&self) -> Option<PrecompiledShaders> {
+        if let Some(shaders) = self.ready.get() {
+            return Some(shaders.clone());
+        }
+        #[cfg(not(target_family = "wasm"))]
+        {
+            let handle = self.handle.lock().take();
+            if let Some(handle) = handle
+                && let Ok(shaders) = handle.join()
+            {
+                let _ = self.ready.set(shaders.clone());
+                return Some(shaders);
+            }
+        }
+        self.ready.get().cloned()
+    }
+}
+
+#[cfg(not(target_family = "wasm"))]
+pub(crate) struct PrecreatedVulkanDevice {
+    pub(crate) adapter_info: wgpu::AdapterInfo,
+    pub(crate) device: Arc<wgpu::Device>,
+    pub(crate) queue: Arc<wgpu::Queue>,
+    pub(crate) dual_source_blending: bool,
+    pub(crate) color_texture_format: TextureFormat,
+    pub(crate) shaders: Arc<PendingShaders>,
+    pub(crate) pipeline_cache: Option<Arc<PersistentPipelineCache>>,
+}
+
+#[cfg(not(target_family = "wasm"))]
+pub(crate) struct PrewarmedVulkan {
+    pub(crate) instance: wgpu::Instance,
+    pub(crate) adapters: Vec<wgpu::Adapter>,
+    pub(crate) precreated: Option<PrecreatedVulkanDevice>,
+}
+
+#[cfg(not(target_family = "wasm"))]
+static VULKAN_PREWARM: Mutex<Option<std::thread::JoinHandle<Option<PrewarmedVulkan>>>> =
+    Mutex::new(None);
+#[cfg(not(target_family = "wasm"))]
+static VULKAN_PREWARM_STARTED: AtomicBool = AtomicBool::new(false);
+#[cfg(not(target_family = "wasm"))]
+static VULKAN_PREWARM_DONE: AtomicBool = AtomicBool::new(false);
+
+/// Returns `true` when background Vulkan prewarming was not started or has
+/// already finished, so callers can avoid delaying window opening.
+#[cfg(not(target_family = "wasm"))]
+pub fn is_vulkan_prewarm_done() -> bool {
+    !VULKAN_PREWARM_STARTED.load(Ordering::Acquire) || VULKAN_PREWARM_DONE.load(Ordering::Acquire)
+}
+
+#[cfg(not(target_family = "wasm"))]
+struct PrewarmDoneGuard;
+
+#[cfg(not(target_family = "wasm"))]
+impl Drop for PrewarmDoneGuard {
+    fn drop(&mut self) {
+        VULKAN_PREWARM_DONE.store(true, Ordering::Release);
+    }
+}
+
+/// Starts Vulkan instance creation, adapter enumeration, device creation, and
+/// shader-module compilation on a background thread so they overlap platform
+/// font/display startup. Safe to call multiple times; runs at most once.
+#[cfg(not(target_family = "wasm"))]
+pub fn prewarm_vulkan() {
+    #[cfg(target_os = "linux")]
+    if std::env::var_os("DISPLAY").is_none_or(|v| v.is_empty())
+        && std::env::var_os("WAYLAND_DISPLAY").is_none_or(|v| v.is_empty())
+    {
+        return;
+    }
+    if let Some(backends) = wgpu::Backends::from_env()
+        && !backends.contains(wgpu::Backends::VULKAN)
+    {
+        return;
+    }
+    if VULKAN_PREWARM_STARTED.swap(true, Ordering::AcqRel) {
+        return;
+    }
+    let spawned = std::thread::Builder::new()
+        .name("wgpu prewarm".into())
+        .spawn(|| {
+            let _done = PrewarmDoneGuard;
+            let instance = WgpuContext::instance_with_backends(wgpu::Backends::VULKAN, None);
+            let mut adapters =
+                gpui::block_on(instance.enumerate_adapters(wgpu::Backends::VULKAN));
+            if adapters.is_empty() {
+                return None;
+            }
+            let device_id_filter = WgpuContext::device_id_filter();
+            WgpuContext::sort_adapters(&mut adapters, device_id_filter, None);
+            let top = &adapters[0];
+            let top_info = top.get_info();
+            // Pre-create a device when there is a clear top candidate: either a
+            // hardware GPU or the sole Vulkan adapter (e.g. llvmpipe on a VM).
+            let should_precreate =
+                !is_software_adapter(&top_info) || adapters.len() == 1;
+            let precreated = if should_precreate {
+                match gpui::block_on(WgpuContext::create_device(top)) {
+                    Ok((device, queue, dual_source_blending, color_texture_format)) => {
+                        let device = Arc::new(device);
+                        let queue = Arc::new(queue);
+                        // Compile storage shader modules asynchronously so returning the
+                        // device to the UI thread is not blocked on Naga WGSL compilation.
+                        let shaders =
+                            PendingShaders::spawn(Arc::clone(&device), dual_source_blending);
+                        let pipeline_cache = PersistentPipelineCache::load(&device, &top_info);
+                        Some(PrecreatedVulkanDevice {
+                            adapter_info: top_info,
+                            device,
+                            queue,
+                            dual_source_blending,
+                            color_texture_format,
+                            shaders,
+                            pipeline_cache,
+                        })
+                    }
+                    Err(error) => {
+                        log::debug!("Background Vulkan device prewarm failed: {error:#}");
+                        None
+                    }
+                }
+            } else {
+                None
+            };
+            Some(PrewarmedVulkan {
+                instance,
+                adapters,
+                precreated,
+            })
+        });
+    match spawned {
+        Ok(handle) => *VULKAN_PREWARM.lock() = Some(handle),
+        Err(_) => VULKAN_PREWARM_DONE.store(true, Ordering::Release),
+    }
+}
+
+#[cfg(not(target_family = "wasm"))]
+pub(crate) fn take_prewarmed_vulkan() -> Option<PrewarmedVulkan> {
+    let handle = VULKAN_PREWARM.lock().take()?;
+    handle.join().ok().flatten()
+}
+
+#[cfg(not(target_family = "wasm"))]
+pub(crate) fn is_software_adapter(info: &wgpu::AdapterInfo) -> bool {
+    if info.device_type == wgpu::DeviceType::Cpu {
+        return true;
+    }
+    let name = info.name.to_ascii_lowercase();
+    name.contains("llvmpipe")
+        || name.contains("lavapipe")
+        || name.contains("swiftshader")
+        || name.contains("softpipe")
+}
 
 #[derive(Clone)]
 pub struct WgpuContext {
@@ -19,6 +322,9 @@ pub struct WgpuContext {
     dual_source_blending: bool,
     color_texture_format: wgpu::TextureFormat,
     errors: Arc<DeviceErrorState>,
+    precompiled_shaders: Option<Arc<PendingShaders>>,
+    #[cfg(not(target_family = "wasm"))]
+    pipeline_cache: Option<Arc<PersistentPipelineCache>>,
 }
 
 /// Errors reported by wgpu's device-wide callbacks.
@@ -174,11 +480,160 @@ impl WgpuContext {
         Ok(Self::from_native_adapter_and_device(
             instance,
             adapter,
-            device,
-            queue,
+            Arc::new(device),
+            Arc::new(queue),
             dual_source_blending,
             color_texture_format,
+            None,
+            None,
         ))
+    }
+
+    #[cfg(not(target_family = "wasm"))]
+    pub(crate) fn from_preenumerated(
+        instance: wgpu::Instance,
+        adapters: Vec<wgpu::Adapter>,
+        precreated: Option<PrecreatedVulkanDevice>,
+        surface: &wgpu::Surface<'_>,
+        config: &WgpuSurfaceConfig,
+        compositor_gpu: Option<CompositorGpuHint>,
+        reject_software: bool,
+    ) -> Result<Self, (wgpu::Instance, Vec<wgpu::Adapter>, Option<PrecreatedVulkanDevice>, anyhow::Error)> {
+        let device_id_filter = Self::device_id_filter();
+        let mut adapters = adapters;
+        Self::sort_adapters(&mut adapters, device_id_filter, compositor_gpu.as_ref());
+
+        log::info!("Found {} GPU adapter(s):", adapters.len());
+        for adapter in &adapters {
+            let info = adapter.get_info();
+            log::info!(
+                "  - {} (vendor={:#06x}, device={:#06x}, backend={:?}, type={:?})",
+                info.name,
+                info.vendor,
+                info.device,
+                info.backend,
+                info.device_type,
+            );
+        }
+
+        let mut precreated = precreated;
+        let mut selected = None;
+        for (idx, adapter) in adapters.iter().enumerate() {
+            let info = adapter.get_info();
+            if reject_software && is_software_adapter(&info) {
+                log::info!(
+                    "Skipping software renderer: {} ({:?})",
+                    info.name,
+                    info.backend
+                );
+                continue;
+            }
+
+            log::info!("Testing adapter: {} ({:?})...", info.name, info.backend);
+
+            let matches_precreated = precreated.as_ref().is_some_and(|pre| {
+                pre.adapter_info.vendor == info.vendor
+                    && pre.adapter_info.device == info.device
+                    && pre.adapter_info.backend == info.backend
+                    && pre.adapter_info.device_type == info.device_type
+                    && pre.adapter_info.name == info.name
+            });
+
+            if matches_precreated {
+                let pre = precreated.take().unwrap();
+                match gpui::block_on(Self::configure_surface_with_device(
+                    adapter,
+                    &pre.device,
+                    surface,
+                    config,
+                )) {
+                    Ok(()) => {
+                        log::info!(
+                            "Selected prewarmed GPU (passed configuration test): {} ({:?})",
+                            info.name,
+                            info.backend
+                        );
+                        selected = Some((
+                            idx,
+                            pre.device,
+                            pre.queue,
+                            pre.dual_source_blending,
+                            pre.color_texture_format,
+                            Some(pre.shaders),
+                            pre.pipeline_cache,
+                        ));
+                        break;
+                    }
+                    Err(e) => {
+                        log::info!(
+                            "  Prewarmed adapter {} ({:?}) failed: {}, trying next...",
+                            info.name,
+                            info.backend,
+                            e
+                        );
+                        continue;
+                    }
+                }
+            }
+
+            match gpui::block_on(Self::try_adapter_with_surface(adapter, surface, config)) {
+                Ok((device, queue, dual_source_blending, color_atlas_texture_format)) => {
+                    log::info!(
+                        "Selected GPU (passed configuration test): {} ({:?})",
+                        info.name,
+                        info.backend
+                    );
+                    selected = Some((
+                        idx,
+                        Arc::new(device),
+                        Arc::new(queue),
+                        dual_source_blending,
+                        color_atlas_texture_format,
+                        None,
+                        None,
+                    ));
+                    break;
+                }
+                Err(e) => {
+                    log::info!(
+                        "  Adapter {} ({:?}) failed: {}, trying next...",
+                        info.name,
+                        info.backend,
+                        e
+                    );
+                }
+            }
+        }
+
+        match selected {
+            Some((
+                idx,
+                device,
+                queue,
+                dual_source_blending,
+                color_texture_format,
+                shaders,
+                pipeline_cache,
+            )) => {
+                let adapter = adapters.swap_remove(idx);
+                Ok(Self::from_native_adapter_and_device(
+                    instance,
+                    adapter,
+                    device,
+                    queue,
+                    dual_source_blending,
+                    color_texture_format,
+                    shaders,
+                    pipeline_cache,
+                ))
+            }
+            None => Err((
+                instance,
+                adapters,
+                precreated,
+                anyhow::anyhow!("No GPU adapter found that can configure the display surface"),
+            )),
+        }
     }
 
     #[cfg(all(
@@ -260,10 +715,12 @@ impl WgpuContext {
             Self::from_native_adapter_and_device(
                 instance,
                 adapter,
-                device,
-                queue,
+                Arc::new(device),
+                Arc::new(queue),
                 dual_source_blending,
                 color_texture_format,
+                None,
+                None,
             ),
             target_format,
         ))
@@ -293,33 +750,50 @@ impl WgpuContext {
     }
 
     #[cfg(not(target_family = "wasm"))]
+    #[allow(clippy::too_many_arguments)]
     fn from_native_adapter_and_device(
         instance: wgpu::Instance,
         adapter: wgpu::Adapter,
-        device: wgpu::Device,
-        queue: wgpu::Queue,
+        device: Arc<wgpu::Device>,
+        queue: Arc<wgpu::Queue>,
         dual_source_blending: bool,
         color_texture_format: TextureFormat,
+        precompiled_shaders: Option<Arc<PendingShaders>>,
+        pipeline_cache: Option<Arc<PersistentPipelineCache>>,
     ) -> Self {
         let errors = DeviceErrorState::install(&device);
+        let adapter_info = adapter.get_info();
+        let pipeline_cache =
+            pipeline_cache.or_else(|| PersistentPipelineCache::load(&device, &adapter_info));
 
         log::info!(
             "Selected GPU adapter: {:?} ({:?})",
-            adapter.get_info().name,
-            adapter.get_info().backend
+            adapter_info.name,
+            adapter_info.backend
         );
-        let backend = WgpuBackend::Native(adapter.get_info().backend);
+        let backend = WgpuBackend::Native(adapter_info.backend);
 
         Self {
             instance,
             adapter,
-            device: Arc::new(device),
-            queue: Arc::new(queue),
+            device,
+            queue,
             backend,
             dual_source_blending,
             color_texture_format,
             errors,
+            precompiled_shaders,
+            pipeline_cache,
         }
+    }
+
+    pub(crate) fn precompiled_shaders(&self) -> Option<Arc<PendingShaders>> {
+        self.precompiled_shaders.clone()
+    }
+
+    #[cfg(not(target_family = "wasm"))]
+    pub(crate) fn pipeline_cache(&self) -> Option<Arc<PersistentPipelineCache>> {
+        self.pipeline_cache.clone()
     }
 
     #[cfg(not(target_family = "wasm"))]
@@ -430,6 +904,7 @@ impl WgpuContext {
             dual_source_blending,
             color_texture_format,
             errors,
+            precompiled_shaders: None,
         };
         Ok(PreparedWebGraphics { context, surface })
     }
@@ -447,6 +922,10 @@ impl WgpuContext {
         {
             required_features |= adapter.features()
                 & (wgpu::Features::TIMESTAMP_QUERY | wgpu::Features::PIPELINE_STATISTICS_QUERY);
+        }
+        #[cfg(not(target_family = "wasm"))]
+        if adapter.features().contains(wgpu::Features::PIPELINE_CACHE) {
+            required_features |= wgpu::Features::PIPELINE_CACHE;
         }
         if dual_source_blending {
             required_features |= wgpu::Features::DUAL_SOURCE_BLENDING;
@@ -572,7 +1051,7 @@ impl WgpuContext {
         for adapter in adapters {
             let info = adapter.get_info();
 
-            if reject_software && info.device_type == wgpu::DeviceType::Cpu {
+            if reject_software && is_software_adapter(&info) {
                 log::info!(
                     "Skipping software renderer: {} ({:?})",
                     info.name,
@@ -665,6 +1144,35 @@ impl WgpuContext {
         });
     }
 
+    #[cfg(not(target_family = "wasm"))]
+    async fn configure_surface_with_device(
+        adapter: &wgpu::Adapter,
+        device: &wgpu::Device,
+        surface: &wgpu::Surface<'_>,
+        config: &WgpuSurfaceConfig,
+    ) -> anyhow::Result<()> {
+        let caps = surface.get_capabilities(adapter);
+        if caps.formats.is_empty() {
+            anyhow::bail!("no compatible surface formats");
+        }
+        if caps.alpha_modes.is_empty() {
+            anyhow::bail!("no compatible alpha modes");
+        }
+        let (surface_config, _, _) =
+            WgpuRenderer::surface_configuration(surface, adapter, device, config)?;
+        let error_scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
+        let out_of_memory_scope = device.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
+
+        surface.configure(device, &surface_config);
+
+        let out_of_memory_error = out_of_memory_scope.pop().await;
+        let error = error_scope.pop().await.or(out_of_memory_error);
+        if let Some(e) = error {
+            anyhow::bail!("surface configuration failed: {e}");
+        }
+        Ok(())
+    }
+
     /// Try to use an adapter with a surface by creating a device and testing configuration.
     /// Returns the device and queue if successful, allowing them to be reused.
     #[cfg(not(target_family = "wasm"))]
@@ -683,20 +1191,7 @@ impl WgpuContext {
 
         let (device, queue, dual_source_blending, color_atlas_texture_format) =
             Self::create_device(adapter).await?;
-        // Test with the configuration the renderer will use, so that it doesn't need to
-        // configure the surface a second time.
-        let (surface_config, _, _) =
-            WgpuRenderer::surface_configuration(surface, adapter, &device, config)?;
-        let error_scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
-        let out_of_memory_scope = device.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
-
-        surface.configure(&device, &surface_config);
-
-        let out_of_memory_error = out_of_memory_scope.pop().await;
-        let error = error_scope.pop().await.or(out_of_memory_error);
-        if let Some(e) = error {
-            anyhow::bail!("surface configuration failed: {e}");
-        }
+        Self::configure_surface_with_device(adapter, &device, surface, config).await?;
 
         Ok((
             device,
