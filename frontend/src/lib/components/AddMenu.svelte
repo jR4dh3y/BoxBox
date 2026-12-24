@@ -3,6 +3,7 @@
 	import ContextMenu from '#lib/components/ui/ContextMenu.svelte';
 	import { useTemplates } from '#lib/browse/templateMenu.svelte.js';
 	import { addMenuItems, toAddAction, type AddAction } from '#lib/utils/addMenu.js';
+	import { requestStartingPoint } from '#lib/onboarding/request.svelte.js';
 
 	let {
 		x,
@@ -32,6 +33,8 @@
 	{y}
 	onSelect={(id) => {
 		const action = toAddAction(id);
+		// Asked here, so the request stays out of the browse page's first download.
+		if (action === 'add-location') requestStartingPoint();
 		if (action) onSelect(action);
 	}}
 	{onClose}
