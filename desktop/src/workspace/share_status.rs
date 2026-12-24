@@ -105,7 +105,7 @@ impl Workspace {
     /// Reads `api`'s links off the UI thread and gives them to every pane on it.
     /// This computer has no share links, so a local provider is left alone.
     pub(crate) fn load_share_status(&mut self, api: Arc<Api>, cx: &mut Context<Self>) {
-        if api.is_local() || !self.shows_share_columns() || !self.share_reads.start(&api) {
+        if !api.capabilities().shares || !self.shows_share_columns() || !self.share_reads.start(&api) {
             return;
         }
         let read_id = READS.fetch_add(1, Ordering::Relaxed) + 1;

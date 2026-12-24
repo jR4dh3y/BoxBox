@@ -1,6 +1,7 @@
 #![cfg_attr(all(windows, not(debug_assertions), not(test)), windows_subsystem = "windows")]
 
-//! Native BoxBox desktop with direct local filesystem access and remote HTTP connections.
+//! Native BoxBox desktop with direct local filesystem access, remote HTTP
+//! connections, and Google Drive reached from this computer.
 
 mod api;
 mod assets;
@@ -20,6 +21,7 @@ mod drag_out;
 mod file_icons;
 mod format;
 mod gestures;
+mod google;
 mod transfer;
 mod heap;
 #[cfg(target_os = "linux")]

@@ -21,6 +21,7 @@ pub(crate) mod favorites;
 pub(crate) mod confirm;
 pub(crate) mod devices;
 pub(crate) mod servers;
+pub(crate) mod google_drive;
 pub(crate) mod overview;
 pub(crate) mod drag_drop;
 pub(crate) mod jobs;
@@ -377,6 +378,7 @@ pub struct Workspace {
     /// show whatever provider a pane is on.
     pub(crate) home: overview::Home,
     pub(crate) servers: servers::Servers,
+    pub(crate) google_drives: google_drive::GoogleDrives,
     /// The toolbar Refresh that was pressed last, while its icon turns.
     pub(crate) refreshing: Option<refreshing::Refreshing>,
     /// The active pane's place as last written for "Start location: Last location".
@@ -455,8 +457,9 @@ pub struct Workspace {
     /// The select whose list the current press closed, so it does not reopen it.
     pub(crate) select_dismissed: Option<&'static str>,
     pub(crate) accent_field: Entity<TextField>,
-    /// The settings dialogs' fields: first, second and the masked token.
-    pub(crate) settings_fields: [Entity<TextField>; 3],
+    /// The settings dialogs' fields: first, second, the masked pairing code,
+    /// and an own Google client's ID and masked secret.
+    pub(crate) settings_fields: [Entity<TextField>; 5],
     /// A settings field to focus on the next render, once a dialog opens.
     pub(crate) pending_field_focus: Option<crate::ui::SettingsField>,
     /// The accent field holds text that is not a colour.
@@ -527,6 +530,8 @@ impl Workspace {
             cx.new(|cx| TextField::new("", cx)),
             cx.new(|cx| TextField::new("https://files.example.com", cx)),
             cx.new(|cx| TextField::new("Paste token; it will not be saved", cx).masked()),
+            cx.new(|cx| TextField::new("1234-abc.apps.googleusercontent.com", cx)),
+            cx.new(|cx| TextField::new("Client secret", cx).masked()),
         ];
         let device_fields = [
             cx.new(|cx| TextField::new("User name", cx)),
@@ -578,6 +583,7 @@ impl Workspace {
             devices: Default::default(),
             home: overview::Home::new(api.clone()),
             servers: Default::default(),
+            google_drives: Default::default(),
             refreshing: None,
             last_location,
             last_pattern: "*".into(),
@@ -694,6 +700,7 @@ impl Workspace {
         workspace.start_device_watch(cx);
         workspace.load_special_folders(cx);
         workspace.connect_servers(cx);
+        workspace.connect_google_drives(cx);
         workspace.watch_trash(cx);
         workspace.load_bookmarks(cx);
         #[cfg(target_os = "linux")]
@@ -1151,8 +1158,9 @@ impl Workspace {
 
     /// Opens `path` on `api` in a pane, moving it to that provider if it is another.
     pub(crate) fn navigate_to(&mut self, target: PaneTarget, api: Arc<Api>, path: String, cx: &mut Context<Self>) {
-        // Going somewhere drops a server drive still waiting to open.
+        // Going somewhere drops a drive still waiting for its server or Google to answer.
         self.servers.forget_wanted();
+        self.google_drives.forget_wanted();
         self.trash_open = false;
         self.trash_error = None;
         if let Some(pane) = self.pane_mut_by_id(target.0) {
@@ -1479,7 +1487,7 @@ impl Workspace {
     }
 
     fn focus_search(&mut self, _: &FocusSearch, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.pane().is_at_root() {
+        if !self.pane().is_at_root() && self.pane().api.capabilities().search {
             if let Some(field) = self.search_field(self.active_pane.0) {
                 gpui::Focusable::focus_handle(field, cx).focus(window, cx);
             }
@@ -1812,3 +1820,5 @@ pub(crate) mod parity_test;
 mod features_test;
 #[cfg(all(test, target_os = "linux"))]
 mod move_to_test;
+#[cfg(all(test, target_os = "linux"))]
+mod google_drive_test;

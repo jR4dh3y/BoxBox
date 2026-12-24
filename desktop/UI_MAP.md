@@ -149,6 +149,15 @@ threads (`thumbnail_queue.rs`). Installed freedesktop thumbnailers are still to 
 | `ShareModal.svelte`, `ShareLinkList.svelte`, `settings/ShareLinksSettings.svelte` | share links (server only) | later | ✗ | ✓ `ui/settings.rs` |
 | `settings/PairingCodeSettings.svelte` | pair a device | later | ✗ | ✗ |
 
+## Google Drive: reached from this computer
+
+| Behaviour | Local |
+|---|---|
+| Sign in | ✓ `google/oauth.rs`, `workspace/google_drive.rs`, `ui/google_drive.rs`: Settings → Connections → Add Google Drive → Sign in with Google (BoxBox's client, compiled in by release builds) or Advanced: Use your own Google credentials (any Desktop app client ID and secret; the only way in a build without BoxBox's client). The browser shows Google's consent; a one-off `127.0.0.1` listener takes the answer, PKCE S256 and a single-use `state` tie it to the sign-in, Cancel or five minutes stop it. Refresh token and client secret in the keyring (`secrets.rs`, `windows/secrets.rs`, their own namespace), the access token in memory (`google/session.rs`: renewed before it expires and once on a 401). An account signed in again keeps its connection. Disconnect Google Drive revokes the sign-in and forgets it. Run against fake Google servers only; real consent is unverified |
+| Browse | ✓ `api/drive.rs` (the provider: ID paths `my-drive/<folderId>/…/<fileId>`, names cached per account for the path bar, tabs and Back menu, hostile names made safe) on `google/drive.rs` (Drive API v3 behind the `DriveEngine` interface: `files.list` by parent with every page, `files.get`, `about.get`). My Drive sits in the sidebar and on the Overview as Google Drive · Direct with the account and its quota; a typed path's folder names are looked up off the UI thread. Not yet: Shared with me, shared drives |
+| Read-only | ✓ `api::Capabilities`: nothing new, no rename, delete, paste, drop, Trash, shared links, copy out, preview, thumbnails or search; such controls are hidden or say so. A file opens in Google Drive (its `webViewLink`, https only); Properties shows its owner, a Google type, a shortcut's target and whether its owner turned downloads off |
+| Provider identity | ✓ `api::ProviderId` (this computer, a server by URL, a Google connection by id) replaces "no server URL means local" in transfers, favorites, folder views, folder looks, drive names, thumbnails, history and drag and drop. Drive folders cannot be favorites yet |
+
 ## Settings
 
 | Svelte | Role | Native scope | PR | Local |

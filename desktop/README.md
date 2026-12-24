@@ -1,6 +1,6 @@
 # BoxBox Desktop
 
-A native Windows and Linux file manager with the BoxBox look, written in Rust with [GPUI](https://gpui.rs) 0.3. It replaced the Electrobun/CEF desktop app. Local files use Rust directly; a BoxBox server is browsed through its `/api/v1` endpoints. [`UI_MAP.md`](UI_MAP.md) lists what exists and what is left.
+A native Windows and Linux file manager with the BoxBox look, written in Rust with [GPUI](https://gpui.rs) 0.3. It replaced the Electrobun/CEF desktop app. Local files use Rust directly; a BoxBox server is browsed through its `/api/v1` endpoints, and Google Drive through Google's own API. [`UI_MAP.md`](UI_MAP.md) lists what exists and what is left.
 
 ## Where the look comes from
 
@@ -46,6 +46,25 @@ The Details panel (F11) shows the same preview of the selected file above its de
 PDFs, video, audio and archives are read in a helper process, the same program started again, so a broken or hostile file takes down only the helper. On Linux, playback uses GStreamer and PDF pages use Poppler's GLib library. Both are loaded when they are needed, so BoxBox starts without them. On Debian and Ubuntu, `sudo apt install gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-libav libpoppler-glib8t64` covers common formats. On Windows, playback uses Media Foundation's Media Engine and PDF pages Windows' own renderer; Windows N needs the Media Feature Pack for video.
 
 An archive's menu has Extract and Extract to…. They use libarchive: `libarchive13` on Linux, and on Windows the copy Explorer extracts with (`archiveint.dll`, Windows 10 1809 and later). They read ZIP, 7z, RAR, tar and its compressions, and ISO. A single item keeps its own name; several go into a folder named after the archive. Extraction stops before it would leave less than 1 GB (or a twentieth of a small drive) free.
+
+### Google Drive
+
+Settings → Connections → **Add Google Drive** connects a Google account on this computer. **Sign in with Google** opens Google's account choice and consent page in the browser; when it is done, My Drive opens in the window and appears in the sidebar and on the Overview as **Google Drive · Direct**. This computer talks to Google itself, so the home server can be offline: no Drive credential, listing or file goes through a BoxBox server. **Disconnect Google Drive** revokes the sign-in at Google and forgets it on this computer; the files stay in Google Drive.
+
+For now Google Drive is read-only here. Folders open by their Drive ID (`my-drive/<folderId>/…/<fileId>`), so two files with the same name stay two items, and the path bar, tabs and Back menu show their names. A file opens in Google Drive in the browser. New items, renames, deletions, pastes, drops, Trash, shared links, copying out, previews and search are not offered for it.
+
+The sign-in is OAuth for desktop apps: a one-off listener on `127.0.0.1` takes Google's answer, PKCE (S256) and a single-use `state` tie it to this sign-in, and it gives up after five minutes or on Cancel. It asks for `drive.readonly`, plus `openid email` to name the account. The refresh token and the OAuth client's secret are kept in the keyring (the Secret Service schema `app.boxbox.GoogleDrive`, or `BoxBox/GoogleDrive/<id>` in Windows Credential Manager), apart from server credentials; access tokens stay in memory.
+
+**Sign in with Google** uses BoxBox's own Google client, which release builds compile in from `BOXBOX_GOOGLE_CLIENT_ID` and `BOXBOX_GOOGLE_CLIENT_SECRET` (`cargo build` reads them; the app never reads them at run time). A build without them shows only **Advanced: Use your own Google credentials**, which takes any client:
+
+1. In the [Google Cloud console](https://console.cloud.google.com/), create a project and enable the Google Drive API.
+2. Configure the OAuth consent screen. While the app is in Testing, add each Google account that will sign in as a test user; Google expires their refresh tokens after seven days, and BoxBox then asks to sign in again.
+3. Add the scopes `.../auth/drive.readonly`, `openid` and `email`. `drive.readonly` is a restricted scope: publishing the app beyond test users needs Google's verification.
+4. Create an OAuth client ID of the type **Desktop app**, and paste its ID and secret under Advanced. A desktop client's secret is not confidential; it is kept in the keyring all the same.
+
+Drive API quota belongs to the Cloud project that owns the client.
+
+Why not rclone: rclone's `lsjson` shows IDs, but its later operations go by path, so two files with the same name are ambiguous; Google Docs export needs extra flags; it is a separate program to install; and its shared OAuth client is heavily rate limited. A live comparison with an rclone remote has not been run.
 
 ## Screenshots
 

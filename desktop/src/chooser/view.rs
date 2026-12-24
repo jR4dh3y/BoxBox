@@ -20,11 +20,10 @@ use crate::components::{
 };
 use crate::format::{display_name, file_date, file_size, type_description, Kind as FileKind};
 use crate::pane::ViewMode;
-use crate::settings_state::{DesktopSettings, SavedConnection};
+use crate::settings_state::{DesktopSettings, ServerConnection};
 use crate::sort::{sort_files, Sort};
 use crate::theme::*;
 use crate::ui::{icon, TextScale};
-use crate::workspace::favorites::FavoriteProvider;
 use crate::workspace::thumbnails::{decode_thumbnail, has_inline_thumbnail, ThumbnailCache, ThumbnailKey};
 use crate::workspace::zoom::{wheel_steps, Zoom};
 use crate::workspace::{IconStyle, Preferences};
@@ -108,7 +107,7 @@ pub struct Chooser {
     places: Vec<Place>,
     drives: Vec<Place>,
     bookmarks: Vec<Place>,
-    servers: Vec<SavedConnection>,
+    servers: Vec<ServerConnection>,
     server_states: HashMap<String, ServerState>,
     location: Location,
     items: Vec<FileInfo>,
@@ -283,7 +282,7 @@ impl Chooser {
             places,
             drives,
             bookmarks,
-            servers: settings.connections.clone(),
+            servers: settings.servers().cloned().collect(),
             server_states: HashMap::new(),
             location: Location::Local(start.clone()),
             items: Vec::new(),
@@ -675,7 +674,7 @@ impl Chooser {
         }
     }
 
-    fn connect_server(&mut self, connection: SavedConnection, cx: &mut Context<Self>) {
+    fn connect_server(&mut self, connection: ServerConnection, cx: &mut Context<Self>) {
         if let Some(ServerState::Ready(api)) = self.server_states.get(&connection.id) {
             let location = Location::Server { id: connection.id.clone(), name: connection.name.clone(), api: api.clone(), path: String::new() };
             return self.open(location, cx);
@@ -852,8 +851,8 @@ impl Chooser {
 
     fn thumbnail_key(&self, item: &FileInfo) -> ThumbnailKey {
         let provider = match &self.location {
-            Location::Local(_) => FavoriteProvider::Local,
-            Location::Server { api, .. } => FavoriteProvider::for_api(api),
+            Location::Local(_) => crate::api::ProviderId::Local,
+            Location::Server { api, .. } => api.identity(),
         };
         ThumbnailKey { provider, path: item.path.clone(), mod_time: item.mod_time, size: item.size, edge: GridMetrics::new(self.grid_zoom).thumbnail }
     }

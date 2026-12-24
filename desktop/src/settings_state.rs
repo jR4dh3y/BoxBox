@@ -3,7 +3,7 @@ use std::{
     io,
     path::PathBuf,
     sync::{
-        atomic::{AtomicU64, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
         Arc,
     },
     time::{SystemTime, UNIX_EPOCH},
@@ -58,12 +58,40 @@ impl AccentColor {
     }
 }
 
+/// A place this computer browses beside its own files.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub(crate) struct SavedConnection {
+#[serde(untagged)]
+pub(crate) enum SavedConnection {
+    /// Written as `{id, name, url}`, as every settings file held before.
+    Server(ServerConnection),
+    GoogleDrive(DriveConnection),
+}
+
+impl SavedConnection {
+    pub(crate) fn id(&self) -> &str {
+        match self {
+            Self::Server(server) => &server.id,
+            Self::GoogleDrive(drive) => &drive.id,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct ServerConnection {
     #[serde(default = "new_connection_id")]
     pub(crate) id: String,
     pub(crate) name: String,
     pub(crate) url: String,
+}
+
+/// A Google account signed in on this computer. Its refresh token and client
+/// secret are in the keyring, under this id.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct DriveConnection {
+    pub(crate) id: String,
+    pub(crate) account_email: String,
+    /// The OAuth client it signed in with: BoxBox's own, or one from Advanced.
+    pub(crate) client_id: String,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -121,19 +149,22 @@ impl DesktopSettings {
         };
 
         let original_len = settings.connections.len();
-        settings.connections.retain_mut(|connection| {
-            if connection.id.is_empty() {
-                return false;
+        settings.connections.retain_mut(|connection| match connection {
+            SavedConnection::Server(connection) => {
+                if connection.id.is_empty() {
+                    return false;
+                }
+                let Ok(name) = validate_connection_name(&connection.name) else {
+                    return false;
+                };
+                let Ok(url) = validate_server_url(&connection.url) else {
+                    return false;
+                };
+                connection.name = name.to_string();
+                connection.url = url;
+                true
             }
-            let Ok(name) = validate_connection_name(&connection.name) else {
-                return false;
-            };
-            let Ok(url) = validate_server_url(&connection.url) else {
-                return false;
-            };
-            connection.name = name.to_string();
-            connection.url = url;
-            true
+            SavedConnection::GoogleDrive(drive) => validate_drive_connection(drive).is_ok(),
         });
         if settings.connections.len() != original_len {
             settings.load_error = Some(
@@ -146,16 +177,58 @@ impl DesktopSettings {
     /// Validates and serialises the settings for `persist::DESKTOP_SETTINGS`.
     pub(crate) fn encode(&self) -> Result<Vec<u8>, String> {
         for connection in &self.connections {
-            if connection.id.is_empty() {
+            if connection.id().is_empty() {
                 return Err("Could not save desktop settings: saved connection has no id.".into());
             }
-            validate_connection_name(&connection.name)
-                .map_err(|error| format!("Could not save desktop settings: {error}"))?;
-            validate_server_url(&connection.url)
-                .map_err(|error| format!("Could not save desktop settings: {error}"))?;
+            match connection {
+                SavedConnection::Server(connection) => {
+                    validate_connection_name(&connection.name)
+                        .map_err(|error| format!("Could not save desktop settings: {error}"))?;
+                    validate_server_url(&connection.url)
+                        .map_err(|error| format!("Could not save desktop settings: {error}"))?;
+                }
+                SavedConnection::GoogleDrive(drive) => {
+                    validate_drive_connection(drive).map_err(|error| format!("Could not save desktop settings: {error}"))?;
+                }
+            }
         }
         serde_json::to_vec_pretty(self).map_err(|error| format!("Could not encode desktop settings: {error}"))
     }
+
+    pub(crate) fn servers(&self) -> impl Iterator<Item = &ServerConnection> {
+        self.connections.iter().filter_map(|connection| match connection {
+            SavedConnection::Server(server) => Some(server),
+            SavedConnection::GoogleDrive(_) => None,
+        })
+    }
+
+    pub(crate) fn google_drives(&self) -> impl Iterator<Item = &DriveConnection> {
+        self.connections.iter().filter_map(|connection| match connection {
+            SavedConnection::GoogleDrive(drive) => Some(drive),
+            SavedConnection::Server(_) => None,
+        })
+    }
+
+    /// The saved server at `index` in `connections`.
+    pub(crate) fn server_at(&self, index: usize) -> Option<&ServerConnection> {
+        match self.connections.get(index)? {
+            SavedConnection::Server(server) => Some(server),
+            SavedConnection::GoogleDrive(_) => None,
+        }
+    }
+}
+
+fn validate_drive_connection(drive: &DriveConnection) -> Result<(), String> {
+    if drive.id.is_empty() {
+        return Err("A Google Drive connection has no id.".into());
+    }
+    if !crate::google::valid_email(&drive.account_email) {
+        return Err("A Google Drive connection has no valid account address.".into());
+    }
+    if drive.client_id.is_empty() || drive.client_id.len() > 256 || drive.client_id.chars().any(|letter| letter.is_control() || letter.is_whitespace()) {
+        return Err("A Google Drive connection has no valid client ID.".into());
+    }
+    Ok(())
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -187,11 +260,31 @@ impl ShareExpiry {
 pub(crate) enum SettingsDialog {
     EditConnection { index: Option<usize> },
     /// The server has no credential for this computer, or refused it.
-    Pair { connection: SavedConnection, reason: String },
+    Pair { connection: ServerConnection, reason: String },
     RemoveConnection { index: usize, name: String },
     CreateShare { permissions: SharePermissions, expires: ShareExpiry },
     EditShare { id: String, label: String, permissions: SharePermissions },
     RevokeShare { id: String, label: String },
+    GoogleDrive(GoogleSignIn),
+    DisconnectGoogleDrive { id: String, account: String },
+}
+
+/// The Google Drive sign-in dialog.
+pub(crate) enum GoogleSignIn {
+    /// Before the browser opens; `advanced` unfolds the own-client fields.
+    Choosing { advanced: bool },
+    /// Google's consent page is open in the browser.
+    Waiting(SignInCancel),
+}
+
+/// Stops a sign-in waiting on the browser once the dialog showing it goes,
+/// however it goes.
+pub(crate) struct SignInCancel(pub(crate) Arc<AtomicBool>);
+
+impl Drop for SignInCancel {
+    fn drop(&mut self) {
+        self.0.store(true, Ordering::Relaxed);
+    }
 }
 
 pub(crate) enum ShareListState {
@@ -245,10 +338,10 @@ impl Default for SettingsPanelState {
     }
 }
 
-pub(crate) fn validate_connection(name: &str, url: &str) -> Result<SavedConnection, String> {
+pub(crate) fn validate_connection(name: &str, url: &str) -> Result<ServerConnection, String> {
     let name = validate_connection_name(name)?;
     let url = validate_server_url(url)?;
-    Ok(SavedConnection {
+    Ok(ServerConnection {
         id: new_connection_id(),
         name: name.to_string(),
         url,
@@ -340,7 +433,7 @@ fn validate_authority(authority: &str) -> Result<(), String> {
     Ok(())
 }
 
-fn new_connection_id() -> String {
+pub(crate) fn new_connection_id() -> String {
     static NEXT_ID: AtomicU64 = AtomicU64::new(0);
     let timestamp = SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -381,3 +474,33 @@ fn settings_path() -> PathBuf {
     crate::persist::DESKTOP_SETTINGS.path().to_path_buf()
 }
 
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn saved_servers_load_as_before_beside_google_drives() {
+        let text = r#"{"connections":[
+            {"id":"a1","name":"nas","url":"http://nas:8080"},
+            {"id":"g1","account_email":"ann@example.com","client_id":"123.apps.googleusercontent.com"}]}"#;
+        let settings: DesktopSettings = serde_json::from_str(text).unwrap();
+        assert_eq!(settings.servers().map(|server| (server.id.as_str(), server.url.as_str())).collect::<Vec<_>>(), [("a1", "http://nas:8080")]);
+        assert_eq!(settings.google_drives().map(|drive| drive.account_email.as_str()).collect::<Vec<_>>(), ["ann@example.com"]);
+        assert!(settings.server_at(0).is_some() && settings.server_at(1).is_none());
+        // A server is written as it always was, so an older BoxBox still reads it.
+        let written: serde_json::Value = serde_json::from_slice(&settings.encode().unwrap()).unwrap();
+        assert_eq!(written["connections"][0], serde_json::json!({"id": "a1", "name": "nas", "url": "http://nas:8080"}));
+        let again: DesktopSettings = serde_json::from_value(written).unwrap();
+        assert_eq!(again.connections, settings.connections);
+    }
+
+    #[test]
+    fn a_google_drive_needs_an_account_and_a_client() {
+        let drive = |email: &str, client: &str| DriveConnection { id: "g1".into(), account_email: email.into(), client_id: client.into() };
+        assert!(validate_drive_connection(&drive("ann@example.com", "any-client-id")).is_ok());
+        assert!(validate_drive_connection(&drive("ann", "id")).is_err());
+        assert!(validate_drive_connection(&drive("ann@example.com", "")).is_err());
+        assert!(validate_drive_connection(&drive("ann@example.com", "two words")).is_err());
+    }
+}

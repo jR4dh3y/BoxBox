@@ -10,6 +10,12 @@ on:
         description: Package and launch the app. PRs only need build + tests.
         type: boolean
         default: true
+    # Only releases pass BoxBox's Google client; without it the package has no built-in sign-in.
+    secrets:
+      BOXBOX_GOOGLE_CLIENT_ID:
+        required: false
+      BOXBOX_GOOGLE_CLIENT_SECRET:
+        required: false
 
 permissions:
   contents: read
@@ -39,6 +45,8 @@ jobs:
         if: ${{ inputs.smoke }}
         env:
           RELEASE_TAG: ${{ inputs.release-tag }}
+          BOXBOX_GOOGLE_CLIENT_ID: ${{ secrets.BOXBOX_GOOGLE_CLIENT_ID }}
+          BOXBOX_GOOGLE_CLIENT_SECRET: ${{ secrets.BOXBOX_GOOGLE_CLIENT_SECRET }}
         run: ./scripts/package-windows.ps1
       - name: Launch the packaged app until it paints a folder
         if: ${{ inputs.smoke }}

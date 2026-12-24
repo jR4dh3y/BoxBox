@@ -42,7 +42,6 @@ fn group(first: bool, rows: Vec<gpui::Div>) -> gpui::Div {
 impl Workspace {
     pub(crate) fn render_properties(&self, cx: &mut Context<Self>) -> AnyElement {
         let Some(properties) = &self.properties else { return div().into_any_element() };
-        let parent = |path: &str| path.rsplit_once('/').map(|(parent, _)| parent.to_string()).unwrap_or_else(|| "/".into());
         let size = match &properties.totals {
             Load::Loading => "Calculating…".to_string(),
             Load::Failed(error) => error.clone(),
@@ -52,7 +51,6 @@ impl Workspace {
             Some(Load::Loaded(ownership)) => Some(ownership),
             _ => None,
         };
-        let remote = properties.provider_label != "Local storage";
         let (title, glyph, groups) = match properties.items.as_slice() {
             [item] => {
                 let kind = if item.is_dir { "Folder".to_string() } else { type_description(&item.name).to_string() };
@@ -63,7 +61,7 @@ impl Workspace {
                 }
                 let location = match ownership.and_then(|ownership| ownership.path.parent()) {
                     Some(folder) => home_relative(folder),
-                    None => parent(&item.path),
+                    None => properties.location.clone().unwrap_or_default(),
                 };
                 about.push(row("Location", text(self.selectable("properties-location", location, cx))));
                 #[cfg(windows)]
@@ -77,8 +75,11 @@ impl Workspace {
                 if let Some(target) = ownership.and_then(|ownership| ownership.link_target.clone()) {
                     about.push(row("Link to", text(self.selectable("properties-link", target, cx))));
                 }
-                if remote {
-                    about.push(row("Server", text(self.selectable("properties-server", properties.provider_label.clone(), cx))));
+                if let Some((label, origin)) = &properties.origin {
+                    about.push(row(*label, text(self.selectable("properties-server", origin.clone(), cx))));
+                }
+                for (index, (label, fact)) in properties.facts.iter().enumerate() {
+                    about.push(row(*label, text(self.selectable(format!("properties-fact-{index}"), fact.clone(), cx))));
                 }
                 let mut dates = vec![row("Modified", text(self.selectable("properties-modified", full_date(item.mod_time), cx)))];
                 if let Some(ownership) = ownership {
@@ -104,12 +105,11 @@ impl Workspace {
                 if let Load::Loaded(totals) = &properties.totals {
                     about.push(row("Contents", text(self.selectable("properties-contents", counted(totals.files, "file", totals.folders, "folder"), cx))));
                 }
-                let location = parent(&items[0].path);
-                if items.iter().all(|item| parent(&item.path) == location) {
+                if let Some(location) = properties.location.clone() {
                     about.push(row("Location", text(self.selectable("properties-location", location, cx))));
                 }
-                if remote {
-                    about.push(row("Server", text(self.selectable("properties-server", properties.provider_label.clone(), cx))));
+                if let Some((label, origin)) = &properties.origin {
+                    about.push(row(*label, text(self.selectable("properties-server", origin.clone(), cx))));
                 }
                 (format!("{} items", items.len()), "copy", vec![about])
             }

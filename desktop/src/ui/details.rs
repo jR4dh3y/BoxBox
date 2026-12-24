@@ -281,7 +281,12 @@ impl Workspace {
     fn location_label(&self, path: &str) -> String {
         let crumbs = self.breadcrumbs(self.active_pane);
         match crumbs.first() {
-            Some(root) if path == root.path || path.starts_with(&format!("{}/", root.path)) => format!("{}{}", root.label, &path[root.path.len()..]),
+            Some(root) if path == root.path || path.starts_with(&format!("{}/", root.path)) => {
+                let below = self.pane().api.display_path(path);
+                let skipped = root.path.split('/').count();
+                let rest: String = below.split('/').skip(skipped).map(|segment| format!("/{segment}")).collect();
+                format!("{}{rest}", root.label)
+            }
             _ => path.to_string(),
         }
     }

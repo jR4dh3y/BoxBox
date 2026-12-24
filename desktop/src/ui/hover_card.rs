@@ -345,6 +345,14 @@ impl Workspace {
                 }
                 "Server".into()
             }
+            Storage::GoogleDrive { account, .. } | Storage::GoogleAccount { account, .. } => {
+                details.push(("Account", account.account_email.clone()));
+                details.push(("Route", crate::workspace::google_drive::DIRECT_ROUTE.into()));
+                if let Storage::GoogleAccount { reason: Some(reason), .. } = storage {
+                    details.push(("Reason", reason.clone()));
+                }
+                "Google".into()
+            }
         };
         // A whole server's device is its address.
         let device_label = if matches!(storage, Storage::Server { .. }) { "Address" } else { "Device" };
@@ -497,14 +505,15 @@ impl Workspace {
                 let (api, origin) = match &favorite.provider {
                     FavoriteProvider::Local => (self.local_api().or_else(|| self.home.api.is_local().then(|| self.home.api.clone())), "This computer".into()),
                     FavoriteProvider::Remote(url) => {
-                        let connection = self.desktop_settings.connections.iter().find(|connection| {
+                        let connection = self.desktop_settings.servers().find(|connection| {
                             favorite.connection_id.as_deref() == Some(connection.id.as_str()) || connection.url.trim_end_matches('/') == url.trim_end_matches('/')
                         });
                         let ready = connection.and_then(|connection| match self.servers.state(&connection.id) {
                             Some(crate::workspace::servers::ServerState::Ready { api, .. }) => Some(api.clone()),
                             _ => None,
                         });
-                        let open = || self.tabs.iter().chain(self.split_panes.values()).map(|pane| pane.api.clone()).find(|api| api.server_url() == Some(url.as_str()));
+                        let server = crate::api::ProviderId::Server { url: url.clone() };
+                        let open = || self.tabs.iter().chain(self.split_panes.values()).map(|pane| pane.api.clone()).find(|api| api.identity() == server);
                         (ready.or_else(open), connection.map_or_else(|| url.clone(), |connection| connection.name.clone()).into())
                     }
                 };
@@ -513,11 +522,15 @@ impl Workspace {
         }
     }
 
-    /// "This computer", or the saved name of the server `api` reaches.
+    /// "This computer", the saved name of the server `api` reaches, or its Google Drive.
     fn provider_name(&self, api: &Api) -> SharedString {
-        let Some(url) = api.server_url() else { return "This computer".into() };
-        let saved = self.desktop_settings.connections.iter().find(|connection| connection.url.trim_end_matches('/') == url.trim_end_matches('/'));
-        saved.map_or_else(|| url.to_string(), |connection| connection.name.clone()).into()
+        let url = match api.identity() {
+            crate::api::ProviderId::Local => return "This computer".into(),
+            crate::api::ProviderId::GoogleDrive { .. } => return crate::workspace::google_drive::DIRECT_LABEL.into(),
+            crate::api::ProviderId::Server { url } => url,
+        };
+        let saved = self.desktop_settings.servers().find(|connection| connection.url.trim_end_matches('/') == url.trim_end_matches('/'));
+        saved.map_or_else(|| url.clone(), |connection| connection.name.clone()).into()
     }
 }
 

@@ -157,6 +157,9 @@ jobs:
       - name: Build release packages
         env:
           RELEASE_TAG: ${{ startsWith(github.ref, 'refs/tags/v') && github.ref_name || '' }}
+          # BoxBox's Google client, compiled into the desktop app; unset builds have none.
+          BOXBOX_GOOGLE_CLIENT_ID: ${{ secrets.BOXBOX_GOOGLE_CLIENT_ID }}
+          BOXBOX_GOOGLE_CLIENT_SECRET: ${{ secrets.BOXBOX_GOOGLE_CLIENT_SECRET }}
         run: bun scripts/package-release.ts
       - name: Verify packaged installation and backend
         run: bun scripts/check-release-package.ts
@@ -173,6 +176,9 @@ jobs:
     uses: ./.github/workflows/desktop-windows.yml
     with:
       release-tag: ${{ startsWith(github.ref, 'refs/tags/v') && github.ref_name || '' }}
+    secrets:
+      BOXBOX_GOOGLE_CLIENT_ID: ${{ secrets.BOXBOX_GOOGLE_CLIENT_ID }}
+      BOXBOX_GOOGLE_CLIENT_SECRET: ${{ secrets.BOXBOX_GOOGLE_CLIENT_SECRET }}
 
   github-release:
     name: Publish GitHub downloads
@@ -231,6 +237,9 @@ jobs:
     uses: ./.github/workflows/appimages.yml
     with:
       tag: ${{ github.ref_name }}
+    secrets:
+      BOXBOX_GOOGLE_CLIENT_ID: ${{ secrets.BOXBOX_GOOGLE_CLIENT_ID }}
+      BOXBOX_GOOGLE_CLIENT_SECRET: ${{ secrets.BOXBOX_GOOGLE_CLIENT_SECRET }}
 
   apt-repo:
     name: Publish apt repository

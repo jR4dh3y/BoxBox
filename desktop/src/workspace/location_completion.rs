@@ -142,7 +142,8 @@ fn read_folders(api: &Api, base: &str, show_hidden: bool) -> Result<Vec<String>>
         return Ok(api.roots()?.into_iter().map(|root| root.name).collect());
     }
     let shown = |item: &crate::api::FileInfo| show_hidden || item.name.starts_with('.') || !item.is_hidden();
-    Ok(api.list(folder)?.into_iter().filter(|item| item.is_dir && shown(item)).map(|item| item.name).collect())
+    // The path's own segment, which is a Drive folder's ID rather than its name.
+    Ok(api.list(folder)?.into_iter().filter(|item| item.is_dir && shown(item)).filter_map(|item| item.path.rsplit('/').next().map(str::to_string)).collect())
 }
 
 impl Workspace {

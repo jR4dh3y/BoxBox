@@ -62,7 +62,7 @@ impl Workspace {
     }
 
     pub(crate) fn load_trash(&mut self, api: Arc<Api>, cx: &mut Context<Self>) {
-        if !api.is_local() {
+        if !api.capabilities().trash {
             return;
         }
         self.trash_provider = Some(api.clone());
@@ -95,7 +95,7 @@ impl Workspace {
 
     pub(crate) fn open_trash(&mut self, cx: &mut Context<Self>) {
         let api = self.active_api();
-        if !api.is_local() {
+        if !api.capabilities().trash {
             self.report(Err("Trash is available only for local storage".into()), cx);
             return;
         }
@@ -107,7 +107,7 @@ impl Workspace {
 
     /// Puts items back where they were. The notice offers to show one item there.
     pub(crate) fn restore_trash(&mut self, items: Vec<TrashItem>, cx: &mut Context<Self>) {
-        let Some(api) = self.trash_provider.clone().filter(|api| api.is_local()) else { return };
+        let Some(api) = self.trash_provider.clone().filter(|api| api.capabilities().trash) else { return };
         let items: Vec<TrashItem> = items.into_iter().filter(|item| item.can_restore).collect();
         if items.is_empty() || self.operation_status.is_busy() {
             return;
@@ -162,7 +162,7 @@ impl Workspace {
 
     /// Asks, then deletes items from Trash for good.
     pub(crate) fn delete_trash_items(&mut self, items: Vec<TrashItem>, cx: &mut Context<Self>) {
-        let Some(api) = self.trash_provider.clone().filter(|api| api.is_local()) else { return };
+        let Some(api) = self.trash_provider.clone().filter(|api| api.capabilities().trash) else { return };
         if items.is_empty() {
             return;
         }
