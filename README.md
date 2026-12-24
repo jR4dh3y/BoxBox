@@ -29,6 +29,8 @@
   <a href="https://trendshift.io/repositories/47720?utm_source=trendshift-badge&amp;utm_medium=badge&amp;utm_campaign=badge-trendshift-47720" target="_blank" rel="noopener noreferrer"><img src="https://trendshift.io/api/badge/trendshift/repositories/47720/daily?language=Go" alt="jR4dh3y%2FBoxBox | Trendshift" width="230" height="50"/></a>
 </p>
 
+# BoxBox
+
 BoxBox is a self-hosted file manager for homelabs and NAS servers — a single Docker container with no separate database or Redis needed, paired with a native Windows and Linux desktop app written in Rust (GPUI).
 
 <p align="center">
