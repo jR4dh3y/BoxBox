@@ -5,7 +5,8 @@
 
 pub(crate) mod search;
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, HashSet};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use anyhow::Result;
@@ -100,13 +101,16 @@ pub(super) struct DriveApi {
     account: String,
     engine: Box<dyn DriveEngine>,
     known: Mutex<HashMap<String, Known>>,
+    /// The items whose parent was read since the latest search began. Only
+    /// these place a result, as a folder may have moved since it was listed.
+    placed: Mutex<HashSet<String>>,
     /// My Drive's own ID, which parents name in place of `root`.
     root: Mutex<Option<String>>,
 }
 
 impl DriveApi {
     pub(super) fn new(connection: String, account: String, engine: Box<dyn DriveEngine>) -> Self {
-        Self { connection, account, engine, known: Mutex::default(), root: Mutex::default() }
+        Self { connection, account, engine, known: Mutex::default(), placed: Mutex::default(), root: Mutex::default() }
     }
 
     pub(super) fn connection(&self) -> &str {
@@ -175,8 +179,8 @@ impl DriveApi {
     /// One page of Drive's matches for `text` and `filters`, searched from the
     /// folder at `path`. A result's path runs from the top of My Drive, or of
     /// Shared with me, through its folders, so it opens as it does from its
-    /// folder. Blocks on the network.
-    pub(super) fn search(&self, path: &str, text: &str, filters: &Filters, now: chrono::DateTime<chrono::Local>, page: Option<&str>) -> Result<Results> {
+    /// folder. Asks Google nothing more once `stop` is set. Blocks on the network.
+    pub(super) fn search(&self, path: &str, text: &str, filters: &Filters, now: chrono::DateTime<chrono::Local>, page: Option<&str>, stop: &AtomicBool) -> Result<Results> {
         let folder = match filters.scope {
             Scope::Everywhere => None,
             Scope::ThisFolder => match item_id(path)? {
@@ -185,9 +189,15 @@ impl DriveApi {
             },
         };
         let query = filters.query(text, folder, now);
+        // A new search reads again where each folder on the way is now; its
+        // later pages go on from what it read.
+        if page.is_none() {
+            self.placed().clear();
+        }
         let mut page = page.map(str::to_string);
         // Drive may send a page with nothing on it and a token for the next.
         for _ in 0..MAX_EMPTY_PAGES {
+            running(stop)?;
             let found = self.engine.search(&query, page.as_deref())?;
             if found.files.is_empty() && found.next.is_some() {
                 page = found.next;
@@ -195,7 +205,7 @@ impl DriveApi {
             }
             let items = match folder {
                 Some(_) => self.learn(path, found.files)?,
-                None => self.place(found.files)?,
+                None => self.place(path, found.files, stop)?,
             };
             return Ok(Results { items, next: found.next });
         }
@@ -203,19 +213,21 @@ impl DriveApi {
     }
 
     /// Search results with their paths, from the parents Drive gave. Folders
-    /// on the way that no listing brought are looked up, a round at a time.
-    fn place(&self, files: Vec<DriveFile>) -> Result<Vec<FileInfo>> {
+    /// on the way that this search has not read are looked up, a round at a
+    /// time. A result inside a dot-named folder below `searched` hides with
+    /// that folder (`Hidden::Inside`), as it does while browsing.
+    fn place(&self, searched: &str, files: Vec<DriveFile>, stop: &AtomicBool) -> Result<Vec<FileInfo>> {
         let mut found = Vec::with_capacity(files.len());
         for file in files {
             let (id, item, entry) = check("", file)?;
-            self.known().insert(id.clone(), entry);
+            self.learn_placed(id.clone(), entry);
             found.push((id, item));
         }
         let root = self.root_id()?;
         for _ in 0..=MAX_DEPTH {
             let missing: BTreeSet<String> = {
-                let known = self.known();
-                found.iter().filter_map(|(id, _)| match locate(&known, &root, id) {
+                let (known, placed) = (self.known(), self.placed());
+                found.iter().filter_map(|(id, _)| match locate(&known, &placed, &root, id) {
                     Place::Unknown(folder) => Some(folder),
                     Place::MyDrive(_) | Place::Shared(_) => None,
                 }).collect()
@@ -223,31 +235,44 @@ impl DriveApi {
             if missing.is_empty() {
                 break;
             }
-            for file in self.fetch(missing.into_iter().collect())? {
+            for file in self.fetch(missing.into_iter().collect(), stop)? {
                 let (id, _, entry) = check("", file)?;
-                self.known().insert(id, entry);
+                self.learn_placed(id, entry);
             }
         }
-        let known = self.known();
+        let searched: HashSet<&str> = below_top(searched).map(|below| below.split('/').collect()).unwrap_or_default();
+        let (known, placed) = (self.known(), self.placed());
         found
             .into_iter()
             .map(|(id, item)| {
-                let path = match locate(&known, &root, &id) {
-                    Place::MyDrive(chain) => format!("{MY_DRIVE}/{}", chain.join("/")),
-                    Place::Shared(chain) => format!("{SHARED_WITH_ME}/{}", chain.join("/")),
+                let (top, chain) = match locate(&known, &placed, &root, &id) {
+                    Place::MyDrive(chain) => (MY_DRIVE, chain),
+                    Place::Shared(chain) => (SHARED_WITH_ME, chain),
                     Place::Unknown(_) => anyhow::bail!("Google Drive did not say where “{}” is", item.name),
                 };
-                Ok(FileInfo { path, ..item })
+                let folders = chain.split_last().map_or(&[][..], |(_, folders)| folders);
+                let inside = folders.iter().any(|folder| !searched.contains(folder.as_str()) && known.get(folder).is_some_and(|entry| entry.name.starts_with('.')));
+                let hidden = if inside { Hidden::Inside } else { item.hidden };
+                Ok(FileInfo { path: format!("{top}/{}", chain.join("/")), hidden, ..item })
             })
             .collect()
     }
 
-    /// Looks up `ids`, a few at once.
-    fn fetch(&self, ids: Vec<String>) -> Result<Vec<DriveFile>> {
+    /// Keeps what a search read of an item, parent and all.
+    fn learn_placed(&self, id: String, entry: Known) {
+        self.placed().insert(id.clone());
+        self.known().insert(id, entry);
+    }
+
+    /// Looks up `ids`, a few at once, until `stop` is set.
+    fn fetch(&self, ids: Vec<String>, stop: &AtomicBool) -> Result<Vec<DriveFile>> {
         let engine = &*self.engine;
         let share = ids.len().div_ceil(LOOKUPS).max(1);
         std::thread::scope(|scope| {
-            let workers: Vec<_> = ids.chunks(share).map(|ids| scope.spawn(move || ids.iter().map(|id| engine.get(id)).collect::<Result<Vec<_>>>())).collect();
+            let workers: Vec<_> = ids
+                .chunks(share)
+                .map(|ids| scope.spawn(move || ids.iter().map(|id| running(stop).and_then(|()| engine.get(id))).collect::<Result<Vec<_>>>()))
+                .collect();
             let mut files = Vec::with_capacity(ids.len());
             for worker in workers {
                 files.extend(worker.join().unwrap_or_else(|panic| std::panic::resume_unwind(panic))?);
@@ -322,6 +347,16 @@ impl DriveApi {
     fn known(&self) -> MutexGuard<'_, HashMap<String, Known>> {
         self.known.lock().unwrap_or_else(PoisonError::into_inner)
     }
+
+    fn placed(&self) -> MutexGuard<'_, HashSet<String>> {
+        self.placed.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+/// Fails once a search was replaced or left, so it sends Google nothing more.
+fn running(stop: &AtomicBool) -> Result<()> {
+    anyhow::ensure!(!stop.load(Ordering::Relaxed), "the search was stopped");
+    Ok(())
 }
 
 /// The Drive ID a virtual path ends in: `root` for My Drive itself, and
@@ -350,13 +385,13 @@ fn last_id(path: &str) -> Option<&str> {
     below_top(path)?.rsplit('/').next()
 }
 
-/// Where `id` sits, by the parents `known` holds.
-fn locate<'a>(known: &'a HashMap<String, Known>, root: &str, id: &'a str) -> Place {
+/// Where `id` sits, by the parents `known` holds for the items in `placed`.
+fn locate<'a>(known: &'a HashMap<String, Known>, placed: &HashSet<String>, root: &str, id: &'a str) -> Place {
     // From the item up.
     let mut chain = vec![id];
     while chain.len() <= MAX_DEPTH {
         let current = chain[chain.len() - 1];
-        let Some(entry) = known.get(current) else { return Place::Unknown(current.to_string()) };
+        let Some(entry) = known.get(current).filter(|_| placed.contains(current)) else { return Place::Unknown(current.to_string()) };
         match entry.parent.as_deref() {
             Some(parent) if parent == ROOT_ID || parent == root => return Place::MyDrive(chain.iter().rev().map(|id| id.to_string()).collect()),
             // Drive sends no loops; one would end where it closes.
@@ -444,12 +479,17 @@ mod tests {
         format!(r#"{{"id":"{id}","name":{name},"mimeType":"{mime}","size":"12","modifiedTime":"2026-01-02T03:04:05.000Z","webViewLink":"https://drive.google.com/file/d/{id}/view","owners":[{{"displayName":"Ann"}}],"capabilities":{{"canDownload":true}}}}"#)
     }
 
-    /// A Drive provider on a fake Google that answers `reply`, already signed in.
-    pub(crate) fn drive(reply: impl Fn(&crate::google::fake::Request) -> Reply + Send + 'static) -> (FakeServer, DriveApi) {
+    /// Drive's own API on a fake Google that answers `reply`, already signed in.
+    fn engine(reply: impl Fn(&crate::google::fake::Request) -> Reply + Send + 'static) -> (FakeServer, crate::google::drive::DriveV3) {
         let server = FakeServer::start(reply);
         let endpoints = Endpoints { authorize: String::new(), token: format!("{}/token", server.url), revoke: String::new(), drive: format!("{}/drive/v3", server.url) };
         let access = AccessToken { value: "token".into(), expires: Instant::now() + Duration::from_secs(3600) };
-        let engine = crate::google::drive::DriveV3::new(Arc::new(crate::google::session::signed_in(endpoints, "refresh", Some(access))));
+        (server, crate::google::drive::DriveV3::new(Arc::new(crate::google::session::signed_in(endpoints, "refresh", Some(access)))))
+    }
+
+    /// A Drive provider on a fake Google that answers `reply`, already signed in.
+    pub(crate) fn drive(reply: impl Fn(&crate::google::fake::Request) -> Reply + Send + 'static) -> (FakeServer, DriveApi) {
+        let (server, engine) = engine(reply);
         (server, DriveApi::new("drive-1".into(), "ann@example.com".into(), Box::new(engine)))
     }
 
@@ -559,7 +599,7 @@ mod tests {
     }
 
     fn search(drive: &DriveApi, path: &str, text: &str, filters: Filters, page: Option<&str>) -> Result<Results> {
-        drive.search(path, text, &filters, chrono::Local::now(), page)
+        drive.search(path, text, &filters, chrono::Local::now(), page, &AtomicBool::new(false))
     }
 
     fn files(files: &[String], next: Option<&str>) -> Reply {
@@ -659,6 +699,99 @@ mod tests {
         assert_eq!(names(&found.items), [("report.txt", "my-drive/d1/r1")]);
         let lines: Vec<_> = google.lines().iter().map(|line| line.split('?').next().unwrap().to_string()).collect();
         assert_eq!(lines, ["GET /drive/v3/files", "POST /token", "GET /drive/v3/files"]);
+    }
+
+    #[test]
+    fn a_new_search_reads_again_where_a_moved_folder_is() {
+        // 2024 sits in Work until it is moved to Archive, between two searches.
+        let moved = Arc::new(AtomicBool::new(false));
+        let (google, drive) = drive({
+            let moved = moved.clone();
+            move |request| match request.path() {
+                "/drive/v3/files" => files(&[child("r1", "report.txt", false, Some("y2024"))], request.query("pageToken").is_none().then_some("p2")),
+                "/drive/v3/files/root" => Reply::json(child("0Aroot", "My Drive", true, None)),
+                "/drive/v3/files/y2024" => Reply::json(child("y2024", "2024", true, Some(if moved.load(Ordering::SeqCst) { "archive" } else { "work" }))),
+                "/drive/v3/files/work" => Reply::json(child("work", "Work", true, Some("0Aroot"))),
+                "/drive/v3/files/archive" => Reply::json(child("archive", "Archive", true, Some("0Aroot"))),
+                _ => Reply::status(404, r#"{"error":{"code":404,"message":"File not found."}}"#),
+            }
+        });
+        let lookups = |google: &FakeServer| google.lines().into_iter().filter(|line| line.starts_with("GET /drive/v3/files/")).map(|line| line.split('?').next().unwrap().to_string()).collect::<Vec<_>>();
+        let first = search(&drive, MY_DRIVE, "report", Filters::default(), None).unwrap();
+        assert_eq!(names(&first.items), [("report.txt", "my-drive/work/y2024/r1")]);
+        // The search's next page goes on from what it read.
+        search(&drive, MY_DRIVE, "report", Filters::default(), first.next.as_deref()).unwrap();
+        assert_eq!(lookups(&google), ["GET /drive/v3/files/root", "GET /drive/v3/files/y2024", "GET /drive/v3/files/work"]);
+
+        moved.store(true, Ordering::SeqCst);
+        let again = search(&drive, MY_DRIVE, "report", Filters::default(), None).unwrap();
+        assert_eq!(names(&again.items), [("report.txt", "my-drive/archive/y2024/r1")], "the path, breadcrumb and Up follow the move");
+        assert_eq!(drive.label("my-drive/archive").as_deref(), Some("Archive"));
+        assert_eq!(lookups(&google)[3..], ["GET /drive/v3/files/y2024", "GET /drive/v3/files/archive"], "each folder on the way once; My Drive's ID does not change");
+    }
+
+    #[test]
+    fn a_result_inside_a_dot_named_folder_hides_with_it() {
+        // My Drive holds Work, which holds .secret, which holds Deep.
+        let (_google, drive) = drive(|request| match request.path() {
+            "/drive/v3/files" => files(&[child("n1", "notes.txt", false, Some("deep")), child("n2", "notes.txt", false, Some("work")), child("secret", ".secret", true, Some("work"))], None),
+            "/drive/v3/files/root" => Reply::json(child("0Aroot", "My Drive", true, None)),
+            "/drive/v3/files/deep" => Reply::json(child("deep", "Deep", true, Some("secret"))),
+            "/drive/v3/files/work" => Reply::json(child("work", "Work", true, Some("0Aroot"))),
+            _ => Reply::status(404, r#"{"error":{"code":404,"message":"File not found."}}"#),
+        });
+        let hidden = |items: &[FileInfo]| items.iter().map(|item| (item.path.clone(), item.hidden, item.is_hidden())).collect::<Vec<_>>();
+        let found = search(&drive, MY_DRIVE, "notes", Filters::default(), None).unwrap();
+        assert_eq!(hidden(&found.items), [
+            ("my-drive/work/secret/deep/n1".to_string(), Hidden::Inside, true),
+            ("my-drive/work/n2".to_string(), Hidden::No, false),
+            ("my-drive/work/secret".to_string(), Hidden::No, true),
+        ]);
+        // Searched from inside .secret, what it holds shows, as its listing does.
+        let inside = search(&drive, "my-drive/work/secret", "notes", Filters::default(), None).unwrap();
+        assert_eq!(hidden(&inside.items)[0], ("my-drive/work/secret/deep/n1".to_string(), Hidden::No, false));
+    }
+
+    #[test]
+    fn a_search_whose_text_changes_asks_google_nothing_more() {
+        use crate::pane::{Pane, ViewMode};
+        use std::sync::mpsc;
+
+        // Google holds its answer to these two until the text has changed.
+        let (asked, arrived) = mpsc::channel();
+        let (answer, answers) = mpsc::channel();
+        let (google, engine) = engine(move |request| {
+            let token = request.query("pageToken");
+            if token.as_deref() == Some("p2") || request.path() == "/drive/v3/files/y2024" {
+                asked.send(()).ok();
+                answers.recv().ok();
+            }
+            match (request.path(), token) {
+                // Empty pages without end, each with a token for the next.
+                ("/drive/v3/files", Some(token)) => files(&[], Some(&format!("{token}+"))),
+                ("/drive/v3/files", None) if request.query("q").unwrap_or_default().contains("'pages'") => files(&[], Some("p2")),
+                ("/drive/v3/files", None) => files(&[child("r1", "report.txt", false, Some("y2024"))], None),
+                ("/drive/v3/files/root", _) => Reply::json(child("0Aroot", "My Drive", true, None)),
+                ("/drive/v3/files/y2024", _) => Reply::json(child("y2024", "2024", true, Some("work"))),
+                ("/drive/v3/files/work", _) => Reply::json(child("work", "Work", true, Some("0Aroot"))),
+                _ => Reply::status(404, r#"{"error":{"code":404,"message":"File not found."}}"#),
+            }
+        });
+        let api = Arc::new(crate::api::Api::google_drive("drive-1".into(), "ann@example.com".into(), Box::new(engine)));
+        let mut pane = Pane::with_api(0, MY_DRIVE.into(), api.clone(), false, crate::sort::Sort::default(), ViewMode::List);
+        for text in ["pages", "report"] {
+            pane.set_search_input(text.into());
+            let (_, query, stop) = pane.begin_search().unwrap();
+            let api = api.clone();
+            let search = std::thread::spawn(move || api.search_page(MY_DRIVE, &query, &Filters::default(), chrono::Local::now(), None, &stop).map(|_| ()));
+            arrived.recv().unwrap();
+            pane.set_search_input(format!("{text} plan"));
+            answer.send(()).unwrap();
+            let error = search.join().unwrap().unwrap_err();
+            assert_eq!(format!("{error:#}"), "the search was stopped");
+        }
+        let lines: Vec<String> = google.lines().into_iter().map(|line| line.split('?').next().unwrap().to_string()).collect();
+        assert_eq!(lines, ["GET /drive/v3/files", "GET /drive/v3/files", "GET /drive/v3/files", "GET /drive/v3/files/root", "GET /drive/v3/files/y2024"], "no page after the second, and not Work above 2024");
     }
 
     #[test]

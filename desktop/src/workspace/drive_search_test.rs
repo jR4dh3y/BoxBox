@@ -27,8 +27,9 @@ fn file(id: &str, name: &str, folder: bool, parent: &str) -> String {
 
 const SEARCH: &str = "(name contains 'report' or fullText contains 'report') and trashed = false";
 
-/// My Drive (`0Aroot`) holds Docs and a report.txt; Docs holds another
-/// report.txt and, on Drive's second page of results, a report plan.
+/// My Drive (`0Aroot`) holds Docs, .secret and a report.txt; Docs holds
+/// another report.txt and, on Drive's second page of results, a report plan.
+/// A notes.txt is in .secret, and another in Docs on the next page.
 fn google(broken: Arc<AtomicUsize>) -> FakeServer {
     FakeServer::start(move |request| {
         let q = request.query("q").unwrap_or_default();
@@ -36,6 +37,9 @@ fn google(broken: Arc<AtomicUsize>) -> FakeServer {
             ("/drive/v3/about", _) => Reply::json(r#"{"storageQuota":{"limit":"1000","usage":"100"}}"#),
             ("/drive/v3/files/root", _) => Reply::json(file("0Aroot", "My Drive", true, "none")),
             ("/drive/v3/files/docs", _) => Reply::json(file("docs", "Docs", true, "0Aroot")),
+            ("/drive/v3/files/secret", _) => Reply::json(file("secret", ".secret", true, "0Aroot")),
+            ("/drive/v3/files", None) if q.contains("'notes'") => Reply::json(format!(r#"{{"nextPageToken":"n2","files":[{}]}}"#, file("notes-a", "notes.txt", false, "secret"))),
+            ("/drive/v3/files", Some("n2")) if q.contains("'notes'") => Reply::json(format!(r#"{{"files":[{}]}}"#, file("notes-b", "notes.txt", false, "docs"))),
             ("/drive/v3/files", _) if q == "'root' in parents and trashed = false" => Reply::json(format!(r#"{{"files":[{},{}]}}"#, file("docs", "Docs", true, "0Aroot"), file("report-b", "report.txt", false, "0Aroot"))),
             ("/drive/v3/files", None) if q.contains("'broken'") && broken.fetch_add(1, Ordering::SeqCst) == 0 => Reply::status(500, r#"{"error":{"code":500,"message":"Backend Error"}}"#),
             ("/drive/v3/files", None) if q.contains("'broken'") => Reply::json(format!(r#"{{"files":[{}]}}"#, file("fixed", "broken.txt", false, "0Aroot"))),
@@ -167,7 +171,7 @@ fn a_failed_search_retries_and_an_answer_for_older_text_is_dropped(cx: &mut Test
     settle(cx);
     assert_eq!(names(&view, cx), ["broken.txt"]);
 
-    // Two searches out at once: whichever answers last, the newer text's results show.
+    // The text changes before the older search is sent: it stops, and Google hears only the newer text.
     view.update(cx, |workspace, cx| {
         let id = workspace.pane().id;
         for text in ["old", "new"] {
@@ -178,7 +182,24 @@ fn a_failed_search_retries_and_an_answer_for_older_text_is_dropped(cx: &mut Test
     settle(cx);
     assert_eq!(names(&view, cx), ["new.txt"]);
     let asked = searches(&google);
-    assert!(asked.iter().any(|q| q.contains("'old'")) && asked.iter().any(|q| q.contains("'new'")), "both were sent: {asked:?}");
+    assert!(!asked.iter().any(|q| q.contains("'old'")) && asked.iter().any(|q| q.contains("'new'")), "only the newer text was sent: {asked:?}");
+    assert!(boxbox.requests().is_empty(), "the BoxBox server heard: {:?}", boxbox.requests());
+}
+
+#[gpui::test]
+fn a_result_inside_a_hidden_folder_stays_hidden_and_the_next_page_follows(cx: &mut TestAppContext) {
+    let boxbox = BoxBoxServer::start(&[], Behaviour::Works);
+    let google = google(Arc::default());
+    let (view, cx, _fixture) = my_drive(cx, &google, &boxbox);
+    search_for(cx, "notes");
+    // The first page holds only the notes in .secret, which hidden files keep out of sight.
+    assert_eq!(paths(&view, cx), ["my-drive/docs/notes-b"]);
+    assert_eq!(searches(&google).len(), 2, "the next page came at once");
+    view.read_with(cx, |workspace, _| {
+        let pane = workspace.pane();
+        assert!(matches!(pane.search, Search::Done) && pane.more == crate::pane::More::None);
+        assert!(pane.placeholder().is_none());
+    });
     assert!(boxbox.requests().is_empty(), "the BoxBox server heard: {:?}", boxbox.requests());
 }
 

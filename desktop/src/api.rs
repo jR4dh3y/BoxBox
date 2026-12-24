@@ -2,6 +2,7 @@
 //! HTTP server, or a Google Drive reached directly from this device.
 
 use std::path::{Path, PathBuf};
+use std::sync::atomic::AtomicBool;
 
 use anyhow::{Context as _, Result};
 use serde::{Deserialize, Serialize};
@@ -415,12 +416,13 @@ impl Api {
     }
 
     /// One page of the provider's own search, as `filters` narrow it, from the
-    /// folder at `path`; `page` is where the last page said to go on.
-    pub(crate) fn search_page(&self, path: &str, text: &str, filters: &drive::search::Filters, now: chrono::DateTime<chrono::Local>, page: Option<&str>) -> Result<drive::search::Results> {
+    /// folder at `path`; `page` is where the last page said to go on. Sends
+    /// nothing more once `stop` is set.
+    pub(crate) fn search_page(&self, path: &str, text: &str, filters: &drive::search::Filters, now: chrono::DateTime<chrono::Local>, page: Option<&str>, stop: &AtomicBool) -> Result<drive::search::Results> {
         let _span = crate::profile::span("api.search_page").with(|| path.to_string());
         match &self.provider {
             Provider::Local(_) | Provider::Remote(_) => anyhow::bail!("this location searches by name"),
-            Provider::Drive(drive) => drive.search(path, text, filters, now, page),
+            Provider::Drive(drive) => drive.search(path, text, filters, now, page, stop),
         }
     }
 

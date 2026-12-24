@@ -1,7 +1,8 @@
 //! Google Drive's own search in a pane: the first page whenever the text or
 //! a filter changes, the next page as the list shows its last rows, and a
-//! spinner only once a search has taken a moment. Answers for an older
-//! search are dropped. Every request goes to Google, none to a BoxBox server.
+//! spinner only once a search has taken a moment. An older search stops
+//! asking Google, and its answers are dropped. Every request goes to
+//! Google, none to a BoxBox server.
 
 use gpui::Context;
 
@@ -73,14 +74,14 @@ impl Workspace {
     /// Sends the first page of a pane's Drive search.
     pub(crate) fn run_drive_search(&mut self, pane_id: usize, cx: &mut Context<Self>) {
         let Some(pane) = self.pane_mut_by_id(pane_id) else { return };
-        let Some((generation, text, _)) = pane.begin_search() else { return };
+        let Some((generation, text, stop)) = pane.begin_search() else { return };
         let (api, path, filters, now, view) = (pane.api.clone(), pane.path.clone(), pane.filters, pane.searched_at, pane.search_view());
         let journey = crate::profile::journey("search: complete", || text.clone());
         self.draw_after_spinner_delay(cx);
         cx.spawn(async move |this, cx| {
             let result = cx
                 .background_executor()
-                .spawn(async move { api.search_page(&path, &text, &filters, now, None).map(|results| (arrange(results.items, view), results.next)) })
+                .spawn(async move { api.search_page(&path, &text, &filters, now, None, &stop).map(|results| (arrange(results.items, view), results.next)) })
                 .await;
             this.update(cx, |this, cx| {
                 let Some(changed) = this.pane_mut_by_id(pane_id).and_then(|pane| pane.finish_first_page(generation, result, view)) else { return };
@@ -107,14 +108,14 @@ impl Workspace {
 
     fn send_more(&mut self, target: PaneTarget, cx: &mut Context<Self>) {
         let Some(pane) = self.pane_mut_by_id(target.0) else { return };
-        let Some((generation, next)) = pane.begin_more() else { return };
+        let Some((generation, next, stop)) = pane.begin_more() else { return };
         let text = crate::search::active_query(&pane.search_input).unwrap_or_default().to_string();
         let (api, path, filters, now, view) = (pane.api.clone(), pane.path.clone(), pane.filters, pane.searched_at, pane.search_view());
         self.draw_after_spinner_delay(cx);
         cx.spawn(async move |this, cx| {
             let result = cx
                 .background_executor()
-                .spawn(async move { api.search_page(&path, &text, &filters, now, Some(&next)).map(|results| (arrange(results.items, view), results.next)) })
+                .spawn(async move { api.search_page(&path, &text, &filters, now, Some(&next), &stop).map(|results| (arrange(results.items, view), results.next)) })
                 .await;
             this.update(cx, |this, cx| {
                 let Some(resort) = this.pane_mut_by_id(target.0).and_then(|pane| pane.finish_more(generation, result, view)) else { return };
