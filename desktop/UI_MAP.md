@@ -96,7 +96,7 @@ Most valuable first.
 | `PathEditor.svelte` | location suggestions | keep | ✗ | ✗ |
 | `SearchBar.svelte` | search field | keep | ✓ `search.rs` | ✓ `TextField` per pane; matching, ranking and the walk are in `search.rs` and `local/search.rs` (see Search below) |
 | `AddMenu.svelte` | **+** menu: new file, folder, upload | keep (upload → copy in) | ◐ context menu only | ✓ `ui/toolbar.rs` on `ContextMenu`; local folders say “Copy files here…” |
-| `Sidebar.svelte` | drives, places, devices, Trash, favorites | keep | ✓ `ui/sidebar.rs`, `devices.rs` | ✓ `components/sidebar.rs` (`SidebarSection`, `NavItem`), one Drives section: Overview, the system drive, then disks, phones and shares from UDisks2 and GVfs (`ui/devices.rs`), then each paired server's drives with the server's name, the same in every tab; Home is a place; rows take drops, a server's drives too, and this computer's rows still do while the pane is on a server; folders dropped on Favorites are pinned |
+| `Sidebar.svelte` | drives, places, devices, Trash, favorites | keep | ✓ `ui/sidebar.rs`, `devices.rs` | ✓ `components/sidebar.rs` (`SidebarSection`, `NavItem`), one Drives section: Overview, the system drive, then disks, phones and shares from UDisks2 and GVfs (`ui/devices.rs`), then each paired server's drives with the server's name, then Add location, the same in every tab; Home is a place; rows take drops, a server's drives too, and this computer's rows still do while the pane is on a server; folders dropped on Favorites are pinned |
 | `StatusBar.svelte` | counts, selection size, view switch | keep | ✓ `ui/status_bar.rs` | ✓ `ui/status_bar.rs` |
 | `LoadError.svelte` | folder load failure | keep | ◐ inline text | ◐ inline text |
 
@@ -157,6 +157,13 @@ threads (`thumbnail_queue.rs`). Installed freedesktop thumbnailers are still to 
 | Browse | ✓ `api/drive.rs` (the provider: ID paths `my-drive/<folderId>/…/<fileId>`, names cached per account for the path bar, tabs and Back menu, hostile names made safe) on `google/drive.rs` (Drive API v3 behind the `DriveEngine` interface: `files.list` by parent with every page, `files.get`, `about.get`). My Drive sits in the sidebar and on the Overview as Google Drive · Direct with the account and its quota, which Refresh asks for again; a typed path's folder names are looked up off the UI thread. Not yet: Shared with me, shared drives |
 | Read-only | ✓ `api::Capabilities`: nothing new, no rename, delete, paste, drop, Trash, shared links, copy out, preview, thumbnails or search; such controls are hidden or say so. A file opens in Google Drive (its `webViewLink`, https only); Properties shows its owner, a Google type, a shortcut's target and whether its owner turned downloads off |
 | Provider identity | ✓ `api::ProviderId` (this computer, a server by URL, a Google connection by id) replaces "no server URL means local" in transfers, favorites, folder views, folder looks, drive names, thumbnails, history and drag and drop. Drive folders cannot be favorites yet |
+
+## First run and Add location
+
+| Behaviour | Local |
+|---|---|
+| Choose a starting point | ✓ `workspace/starting_point.rs`, `ui/starting_point.rs` (the web's `onboarding/StartingPoint.svelte` card on `Modal`): the first launch on a profile opens with Use local files, Pair a BoxBox server (Settings → Connections at Add server connection), Connect Google Drive (the Google Drive sign-in; only when `GoogleDrives::connect_offered`, which is BoxBox's own client built in) and Skip for now. Tab and the arrows move between the choices, Enter or Space takes one. Any choice, the ✕ and Escape answer it for good (`starting_point` in `desktop-settings.json`, read with the desktop settings at launch, no extra file read). A profile with `desktop-settings.json` or `settings.json` from an earlier BoxBox, or with a saved server or Google account, counts as answered. It opens after the window's first frame, so the folder paints as soon as it would without it |
+| Add location | ✓ the last row of the sidebar's Drives, where Nautilus has Other Locations: the same card with the server and Google Drive choices and Close |
 
 ## Settings
 

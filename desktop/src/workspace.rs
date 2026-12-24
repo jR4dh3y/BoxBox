@@ -44,6 +44,7 @@ pub(crate) mod item_actions;
 pub(crate) mod move_to;
 pub(crate) mod run;
 pub(crate) mod startup;
+pub(crate) mod starting_point;
 pub(crate) mod properties;
 use properties::PropertiesState;
 pub(crate) mod rename;
@@ -205,10 +206,17 @@ impl Preferences {
     }
 
     pub(crate) fn load() -> Self {
-        fs::read(crate::persist::PREFERENCES.path())
-            .ok()
-            .and_then(|bytes| serde_json::from_slice(&bytes).ok())
-            .unwrap_or_default()
+        Self::saved().unwrap_or_default()
+    }
+
+    /// The preferences file, or `None` on a profile that never saved one. A
+    /// file BoxBox cannot read gives the defaults.
+    pub(crate) fn saved() -> Option<Self> {
+        match fs::read(crate::persist::PREFERENCES.path()) {
+            Ok(bytes) => Some(serde_json::from_slice(&bytes).unwrap_or_default()),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+            Err(_) => Some(Self::default()),
+        }
     }
 
     fn encode(&self) -> Result<Vec<u8>, String> {
@@ -322,6 +330,7 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("up", LocationUp, Some("LocationField")),
     ]);
     keyboard::bind_keys(cx);
+    starting_point::bind_keys(cx);
     crate::quick_look::bind_keys(cx);
 }
 
@@ -424,6 +433,8 @@ pub struct Workspace {
     /// The last move to Trash or rename, for Ctrl+Z.
     pub(crate) last_undo: Option<undo::Undo>,
     pub(crate) shortcuts_open: bool,
+    /// "Choose a starting point" or Add location, while it is open.
+    pub(crate) starting_point: Option<starting_point::OpenCard>,
     /// Quick Look over the folder, while it is open.
     pub(crate) quick_look: Option<Entity<crate::quick_look::QuickLook>>,
     /// Square crops of the thumbnails in Quick Look's strip.
@@ -498,6 +509,7 @@ impl Workspace {
         window.focus(&focus_handle, cx);
         let startup::Startup { api, preferences, desktop_settings, folder_views, drive_names, path: initial_path, fallback, prefetch } = start;
         let last_location = Some(initial_path.clone());
+        let first_run = desktop_settings.starting_point == crate::settings_state::StartingPoint::Unanswered;
         let mono = fonts.mono.clone();
         let details_preview = cx.new(|_| crate::quick_look::panel::PanelPreview::new(crate::theme::BORDER_FOCUS, mono));
         cx.subscribe(&details_preview, |_, _, _: &crate::quick_look::panel::LiveChanged, cx| cx.notify()).detach();
@@ -643,6 +655,7 @@ impl Workspace {
             confirm: None,
             last_undo: None,
             shortcuts_open: false,
+            starting_point: None,
             quick_look: None,
             strip_tiles: Default::default(),
             details_preview,
@@ -701,6 +714,9 @@ impl Workspace {
         workspace.load_special_folders(cx);
         workspace.connect_servers(cx);
         workspace.connect_google_drives(cx);
+        if first_run {
+            workspace.offer_starting_point(cx);
+        }
         workspace.watch_trash(cx);
         workspace.load_bookmarks(cx);
         #[cfg(target_os = "linux")]
@@ -1542,6 +1558,7 @@ impl Workspace {
             || self.devices.prompt.is_some()
             || self.transfer_question.is_some()
             || self.shortcuts_open
+            || self.starting_point.is_some()
             || self.settings_open
             || self.properties.is_some()
             || self.operation_dialog.is_some()
@@ -1555,6 +1572,7 @@ impl Workspace {
         else if self.devices.prompt.is_some() { self.cancel_credentials(window, cx); }
         else if self.transfer_question.is_some() { self.answer_transfer(crate::transfer::Answer::Cancel, cx); }
         else if self.shortcuts_open { self.shortcuts_open = false; }
+        else if self.starting_point.is_some() { self.close_starting_point(window, cx); }
         else if self.settings_open { self.settings_open = false; self.settings_panel.dialog = None; }
         else if self.customize.take().is_some() {}
         else if self.properties.take().is_some() || self.context_menu.take().is_some() || self.drop_menu.take().is_some() {}
@@ -1693,7 +1711,11 @@ impl Render for Workspace {
                 .child(self.render_browser(PaneTarget(secondary.id), window, cx));
         }
         div()
-            .key_context(if self.dialog_open() { "BrowseWorkspace Dialog" } else { "BrowseWorkspace" })
+            .key_context(match (self.starting_point_on_top(), self.dialog_open()) {
+                (true, _) => "BrowseWorkspace Dialog StartingPoint",
+                (false, true) => "BrowseWorkspace Dialog",
+                (false, false) => "BrowseWorkspace",
+            })
             .track_focus(&self.focus_handle)
             // Selected text lasts until the next press; a key clears it in `new`.
             .capture_any_mouse_down(cx.listener(|this, _, _, cx| this.clear_text_selection(cx)))
@@ -1768,6 +1790,9 @@ impl Render for Workspace {
                 cx.notify();
             }))
             .on_action(cx.listener(Self::operation_escape))
+            .on_action(cx.listener(|this, _: &starting_point::NextChoice, _, cx| this.step_choice(true, cx)))
+            .on_action(cx.listener(|this, _: &starting_point::PreviousChoice, _, cx| this.step_choice(false, cx)))
+            .on_action(cx.listener(|this, _: &starting_point::TakeChoice, window, cx| this.take_choice(window, cx)))
             .relative()
             .size_full()
             .flex()
@@ -1798,6 +1823,7 @@ impl Render for Workspace {
             .when(self.place_menu.is_some(), |root| root.child(self.render_place_menu(cx)))
             .when(self.drop_menu.is_some(), |root| root.child(self.render_drop_menu(cx)))
             .when(self.properties.is_some(), |root| root.child(self.render_properties(cx)))
+            .when(self.starting_point.is_some(), |root| root.child(self.render_starting_point(cx)))
             .child(self.render_notices(window, cx))
             .when(cfg!(target_os = "linux"), |root| {
                 #[cfg(target_os = "linux")]
@@ -1823,3 +1849,5 @@ mod features_test;
 mod move_to_test;
 #[cfg(all(test, target_os = "linux"))]
 mod google_drive_test;
+#[cfg(all(test, target_os = "linux"))]
+mod starting_point_test;

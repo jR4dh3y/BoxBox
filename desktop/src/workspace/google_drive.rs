@@ -116,6 +116,12 @@ impl GoogleDrives {
         !self.refreshing.is_empty() || self.states.values().any(|state| matches!(state, DriveState::Connecting(_)))
     }
 
+    /// Whether Connect Google Drive is offered outside Settings: a person can
+    /// finish it with clicks alone, because this build has BoxBox's own client.
+    pub fn connect_offered(&self) -> bool {
+        self.config.built_in.is_some()
+    }
+
     /// Drops a waiting open: the user went elsewhere.
     pub fn forget_wanted(&mut self) {
         self.wanted = None;

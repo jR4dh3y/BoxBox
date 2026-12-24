@@ -28,6 +28,7 @@ mod settings;
 mod shortcuts;
 pub(crate) use settings::SettingsField;
 mod sidebar;
+mod starting_point;
 mod status_bar;
 mod tabs;
 mod trash;

@@ -76,6 +76,20 @@ pub(crate) struct DriveConnection {
     pub(crate) client_id: String,
 }
 
+/// Whether this profile has answered "Choose a starting point". A profile is
+/// new only with no settings file and no saved server or Google account
+/// (`Startup::deferred`); a file from before the card has no
+/// `starting_point`, and loads as answered.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum StartingPoint {
+    /// The first launch: the window opens with the card.
+    Unanswered,
+    /// Any choice, Skip for now or Escape.
+    #[default]
+    Answered,
+}
+
 #[derive(Serialize, Deserialize)]
 #[serde(default)]
 pub(crate) struct DesktopSettings {
@@ -91,6 +105,7 @@ pub(crate) struct DesktopSettings {
     /// Google accounts signed in on this computer. A field of their own, which
     /// builds without Google Drive skip, so they still read every server.
     pub(crate) google_drives: Vec<DriveConnection>,
+    pub(crate) starting_point: StartingPoint,
     #[serde(skip)]
     pub(crate) load_error: Option<String>,
 }
@@ -106,17 +121,22 @@ impl Default for DesktopSettings {
             accent_from_wallpaper: true,
             connections: Vec::new(),
             google_drives: Vec::new(),
+            starting_point: StartingPoint::default(),
             load_error: None,
         }
     }
 }
 
 impl DesktopSettings {
+    /// The saved settings. With no file this may be the first launch, which
+    /// `Startup::deferred` settles with the preferences file.
     pub(crate) fn load() -> Self {
         let path = settings_path();
         let bytes = match fs::read(&path) {
             Ok(bytes) => bytes,
-            Err(error) if error.kind() == io::ErrorKind::NotFound => return Self::default(),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                return Self { starting_point: StartingPoint::Unanswered, ..Self::default() }
+            }
             Err(error) => {
                 return Self {
                     load_error: Some(format!("Could not read desktop settings: {error}")),
@@ -487,6 +507,17 @@ mod tests {
         assert_eq!((&again.connections, &again.google_drives, again.accent), (&settings.connections, &settings.google_drives, AccentColor::Rose));
         let before: DesktopSettings = serde_json::from_str(r#"{"accent":"green","connections":[{"id":"a1","name":"nas","url":"http://nas:8080"}]}"#).unwrap();
         assert_eq!((before.connections, before.google_drives, before.accent), (settings.connections, Vec::new(), AccentColor::Green));
+    }
+
+    #[test]
+    fn a_settings_file_from_before_the_card_counts_as_answered() {
+        let earlier: DesktopSettings = serde_json::from_str(r#"{"accent":"green","connections":[{"id":"a1","name":"nas","url":"http://nas:8080"}]}"#).unwrap();
+        assert_eq!(earlier.starting_point, StartingPoint::Answered);
+        let unanswered = DesktopSettings { starting_point: StartingPoint::Unanswered, ..DesktopSettings::default() };
+        let written: serde_json::Value = serde_json::from_slice(&unanswered.encode().unwrap()).unwrap();
+        assert_eq!(written["starting_point"], "unanswered");
+        // Reset to defaults keeps the card away.
+        assert_eq!(DesktopSettings::default().starting_point, StartingPoint::Answered);
     }
 
     #[test]
