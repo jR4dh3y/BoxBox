@@ -58,14 +58,16 @@ enum Shape {
 }
 
 impl Shape {
-    /// By the name the file is staged under: a Google Doc is previewed as a PDF.
-    /// One that gives no bytes shows its icon.
+    /// By the type its provider gives, else the name the file is staged
+    /// under: a Google Doc is previewed as a PDF. One that gives no bytes
+    /// shows its icon.
     fn of(api: &Api, item: &FileInfo) -> Option<Self> {
         let representation = api.representation(item, Purpose::Preview);
-        if representation.unavailable().is_some() {
+        if item.is_dir || representation.unavailable().is_some() {
             return None;
         }
-        match Kind::of(&representation.name, item.is_dir) {
+        let kind = representation.mime_type.as_deref().and_then(content::drawn_as);
+        match kind.unwrap_or_else(|| Kind::of(&representation.name, false)) {
             Kind::Image => Some(Self::Picture),
             Kind::Pdf => Some(Self::Page),
             Kind::Video => Some(Self::Video),

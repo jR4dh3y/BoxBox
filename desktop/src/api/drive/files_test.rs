@@ -114,7 +114,7 @@ fn docs_sheets_and_slides_convert_for_a_copy_and_for_a_preview() {
     for (id, name, mime_type) in cases {
         let item = listed(&drive, MY_DRIVE, id);
         let copy = drive.representation(&item, Purpose::Copy);
-        assert_eq!((copy.name.as_str(), copy.mime_type.as_str(), copy.form), (name, mime_type, Form::Export));
+        assert_eq!((copy.name.as_str(), copy.mime_type.as_deref(), copy.form), (name, Some(mime_type), Form::Export));
         let dir = Scratch::new();
         let path = fetch(&drive, &item, Purpose::Copy, &dir.0, None).unwrap();
         assert_eq!(dir.entries(), [name]);
@@ -163,6 +163,38 @@ fn an_oversized_export_and_a_locked_file_open_in_google_drive() {
     for id in ["big", "locked", "survey"] {
         assert_eq!(drive.web_link(&format!("my-drive/{id}")), Some(format!("https://drive.google.com/file/d/{id}/view")), "each opens in Google Drive");
     }
+}
+
+#[test]
+fn an_export_refusal_lasts_until_the_document_changes() {
+    let edited = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let changed = edited.clone();
+    let (google, drive) = drive(move |request| {
+        let doc = entry("big", "Plan", DOC, "");
+        let doc = if changed.load(std::sync::atomic::Ordering::Relaxed) { doc.replace("2026-01-02T03:04:05Z", "2026-01-03T09:00:00Z") } else { doc };
+        match request.path() {
+            "/drive/v3/files" => listing(&[doc]),
+            "/drive/v3/files/big" => Reply::json(doc),
+            "/drive/v3/files/big/export" => Reply::status(
+                403,
+                r#"{"error":{"code":403,"message":"This file is too large to be exported.","errors":[{"domain":"global","reason":"exportSizeLimitExceeded","message":"This file is too large to be exported."}]}}"#,
+            ),
+            _ => not_found(),
+        }
+    });
+    let dir = Scratch::new();
+    let big = listed(&drive, MY_DRIVE, "big");
+    assert!(fetch(&drive, &big, Purpose::Preview, &dir.0, None).is_err());
+    // A refresh of the folder, and of the item itself, keeps what Google said.
+    let big = listed(&drive, MY_DRIVE, "big");
+    assert_eq!(drive.representation(&big, Purpose::Copy).form, Form::WebOnly(WebOnly::TooLargeToExport));
+    drive.stat("my-drive/big").unwrap();
+    assert_eq!(drive.representation(&big, Purpose::Preview).form, Form::WebOnly(WebOnly::TooLargeToExport));
+    assert_eq!(google.lines().iter().filter(|line| line.contains("/export?")).count(), 1, "asked once");
+    // Edited since, it may be small enough now.
+    edited.store(true, std::sync::atomic::Ordering::Relaxed);
+    let big = listed(&drive, MY_DRIVE, "big");
+    assert_eq!(drive.representation(&big, Purpose::Copy).form, Form::Export);
 }
 
 /// My Drive holding shortcuts to a folder, to a file shared by link, and to an item that is gone.

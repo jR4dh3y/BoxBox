@@ -15,7 +15,9 @@ pub enum Purpose {
 pub struct Representation {
     /// Safe as a file name here and on a server, with the extension its type needs.
     pub name: String,
-    pub mime_type: String,
+    /// The type its provider gives, as Drive's `mimeType`, a shortcut's
+    /// target's, or what a conversion makes; `None` where only the name says.
+    pub mime_type: Option<String>,
     pub form: Form,
 }
 
@@ -31,12 +33,8 @@ pub enum Form {
 
 impl Representation {
     /// An item that arrives as it is, under its own name.
-    pub(crate) fn own(name: &str, is_dir: bool) -> Self {
-        let mime_type = match is_dir {
-            true => "inode/directory".to_string(),
-            false => crate::local::mime::from_name(std::path::Path::new(name)).unwrap_or_else(|| "application/octet-stream".into()),
-        };
-        Self { name: name.to_string(), mime_type, form: Form::Own }
+    pub(crate) fn own(name: &str) -> Self {
+        Self { name: name.to_string(), mime_type: None, form: Form::Own }
     }
 
     /// The reason it gives no bytes, as an error a copy or preview reports.

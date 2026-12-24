@@ -418,7 +418,7 @@ impl Api {
     /// known already; nothing is fetched.
     pub fn representation(&self, item: &FileInfo, purpose: Purpose) -> Representation {
         match &self.provider {
-            Provider::Local(_) | Provider::Remote(_) => Representation::own(&item.name, item.is_dir),
+            Provider::Local(_) | Provider::Remote(_) => Representation::own(&item.name),
             Provider::Drive(drive) => drive.representation(item, purpose),
         }
     }
