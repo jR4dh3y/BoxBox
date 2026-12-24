@@ -1,5 +1,6 @@
 import type { FileInfo } from '#lib/api/files.js';
 import type { SortDir, SortField } from '#lib/types/files.js';
+import { isHidden } from './hidden';
 
 // Natural order: "9.txt" before "10.txt". Case and accents only decide otherwise equal names.
 const collateNames = new Intl.Collator('en', { numeric: true }).compare;
@@ -45,6 +46,6 @@ export function sortFiles(
 
 /** Default ordering for pickers and suggestions, filtering hidden entries only when requested. */
 export function visibleByDefault(items: readonly FileInfo[], includeHidden: boolean): FileInfo[] {
-	const visible = includeHidden ? items : items.filter((item) => !item.name.startsWith('.'));
+	const visible = includeHidden ? items : items.filter((item) => !isHidden(item));
 	return sortFiles(visible, DEFAULT_SORT_BY, DEFAULT_SORT_DIR);
 }

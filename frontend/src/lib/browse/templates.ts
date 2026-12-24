@@ -2,6 +2,7 @@
 
 import type { FileInfo } from '#lib/api/files.js';
 import { basenameEnd } from './names.js';
+import { isHidden } from './hidden.js';
 
 export interface Template {
 	path: string;
@@ -10,10 +11,10 @@ export interface Template {
 	label: string;
 }
 
-/** The folder's entries other than dotfiles, by name regardless of case. */
+/** The folder's entries other than hidden ones, by name regardless of case. */
 export function templatesIn(items: readonly FileInfo[]): Template[] {
 	return items
-		.filter((item) => !item.name.startsWith('.'))
+		.filter((item) => !isHidden(item))
 		.map((item) => ({ item, key: item.name.toLowerCase() }))
 		.sort((left, right) => (left.key < right.key ? -1 : left.key > right.key ? 1 : 0))
 		.map(({ item }) => ({

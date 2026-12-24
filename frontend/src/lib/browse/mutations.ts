@@ -1,7 +1,20 @@
 import { isNativePath } from '#lib/api/desktop.js';
 import { createDirectory, createFile, deleteFile, rename, type FileInfo } from '#lib/api/files.js';
+import { setHidden } from '#lib/api/hidden.js';
 import { createChmodJob, createDeleteJob } from '#lib/api/jobs.js';
 import { jobsStore } from '#lib/stores/jobs.svelte.js';
+
+/** One request per item; the server edits each one's folder's .hidden in turn. */
+export async function setItemsHidden(
+	items: readonly FileInfo[],
+	hidden: boolean,
+	signal: AbortSignal
+): Promise<void> {
+	for (const item of items) {
+		signal.throwIfAborted();
+		await setHidden(item.path, hidden, signal);
+	}
+}
 
 export function createItem(
 	type: 'file' | 'directory',

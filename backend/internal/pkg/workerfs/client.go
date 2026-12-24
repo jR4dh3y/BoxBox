@@ -239,6 +239,16 @@ func (c *Client) ReadDirLimit(name string, limit int) ([]fs.DirEntry, bool, erro
 	return entries(reply.Infos), reply.Truncated, nil
 }
 
+func (c *Client) ReadHiddenList(dir string) ([]byte, error) {
+	reply, _, err := c.call(request{Op: opReadHiddenList, Path: rawString(dir)})
+	return reply.Data, err
+}
+
+func (c *Client) SetHidden(dir, name string, hidden bool) (bool, error) {
+	reply, _, err := c.call(request{Op: opSetHidden, Path: rawString(dir), Path2: rawString(name), Hidden: hidden})
+	return reply.OK, err
+}
+
 func (c *Client) ReadDirPreview(name string, includeHidden bool) ([]fs.FileInfo, error) {
 	reply, _, err := c.call(request{Op: opReadDirPreview, Path: rawString(name), IncludeHidden: includeHidden})
 	if err != nil {

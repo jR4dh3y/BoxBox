@@ -134,6 +134,7 @@ impl Workspace {
         .selected(pane.is_selected(&item.path))
         .active(pane.active == Some(index))
         .cut(self.is_cut(pane, &item))
+        .hidden(item.is_hidden())
         .drop_target(self.drop_hover(cx) == Some(&folder))
         .zoom(self.preferences.grid_zoom)
         .width(width);

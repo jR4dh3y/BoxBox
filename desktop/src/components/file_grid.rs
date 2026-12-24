@@ -176,6 +176,8 @@ pub struct FileTile {
     selected: bool,
     active: bool,
     cut: bool,
+    /// Hidden by a dot name, its folder's `.hidden` or Windows' attribute: its content is greyed.
+    hidden: bool,
     drop_target: bool,
     metrics: GridMetrics,
     /// The tile's width when tiles share the pane's; the step's otherwise.
@@ -203,6 +205,7 @@ impl FileTile {
             selected: false,
             active: false,
             cut: false,
+            hidden: false,
             drop_target: false,
             metrics: GridMetrics::new(1),
             width: None,
@@ -273,6 +276,12 @@ impl FileTile {
         self
     }
 
+    /// Greys the icon and text, not the row, so a selection shows as strongly.
+    pub fn hidden(mut self, hidden: bool) -> Self {
+        self.hidden = hidden;
+        self
+    }
+
     /// A dragged item is over this folder and would be dropped into it.
     pub fn drop_target(mut self, drop_target: bool) -> Self {
         self.drop_target = drop_target;
@@ -310,6 +319,7 @@ impl RenderOnce for FileTile {
         let tile_width = self.width.unwrap_or(metrics.tile_width).max(metrics.tile_width);
         let group = SharedString::from(format!("file-tile-{}", self.id));
         let tone = c(self.tint.unwrap_or(if self.is_dir { FOLDER } else { TEXT_SECONDARY }));
+        let greyed = self.hidden && self.editor.is_none();
         // As tall as the zoom step says. A thumbnail sits in thumbnailClass's frame
         // (rounded border bg-surface-primary); an icon stands on its own, as in Thunar.
         let preview = div()
@@ -320,6 +330,7 @@ impl RenderOnce for FileTile {
             .items_center()
             .justify_center()
             .overflow_hidden()
+            .when(greyed, |slot| slot.opacity(super::file_list::HIDDEN_OPACITY))
             .map(|slot| match (self.thumbnail, self.image) {
                 (Some(image), _) => {
                     // A quarter of the icon's size, kept legible on the smallest tiles.
@@ -345,6 +356,7 @@ impl RenderOnce for FileTile {
             .mt(px(6.))
             .min_w_0()
             .overflow_hidden()
+            .when(greyed, |label| label.opacity(super::file_list::HIDDEN_OPACITY))
             .map(|label| match self.editor {
                 Some(editor) => label.child(div().text_size(px(13.)).child(editor)),
                 // text-[13px] leading-4, two lines at most, and always two lines tall, so

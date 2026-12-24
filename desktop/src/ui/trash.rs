@@ -19,7 +19,7 @@ use crate::workspace::{Load, Workspace};
 /// What the icon cache needs of a trashed item: its name and kind. It has no
 /// path a listing could read.
 fn icon_entry(item: &TrashItem) -> FileInfo {
-    FileInfo { name: item.name.clone(), path: String::new(), size: 0, is_dir: item.is_dir, hidden: false, mod_time: None }
+    FileInfo { name: item.name.clone(), path: String::new(), size: 0, is_dir: item.is_dir, hidden: crate::api::Hidden::No, mod_time: None }
 }
 
 impl Workspace {

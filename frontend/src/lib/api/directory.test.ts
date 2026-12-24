@@ -36,3 +36,22 @@ test('a symlink stays itself and carries what it points to', () => {
 		parseDirectory({ path: 'media', items: [{ ...link, link: { isDir: 'yes' } }] })
 	);
 });
+test('an entry its folder lists in .hidden is marked, and others carry no flag', () => {
+	const { items } = parseDirectory({
+		path: 'media',
+		items: [
+			{ ...entry, name: 'listed', hidden: true },
+			{ ...entry, name: 'shown', hidden: false },
+			{ ...entry, name: 'plain' }
+		]
+	});
+	assert.deepEqual(
+		items.map((item) => [item.name, 'hidden' in item ? item.hidden : 'none']),
+		[
+			['listed', true],
+			['shown', 'none'],
+			['plain', 'none']
+		]
+	);
+	assert.throws(() => parseDirectory({ path: 'media', items: [{ ...entry, hidden: 'yes' }] }));
+});

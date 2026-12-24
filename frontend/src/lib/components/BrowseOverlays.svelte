@@ -191,6 +191,13 @@
 	{/await}
 {/if}
 
+{#if hover.cards?.place.state.kind === 'shown'}
+	{@const card = hover.cards.place.state}
+	{#await import('#lib/components/PlaceHoverCard.svelte') then { default: PlaceHoverCard }}
+		<PlaceHoverCard {card} />
+	{/await}
+{/if}
+
 {#if hover.cards?.file.state.kind === 'shown'}
 	{@const card = hover.cards.file.state}
 	{#await import('#lib/components/FileHoverCard.svelte') then { default: FileHoverCard }}

@@ -571,3 +571,34 @@ func TestClientInfosIdentifyTheSameFile(t *testing.T) {
 		t.Fatal("two files are the same file")
 	}
 }
+
+func TestHiddenListWorkerConfinesEdits(t *testing.T) {
+	client, _ := startWorker(t)
+	dir := t.TempDir()
+	const name = "file-\xff"
+	if listed, err := client.SetHidden(dir, name, true); err != nil || !listed {
+		t.Fatalf("hide = %v, %v", listed, err)
+	}
+	if data, err := client.ReadHiddenList(dir); err != nil || string(data) != name+"\n" {
+		t.Fatalf("list = %q, %v", data, err)
+	}
+	link := filepath.Join(t.TempDir(), "swapped")
+	if err := os.Symlink(dir, link); err != nil {
+		t.Fatal(err)
+	}
+	if names := filesystem.HiddenNames(client, link); len(names) != 0 {
+		t.Fatalf("redirected names = %v", names)
+	}
+	if _, err := client.SetHidden(link, name, false); !errors.Is(err, fs.ErrPermission) {
+		t.Fatalf("redirected edit = %v", err)
+	}
+	if listed, err := client.SetHidden(dir, name, false); err != nil || listed {
+		t.Fatalf("unhide = %v, %v", listed, err)
+	}
+	if err := os.Symlink("elsewhere", filepath.Join(dir, filesystem.HiddenListName)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := client.SetHidden(dir, name, true); !errors.Is(err, filesystem.ErrHiddenListUnusable) {
+		t.Fatalf("linked list = %v", err)
+	}
+}

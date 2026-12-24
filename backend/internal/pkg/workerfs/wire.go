@@ -40,6 +40,8 @@ type operation string
 const (
 	opReadDir              operation = "readDir"
 	opReadDirLimit         operation = "readDirLimit"
+	opReadHiddenList       operation = "readHiddenList"
+	opSetHidden            operation = "setHidden"
 	opReadDirPreview       operation = "readDirPreview"
 	opReadDirFileInfoLimit operation = "readDirFileInfoLimit"
 	opEvalSymlinks         operation = "evalSymlinks"
@@ -72,6 +74,7 @@ type request struct {
 	Flag          int         `json:"flag,omitempty"`
 	Perm          fs.FileMode `json:"perm,omitempty"`
 	Limit         int         `json:"limit,omitempty"`
+	Hidden        bool        `json:"hidden,omitempty"`
 	IncludeHidden bool        `json:"includeHidden,omitempty"`
 	Data          []byte      `json:"data,omitempty"`
 }
@@ -175,6 +178,7 @@ var sentinels = map[string]error{
 	"permission":   fs.ErrPermission,
 	"invalid":      fs.ErrInvalid,
 	"invalid-path": filesystem.ErrInvalidPath,
+	"hidden-list":  filesystem.ErrHiddenListUnusable,
 	"no-readlink":  afero.ErrNoReadlink,
 	"too-large":    fdconn.ErrMessageTooLarge,
 }

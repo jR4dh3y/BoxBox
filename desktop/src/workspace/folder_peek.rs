@@ -95,11 +95,17 @@ fn fill_preview_slots<T>(mut dirs: impl Iterator<Item = T>, files: impl Iterator
 /// the folder's listing does.
 fn read(api: &Api, folder: &str, show_hidden: bool) -> Result<Vec<FileInfo>> {
     let real = api.local_path(folder)?.context("not a local folder")?;
+    #[cfg(unix)]
+    let listed = if show_hidden { Default::default() } else { crate::local::hidden_list::names(&real) };
     let mut dirs = Vec::new();
     let mut files = Vec::new();
     for entry in std::fs::read_dir(real)?.flatten().take(SCANNED) {
         let Ok(name) = entry.file_name().into_string() else { continue };
         if !show_hidden && name.starts_with('.') {
+            continue;
+        }
+        #[cfg(unix)]
+        if listed.contains(&name) {
             continue;
         }
         let is_dir = match entry.file_type() {
