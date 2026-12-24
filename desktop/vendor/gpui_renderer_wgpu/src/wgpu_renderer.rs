@@ -4181,11 +4181,11 @@ mod tests {
         let solid = solid_quad(0.0, 0.0, 10.0, 10.0, gpui::red());
         assert!(is_simple_quad(&solid));
 
-        let mut dashed = solid.clone();
+        let mut dashed = solid;
         dashed.border_style = BorderStyle::Dashed;
         assert!(!is_simple_quad(&dashed));
 
-        let mut gradient = solid.clone();
+        let mut gradient = solid;
         gradient.background = linear_gradient(
             0.0,
             linear_color_stop(gpui::red(), 0.0),
@@ -4193,7 +4193,7 @@ mod tests {
         );
         assert!(!is_simple_quad(&gradient));
 
-        let mut slash = solid.clone();
+        let mut slash = solid;
         slash.background = gpui::pattern_slash(gpui::red(), 2.0, 2.0);
         assert!(!is_simple_quad(&slash));
 
