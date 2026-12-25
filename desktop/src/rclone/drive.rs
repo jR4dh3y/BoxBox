@@ -1,16 +1,15 @@
 //! A Google Drive remote of rclone's as a Drive engine, by Drive ID:
 //! folders are listed with `<remote>,root_folder_id=<id>:`, files are
-//! copied by ID with `backend/command copyid` into a private folder that is
-//! read as rclone writes it, and Google's documents are converted through
+//! copied by ID with `backend/command copyid` into a private folder beside
+//! where they are going, followed as rclone writes them and then moved into
+//! place, and Google's documents are converted through
 //! `export_formats`. rclone has no call that reads one item by ID, so an
 //! item is known from the listing it came in. It gives no thumbnails and no
 //! web links, and its `query` reads every page of results before it answers
 //! and searches past the remote's root, so none of these is offered.
 
 use std::collections::HashMap;
-use std::fs::File;
-use std::io::{Read, Seek as _, SeekFrom};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
@@ -20,10 +19,10 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 
 use super::detect::Remote;
-use super::rcd::{Rcd, Refusal};
+use super::rcd::{Rcd, Refusal, Start};
 use super::{Locked, NotInRclone, Removed};
 use crate::api::drive::search::{Page, Query};
-use crate::api::drive::{DriveEngine, DriveFile, Gone, Offers, Quota, Shortcut, FOLDER, SHORTCUT};
+use crate::api::drive::{Bytes, DriveEngine, DriveFile, Filling, Gone, Offers, Quota, Shortcut, FOLDER, SHORTCUT};
 use crate::api::{Unavailable, WebOnly};
 use crate::transfer::TempDir;
 
@@ -56,10 +55,14 @@ impl RcloneEngine {
     }
 
     fn call<T: serde::de::DeserializeOwned>(&self, path: &str, input: &Value) -> Result<T> {
+        self.call_started(path, input).map(|(answer, _)| answer)
+    }
+
+    fn call_started<T: serde::de::DeserializeOwned>(&self, path: &str, input: &Value) -> Result<(T, Start)> {
         if self.removed.load(Ordering::Relaxed) {
             return Err(Removed.into());
         }
-        self.rcd.call(path, input).map_err(failure)
+        self.rcd.call_started(path, input).map_err(failure)
     }
 
     fn seen(&self) -> MutexGuard<'_, HashMap<String, DriveFile>> {
@@ -79,8 +82,9 @@ impl DriveEngine for RcloneEngine {
         let mut files = Vec::with_capacity(listing.list.len());
         for listed in listing.list {
             let (file, target) = listed.into_files(folder);
+            // What a target's own folder said of it wins over what a shortcut to it says.
             if let Some(target) = target {
-                seen.insert(target.id.clone(), target);
+                seen.entry(target.id.clone()).or_insert(target);
             }
             seen.insert(file.id.clone(), file.clone());
             files.push(file);
@@ -129,7 +133,9 @@ impl DriveEngine for RcloneEngine {
         Ok(Quota { limit, usage })
     }
 
-    fn open(&self, id: &str, export: Option<&str>) -> Result<Box<dyn Read + Send>> {
+    /// rclone writes the file into a private folder inside `dir`, which it
+    /// is then moved out of: the bytes are on disk once.
+    fn open(&self, id: &str, export: Option<&str>, dir: &Path) -> Result<Bytes> {
         #[derive(Deserialize)]
         struct Started {
             jobid: u64,
@@ -138,26 +144,26 @@ impl DriveEngine for RcloneEngine {
             None => String::new(),
             Some(mime_type) => format!(",export_formats={}", extension(mime_type).with_context(|| format!("rclone cannot convert to {mime_type}"))?),
         };
-        let folder = crate::transfer::temp_dir()?;
+        let folder = crate::transfer::temp_dir_in(dir, ".boxbox-rclone")?;
         let path = folder.path().join("download");
         let destination = path.to_str().context("the staging folder’s path is not text")?.to_string();
-        let started: Started = self.call(
+        let (started, start): (Started, Start) = self.call_started(
             "backend/command",
             &json!({
                 "command": "copyid",
                 "fs": self.fs(TOP, &options),
                 "arg": [id, destination],
                 "_async": true,
-                // Written in place from start to end, so it can be read as it grows:
-                // no partial name to rename, and no ranges in parallel that leave holes.
+                // Written in place from start to end, so its length says how far it has
+                // come: no partial name to rename, and no ranges in parallel that leave holes.
                 "_config": { "Inplace": true, "MultiThreadStreams": 0 },
             }),
         )?;
-        let mut download = Download { rcd: self.rcd.clone(), removed: self.removed.clone(), job: started.jobid, path, _folder: folder, offset: 0, done: false };
+        let mut download = Download { rcd: self.rcd.clone(), removed: self.removed.clone(), start, job: started.jobid, path, _folder: folder, length: 0, done: false };
         // A refusal before the first byte, such as a file whose owner turned
         // off downloading, is returned as the refusal it is.
         download.first_bytes()?;
-        Ok(Box::new(download))
+        Ok(Bytes::File(Box::new(download)))
     }
 
     fn thumbnail(&self, _: &str, _: u32) -> Result<Vec<u8>> {
@@ -191,7 +197,8 @@ impl Listed {
     /// The item, listed in `folder`, and for a shortcut its target. rclone
     /// lists a shortcut as its target under the shortcut's name, with the ID
     /// `<target>\t<shortcut>`, and one whose target is gone with its own ID
-    /// and a type of its own.
+    /// and a type of its own. Until the target's own folder is listed, its
+    /// type, not that name, says which extension its copy needs.
     fn into_files(self, folder: &str) -> (DriveFile, Option<DriveFile>) {
         let Listed { name, size, mime_type, mod_time, is_dir, id } = self;
         let modified = mod_time.as_deref().and_then(|time| chrono::DateTime::parse_from_rfc3339(time).ok()).map(|time| time.timestamp_millis());
@@ -256,16 +263,18 @@ fn failure(error: anyhow::Error) -> anyhow::Error {
     }
 }
 
-/// A file rclone is copying into a folder of its own, read as it grows.
+/// A file rclone is copying into a folder of its own, followed as it grows.
 /// Dropped before the copy ends, it stops the copy; the folder goes with it.
 struct Download {
     rcd: Arc<Rcd>,
     removed: Arc<AtomicBool>,
+    /// The rclone that runs the copy, which ends with it.
+    start: Start,
     job: u64,
     path: PathBuf,
     _folder: TempDir,
-    /// How much of the file has been read.
-    offset: u64,
+    /// How long the file was when last seen.
+    length: u64,
     /// The copy has finished, so what is in the file is all there is.
     done: bool,
 }
@@ -287,7 +296,7 @@ impl Download {
         }
     }
 
-    /// Why to stop reading: the location was removed, or the transfer cancelled.
+    /// Why to stop: the location was removed, or the transfer cancelled.
     fn stopped(&self) -> Option<anyhow::Error> {
         if self.removed.load(Ordering::Relaxed) {
             return Some(Removed.into());
@@ -304,7 +313,7 @@ impl Download {
             #[serde(default)]
             error: String,
         }
-        let status: Status = self.rcd.call("job/status", &json!({ "jobid": self.job }))?;
+        let status: Status = self.rcd.call_on(self.start, "job/status", &json!({ "jobid": self.job }))?;
         self.done = status.finished;
         match status {
             Status { finished: true, success: false, error } => Err(failure(Refusal { message: error }.into())),
@@ -312,39 +321,46 @@ impl Download {
         }
     }
 
-    /// What rclone wrote past `offset`. The file is opened afresh each time:
-    /// a copy rclone starts over is a new file under the same name.
-    fn written(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
-        let mut file = match File::open(&self.path) {
-            Ok(file) => file,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(0),
-            Err(error) => return Err(error),
+    /// How much the file has grown past the longest it was seen. rclone may
+    /// start a copy over, so the file is looked up by name each time.
+    fn grown(&mut self) -> Result<u64> {
+        let length = match std::fs::metadata(&self.path) {
+            Ok(metadata) => metadata.len(),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => 0,
+            Err(error) => return Err(error.into()),
         };
-        file.seek(SeekFrom::Start(self.offset))?;
-        let read = file.read(buffer)?;
-        self.offset += read as u64;
-        Ok(read)
+        let grown = length.saturating_sub(self.length);
+        self.length = self.length.max(length);
+        Ok(grown)
     }
 }
 
-impl Read for Download {
-    fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
+impl Filling for Download {
+    fn grow(&mut self) -> Result<u64> {
         loop {
-            if self.removed.load(Ordering::Relaxed) {
-                return Err(std::io::Error::other(Removed));
-            }
             if let Some(stopped) = self.stopped() {
-                return Err(std::io::Error::other(format!("{stopped:#}")));
+                return Err(stopped);
             }
-            let read = self.written(buffer)?;
-            if read > 0 || self.done {
-                return Ok(read);
+            // Seen before asking, so what a finished copy wrote last is counted.
+            let done = self.done;
+            let grown = self.grown()?;
+            if grown > 0 || done {
+                return Ok(grown);
             }
-            self.ask().map_err(|error| std::io::Error::other(format!("{error:#}")))?;
+            self.ask()?;
             if !self.done {
                 std::thread::sleep(POLL);
             }
         }
+    }
+
+    fn keep(self: Box<Self>, target: &Path) -> Result<()> {
+        anyhow::ensure!(self.done, "rclone has not finished the copy");
+        // As private as a file BoxBox writes itself.
+        #[cfg(unix)]
+        std::fs::set_permissions(&self.path, <std::fs::Permissions as std::os::unix::fs::PermissionsExt>::from_mode(0o600))?;
+        std::fs::rename(&self.path, target)?;
+        Ok(())
     }
 }
 
@@ -353,7 +369,8 @@ impl Drop for Download {
         if self.done {
             return;
         }
-        let _ = self.rcd.call::<Value>("job/stop", &json!({ "jobid": self.job }));
+        // Never starts rclone: once the rclone that ran the copy has stopped, so has the copy.
+        let _ = self.rcd.call_on::<Value>(self.start, "job/stop", &json!({ "jobid": self.job }));
         // Until rclone lets go of the file, so its folder can go too.
         let deadline = Instant::now() + Duration::from_secs(2);
         while !self.done && Instant::now() < deadline && self.ask().is_ok() {
@@ -450,15 +467,50 @@ mod tests {
         assert_eq!((copied[0]["command"].as_str(), copied[0]["arg"][0].as_str(), copied[0]["fs"].as_str()), (Some("copyid"), Some("dupB"), Some("Personal Drive,root_folder_id=root:")));
         assert_eq!(copied[0]["_config"], json!({"Inplace": true, "MultiThreadStreams": 0}));
         assert_eq!(copied[0]["_async"], true);
-        // rclone wrote into a private folder, which is gone now.
+        // rclone wrote into a private folder beside the copy, which is gone now.
         let staged = std::path::Path::new(copied[0]["arg"][1].as_str().unwrap());
+        assert_eq!(staged.parent().unwrap().parent(), Some(dir.0.as_path()), "{}", staged.display());
         assert!(!staged.parent().unwrap().exists(), "{}", staged.display());
+        assert_eq!(dir.entries(), ["report.txt"]);
+        // The copy is the file rclone wrote, moved into place: its bytes were on disk once.
+        #[cfg(unix)]
+        assert_eq!(rclone.written(), [std::os::unix::fs::MetadataExt::ino(&std::fs::metadata(&path).unwrap())]);
 
         // A shortcut to it copies its target, by the target's ID.
         let shortcut = item(&api, "my-drive", "sFile1");
+        assert_eq!(shortcut.name, "report link", "shown under its own name");
+        // Copied as Drive's own engine names it: with its target's extension, from the shared representation.
+        assert_eq!(api.representation(&shortcut, Purpose::Copy).name, "report link.txt");
         let path = fetch(&api, &shortcut, Purpose::Copy, &dir.0).unwrap();
-        assert_eq!((path.file_name().unwrap().to_str().unwrap(), std::fs::read(&path).unwrap()), ("report link", SECOND_REPORT.to_vec()));
+        assert_eq!((path.file_name().unwrap().to_str().unwrap(), std::fs::read(&path).unwrap()), ("report link.txt", SECOND_REPORT.to_vec()));
         assert_eq!(inputs(&rclone, "backend/command")[1]["arg"][0], "dupB");
+    }
+
+    #[test]
+    fn a_shortcut_to_a_file_in_a_folder_never_listed_takes_its_targets_extension() {
+        let rclone = FakeRclone::new();
+        // `Paper` leads to paper.pdf in a folder BoxBox has not listed; rclone lists it under the shortcut's name.
+        rclone.set_folder("root", json!([{"Path": "Paper", "Name": "Paper", "Size": 5, "MimeType": "application/pdf", "ModTime": "2026-01-02T03:04:05.000Z", "IsDir": false, "ID": "pdf1\tsPaper"}]));
+        rclone.set_file("pdf1", b"%PDF-");
+        let (api, _) = location(&rclone, personal());
+        let shortcut = item(&api, "my-drive", "sPaper");
+        assert_eq!(shortcut.name, "Paper", "shown under its own name");
+        let dir = Scratch::new();
+        for purpose in [Purpose::Copy, Purpose::Preview] {
+            assert_eq!(api.representation(&shortcut, purpose).name, "Paper.pdf");
+        }
+        // As the callers do: the target, looked up by ID, then the representation.
+        let resolved = api.resolve(&shortcut).unwrap();
+        let path = fetch(&api, &resolved, Purpose::Copy, &dir.0).unwrap();
+        assert_eq!((path.file_name().unwrap().to_str().unwrap(), std::fs::read(&path).unwrap()), ("Paper.pdf", b"%PDF-".to_vec()));
+        assert_eq!(inputs(&rclone, "backend/command")[0]["arg"][0], "pdf1");
+
+        // Once its own folder is listed, its own name stays, whatever a shortcut lists it as.
+        rclone.set_folder("fDocs", json!([{"Path": "paper.pdf", "Name": "paper.pdf", "Size": 5, "MimeType": "application/pdf", "ModTime": "2026-01-02T03:04:05.000Z", "IsDir": false, "ID": "pdf1"}]));
+        let engine = RcloneEngine::new(Arc::new(rclone.rcd()), personal(), Arc::new(AtomicBool::new(false)));
+        engine.list("fDocs").unwrap();
+        engine.list("root").unwrap();
+        assert_eq!(engine.get("pdf1").unwrap().name, "paper.pdf");
     }
 
     #[test]
@@ -489,8 +541,10 @@ mod tests {
         let rclone = FakeRclone::new();
         let removed = Arc::new(AtomicBool::new(false));
         let engine = RcloneEngine::new(Arc::new(rclone.rcd()), personal(), removed);
-        let error = engine.open("deleted1", None).err().expect("a refusal");
+        let dir = Scratch::new();
+        let error = engine.open("deleted1", None, &dir.0).err().expect("a refusal");
         assert!(error.downcast_ref::<Gone>().is_some(), "{error:#}");
+        assert!(dir.entries().is_empty(), "{:?}", dir.entries());
     }
 
     #[test]
@@ -519,6 +573,48 @@ mod tests {
         let before = rclone.calls().len();
         assert!(downloading.1.list("my-drive").unwrap_err().downcast_ref::<Removed>().is_some());
         assert_eq!(rclone.calls().len(), before, "nothing more was sent");
+    }
+
+    /// Starts copying the second report slowly, and waits for its first chunk.
+    fn copying(rclone: &FakeRclone, rcd: &Arc<Rcd>, removed: &Arc<AtomicBool>, dir: &Scratch) -> std::thread::JoinHandle<Result<PathBuf>> {
+        rclone.set_chunk_pause(Duration::from_millis(300));
+        let api = Api::rclone_drive("rclone-1".into(), "Personal Drive".into(), Box::new(RcloneEngine::new(rcd.clone(), personal(), removed.clone())));
+        let second = item(&api, "my-drive", "dupB");
+        let dir = dir.0.clone();
+        let downloading = std::thread::spawn(move || fetch(&api, &second, Purpose::Copy, &dir));
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !rclone.calls().iter().any(|call| call.path == "job/status") {
+            assert!(Instant::now() < deadline, "the download started");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        downloading
+    }
+
+    #[test]
+    fn removing_the_last_location_while_it_downloads_starts_no_rclone_to_stop_it() {
+        let rclone = FakeRclone::new();
+        let (rcd, removed, dir) = (Arc::new(rclone.rcd()), Arc::new(AtomicBool::new(false)), Scratch::new());
+        let downloading = copying(&rclone, &rcd, &removed, &dir);
+        // BoxBox stops rclone, now unused, before the download sees its location went.
+        rcd.stop();
+        removed.store(true, Ordering::Relaxed);
+        assert!(downloading.join().unwrap().is_err());
+        rclone.wait_stopped();
+        assert_eq!(rclone.launches(), 1, "nothing started rclone again to stop the copy");
+        assert!(!rcd.running());
+        assert!(dir.entries().is_empty(), "no partial file is left: {:?}", dir.entries());
+    }
+
+    #[test]
+    fn a_download_ends_with_the_rclone_that_ran_it() {
+        let rclone = FakeRclone::new();
+        let (rcd, removed, dir) = (Arc::new(rclone.rcd()), Arc::new(AtomicBool::new(false)), Scratch::new());
+        let downloading = copying(&rclone, &rcd, &removed, &dir);
+        rclone.kill();
+        let error = downloading.join().unwrap().unwrap_err();
+        assert!(error.chain().any(|cause| cause.is::<crate::rclone::rcd::Ended>()), "{error:#}");
+        assert!(dir.entries().is_empty(), "no partial file is left: {:?}", dir.entries());
+        assert_eq!(rclone.launches(), 1, "the copy does not start rclone again");
     }
 
     #[test]

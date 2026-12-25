@@ -255,7 +255,7 @@ impl Workspace {
             }
             storage.extend(remembered.iter().map(|drive| {
                 // The one the user opened says it is on its way.
-                let status = if self.servers.is_wanted(&server.id, Some(&drive.name)) { "Opening…" } else { status };
+                let status = if self.pending_opens.opens_server_drive(&server.id, &drive.name) { "Opening…" } else { status };
                 Storage::Remembered { server: server.clone(), drive: drive.clone(), status, reason: reason.clone(), wait }
             }));
         }

@@ -14,7 +14,41 @@ use anyhow::{bail, Result};
 pub struct Progress {
     done: Arc<AtomicU64>,
     total: Arc<AtomicU64>,
+    /// Bytes of items whose size is known only as they arrive, such as a
+    /// Google Doc converted on the way, once the first of them was asked for.
+    so_far: Arc<AtomicU64>,
+    arriving: Arc<AtomicBool>,
     cancelled: Arc<AtomicBool>,
+}
+
+/// How far a transfer has got, as far as it can say.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Reading {
+    /// Nothing measured or arrived yet.
+    Starting,
+    /// Only items of unknown size so far: how many of their bytes arrived.
+    SoFar(u64),
+    /// `done` of the `total` bytes known ahead, and the bytes so far of
+    /// items whose size is not, once one was asked for.
+    Measured { done: u64, total: u64, so_far: Option<u64> },
+}
+
+impl Reading {
+    pub fn new(done: u64, total: u64, so_far: Option<u64>) -> Self {
+        match (total, so_far) {
+            (0, None) => Reading::Starting,
+            (0, Some(so_far)) => Reading::SoFar(so_far),
+            (total, so_far) => Reading::Measured { done, total, so_far },
+        }
+    }
+
+    /// The share of the known bytes done, 0 to 100. Below 100 once part of
+    /// the transfer has no known size, since that part may still be arriving.
+    pub fn percent(self) -> Option<f64> {
+        let Reading::Measured { done, total, so_far } = self else { return None };
+        let most = if so_far.is_some() { 99. } else { 100. };
+        Some((done as f64 / total as f64 * 100.).min(most))
+    }
 }
 
 impl Progress {
@@ -25,6 +59,16 @@ impl Progress {
     /// Zero until the sources are measured.
     pub fn total(&self) -> u64 {
         self.total.load(Ordering::Relaxed)
+    }
+
+    /// Bytes of items whose size was not known ahead, once one was asked
+    /// for; they are in neither of the others.
+    pub fn so_far(&self) -> Option<u64> {
+        self.arriving.load(Ordering::Relaxed).then(|| self.so_far.load(Ordering::Relaxed))
+    }
+
+    pub fn reading(&self) -> Reading {
+        Reading::new(self.done(), self.total(), self.so_far())
     }
 
     pub fn cancel(&self) {
@@ -68,15 +112,36 @@ pub fn advance(bytes: u64) {
     });
 }
 
+/// Notes that an item whose size is not known ahead is asked for, so the
+/// share known ahead stops reading as the whole. Not on a leg another one
+/// counts (`uncounted`), where `arrived` adds to the total.
+pub fn arriving() {
+    if !UNCOUNTED.get() {
+        with_current(|progress| progress.arriving.store(true, Ordering::Relaxed));
+    }
+}
+
+/// Counts bytes of an item whose size was not known ahead as they arrive.
+/// On a leg another one counts, they join the total that leg counts against.
+pub fn arrived(bytes: u64) {
+    let counted = !UNCOUNTED.get();
+    with_current(|progress| {
+        let counter = if counted { &progress.so_far } else { &progress.total };
+        counter.fetch_add(bytes, Ordering::Relaxed);
+    });
+}
+
 /// Rolls back byte accounting when an attempt fails and can start over.
 pub fn attempt<T>(work: impl FnOnce() -> Result<T>) -> Result<T> {
-    let mut before = (0, 0);
-    with_current(|progress| before = (progress.done(), progress.total()));
+    let mut before = (0, 0, None);
+    with_current(|progress| before = (progress.done(), progress.total(), progress.so_far()));
     let result = work();
     if result.is_err() {
         with_current(|progress| {
             progress.done.store(before.0, Ordering::Relaxed);
             progress.total.store(before.1, Ordering::Relaxed);
+            progress.so_far.store(before.2.unwrap_or(0), Ordering::Relaxed);
+            progress.arriving.store(before.2.is_some(), Ordering::Relaxed);
         });
     }
     result
@@ -180,5 +245,40 @@ mod tests {
             assert!(succeeded.is_ok());
         });
         assert_eq!((progress.done(), progress.total()), (10, 10));
+    }
+
+    #[test]
+    fn bytes_of_unknown_size_never_read_as_finished() {
+        let progress = Progress::default();
+        progress.scope(|| {
+            // 10 bytes known ahead, all copied, before a conversion is asked for.
+            add_total(10);
+            advance(10);
+            assert_eq!(progress.reading().percent(), Some(100.));
+            let failed: Result<()> = attempt(|| {
+                arriving();
+                arrived(5);
+                bail!("cut")
+            });
+            assert!(failed.is_err());
+            assert_eq!(progress.reading(), Reading::Measured { done: 10, total: 10, so_far: None }, "rolled back with its attempt");
+            arriving();
+            assert_eq!(progress.reading().percent(), Some(99.), "asked for, it may take a while to start arriving");
+            arrived(3);
+            assert_eq!(progress.reading(), Reading::Measured { done: 10, total: 10, so_far: Some(3) });
+            // On a leg another counts, part of the total that leg counts against.
+            uncounted(|| arrived(4));
+            assert_eq!(progress.reading(), Reading::Measured { done: 10, total: 14, so_far: Some(3) });
+        });
+        let alone = Progress::default();
+        alone.scope(|| {
+            assert_eq!(alone.reading(), Reading::Starting);
+            uncounted(arriving);
+            assert_eq!(alone.reading(), Reading::Starting, "the counted leg says");
+            arriving();
+            arrived(3);
+            assert_eq!((alone.reading(), alone.reading().percent()), (Reading::SoFar(3), None));
+        });
+        assert_eq!(Reading::new(5, 10, None).percent(), Some(50.));
     }
 }

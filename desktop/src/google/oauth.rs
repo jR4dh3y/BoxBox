@@ -3,7 +3,7 @@
 //! 7636, S256) binds the answer to this run, and a random single-use `state`
 //! refuses an answer meant for another sign-in.
 
-use std::io::{BufRead as _, BufReader, Read as _, Write as _};
+use std::io::{BufRead as _, BufReader, ErrorKind, Read, Write as _};
 use std::net::{Ipv4Addr, TcpListener, TcpStream};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
@@ -19,8 +19,10 @@ pub(crate) const SIGN_IN_TIMEOUT: Duration = Duration::from_secs(5 * 60);
 /// A token is refreshed this long before Google says it expires.
 const EXPIRY_MARGIN: Duration = Duration::from_secs(60);
 const POLL: Duration = Duration::from_millis(50);
-/// The most of a browser's request that is read.
+/// The most of a browser's request, its line and headers, that is read.
 const MAX_REQUEST: u64 = 16 * 1024;
+/// The longest one connection to the listener is read.
+const CONNECTION_TIME: Duration = Duration::from_secs(2);
 
 #[derive(Clone, Debug)]
 pub(crate) struct AccessToken {
@@ -90,36 +92,42 @@ impl Pending {
         exchange(endpoints, client, &code, &self.redirect_uri, &self.verifier)
     }
 
+    /// Any web page or local process can reach the listener, so only the
+    /// answer carrying this sign-in's `state`, cancel or the timeout end the
+    /// wait. Connections are taken one at a time and none outlasts the
+    /// deadline, so a flood of them cannot either.
     fn wait(&self, cancel: &AtomicBool, timeout: Duration) -> Result<String> {
         let deadline = Instant::now() + timeout;
         loop {
             if cancel.load(Ordering::Relaxed) {
                 bail!("Cancelled");
             }
+            if Instant::now() >= deadline {
+                bail!("Signing in to Google was not finished in the browser within {} minutes.", timeout.as_secs().div_ceil(60));
+            }
             match self.listener.accept() {
                 Ok((stream, _)) => {
-                    if let Some(code) = self.answer(stream)? {
+                    if let Some(code) = self.answer(stream, deadline)? {
                         return Ok(code);
                     }
                 }
-                Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
-                    if Instant::now() >= deadline {
-                        bail!("Signing in to Google was not finished in the browser within {} minutes.", timeout.as_secs().div_ceil(60));
-                    }
-                    std::thread::sleep(POLL);
-                }
+                Err(error) if error.kind() == ErrorKind::WouldBlock => std::thread::sleep(POLL),
+                // A peer that gave up before it was accepted (Windows reports a reset).
+                Err(error) if matches!(error.kind(), ErrorKind::ConnectionAborted | ErrorKind::ConnectionReset) => {}
                 Err(error) => return Err(error).context("cannot receive Google's answer"),
             }
         }
     }
 
     /// Reads one request from the browser and answers it with a page. `None`
-    /// for anything that is not the redirect: a favicon, or a connection a
-    /// browser opened ahead and never used.
-    fn answer(&self, mut stream: TcpStream) -> Result<Option<String>> {
-        stream.set_nonblocking(false)?;
-        stream.set_read_timeout(Some(Duration::from_secs(2)))?;
-        let mut reader = BufReader::new((&stream).take(MAX_REQUEST));
+    /// for anything that is not this sign-in's redirect: a favicon, a
+    /// connection a browser opened ahead and never used, or a forged answer.
+    fn answer(&self, mut stream: TcpStream, deadline: Instant) -> Result<Option<String>> {
+        if stream.set_nonblocking(false).is_err() {
+            return Ok(None);
+        }
+        let until = (Instant::now() + CONNECTION_TIME).min(deadline);
+        let mut reader = BufReader::new(Until { stream: &stream, until }.take(MAX_REQUEST));
         let mut line = String::new();
         if reader.read_line(&mut line).is_err() {
             return Ok(None);
@@ -135,8 +143,8 @@ impl Pending {
             return Ok(None);
         };
         if redirect.state.as_deref() != Some(self.state.as_str()) {
-            respond(&mut stream, 400, "This answer was for another sign-in. Return to BoxBox and sign in again.");
-            bail!("The browser's answer was for another sign-in, so BoxBox refused it. Sign in again.");
+            respond(&mut stream, 400, "This page belongs to another sign-in. Use the newest Google page BoxBox opened.");
+            return Ok(None);
         }
         match redirect.outcome {
             Outcome::Code(code) => {
@@ -151,6 +159,24 @@ impl Pending {
                 }
             }
         }
+    }
+}
+
+/// A connection read until a fixed time, however slowly its peer sends:
+/// a read timeout alone restarts with every byte.
+struct Until<'a> {
+    stream: &'a TcpStream,
+    until: Instant,
+}
+
+impl Read for Until<'_> {
+    fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
+        let left = self.until.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return Err(ErrorKind::TimedOut.into());
+        }
+        self.stream.set_read_timeout(Some(left))?;
+        self.stream.read(buffer)
     }
 }
 
@@ -430,14 +456,70 @@ mod tests {
         assert!(TcpStream::connect(redirect.trim_start_matches("http://")).is_err());
     }
 
+    /// A connection that sends `GET /` one byte at a time and never finishes
+    /// its request, until the listener hangs up.
+    fn trickle(redirect: &str) -> std::thread::JoinHandle<()> {
+        let mut stream = TcpStream::connect(redirect.trim_start_matches("http://")).unwrap();
+        std::thread::spawn(move || {
+            for byte in b"GET /".iter().cycle() {
+                if stream.write_all(&[*byte]).is_err() {
+                    return;
+                }
+                std::thread::sleep(Duration::from_millis(100));
+            }
+        })
+    }
+
     #[test]
-    fn an_answer_with_another_state_is_refused() {
+    fn forged_answers_are_refused_and_the_real_one_still_signs_in() {
         let google = token_server(DRIVE_READONLY);
-        let (url, finished) = sign_in(endpoints(&google), Arc::default(), Duration::from_secs(10));
-        let redirect = query(&url, "redirect_uri");
+        let (url, finished) = sign_in(endpoints(&google), Arc::default(), Duration::from_secs(30));
+        let (redirect, state) = (query(&url, "redirect_uri"), query(&url, "state"));
         assert!(browse(&redirect, "/?state=forged&code=the-code").contains("400"));
-        let error = finished.join().unwrap().err().expect("refused");
-        assert!(error.to_string().contains("another sign-in"), "{error}");
+        assert!(browse(&redirect, "/?code=the-code").contains("400"), "no state at all");
+        assert!(browse(&redirect, "/?state=forged&error=access_denied").contains("400"), "a forged refusal");
+        // A peer that keeps sending holds the listener for one connection's time, no longer.
+        let trickling = trickle(&redirect);
+        let started = Instant::now();
+        assert!(browse(&redirect, &format!("/?state={state}&code=the-code")).contains("200"));
+        assert!(started.elapsed() < CONNECTION_TIME + Duration::from_secs(3), "{:?}", started.elapsed());
+        let grant = finished.join().unwrap().unwrap();
+        assert_eq!(grant.email, "ann@example.com");
+        assert_eq!(google.lines(), ["POST /token"], "only the real code was traded");
+        trickling.join().unwrap();
+    }
+
+    #[test]
+    fn a_flood_of_forged_answers_cannot_outlast_the_timeout() {
+        let google = token_server(DRIVE_READONLY);
+        let timeout = Duration::from_millis(500);
+        let (url, finished) = sign_in(endpoints(&google), Arc::default(), timeout);
+        let address = query(&url, "redirect_uri").trim_start_matches("http://").to_string();
+        let started = Instant::now();
+        // Requests that stall and forged ones, faster than one connection's
+        // time, so the listener always has another waiting.
+        let stop = Arc::new(AtomicBool::new(false));
+        let flood = std::thread::spawn({
+            let stop = stop.clone();
+            move || {
+                let mut open = Vec::new();
+                while !stop.load(Ordering::Relaxed) && open.len() < 100 {
+                    let Ok(mut stalled) = TcpStream::connect(&address) else { return };
+                    let _ = stalled.write_all(b"GET /?state=forged");
+                    open.push(stalled);
+                    let Ok(mut forged) = TcpStream::connect(&address) else { return };
+                    let _ = write!(forged, "GET /?state=forged&code=the-code HTTP/1.1\r\n\r\n");
+                    open.push(forged);
+                    std::thread::sleep(Duration::from_millis(20));
+                }
+            }
+        });
+        let error = finished.join().unwrap().err().expect("timed out");
+        let elapsed = started.elapsed();
+        stop.store(true, Ordering::Relaxed);
+        flood.join().unwrap();
+        assert!(error.to_string().contains("not finished"), "{error}");
+        assert!(elapsed < timeout + CONNECTION_TIME / 2, "the wait ended {elapsed:?} after it began");
         assert!(google.lines().is_empty(), "no code was traded");
     }
 

@@ -167,6 +167,72 @@ fn a_results_export_refusal_holds_for_its_type_when_found_again() {
     assert_eq!(pdfs, 1, "the PDF is not asked for again");
 }
 
+#[test]
+fn a_shortcut_results_target_is_read_again_by_the_next_search() {
+    use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
+    use std::sync::Arc;
+
+    // Two shortcuts to paper and one to memo, which sit in a folder nobody opened.
+    let allowed = Arc::new(AtomicBool::new(false));
+    let allow = allowed.clone();
+    let (google, drive) = drive(move |request| {
+        let locked = if allow.load(Relaxed) { "" } else { r#","capabilities":{"canDownload":false}"# };
+        let to = |target: &str| format!(r#","shortcutDetails":{{"targetId":"{target}","targetMimeType":"application/pdf"}}"#);
+        match request.path() {
+            "/drive/v3/files/root" => Reply::json(entry("0Aroot", "My Drive", FOLDER, "")),
+            "/drive/v3/files" => listing(&[
+                inside("0Aroot", "s-paper", "Paper", SHORTCUT, &to("paper")),
+                inside("0Aroot", "s-paper-2", "Paper again", SHORTCUT, &to("paper")),
+                inside("0Aroot", "s-memo", "Memo", SHORTCUT, &to("memo")),
+            ]),
+            "/drive/v3/files/paper" | "/drive/v3/files/memo" if request.query("alt").as_deref() == Some("media") => Reply::bytes("application/pdf", &b"pdf bytes"[..]),
+            "/drive/v3/files/paper" => Reply::json(inside("elsewhere", "paper", "paper.pdf", "application/pdf", &format!(r#","size":"9"{locked}"#))),
+            "/drive/v3/files/memo" => Reply::json(inside("elsewhere", "memo", "memo.pdf", "application/pdf", &format!(r#","size":"9"{locked}"#))),
+            _ => not_found(),
+        }
+    });
+    let find = |run: &Run| search(&drive, MY_DRIVE, "paper", Filters::default(), None, run).unwrap().items;
+    let preview = |item: &FileInfo| -> Result<Vec<u8>> {
+        let dir = Scratch::new();
+        let named = FileInfo { name: drive.representation(item, Purpose::Preview).name, ..item.clone() };
+        Ok(std::fs::read(drive.download(&named, Purpose::Preview, &dir.0, None)?)?)
+    };
+    let form = |item: &FileInfo| drive.representation(item, Purpose::Preview).form;
+    let looked_up = |id: &str| google.lines().iter().filter(|line| line.starts_with(&format!("GET /drive/v3/files/{id}?")) && !line.contains("alt=media")).count();
+
+    // Opened while downloading is turned off, each target is held with its refusal.
+    let found = find(&Run::default());
+    for item in [&found[0], &found[2]] {
+        let error = preview(item).unwrap_err();
+        assert_eq!(crate::api::unavailable(&error), Some(Unavailable::WebOnly(WebOnly::DownloadOff)), "{error:#}");
+    }
+    assert_eq!((looked_up("paper"), looked_up("memo")), (1, 1));
+
+    // Its owner turns downloading back on; the next search reads each target once.
+    allowed.store(true, Relaxed);
+    let found = find(&Run::default());
+    assert_eq!((looked_up("paper"), looked_up("memo")), (2, 2));
+    assert!(found.iter().all(|item| form(item) == Form::Own));
+    assert_eq!(preview(&found[1]).unwrap(), b"pdf bytes");
+
+    // A search sees it turned off again.
+    allowed.store(false, Relaxed);
+    let found = find(&Run::default());
+    assert!(found.iter().all(|item| form(item) == Form::WebOnly(WebOnly::DownloadOff)));
+
+    // With one lookup left in its budget, the first result's target is read
+    // and memo's is forgotten, so opening Memo asks Google.
+    allowed.store(true, Relaxed);
+    let run = Run::default();
+    run.spend(crate::search::BUDGET - 1);
+    let found = find(&run);
+    assert_eq!((looked_up("paper"), looked_up("memo")), (4, 3));
+    assert_eq!(form(&found[0]), Form::Own);
+    assert_eq!(form(&found[2]), Form::Own, "no stale refusal blocks it");
+    assert_eq!(preview(&found[2]).unwrap(), b"pdf bytes");
+    assert_eq!(looked_up("memo"), 4);
+}
+
 /// An engine that holds its answer about the folder 2024 until told, so a
 /// second search can run in between.
 struct Held {
@@ -220,7 +286,7 @@ impl DriveEngine for Held {
     fn quota(&self) -> Result<Quota> {
         anyhow::bail!("no quota here")
     }
-    fn open(&self, _: &str, _: Option<&str>) -> Result<Box<dyn Read + Send>> {
+    fn open(&self, _: &str, _: Option<&str>, _: &std::path::Path) -> Result<super::Bytes> {
         anyhow::bail!("no bytes here")
     }
     fn thumbnail(&self, _: &str, _: u32) -> Result<Vec<u8>> {

@@ -205,9 +205,9 @@ pub fn best_by<T>(values: &mut Vec<T>, hit: impl Fn(&T) -> &Hit) {
 }
 
 /// The requests a provider's own search may send on its own, from its first
-/// page to its last: folder lookups to place results, and pages asked for
-/// while the end of the results is still in view. The pages the person
-/// scrolls to or asks for are not counted.
+/// page to its last: folder lookups to place results, shortcut targets read
+/// again, and pages asked for while the end of the results is still in view.
+/// The pages the person scrolls to or asks for are not counted.
 pub const BUDGET: usize = 300;
 
 /// One search from its first page to its last, as its pane keeps it. Each
@@ -219,6 +219,9 @@ pub struct Run {
     /// The items whose folder this search has read, by ID. A provider's
     /// search places its later pages' results by them.
     placed: Mutex<HashSet<String>>,
+    /// The items this search looked up that the provider no longer has, by
+    /// ID, so its later pages do not ask for them again.
+    gone: Mutex<HashSet<String>>,
     /// What this search has asked of `BUDGET`, granted or not.
     asked: AtomicUsize,
 }
@@ -234,6 +237,10 @@ impl Run {
 
     pub(crate) fn placed(&self) -> MutexGuard<'_, HashSet<String>> {
         self.placed.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    pub(crate) fn gone(&self) -> MutexGuard<'_, HashSet<String>> {
+        self.gone.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     /// Takes up to `wanted` requests from what is left of the budget, and

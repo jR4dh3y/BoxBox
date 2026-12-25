@@ -42,9 +42,14 @@ fn fetch(api: &Api, item: &FileInfo, purpose: Purpose, dir: &Path) -> anyhow::Re
     api.download_at_most(&named, purpose, dir, None)
 }
 
-fn staging_folders() -> Vec<PathBuf> {
-    let mine = format!("boxbox-transfer-{}-", std::process::id());
-    std::fs::read_dir(std::env::temp_dir()).unwrap().filter_map(Result::ok).map(|entry| entry.path()).filter(|path| path.file_name().unwrap().to_string_lossy().starts_with(&mine)).collect()
+/// The private folders rclone copies into, beside the copies in `dir`.
+fn staging_folders(dir: &Path) -> Vec<PathBuf> {
+    let mine = format!(".boxbox-rclone-{}-", std::process::id());
+    std::fs::read_dir(dir).unwrap().filter_map(Result::ok).map(|entry| entry.path()).filter(|path| path.file_name().unwrap().to_string_lossy().starts_with(&mine)).collect()
+}
+
+fn pid(rcd: &Rcd) -> u32 {
+    rcd.call::<Value>("core/pid", &json!({})).unwrap()["pid"].as_u64().unwrap() as u32
 }
 
 #[test]
@@ -53,7 +58,9 @@ fn a_real_rclone_lists_downloads_and_converts_google_drive_by_id() {
     let lab = lab();
     let config = std::fs::read(lab.join("lab.conf")).unwrap();
     let start = requests(&lab, 0).len();
-    let rcd = Arc::new(Rcd::new(Box::new(Program(detect::program().expect("rclone on PATH")))));
+    let program = detect::program().expect("rclone on PATH, in a folder no other user can change");
+    eprintln!("the live test runs {}", program.display());
+    let rcd = Arc::new(Rcd::new(Box::new(Program(program))));
 
     // Detection: the two Google Drive remotes, not the S3 one.
     let personal = Remote { name: "Personal Drive".into(), top: "root".into() };
@@ -79,12 +86,19 @@ fn a_real_rclone_lists_downloads_and_converts_google_drive_by_id() {
     let queries: Vec<String> = requests(&lab, start).iter().filter(|request| request["path"] == "/drive/v3/files").filter_map(|request| request["query"]["q"].as_str().map(str::to_string)).collect();
     assert_eq!(queries, ["trashed=false and ('root' in parents)"], "listed by the top's ID, not looked up by path");
 
-    // A folder and a folder shortcut list by their IDs; rclone drops the shortcut that leads back to Docs.
-    let mut inside: Vec<String> = api.list("my-drive/sFolder1").unwrap().into_iter().map(|item| item.name).collect();
+    // A folder and a folder shortcut list by their IDs. rclone 1.76 drops the shortcut that leads back
+    // to Docs; 1.67 lists it, as a folder shortcut to Docs, which layer 3's cycle check covers.
+    let listed = api.list("my-drive/sFolder1").unwrap();
+    let mut inside: Vec<String> = listed.iter().map(|item| item.name.clone()).filter(|name| name != "back to Docs").collect();
     inside.sort();
     assert_eq!(inside, ["deep", "inner.txt"]);
+    if let Some(back) = listed.iter().find(|item| item.name == "back to Docs") {
+        assert!(api.shortcut(&back.path).is_some_and(|shortcut| shortcut.folder), "{back:?}");
+    }
     let scoped_api = location(&rcd, scoped);
-    assert_eq!(scoped_api.list("my-drive").unwrap().len(), 2, "a scoped remote opens at its own root");
+    let mut top: Vec<String> = scoped_api.list("my-drive").unwrap().into_iter().map(|item| item.name).filter(|name| name != "back to Docs").collect();
+    top.sort();
+    assert_eq!(top, ["deep", "inner.txt"], "a scoped remote opens at its own root");
 
     // The second of two same-named files downloads its own bytes, by ID.
     let dir = Scratch::new();
@@ -112,11 +126,14 @@ fn a_real_rclone_lists_downloads_and_converts_google_drive_by_id() {
     for (index, block) in bytes.chunks(MIB).enumerate() {
         assert!(block.chunks(8).all(|word| word == (index as u64).to_le_bytes()), "MiB {index} is the fake's");
     }
+    // The file rclone wrote, moved into place: it carries Drive's modified time, which a second copy would not.
+    let modified = std::fs::metadata(&big).unwrap().modified().unwrap();
+    assert_eq!(chrono::DateTime::<chrono::Utc>::from(modified).to_rfc3339(), "2026-01-02T03:04:05+00:00");
     std::fs::remove_file(&big).unwrap();
     let media: Vec<Value> = requests(&lab, start).into_iter().filter(|request| request["path"] == "/drive/v3/files/bigF" && request["query"]["alt"] == "media").collect();
     assert_eq!(media.len(), 1);
     assert!(media[0]["range"].is_null(), "{media:?}");
-    assert!(staging_folders().is_empty(), "every staging folder went: {:?}", staging_folders());
+    assert!(staging_folders(&dir.0).is_empty(), "every staging folder went: {:?}", staging_folders(&dir.0));
 
     // A cancelled download stops rclone's copy and leaves nothing.
     std::fs::write(lab.join("big-delay"), "0.01").unwrap();
@@ -135,14 +152,14 @@ fn a_real_rclone_lists_downloads_and_converts_google_drive_by_id() {
         std::thread::sleep(Duration::from_millis(50));
     }
     std::fs::remove_file(lab.join("big-delay")).unwrap();
-    assert!(!dir.0.join("big.bin").exists() && staging_folders().is_empty());
+    assert!(!dir.0.join("big.bin").exists() && staging_folders(&dir.0).is_empty());
 
     // rclone killed: the next listing starts it again.
-    let pid = rcd.pid().expect("rclone runs");
+    let killed = pid(&rcd);
     // SAFETY: a signal to the rclone this test started.
-    unsafe { libc::kill(pid as i32, libc::SIGKILL) };
+    unsafe { libc::kill(killed as i32, libc::SIGKILL) };
     assert_eq!(api.list("my-drive").unwrap().len(), 8);
-    assert_ne!(rcd.pid(), Some(pid));
+    assert_ne!(pid(&rcd), killed);
 
     // query reads every page before it answers, and ignores the remote's root: not offered.
     let before = requests(&lab, 0).len();

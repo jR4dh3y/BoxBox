@@ -74,6 +74,52 @@ pub(super) fn file_name(display: &str, extension: Option<&str>) -> String {
     name
 }
 
+/// The extension a file of this type usually has, for a shortcut whose
+/// target's own name is not known, as rclone lists a target only under
+/// its shortcut's name.
+pub(super) fn type_extension(mime_type: &str) -> Option<&'static str> {
+    Some(match mime_type {
+        "application/pdf" => "pdf",
+        "text/plain" => "txt",
+        "text/csv" => "csv",
+        "text/html" => "html",
+        "text/markdown" => "md",
+        "application/json" => "json",
+        "application/xml" | "text/xml" => "xml",
+        "application/rtf" => "rtf",
+        "image/png" => "png",
+        "image/jpeg" => "jpg",
+        "image/gif" => "gif",
+        "image/webp" => "webp",
+        "image/svg+xml" => "svg",
+        "image/heic" => "heic",
+        "image/tiff" => "tif",
+        "image/bmp" => "bmp",
+        "video/mp4" => "mp4",
+        "video/quicktime" => "mov",
+        "video/webm" => "webm",
+        "video/x-matroska" => "mkv",
+        "audio/mpeg" => "mp3",
+        "audio/mp4" => "m4a",
+        "audio/wav" | "audio/x-wav" => "wav",
+        "audio/flac" => "flac",
+        "audio/ogg" => "ogg",
+        "application/zip" => "zip",
+        "application/gzip" => "gz",
+        "application/epub+zip" => "epub",
+        "application/msword" => "doc",
+        "application/vnd.ms-excel" => "xls",
+        "application/vnd.ms-powerpoint" => "ppt",
+        "application/vnd.openxmlformats-officedocument.wordprocessingml.document" => "docx",
+        "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" => "xlsx",
+        "application/vnd.openxmlformats-officedocument.presentationml.presentation" => "pptx",
+        "application/vnd.oasis.opendocument.text" => "odt",
+        "application/vnd.oasis.opendocument.spreadsheet" => "ods",
+        "application/vnd.oasis.opendocument.presentation" => "odp",
+        _ => return None,
+    })
+}
+
 /// The extension of a file name, such as `pdf` for `paper.pdf`: letters and
 /// digits after its last dot, which is neither first nor last.
 pub(super) fn extension_of(name: &str) -> Option<&str> {
