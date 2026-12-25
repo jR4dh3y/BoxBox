@@ -8,7 +8,7 @@ use std::sync::Arc;
 
 use super::ROOT;
 use crate::api::{Api, FileInfo, ProviderId, Purpose};
-use crate::transfer::{Answer, Job, Mode, Question};
+use crate::transfer::{Answer, Job, Mode, Outcome, Question};
 use crate::s3::fake::FakeS3;
 use crate::s3::service::Style;
 
@@ -280,6 +280,50 @@ fn a_move_keeps_its_original_unless_the_copy_is_confirmed() {
     assert_eq!(progress.scope(|| api.rename("bucket/a.txt", "bucket/b.txt")).unwrap_err().to_string(), "Cancelled");
     assert_eq!(fake.keys(), ["shared/a.txt"]);
     assert!(fake.state().uploads.is_empty());
+}
+
+#[test]
+fn two_saved_buckets_on_one_bucket_know_an_object_from_its_own_source() {
+    let fake = FakeS3::start();
+    for key in ["shared/a.txt", "shared/n/n", "shared/docs/b.txt"] {
+        fake.put(key, key.as_bytes());
+    }
+    // One connection shows all of the bucket, the other only its `shared` folder.
+    let whole = Arc::new(Api::bucket("whole".into(), fake.client(Style::Path), ""));
+    let shared = bucket(&fake);
+    assert_ne!(whole.identity(), shared.identity());
+    assert_eq!(whole.object_location("bucket/shared/a.txt"), shared.object_location("bucket/a.txt"));
+    assert_eq!(whole.object_location("bucket/shared"), shared.object_location(ROOT));
+    let top = shared.object_location(ROOT).unwrap();
+    assert!(whole.object_location("bucket/shared/docs/b.txt").unwrap().within(&top) && !whole.object_location("bucket/shared2/b.txt").unwrap().within(&top));
+    let untouched = |what: &str| {
+        assert_eq!(fake.keys(), ["shared/a.txt", "shared/docs/b.txt", "shared/n/n"], "{what}");
+        assert!(fake.lines().iter().all(|line| !line.starts_with("DELETE") && !line.starts_with("PUT")), "{what}: {:?}", fake.lines());
+    };
+
+    // Cut from one, pasted as Replace into the other: the destination is the
+    // source, so the move has nothing to do and asks nothing.
+    let (moved, asked) = transfer(Mode::Move, &whole, &["bucket/shared/a.txt"], &shared, ROOT, Answer::Replace);
+    assert_eq!((moved.unwrap(), asked.len()), (Outcome::default(), 0));
+    untouched("a move onto itself");
+
+    // Replace never deletes a folder that holds the item.
+    let (replaced, asked) = transfer(Mode::Move, &whole, &["bucket/shared/n/n"], &shared, ROOT, Answer::Replace);
+    assert_eq!(replaced.unwrap_err().to_string(), "Cancelled");
+    assert!(matches!(asked.as_slice(), [Question::Conflict { .. }, Question::Failed { error, .. }] if error == "“n” is inside the folder it would replace"), "{asked:?}");
+    untouched("a Replace of the folder holding it");
+
+    // A folder pasted into itself through the other connection is refused before anything is made.
+    let (into, asked) = transfer(Mode::Copy, &whole, &["bucket/shared"], &shared, ROOT, Answer::Skip);
+    assert_eq!(into.unwrap().skipped, 1);
+    assert!(matches!(asked.as_slice(), [Question::Failed { error, .. }] if error == "“shared” cannot go inside itself"), "{asked:?}");
+    untouched("a folder into itself");
+
+    // A copy onto itself keeps both, as a copy pasted where its original is.
+    let (copied, asked) = transfer(Mode::Copy, &whole, &["bucket/shared/a.txt"], &shared, ROOT, Answer::Replace);
+    assert_eq!((copied.unwrap().done, asked.len()), (1, 0));
+    assert_eq!(fake.object("shared/a (copy 1).txt").as_deref(), Some(&b"shared/a.txt"[..]));
+    assert_eq!(fake.object("shared/a.txt").as_deref(), Some(&b"shared/a.txt"[..]));
 }
 
 #[test]

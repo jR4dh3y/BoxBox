@@ -177,6 +177,12 @@ impl Bucket {
         &self.host
     }
 
+    /// The endpoint as one server, whichever way its address was typed or
+    /// a preset made it: host, port and path in lower case, no scheme.
+    pub(crate) fn endpoint(&self) -> String {
+        format!("{}{}", self.host, self.base).to_ascii_lowercase()
+    }
+
     /// Where a request about `key`, or about the bucket itself, goes.
     pub(crate) fn address(&self, key: Option<&str>) -> Address {
         let key = key.map(|key| encode(key, true));
@@ -216,6 +222,16 @@ mod tests {
         assert_eq!(r2.bucket("photos").unwrap().region(), "auto");
         assert_eq!(url(&Service::Backblaze { region: "us-west-004".into() }, "photos", None), "https://photos.s3.us-west-004.backblazeb2.com/");
         assert_eq!(url(&Service::Wasabi { region: "eu-central-1".into() }, "photos", Some("a")), "https://photos.s3.eu-central-1.wasabisys.com/a");
+    }
+
+    #[test]
+    fn one_server_is_one_endpoint_however_it_was_typed() {
+        let endpoint = |service: Service| service.bucket("photos").unwrap().endpoint();
+        let aws = endpoint(Service::Aws { region: "eu-west-1".into() });
+        assert_eq!(aws, "s3.eu-west-1.amazonaws.com");
+        assert_eq!(endpoint(Service::Other { endpoint: "https://S3.EU-WEST-1.amazonaws.com:443/".into(), region: "eu-west-1".into() }), aws, "a preset and the same address typed out");
+        assert_eq!(endpoint(Service::Other { endpoint: "http://NAS:9000/S3".into(), region: String::new() }), endpoint(Service::Other { endpoint: "https://nas:9000/s3/".into(), region: String::new() }));
+        assert_ne!(endpoint(Service::Other { endpoint: "http://nas:9000".into(), region: String::new() }), endpoint(Service::Other { endpoint: "http://nas:9001".into(), region: String::new() }));
     }
 
     #[test]
