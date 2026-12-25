@@ -219,6 +219,12 @@ struct Run<'a> {
     walking: Vec<Option<String>>,
 }
 
+/// A folder the walk must descend into once `put_step`'s own stack frame returns.
+enum Descend {
+    Walk { item: FileInfo, name: String },
+    Merge { item: FileInfo, target: String },
+}
+
 impl Run<'_> {
     fn dest(&self) -> &Arc<Api> {
         &self.job.destination
@@ -252,51 +258,64 @@ impl Run<'_> {
     /// `listed` is the version its folder's listing saw, where the source names one.
     /// `more` is whether items of this kind may follow, so "Apply to all" helps.
     fn put(&mut self, source: &Arc<Api>, item: &FileInfo, listed: Option<Version>, parent: &str, more: bool) -> Result<()> {
-        let Some(item) = self.through_shortcut(source, item, more)? else { return Ok(()) };
-        let item = &item;
-        let representation = source.representation(item, Purpose::Copy);
-        if let Some(unavailable) = representation.unavailable() {
-            return self.leave_out(&item.name, unavailable.to_string(), more);
+        let Some(next) = self.put_step(source, item, listed, parent, more)? else { return Ok(()) };
+        match next.as_ref() {
+            Descend::Walk { item, name } => self.walk_into(source, item, parent, name),
+            Descend::Merge { item, target } => self.merge_into(source, item, target),
         }
-        if item.is_dir && self.leads_back(source, item) {
+    }
+
+    /// Runs the non-recursive part of `put` in its own stack frame so its locals
+    /// are freed before descending into a subfolder.
+    #[inline(never)]
+    fn put_step(&mut self, source: &Arc<Api>, item: &FileInfo, listed: Option<Version>, parent: &str, more: bool) -> Result<Option<Box<Descend>>> {
+        let Some(item) = self.through_shortcut(source, item, more)? else { return Ok(None) };
+        let representation = source.representation(&item, Purpose::Copy);
+        if let Some(unavailable) = representation.unavailable() {
+            self.leave_out(&item.name, unavailable.to_string(), more)?;
+            return Ok(None);
+        }
+        if item.is_dir && self.leads_back(source, &item) {
             let reason = "It leads back into a folder this copy is already in, so copying it would go round in a circle.";
-            return self.leave_out(&item.name, reason.into(), more);
+            self.leave_out(&item.name, reason.into(), more)?;
+            return Ok(None);
         }
         if item.is_dir && self.walking.len() >= MAX_DEPTH {
-            return self.leave_out(&item.name, format!("It is nested too deeply to copy, more than {MAX_DEPTH} folders down."), more);
+            self.leave_out(&item.name, format!("It is nested too deeply to copy, more than {MAX_DEPTH} folders down."), more)?;
+            return Ok(None);
         }
         let converted = representation.form == Form::Export;
         let mut name = if self.fat { fat_safe(&representation.name) } else { representation.name };
         let same = same_provider(source, self.dest());
         // Before anything is replaced or copied; a folder link is pasted as a link.
-        if item.is_dir && !is_link(source, &item.path) && self.goes_into_itself(source, item, parent)? {
-            return Ok(());
+        if item.is_dir && !is_link(source, &item.path) && self.goes_into_itself(source, &item, parent)? {
+            return Ok(None);
         }
         // A move to another provider copies, then removes only what it copied.
         let copies_to_move = self.job.mode == Mode::Move && !same;
         if (self.fat || copies_to_move) && item.is_dir && !self.attempt(&item.name, || require_real_folder(source, &item.path))? {
-            return Ok(());
+            return Ok(None);
         }
         let job = self.job;
         // Google Drive is asked by name, so a failed question is retried or skipped rather than missed.
-        let Some(existing) = self.attempt_value(&item.name, || job.destination.existing(parent, &name, item.is_dir))? else { return Ok(()) };
+        let Some(existing) = self.attempt_value(&item.name, || job.destination.existing(parent, &name, item.is_dir))? else { return Ok(None) };
         let mut over = None;
         if let Some(existing) = existing {
             let itself = (same && (existing.path == item.path || same_local_file(source, &item.path, &existing.path))) || same_object(source, &item.path, self.dest(), &existing.path);
             // Moved to where it already is, perhaps by another path or another saved bucket: nothing to do.
             if itself && self.job.mode == Mode::Move {
-                return Ok(());
+                return Ok(None);
             }
             // A copy pasted where its original is: Nautilus names it, without asking.
             let answer = if itself {
                 Answer::Rename
             } else {
-                self.conflict(item, converted, &existing, parent, &name, more)?
+                self.conflict(&item, converted, &existing, parent, &name, more)?
             };
             match answer {
                 Answer::Skip => {
                     self.outcome.skipped += 1;
-                    return Ok(());
+                    return Ok(None);
                 }
                 // Where a folder can hold two of a name, Keep both adds a second item with it.
                 Answer::Rename if self.dest().capabilities().duplicate_names => {}
@@ -310,14 +329,14 @@ impl Run<'_> {
                         job.destination.delete(&existing.path, true)
                     };
                     if !self.attempt(&item.name, replace)? {
-                        return Ok(());
+                        return Ok(None);
                     }
                 }
                 Answer::Merge => {
-                    if self.goes_into_itself(source, item, &existing.path)? {
-                        return Ok(());
+                    if self.goes_into_itself(source, &item, &existing.path)? {
+                        return Ok(None);
                     }
-                    return self.merge_into(source, item, &existing.path);
+                    return Ok(Some(Box::new(Descend::Merge { item, target: existing.path })));
                 }
                 _ => bail!("Cancelled"),
             }
@@ -331,7 +350,7 @@ impl Run<'_> {
         // made once.
         let names_meet = !same && !job.destination.capabilities().unique_names;
         if item.is_dir && (self.fat || (!same && !source.capabilities().unique_names) || names_meet || copies_to_move) {
-            return self.walk_into(source, item, parent, &name);
+            return Ok(Some(Box::new(Descend::Walk { item, name })));
         }
         let fat = self.fat;
         let landing = match &over {
@@ -340,16 +359,26 @@ impl Run<'_> {
         };
         // A retry reads the file as it is then, not as it was listed.
         let listed = std::cell::Cell::new(listed);
-        match self.attempt_value(&item.name, || Self::transfer_one(job, fat, source, item, &name, landing, listed.take()))? {
+        match self.attempt_value(&item.name, || Self::transfer_one(job, fat, source, &item, &name, landing, listed.take()))? {
             Some(Moved::Whole) => self.outcome.done += 1,
-            Some(Moved::Walk) => return self.walk_into(source, item, parent, &name),
+            Some(Moved::Walk) => return Ok(Some(Box::new(Descend::Walk { item, name }))),
             None => {}
         }
-        Ok(())
+        Ok(None)
     }
 
     /// Makes the folder `name` in `parent` and puts `item`'s contents in it one by one.
     fn walk_into(&mut self, source: &Arc<Api>, item: &FileInfo, parent: &str, name: &str) -> Result<()> {
+        let Some((target, model)) = self.create_walk_dir(source, item, parent, name)? else { return Ok(()) };
+        self.merge_into(source, item, &target)?;
+        if let Some(permissions) = model {
+            self.apply_walk_permissions(item, &target, permissions)?;
+        }
+        Ok(())
+    }
+
+    #[inline(never)]
+    fn create_walk_dir(&mut self, source: &Arc<Api>, item: &FileInfo, parent: &str, name: &str) -> Result<Option<(String, Option<std::fs::Permissions>)>> {
         // A folder of this computer copied to another of its filesystems keeps
         // its permissions, and only this user can open the copy until its
         // contents are in, as `cp -a` and Nautilus do. FAT keeps none, and
@@ -363,12 +392,14 @@ impl Run<'_> {
                 Some(_) => destination.create_private_directory(parent, name),
                 None => destination.create_directory(parent, name),
             }
-        })? else { return Ok(()) };
-        let target = made_path(&destination, parent, name, made);
-        self.merge_into(source, item, &target)?;
-        if let Some(permissions) = model {
-            self.attempt(&item.name, || destination.set_permissions(&target, permissions.clone()))?;
-        }
+        })? else { return Ok(None) };
+        Ok(Some((made_path(&destination, parent, name, made), model)))
+    }
+
+    #[inline(never)]
+    fn apply_walk_permissions(&mut self, item: &FileInfo, target: &str, permissions: std::fs::Permissions) -> Result<()> {
+        let destination = self.job.destination.clone();
+        self.attempt(&item.name, || destination.set_permissions(target, permissions.clone()))?;
         Ok(())
     }
 
@@ -445,17 +476,7 @@ impl Run<'_> {
 
     /// Two folders become one: each item goes inside, asking again where names meet.
     fn merge_into(&mut self, source: &Arc<Api>, item: &FileInfo, target: &str) -> Result<()> {
-        let destination = self.job.destination.clone();
-        let Some(children) = self.attempt_value(&item.name, || {
-            require_real_folder(source, &item.path)?;
-            require_real_folder(&destination, target)?;
-            whole_listing(source, item)?;
-            source.list_versions(&item.path)
-        })? else { return Ok(()) };
-        // Bytes are counted only when they cross to another provider.
-        if !source.is_local() && !same_provider(source, &destination) {
-            crate::progress::add_total(children.iter().filter(|(child, _)| !child.is_dir).map(|(child, _)| child.size).sum());
-        }
+        let Some(children) = self.list_merge_children(source, item, target)? else { return Ok(()) };
         let depth = self.walking.len();
         self.walking.push(source.folder_identity(&item.path));
         for (child, listed) in &children {
@@ -465,26 +486,48 @@ impl Run<'_> {
         self.walking.truncate(depth);
         // A moved folder is gone once everything left it, and only then: a
         // skipped item keeps it, and so does one that arrived during the move.
-        if self.job.mode == Mode::Move {
-            crate::progress::check()?;
-            let Some(left) = self.attempt_value(&item.name, || {
-                require_real_folder(source, &item.path)?;
-                let left: Vec<String> = match source.entry_path(&item.path)? {
-                    Some(path) => fs::read_dir(path)?.map(|entry| entry.map(|entry| entry.file_name().to_string_lossy().into_owned())).collect::<std::io::Result<_>>()?,
-                    None => source.list(&item.path)?.into_iter().map(|child| child.name).collect(),
-                };
-                if left.is_empty() {
-                    source.remove_empty_directory(&item.path)?;
-                }
-                Ok(left)
-            })? else { return Ok(()) };
-            let listed: HashSet<&str> = children.iter().map(|(child, _)| child.name.as_str()).collect();
-            if left.iter().any(|name| !listed.contains(name.as_str())) {
-                self.outcome.kept.push(item.name.clone());
-            }
+        if self.job.mode == Mode::Move && !self.finish_moved_folder(source, item, &children)? {
+            return Ok(());
         }
         self.outcome.done += 1;
         Ok(())
+    }
+
+    #[inline(never)]
+    fn list_merge_children(&mut self, source: &Arc<Api>, item: &FileInfo, target: &str) -> Result<Option<Vec<(FileInfo, Option<Version>)>>> {
+        let destination = self.job.destination.clone();
+        let Some(children) = self.attempt_value(&item.name, || {
+            require_real_folder(source, &item.path)?;
+            require_real_folder(&destination, target)?;
+            whole_listing(source, item)?;
+            source.list_versions(&item.path)
+        })? else { return Ok(None) };
+        // Bytes are counted only when they cross to another provider.
+        if !source.is_local() && !same_provider(source, &destination) {
+            crate::progress::add_total(children.iter().filter(|(child, _)| !child.is_dir).map(|(child, _)| child.size).sum());
+        }
+        Ok(Some(children))
+    }
+
+    #[inline(never)]
+    fn finish_moved_folder(&mut self, source: &Arc<Api>, item: &FileInfo, children: &[(FileInfo, Option<Version>)]) -> Result<bool> {
+        crate::progress::check()?;
+        let Some(left) = self.attempt_value(&item.name, || {
+            require_real_folder(source, &item.path)?;
+            let left: Vec<String> = match source.entry_path(&item.path)? {
+                Some(path) => fs::read_dir(path)?.map(|entry| entry.map(|entry| entry.file_name().to_string_lossy().into_owned())).collect::<std::io::Result<_>>()?,
+                None => source.list(&item.path)?.into_iter().map(|child| child.name).collect(),
+            };
+            if left.is_empty() {
+                source.remove_empty_directory(&item.path)?;
+            }
+            Ok(left)
+        })? else { return Ok(false) };
+        let listed: HashSet<&str> = children.iter().map(|(child, _)| child.name.as_str()).collect();
+        if left.iter().any(|name| !listed.contains(name.as_str())) {
+            self.outcome.kept.push(item.name.clone());
+        }
+        Ok(true)
     }
 
     fn conflict(&mut self, item: &FileInfo, converted: bool, existing: &FileInfo, parent: &str, name: &str, more: bool) -> Result<Answer> {

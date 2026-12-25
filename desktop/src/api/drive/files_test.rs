@@ -613,6 +613,7 @@ fn a_shortcut_shows_its_targets_thumbnail_though_no_listing_brought_the_target()
 
 #[test]
 fn folder_shortcut_keeps_its_name_and_extensionless_drive_items_offer_thumbnails_and_fresh_stamps() {
+    use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
     let url = Arc::new(OnceLock::<String>::new());
     let link = url.clone();
     let edited = Arc::new(AtomicBool::new(false));
@@ -635,9 +636,9 @@ fn folder_shortcut_keeps_its_name_and_extensionless_drive_items_offer_thumbnails
     let items = drive.list(MY_DRIVE).unwrap();
     let by_id = |id: &str| items.iter().find(|item| item.path == format!("my-drive/{id}")).unwrap().clone();
     assert_eq!(drive.representation(&by_id("s-folder"), Purpose::Copy).name, "Photos", "folder shortcut does not inherit .2026");
-    assert!(drive.has_thumbnail(&by_id("plan")), "extensionless Google Doc with thumbnailLink offers thumbnail");
-    assert!(drive.has_thumbnail(&by_id("paper")), "extensionless file shortcut offers thumbnail");
-    assert!(!drive.has_thumbnail(&by_id("s-folder")), "folder shortcut has no thumbnail");
+    assert!(drive.has_thumbnail(&by_id("plan").path), "extensionless Google Doc with thumbnailLink offers thumbnail");
+    assert!(drive.has_thumbnail(&by_id("paper").path), "extensionless file shortcut offers thumbnail");
+    assert!(!drive.has_thumbnail(&by_id("s-folder").path), "folder shortcut has no thumbnail");
 
     // Resolve Paper's target, then edit the target and refresh the folder: preview_stamp updates.
     drive.resolve(&by_id("paper")).unwrap();
