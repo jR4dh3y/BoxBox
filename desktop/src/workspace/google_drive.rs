@@ -17,6 +17,7 @@ use crate::api::{Api, DriveStats, ProviderId};
 use crate::google::oauth;
 use crate::google::session::{Credentials, Session};
 use crate::google::{Client, Endpoints, Refused};
+use crate::rclone::detect::Remote;
 use crate::secrets::Owner;
 use crate::settings_state::{DriveConnection, GoogleSignIn, SettingsDialog, SignInCancel};
 use crate::workspace::{PaneTarget, SettingsSection, Workspace};
@@ -117,9 +118,10 @@ impl GoogleDrives {
     }
 
     /// Whether Connect Google Drive is offered outside Settings: a person can
-    /// finish it with clicks alone, because this build has BoxBox's own client.
-    pub fn connect_offered(&self) -> bool {
-        self.config.built_in.is_some()
+    /// finish it with clicks alone, because this build has BoxBox's own
+    /// client or rclone on this computer has `remotes` not in BoxBox yet.
+    pub fn connect_offered(&self, remotes: &[Remote]) -> bool {
+        self.config.built_in.is_some() || !remotes.is_empty()
     }
 
     /// Drops a waiting open: the user went elsewhere.

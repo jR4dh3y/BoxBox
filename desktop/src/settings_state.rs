@@ -77,9 +77,9 @@ pub(crate) struct DriveConnection {
 }
 
 /// Whether this profile has answered "Choose a starting point". A profile is
-/// new only with no settings file and no saved server or Google account
-/// (`Startup::deferred`); a file from before the card has no
-/// `starting_point`, and loads as answered.
+/// new only with no settings file and no saved server, Google account or
+/// rclone location (`Startup::deferred`); a file from before the card has
+/// no `starting_point`, and loads as answered.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum StartingPoint {

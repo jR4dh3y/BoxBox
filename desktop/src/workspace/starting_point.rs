@@ -7,7 +7,7 @@ use gpui::{App, Context, KeyBinding, Window};
 
 use crate::settings_state::{SettingsDialog, StartingPoint};
 use crate::ui::SettingsField;
-use crate::workspace::{SettingsSection, Workspace};
+use crate::workspace::{rclone_drives, SettingsSection, Workspace};
 
 gpui::actions!(starting_point, [NextChoice, PreviousChoice, TakeChoice]);
 
@@ -51,7 +51,10 @@ pub(crate) struct OpenCard {
 impl Workspace {
     /// The first launch's card, after the window's first frame: work spawned
     /// while the window opens runs once that frame is painted, so the folder
-    /// paints as soon as it would without the card.
+    /// paints as soon as it would without the card. rclone's Google Drives,
+    /// which Connect Google Drive can offer, are looked for once the first
+    /// frames are past, as saved rclone locations connect: starting rclone
+    /// forks this process.
     pub(crate) fn offer_starting_point(&mut self, cx: &mut Context<Self>) {
         cx.spawn(async move |this, cx| {
             this.update(cx, |this, cx| {
@@ -59,13 +62,23 @@ impl Workspace {
                 cx.notify();
             })
             .ok();
+            cx.background_executor().timer(rclone_drives::AFTER_LAUNCH).await;
+            this.update(cx, |this, cx| {
+                if this.starting_point.is_some() {
+                    this.look_for_rclone(cx);
+                }
+            })
+            .ok();
         })
         .detach();
     }
 
-    /// Add location in the sidebar. The focus leaves any field, so the card's keys reach it.
+    /// Add location in the sidebar. The focus leaves any field, so the card's
+    /// keys reach it. rclone is looked for in the background, as the Google
+    /// Drive screen does, so its Google Drives can offer Connect Google Drive.
     pub(crate) fn open_add_location(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.starting_point = Some(OpenCard { card: StartingPointCard::AddLocation, highlighted: None });
+        self.look_for_rclone(cx);
         self.focus_handle.focus(window, cx);
         cx.notify();
     }
@@ -73,7 +86,8 @@ impl Workspace {
     /// What `card` offers, top to bottom.
     pub(crate) fn starting_choices(&self, card: StartingPointCard) -> Vec<Choice> {
         let local = (card == StartingPointCard::FirstRun).then_some(Choice::LocalFiles);
-        let google = self.google_drives.connect_offered().then_some(Choice::GoogleDrive);
+        let remotes = self.rclone.offered(&self.desktop_settings.rclone_drives);
+        let google = self.google_drives.connect_offered(&remotes).then_some(Choice::GoogleDrive);
         local.into_iter().chain([Choice::Server]).chain(google).collect()
     }
 

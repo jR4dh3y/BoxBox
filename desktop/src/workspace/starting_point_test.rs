@@ -11,12 +11,15 @@ use super::features_test::{names, open, open_on, settle, Fixture};
 use super::google_drive::tests::{endpoints, FakeKeyring};
 use super::google_drive::OAuthConfig;
 use super::parity_test::{click, TestConfig};
+use super::rclone_drives::AFTER_LAUNCH;
+use super::rclone_drives_test::{find, wait_for};
 use super::starting_point::{Choice, StartingPointCard};
 use super::{startup, Fonts, SettingsSection, Workspace};
 use crate::api::Api;
 use crate::google::fake::{FakeServer, Reply};
 use crate::google::Client;
-use crate::settings_state::{DesktopSettings, GoogleSignIn, SettingsDialog, StartingPoint};
+use crate::rclone::fake::FakeRclone;
+use crate::settings_state::{DesktopSettings, GoogleSignIn, RcloneLocation, SettingsDialog, StartingPoint};
 
 fn card(view: &Entity<Workspace>, cx: &mut VisualTestContext) -> Option<StartingPointCard> {
     view.read_with(cx, |workspace, _| workspace.starting_point.map(|open| open.card))
@@ -235,6 +238,7 @@ fn only_a_profile_without_settings_files_is_new() {
         ("closed before answering", Some((File::Desktop, r#"{"starting_point":"unanswered"}"#)), StartingPoint::Unanswered),
         ("a saved server", Some((File::Desktop, r#"{"starting_point":"unanswered","connections":[{"id":"a1","name":"nas","url":"http://nas:8080"}]}"#)), StartingPoint::Answered),
         ("a saved Google account", Some((File::Desktop, r#"{"starting_point":"unanswered","google_drives":[{"id":"g1","account_email":"ann@example.com","client_id":"id"}]}"#)), StartingPoint::Answered),
+        ("a saved rclone location", Some((File::Desktop, r#"{"starting_point":"unanswered","rclone_drives":[{"id":"r1","remote":"Personal Drive"}]}"#)), StartingPoint::Answered),
     ];
     for (profile, file, expected) in cases {
         let _config = TestConfig::fresh(folder.join("config"));
@@ -276,4 +280,64 @@ fn add_location_reopens_the_choices_with_close(cx: &mut TestAppContext) {
     settle(cx);
     view.read_with(cx, |workspace, _| assert!(matches!(workspace.settings_panel.dialog, Some(SettingsDialog::EditConnection { index: None }))));
     assert_eq!(saved(), StartingPoint::Answered);
+}
+
+/// Whether the last look for rclone has answered.
+fn looked(workspace: &Workspace) -> bool {
+    !workspace.rclone.looking() && workspace.rclone.found().is_some()
+}
+
+#[gpui::test]
+fn rclone_google_drives_offer_connect_google_drive_without_a_built_in_client(cx: &mut TestAppContext) {
+    let (view, cx, _fixture) = first_launch(cx, &["a.txt"]);
+    let google = FakeServer::start(|_| Reply::status(500, "{}"));
+    set_built_in(&view, cx, &google, None);
+    let rclone = FakeRclone::new();
+    find(&view, cx, &rclone);
+    // Starting rclone forks this process: not during the first frames.
+    settle(cx);
+    assert_eq!(rclone.launches(), 0, "nothing asks rclone before the launch delay");
+    assert!(!shown(cx, "starting-google"));
+    cx.executor().advance_clock(AFTER_LAUNCH);
+    wait_for(&view, cx, "the look for rclone", looked);
+    assert_eq!(rclone.launches(), 1);
+    assert!(shown(cx, "starting-google"), "rclone's Google Drives can be used with clicks alone");
+
+    // It opens the Google Drive screen, which lists them; there is no Sign in with Google.
+    click(cx, "starting-google");
+    wait_for(&view, cx, "the screen's look for rclone", looked);
+    view.read_with(cx, |workspace, _| {
+        assert_eq!(workspace.starting_point, None);
+        assert!(matches!(workspace.settings_panel.dialog, Some(SettingsDialog::GoogleDrive(GoogleSignIn::Choosing { advanced: false }))));
+    });
+    assert!(shown(cx, "rclone-use-0") && shown(cx, "rclone-use-1"));
+    assert!(!shown(cx, "google-sign-in"));
+    assert_eq!(saved(), StartingPoint::Answered);
+    assert!(google.lines().is_empty(), "nothing reached Google: {:?}", google.lines());
+}
+
+#[gpui::test]
+fn add_location_looks_for_rclone_and_offers_only_remotes_not_in_use(cx: &mut TestAppContext) {
+    let (view, cx, _fixture) = open(cx, &["a.txt"]);
+    let google = FakeServer::start(|_| Reply::status(500, "{}"));
+    set_built_in(&view, cx, &google, None);
+    let rclone = FakeRclone::new();
+    find(&view, cx, &rclone);
+    click(cx, "sidebar-add-location");
+    wait_for(&view, cx, "the look for rclone", looked);
+    assert_eq!(rclone.launches(), 1, "Add location looks at once");
+    assert!(shown(cx, "starting-google"));
+    click(cx, "starting-close");
+    settle(cx);
+
+    // Both Google Drives are locations already: nothing is left to connect with clicks.
+    view.update(cx, |workspace, _| {
+        for (id, remote) in [("r1", "Personal Drive"), ("r2", "work")] {
+            workspace.desktop_settings.rclone_drives.push(RcloneLocation { id: id.into(), remote: remote.into() });
+        }
+    });
+    click(cx, "sidebar-add-location");
+    wait_for(&view, cx, "the second look for rclone", looked);
+    assert_eq!(card(&view, cx), Some(StartingPointCard::AddLocation));
+    assert!(shown(cx, "starting-server") && !shown(cx, "starting-google"));
 }
