@@ -98,7 +98,7 @@ fn my_drive<'a>(cx: &'a mut TestAppContext, google: &FakeServer, boxbox: &BoxBox
 }
 
 /// Types `text` in the search field and sends it at once with Enter.
-fn search_for(cx: &mut VisualTestContext, text: &str) {
+pub(super) fn search_for(cx: &mut VisualTestContext, text: &str) {
     let letters: Vec<String> = text.chars().map(String::from).collect();
     cx.simulate_keystrokes(&format!("ctrl-f {} enter", letters.join(" ")));
     settle(cx);

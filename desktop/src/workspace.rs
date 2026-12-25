@@ -1832,3 +1832,5 @@ mod google_drive_test;
 mod drive_search_test;
 #[cfg(all(test, target_os = "linux"))]
 mod google_drive_files_test;
+#[cfg(all(test, target_os = "linux"))]
+mod release_check_test;
