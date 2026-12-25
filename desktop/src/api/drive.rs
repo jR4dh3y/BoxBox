@@ -974,6 +974,26 @@ mod tests {
     }
 
     #[test]
+    fn this_folder_only_sends_a_shared_folders_resource_key() {
+        // Team was shared by link; without its key Drive leaves out what is in it.
+        let team = file("s1", "Team", true);
+        let team = format!(r#"{},"resourceKey":"key-9"}}"#, &team[..team.len() - 1]);
+        let (google, drive) = drive(move |request| {
+            let keyed = request.header("x-goog-drive-resource-keys") == Some("s1/key-9");
+            match request.query("q").as_deref() {
+                Some("sharedWithMe = true and trashed = false") => files(std::slice::from_ref(&team), None),
+                Some(q) if q.contains("'s1' in parents") && keyed => files(&[child("n1", "notes.txt", false, Some("s1"))], None),
+                _ => files(&[], None),
+            }
+        });
+        drive.list(SHARED_WITH_ME).unwrap();
+        let only = Filters { scope: Scope::ThisFolder, ..Filters::default() };
+        let found = search(&drive, "shared-with-me/s1", "notes", only, None, &Run::default()).unwrap();
+        assert_eq!(names(&found.items), [("notes.txt", "shared-with-me/s1/n1")]);
+        google.with_requests(|requests| assert_eq!(requests[1].header("x-goog-drive-resource-keys"), Some("s1/key-9")));
+    }
+
+    #[test]
     fn two_results_with_one_name_stay_two_items() {
         let (_google, drive) = drive(|request| match request.path() {
             "/drive/v3/files/root" => Reply::json(child("0Aroot", "My Drive", true, None)),
