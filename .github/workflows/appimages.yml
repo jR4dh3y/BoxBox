@@ -163,6 +163,9 @@ jobs:
           latest=boxbox-desktop-x86_64.AppImage
           cp "boxbox-desktop-${RELEASE_TAG}-x86_64.AppImage" "$latest"
           sha256sum "$latest" > "$latest.sha256"
-          gh release view "$RELEASE_TAG"
-          # Do not overwrite existing published assets on a retry.
-          gh release upload "$RELEASE_TAG" ./*.AppImage ./*.deb ./*.rpm ./*.sha256
+          # A tag release attaches these to its draft, which a rerun may replace.
+          # Files of a published release are never overwritten.
+          draft=$(gh release view "$RELEASE_TAG" --json isDraft --jq .isDraft)
+          clobber=()
+          if [[ "$draft" == true ]]; then clobber=(--clobber); fi
+          gh release upload "$RELEASE_TAG" ./*.AppImage ./*.deb ./*.rpm ./*.sha256 "${clobber[@]}"

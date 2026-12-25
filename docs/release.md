@@ -18,7 +18,13 @@ This builds the desktop binary and its installer archive, both standalone server
 
 On Windows x64, <code>pwsh -File scripts/package-windows.ps1</code> builds the portable ZIP under <code>dist/release/</code>. CI expands that ZIP and launches its executable on a temporary folder. The tag workflow adds the Windows ZIP to the release manifest and <code>SHA256SUMS</code> before publishing, with a version-free copy, <code>boxbox-desktop-windows-amd64.zip</code>.
 
-For a public stable release, merge both the desktop PR and its website/release follow-up into master first. Set `VERSION` to the intended version, keep `docs/releases/v0.4.2.md` current, and tag the tested master commit with `v0.4.2`. The release workflow verifies that the tag matches VERSION and belongs to master. It validates the server, website, Docker build, desktop tests and artifacts before publishing. The GitHub release stays a draft while files upload, then becomes public only after the Docker image succeeds. Published releases are not overwritten.
+For a public stable release, merge both the desktop PR and its website/release follow-up into master first. Set `VERSION` to the intended version, keep `docs/releases/v0.4.2.md` current, and tag the tested master commit with `v0.4.2`. The release workflow verifies that the tag matches VERSION and belongs to master. It validates the server, website, Docker build, desktop tests and artifacts before publishing. Then it publishes in this order, so a server on the new version can link its own desktop downloads from its first start:
+
+1. The Linux and Windows desktop packages, both AppImages and the server image build at the same time. The image is pushed to GHCR by digest, without a tag. The AppImages and Linux packages are attached to a draft GitHub release.
+2. When all of them have succeeded, the other files are attached and the release becomes public.
+3. The image then gets its version tags and, for a stable release, `latest`. Scoop, WinGet, the AUR and apt start once the release is public.
+
+A failed desktop build or image build keeps the release a draft and the image untagged. Fix the cause and rerun the failed jobs; the draft's files are replaced. If only tagging the image fails, rerun that job. Published releases are not overwritten.
 
 Manual workflow dispatch prepares CI artifacts without creating a public release or moving Docker `latest`. Only a version tag publishes. Publishing an unmerged desktop branch as stable is rejected.
 
@@ -141,12 +147,12 @@ Set `VERSION` to `0.4.2-rc.1` and add matching release notes before creating tha
 
 ## Desktop AppImages and Linux packages
 
-After GitHub downloads are published, the release workflow calls [Publish desktop AppImages and Linux packages](../.github/workflows/appimages.yml). Native Ubuntu 24.04 runners build the x86_64 and ARM64 desktop app, then for each architecture:
+While the GitHub release is still a draft, the release workflow calls [Publish desktop AppImages and Linux packages](../.github/workflows/appimages.yml). Native Ubuntu 24.04 runners build the x86_64 and ARM64 desktop app, then for each architecture:
 
 - an AppImage with its AppStream metadata, launched under Xvfb with software Vulkan until it paints a folder;
 - a `.deb` and an `.rpm` from the same binary (`scripts/package-linux.sh`, using nfpm), installed on clean Ubuntu 24.04 and Fedora containers to check that every library resolves and the desktop entry and metainfo validate (`scripts/check-linux-packages.sh`). The verified `.deb` files also receive GitHub Artifact Attestations so the apt publisher can verify CI provenance (repository, `appimages.yml` workflow, release tag and commit) before loading the apt signing key.
 
-Each file gets a `.sha256` beside it. If the .deb or .rpm fails, the AppImages still publish without them. The upload adds `boxbox-desktop-x86_64.AppImage`, a version-free copy of the x86_64 AppImage with its own `.sha256`. With the Windows copy, `https://github.com/jR4dh3y/BoxBox/releases/latest/download/<name>` always gets the newest stable release; the web app's desktop download buttons use these links on development builds and the versioned files on releases. This job does not modify the GHCR images, `SHA256SUMS` or `release-manifest.json`, which are published before it runs.
+Each file gets a `.sha256` beside it. If the .deb or .rpm fails, the AppImages still publish without them. The upload adds `boxbox-desktop-x86_64.AppImage`, a version-free copy of the x86_64 AppImage with its own `.sha256`. With the Windows copy, `https://github.com/jR4dh3y/BoxBox/releases/latest/download/<name>` always gets the newest stable release; the web app's desktop download buttons use these links on development builds and the versioned files on releases. The release becomes public only after these uploads succeed. This job does not modify the GHCR images, `SHA256SUMS` or `release-manifest.json`.
 
 Use a fresh output directory for each local build. The validation script expects exactly one Debian package and one RPM.
 
@@ -158,7 +164,7 @@ ENGINE=podman bash scripts/check-linux-packages.sh "$output"
 
 The apt repository job and the Fedora COPR package are off until their one-time setup is done; see [packaging/apt/README.md](https://github.com/jR4dh3y/BoxBox/blob/master/packaging/apt/README.md) and [packaging/rpm/README.md](https://github.com/jR4dh3y/BoxBox/blob/master/packaging/rpm/README.md).
 
-For an existing release that ships the GPUI app, manually run **Publish desktop AppImages and Linux packages** and provide that tag. Tags up to `v0.3.2` hold the Electrobun app and cannot be packaged by the current tools. Packaging tools come from the workflow revision; application code comes from the release tag. Uploads refuse to overwrite existing assets. If a run fails before uploading, fix the failure and rerun it.
+For an existing release that ships the GPUI app, manually run **Publish desktop AppImages and Linux packages** and provide that tag. Tags up to `v0.3.2` hold the Electrobun app and cannot be packaged by the current tools. Packaging tools come from the workflow revision; application code comes from the release tag. Uploads refuse to overwrite the files of a published release. If a run fails before uploading, fix the failure and rerun it.
 
 If the release already has AppImages and is missing a Debian package or RPM, run the packaging workflow for the same tag after fixing package validation. Download the `appimage-*` artifacts from that run even if its release-upload job failed because the AppImages already exist. Confirm each missing package against its accompanying checksum from the same artifact, then upload only the missing package files and their missing checksum files with `gh release upload <tag> <files...>`. Leave existing AppImages and checksums in place. For an APT backfill, use packages attested from a workflow run on the release tag. See the [desktop guide](desktop.md#appimage) for runtime dependencies and launch instructions.
 
