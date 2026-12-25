@@ -53,7 +53,7 @@ here. Thunar rows are what a mature Linux file manager does, not commitments.
   with other apps fail.
 - Transfers: per-item progress, dismiss and clear finished jobs.
 - Folder load errors through `LoadError` with Retry; a delayed spinner (150 ms)
-  and a shared `Spinner`; an indeterminate `ProgressBar`.
+  and a shared `Spinner`.
 - Modals close the top dialog on Escape and on a backdrop click, and restore
   focus; context menus close on Escape or an outside click and stay inside
   the window.
@@ -179,7 +179,7 @@ threads (`thumbnail_queue.rs`). Installed freedesktop thumbnailers are still to 
 | `ui/Input.svelte` | real text input with selection, IME and clipboard | ✓ `ui/text_input.rs` | ✓ `components/input.rs` frame + `components/text_field.rs` (from PR #226, scrolls to the caret, masks tokens), used by every field |
 | `ui/Modal.svelte`, `ui/Button.svelte` | keep | ✓ `ui/modal.rs` | ◐ `components/modal.rs`, `components/button.rs`; dialogs not moved yet |
 | `ui/Select.svelte`, `ui/Toggle.svelte` | keep | ✓ `segmented`, `toggle` | ✓ `components/select.rs` with an option menu (`ui/select_menu.rs`), `components/toggle.rs` |
-| `ui/ProgressBar.svelte`, `ui/Spinner.svelte` | keep | ◐ in `jobs.rs` | ◐ `components/progress_bar.rs`; no spinner |
+| `ui/ProgressBar.svelte`, `ui/Spinner.svelte` | keep | ◐ in `jobs.rs` | ◐ `components/progress_bar.rs`, with the sweep for an unknown amount; no spinner |
 | `ui/ContextMenu.svelte`, `ui/Toast.svelte` | keep | ✓ | ✓ `components/context_menu.rs`, `components/toast.rs` |
 
 ## Shared components

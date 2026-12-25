@@ -69,6 +69,12 @@ pub enum Answer {
 /// Asks the user and waits; the bool is "Apply to all", offered when `more` is set.
 pub type Ask<'a> = dyn Fn(Question, bool) -> (Answer, bool) + 'a;
 
+/// The most folders a walk goes down from an item it copies. Google Drive
+/// nests folders at most 100 deep, but a chain of its folder shortcuts, a
+/// bucket's key prefixes or a hostile server can go on for ever, and each
+/// level is a few calls on the transfer thread's stack and a listing held.
+const MAX_DEPTH: usize = 256;
+
 pub struct Job {
     pub mode: Mode,
     pub items: Vec<(Arc<Api>, FileInfo)>,
@@ -194,11 +200,11 @@ struct Run<'a> {
     outcome: Outcome,
     /// The destination is FAT or exFAT, so names lose what those refuse.
     fat: bool,
-    /// What names each folder this copy has entered and not left, outermost
-    /// first, where the provider can say: one met again is a circle of
-    /// shortcuts. The folders above a chosen item do not count, so a chosen
-    /// shortcut to one of them copies it.
-    walking: Vec<String>,
+    /// Each folder this copy has entered and not left, outermost first, by
+    /// what names it where the provider can say: one met again is a circle
+    /// of shortcuts. The folders above a chosen item do not count, so a
+    /// chosen shortcut to one of them copies it.
+    walking: Vec<Option<String>>,
 }
 
 impl Run<'_> {
@@ -242,6 +248,9 @@ impl Run<'_> {
         if item.is_dir && self.leads_back(source, item) {
             let reason = "It leads back into a folder this copy is already in, so copying it would go round in a circle.";
             return self.leave_out(&item.name, reason.into(), more);
+        }
+        if item.is_dir && self.walking.len() >= MAX_DEPTH {
+            return self.leave_out(&item.name, format!("It is nested too deeply to copy, more than {MAX_DEPTH} folders down."), more);
         }
         let converted = representation.form == Form::Export;
         let mut name = if self.fat { fat_safe(&representation.name) } else { representation.name };
@@ -368,7 +377,7 @@ impl Run<'_> {
 
     /// Whether walking the folder `item` would enter one this walk is already in.
     fn leads_back(&self, source: &Api, item: &FileInfo) -> bool {
-        source.folder_identity(&item.path).is_some_and(|identity| self.walking.contains(&identity))
+        source.folder_identity(&item.path).is_some_and(|identity| self.walking.contains(&Some(identity)))
     }
 
     /// Says why `name` is left out, unless "Apply to all" already did.
@@ -419,9 +428,8 @@ impl Run<'_> {
         if !source.is_local() && !same_provider(source, &destination) {
             crate::progress::add_total(children.iter().filter(|child| !child.is_dir).map(|child| child.size).sum());
         }
-        let identity = source.folder_identity(&item.path);
         let depth = self.walking.len();
-        self.walking.extend(identity);
+        self.walking.push(source.folder_identity(&item.path));
         for child in &children {
             crate::progress::check()?;
             self.put(source, child, target, true)?;

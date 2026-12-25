@@ -369,6 +369,11 @@ impl DriveApi {
             Form::Export => representation.mime_type.as_deref(),
             Form::WebOnly(reason) => return Err(Unavailable::WebOnly(reason).into()),
         };
+        // A conversion's size is known only as it arrives, so the transfer
+        // shows its bytes so far, from the request on: Google may take a while.
+        if export.is_some() {
+            crate::progress::arriving();
+        }
         let mut reader = match self.engine.open(&id, export) {
             Ok(reader) => reader,
             Err(error) => {
@@ -393,7 +398,6 @@ impl DriveApi {
         #[cfg(unix)]
         std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
         let mut file = options.open(&target).with_context(|| format!("cannot create {} without overwriting an existing file", target.display()))?;
-        // A conversion's size is known only as it arrives, so it is counted as it comes.
         let converted = export.is_some();
         let copied = crate::progress::attempt(|| -> Result<()> {
             let mut buffer = vec![0u8; CHUNK];
@@ -409,10 +413,10 @@ impl DriveApi {
                     anyhow::bail!("the file is larger than {}", crate::format::file_size(limit));
                 }
                 file.write_all(&buffer[..read])?;
-                if converted {
-                    crate::progress::add_total(read as u64);
+                match converted {
+                    true => crate::progress::arrived(read as u64),
+                    false => crate::progress::advance(read as u64),
                 }
-                crate::progress::advance(read as u64);
             }
         });
         if let Err(error) = copied {
