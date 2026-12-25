@@ -331,11 +331,14 @@ fn add_location_looks_for_rclone_and_offers_only_remotes_not_in_use(cx: &mut Tes
     settle(cx);
 
     // Both Google Drives are locations already: nothing is left to connect with clicks.
-    view.update(cx, |workspace, _| {
+    view.update(cx, |workspace, cx| {
         for (id, remote) in [("r1", "Personal Drive"), ("r2", "work")] {
             workspace.desktop_settings.rclone_drives.push(RcloneLocation { id: id.into(), remote: remote.into() });
         }
+        cx.notify();
     });
+    // Their sidebar rows move Add location down.
+    settle(cx);
     click(cx, "sidebar-add-location");
     wait_for(&view, cx, "the second look for rclone", looked);
     assert_eq!(card(&view, cx), Some(StartingPointCard::AddLocation));
