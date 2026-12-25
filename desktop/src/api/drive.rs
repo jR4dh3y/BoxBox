@@ -281,9 +281,10 @@ impl DriveApi {
     /// Shared with me, through its folders, so it opens as it does from its
     /// folder; a folder-only search's results sit in `path`, as a listing's
     /// do. `run` is this search's own, from its first page on: it is read
-    /// before every request, keeps which folders the search has read, and
-    /// holds what is left of its budget for folder lookups. A page Drive
-    /// sends empty comes back as it is, with its token. Blocks on the network.
+    /// before every request, keeps which items the search has read, and
+    /// holds what is left of its budget for folder and shortcut target
+    /// lookups. A page Drive sends empty comes back as it is, with its
+    /// token. Blocks on the network.
     pub(super) fn search(&self, path: &str, text: &str, filters: &Filters, now: chrono::DateTime<chrono::Local>, page: Option<&str>, run: &Run) -> Result<Results> {
         let folder = match filters.scope {
             Scope::Everywhere => None,
@@ -308,8 +309,48 @@ impl DriveApi {
             }
             None => self.place(path, found.files, run)?,
         };
+        self.refresh_result_targets(&items, run)?;
         self.tell_apart(run);
         Ok(Results { items, next: found.next })
+    }
+
+    /// Reads again the targets BoxBox holds of file shortcuts among `items`,
+    /// as a listing does, so a result whose target's owner turned
+    /// downloading back on opens. The first results go first, from what is
+    /// left of `run`'s budget. A target the budget does not reach, or that
+    /// Google does not answer, is forgotten, so opening its shortcut asks.
+    fn refresh_result_targets(&self, items: &[FileInfo], run: &Run) -> Result<()> {
+        let targets: Vec<String> = {
+            let (known, placed) = (self.known(), run.placed());
+            let mut seen = HashSet::new();
+            items
+                .iter()
+                .filter_map(|item| known.get(last_id(&item.path)?)?.shortcut.as_ref())
+                .map(|shortcut| shortcut.target_id.as_str())
+                .filter(|target| known.get(*target).is_some_and(|held| held.mime_type != FOLDER) && !placed.contains(*target) && seen.insert(*target))
+                .map(str::to_string)
+                .collect()
+        };
+        let allowed = run.spend(targets.len());
+        let read = match self.fetch(&targets[..allowed], run) {
+            Ok(read) => read,
+            // The results stand without fresh targets, but not past a stop or a refused sign-in.
+            Err(error) if !run.stopped() && !super::stopped(&error) => {
+                log::debug!("cannot refresh the shortcut targets of search results: {error:#}");
+                Vec::new()
+            }
+            Err(error) => return Err(error),
+        };
+        for (id, _, entry) in read.into_iter().filter_map(|file| check("", file).ok()) {
+            if targets.contains(&id) {
+                self.learn_placed(run, id, entry);
+            }
+        }
+        let (mut known, placed) = (self.known(), run.placed());
+        for id in targets.iter().filter(|id| !placed.contains(*id)) {
+            known.remove(id);
+        }
+        Ok(())
     }
 
     /// Search results with their paths, from the parents Drive gave. Folders
