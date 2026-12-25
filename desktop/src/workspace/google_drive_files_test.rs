@@ -148,17 +148,27 @@ fn copy_home(view: &Entity<Workspace>, cx: &mut VisualTestContext, api: &Arc<Api
     cx.simulate_keystrokes("ctrl-v");
 }
 
-/// The whole journey; `boxbox` is the paired server's fake when it is online.
-fn journey(cx: &mut TestAppContext, boxbox: Option<&BoxBoxServer>) {
-    let (view, cx, fixture) = open(cx, &["a.txt"]);
-    let google = google();
+/// Signs the window in to the fake Google, as Add Google Drive does.
+fn connect(view: &Entity<Workspace>, cx: &mut VisualTestContext, google: &FakeServer) -> Arc<Api> {
     let account = DriveConnection { id: "drive-1".into(), account_email: "ann@example.com".into(), client_id: "id".into() };
     let api = view.update(cx, |workspace, _| {
-        workspace.google_drives.config.endpoints = endpoints(&google);
+        workspace.google_drives.config.endpoints = endpoints(google);
         workspace.desktop_settings.google_drives.push(account.clone());
         workspace.google_drives.test_sign_in(&account)
     });
     let drive = api.drives().unwrap().remove(0);
+    view.update(cx, |workspace, cx| {
+        workspace.google_drives.set("drive-1", DriveState::Ready { api: api.clone(), drive: Some(drive) });
+        cx.notify();
+    });
+    api
+}
+
+/// The whole journey; `boxbox` is the paired server's fake when it is online.
+fn journey(cx: &mut TestAppContext, boxbox: Option<&BoxBoxServer>) {
+    let (view, cx, fixture) = open(cx, &["a.txt"]);
+    let google = google();
+    let api = connect(&view, cx, &google);
     // The server is paired either way; offline, it is a port nobody listens on.
     let url = boxbox.map_or_else(|| format!("http://{}", std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap()), |server| server.url.clone());
     view.update(cx, |workspace, cx| {
@@ -168,7 +178,6 @@ fn journey(cx: &mut TestAppContext, boxbox: Option<&BoxBoxServer>) {
             None => ServerState::Offline("cannot reach nas".into()),
         };
         workspace.servers.set("nas", state);
-        workspace.google_drives.set("drive-1", DriveState::Ready { api: api.clone(), drive: Some(drive) });
         cx.notify();
     });
     open_drive(&view, cx, &api);
@@ -301,4 +310,34 @@ fn drive_files_preview_and_copy_out_without_asking_the_server(cx: &mut TestAppCo
 #[gpui::test]
 fn drive_files_preview_and_copy_out_while_the_server_is_unreachable(cx: &mut TestAppContext) {
     journey(cx, None);
+}
+
+#[gpui::test]
+fn a_download_waiting_on_its_folder_keeps_the_window_busy(cx: &mut TestAppContext) {
+    let (view, cx, fixture) = open(cx, &["a.txt", "dst/"]);
+    let google = google();
+    let api = connect(&view, cx, &google);
+    let saved = fixture.root.join("saved");
+    std::fs::create_dir(&saved).unwrap();
+    open_drive(&view, cx, &api);
+    select(&view, cx, "my-drive/plan");
+    cx.simulate_keystrokes("ctrl-d");
+    cx.simulate_path_prompt_response(|_| Some(vec![saved.clone()]));
+    // Step until the folder is chosen and its check has not run: as slow as a network share.
+    let status = |view: &Entity<Workspace>, cx: &mut VisualTestContext| view.read_with(cx, |workspace, _| workspace.operation_status.message().map(str::to_owned));
+    while status(&view, cx).as_deref() != Some("Preparing the download…") {
+        assert!(cx.executor().tick(), "the chosen folder was taken up: {:?}", status(&view, cx));
+    }
+    assert!(view.read_with(cx, |workspace, _| workspace.jobs.is_empty()), "the check is still running");
+    // Another transfer started meanwhile waits its turn, as during any operation.
+    let home = view.read_with(cx, |workspace, _| workspace.home.api.clone());
+    let a = home.stat("home/a.txt").unwrap();
+    view.update(cx, |workspace, cx| {
+        let target = PaneTarget(workspace.pane().id);
+        let clipboard = super::operations::FileClipboard { mode: super::operations::ClipboardMode::Copy, entries: vec![super::operations::ClipboardEntry { api: home.clone(), item: a }] };
+        workspace.start_transfer(target, clipboard, home.clone(), "home/dst".into(), cx);
+    });
+    wait_for_transfers(&view, cx);
+    assert!(landed(&view, cx, &saved.join("Plan.docx")).starts_with("plan as application/vnd.openxmlformats"), "the download was not dropped");
+    assert!(!fixture.root.join("dst/a.txt").exists());
 }
