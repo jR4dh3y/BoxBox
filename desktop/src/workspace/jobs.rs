@@ -63,16 +63,14 @@ impl Workspace {
         cx.notify();
     }
 
-    /// Ends a transfer's job and its operation. A cancel is shown in the panel only,
-    /// not as an error notice.
-    pub(crate) fn finish_transfer(&mut self, job: u64, generation: u64, result: anyhow::Result<()>, cx: &mut Context<Self>) {
+    /// Ends a job: a transfer, an import or an extraction. Jobs run beside
+    /// the window's one operation (`operation_status`), so ending one touches
+    /// only that job. A cancel is shown in the panel only, not as an error notice.
+    pub(crate) fn finish_transfer(&mut self, job: u64, result: anyhow::Result<()>, cx: &mut Context<Self>) {
         self.finish_job(job, &result, cx);
         let cancelled = self.jobs.iter().any(|entry| entry.id == job && matches!(entry.state, JobState::Cancelled));
-        if cancelled {
-            self.operation_status = super::operations::OperationStatus::Idle;
-            cx.notify();
-        } else {
-            self.finish_operation(generation, result, cx);
+        if let (Err(error), false) = (&result, cancelled) {
+            self.notify(crate::components::ToastKind::Error, format!("{error:#}"), cx);
         }
     }
 
