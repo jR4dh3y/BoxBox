@@ -1,11 +1,12 @@
 //! Google Drive through the rendered window: My Drive opens from the sidebar
 //! and lists by ID while a paired BoxBox server hears nothing of it; a
-//! sign-in waiting on the browser can be cancelled, and one is kept even
-//! when Google cannot report the space; a sign-in Google stops accepting
-//! signs the account out; a connect that ends after a new sign-in changes
-//! nothing; a cancelled sign-in that Google finishes later does not bring a
-//! disconnected account back; Disconnect stops the account everywhere; and
-//! Refresh asks for the space again.
+//! folder completed in the path bar opens; a sign-in waiting on the browser
+//! can be cancelled, and one is kept even when Google cannot report the
+//! space; a sign-in Google stops accepting signs the account out; a connect
+//! that ends after a new sign-in changes nothing; a cancelled sign-in that
+//! Google finishes later does not bring a disconnected account back;
+//! Disconnect stops the account everywhere; and Refresh asks for the space
+//! again.
 
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
@@ -191,6 +192,46 @@ fn my_drive_opens_and_lists_by_id_without_asking_the_server(cx: &mut TestAppCont
 
     assert!(boxbox.requests().is_empty(), "the BoxBox server heard: {:?}", boxbox.requests());
     assert!(google.lines().iter().all(|line| line.starts_with("GET /drive/v3/")), "{:?}", google.lines());
+}
+
+#[gpui::test]
+fn a_completed_drive_folder_opens_from_the_path_bar(cx: &mut TestAppContext) {
+    let (view, cx, _fixture) = open(cx, &["a.txt"]);
+    let google = google();
+    fake_google(&view, cx, endpoints(&google), None);
+    let api = signed_in(&view, cx, &ann());
+    view.update(cx, |workspace, cx| workspace.navigate_to(workspace.active_pane, api, "my-drive/docs".into(), cx));
+    settle(cx);
+    let field = |view: &Entity<Workspace>, cx: &mut VisualTestContext| view.read_with(cx, |workspace, cx| workspace.location_field.read(cx).text().to_string());
+
+    // Tab completes My Drive with a separator after it, and Enter opens it.
+    cx.simulate_keystrokes("ctrl-l");
+    cx.simulate_input("my-d");
+    cx.simulate_keystrokes("tab");
+    settle(cx);
+    assert_eq!(field(&view, cx), "my-drive/");
+    cx.simulate_keystrokes("enter");
+    settle(cx);
+    view.read_with(cx, |workspace, _| assert_eq!(workspace.pane().path, MY_DRIVE));
+    assert_eq!(names(&view, cx), ["Docs", "report.txt", "report.txt"]);
+
+    // Its one folder completes by ID, and opens the same way.
+    cx.simulate_keystrokes("ctrl-l");
+    cx.simulate_input("my-drive/");
+    cx.simulate_keystrokes("tab");
+    settle(cx);
+    assert_eq!(field(&view, cx), "my-drive/docs/");
+    cx.simulate_keystrokes("enter");
+    settle(cx);
+    assert_eq!(paths(&view, cx), ["my-drive/docs/notes"]);
+    assert_eq!(crumbs(&view, cx), ["My Drive", "Docs"]);
+
+    // An empty segment inside a path is still refused.
+    cx.simulate_keystrokes("ctrl-l");
+    cx.simulate_input("my-drive//docs");
+    cx.simulate_keystrokes("enter");
+    settle(cx);
+    view.read_with(cx, |workspace, _| assert_eq!(workspace.pane().path, "my-drive/docs"));
 }
 
 #[gpui::test]
