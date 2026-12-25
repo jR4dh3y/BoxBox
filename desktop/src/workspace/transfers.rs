@@ -1,13 +1,15 @@
 //! Paste, drop and download: a `transfer::run` on its own thread, which asks
 //! this window when it meets a taken name, a failure or too little space, and
 //! waits for the answer while the window stays responsive. A copy into a
-//! Google Drive BoxBox may only view waits until the person allows adding files.
+//! Google Drive BoxBox may only view waits until the person allows adding
+//! files, a question in the same queue as the transfers' own.
 
 use std::path::PathBuf;
 use std::sync::{mpsc, Arc};
 
 use gpui::Context;
 
+use super::drive_uploads::AddFiles;
 use super::operations::{same_provider, ClipboardMode, FileClipboard, PaneTarget};
 use super::Workspace;
 use crate::api::{Api, FileInfo, Upload};
@@ -64,7 +66,23 @@ pub(crate) struct PendingQuestion {
     reply: mpsc::Sender<(Answer, bool)>,
 }
 
+/// What the window asks, oldest first. Only the first is shown, and its
+/// buttons, its ✕ and Escape answer it; the rest wait behind it.
+pub(crate) enum Asked {
+    Transfer(PendingQuestion),
+    /// A copy into Google Drive, held until adding files is allowed.
+    AddFiles(AddFiles),
+}
+
 impl Workspace {
+    /// The question on screen, when a transfer asked it.
+    pub(crate) fn transfer_question(&self) -> Option<&PendingQuestion> {
+        match self.questions.front() {
+            Some(Asked::Transfer(pending)) => Some(pending),
+            _ => None,
+        }
+    }
+
     /// Copies or moves `clipboard` into `parent`. Items already where they would
     /// go are left alone; a folder cannot go inside itself.
     pub(crate) fn run_paste(&mut self, target: PaneTarget, clipboard: FileClipboard, destination: Arc<Api>, parent: String, cx: &mut Context<Self>) {
@@ -189,8 +207,8 @@ impl Workspace {
                         Question::Conflict { parent, .. } => this.folder_label(&label_api, parent),
                         _ => String::new(),
                     };
-                    // Behind any other job's question; each answer goes to its own job.
-                    this.transfer_questions.push_back(PendingQuestion { job, question, more, apply_all: false, folder, reply });
+                    // Behind anything already asked; each answer goes to its own job.
+                    this.questions.push_back(Asked::Transfer(PendingQuestion { job, question, more, apply_all: false, folder, reply }));
                     cx.notify();
                 });
                 if shown.is_err() {
@@ -202,7 +220,7 @@ impl Workspace {
         cx.spawn(async move |this, cx| {
             let result = finished.recv().await.unwrap_or_else(|_| Err(anyhow::anyhow!("The transfer stopped")));
             this.update(cx, move |this, cx| {
-                this.transfer_questions.retain(|pending| pending.job != job);
+                this.questions.retain(|asked| !matches!(asked, Asked::Transfer(pending) if pending.job == job));
                 for api in affected {
                     this.refresh_provider(api, cx);
                 }
@@ -227,7 +245,10 @@ impl Workspace {
     /// The dialog's answer goes back to the transfer that asked. Cancel also
     /// stops it, so its job shows as cancelled; other jobs go on.
     pub(crate) fn answer_transfer(&mut self, answer: Answer, cx: &mut Context<Self>) {
-        let Some(pending) = self.transfer_questions.pop_front() else { return };
+        if self.transfer_question().is_none() {
+            return;
+        }
+        let Some(Asked::Transfer(pending)) = self.questions.pop_front() else { return };
         if answer == Answer::Cancel {
             if let Some(job) = self.jobs.iter().find(|job| job.id == pending.job) {
                 job.progress.cancel();

@@ -1,8 +1,9 @@
 //! Google Drive, faked in memory for upload tests: listings and lookups by
 //! name, folders, multipart and resumable uploads, new versions of a file,
 //! and IDs handed out ahead. Faults drop a chunk part way, answer with 503s,
-//! lose a create's answer, or keep other bytes than were sent. Anything it
-//! does not answer goes to an extra handler, such as a token endpoint.
+//! take no chunks, lose a create's answer, or keep other bytes than were
+//! sent. Anything it does not answer goes to an extra handler, such as a
+//! token endpoint.
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
@@ -33,6 +34,9 @@ pub(crate) struct Faults {
     pub cut_chunk: Option<(u64, usize)>,
     /// Answers this many chunks with 503 before taking one.
     pub failing_chunks: usize,
+    /// From the chunk that starts at this offset on, answers this many
+    /// chunks with 308 and what it held before, keeping none of them.
+    pub stalled: Option<(u64, usize)>,
     /// Answers this many creates of folders and multipart files with 503.
     pub failing_creates: usize,
     /// Makes this many creates, then hangs up instead of answering.
@@ -379,6 +383,12 @@ fn chunk(state: &mut State, request: &Request) -> Reply {
     if state.faults.failing_chunks > 0 {
         state.faults.failing_chunks -= 1;
         return Reply::status(503, r#"{"error":{"code":503,"message":"Service Unavailable"}}"#);
+    }
+    if let Some((from, left)) = &mut state.faults.stalled {
+        if start as u64 >= *from && *left > 0 {
+            *left -= 1;
+            return state.sessions.get(&session).map_or_else(|| Reply::status(404, NOT_FOUND), held);
+        }
     }
     let Some(open) = state.sessions.get_mut(&session) else { return Reply::status(404, NOT_FOUND) };
     open.received.truncate(start);

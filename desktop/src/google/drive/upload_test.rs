@@ -1,11 +1,12 @@
 //! Uploads to a fake Google Drive that keeps what it is sent: one request
 //! for a small file, 8 MiB chunks for a large one that resume after a cut
-//! connection or a 503, a cancel that ends the session, a create whose
-//! answer was lost found rather than made twice, new versions, and a copy
-//! Drive holds differently refused.
+//! connection or a 503 and give up on chunks Google never takes, a cancel
+//! that ends the session, a create whose answer was lost found rather than
+//! made twice, new versions, and a copy Drive holds differently refused.
 
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use super::DriveV3;
 use crate::api::drive::files_test::Scratch;
@@ -128,6 +129,32 @@ fn a_503_is_tried_again_and_the_upload_goes_on() {
     // A small file's single request is tried again too.
     uploads.upload(&local(&scratch, "small.txt", b"tiny"), into_root("small.txt")).unwrap();
     assert_eq!(drive.named("root", "small.txt").len(), 1);
+}
+
+#[test]
+fn chunks_google_answers_without_taking_end_the_upload_after_the_tries_run_out() {
+    let scratch = Scratch::new();
+    let bytes = pattern(17 * MIB);
+    // No `Range` before any byte lands, then an unchanged one after the first chunk.
+    for from in [0, 8 * MIB as u64] {
+        let drive = FakeDrive::start();
+        drive.faults(|faults| faults.stalled = Some((from, usize::MAX)));
+        let started = Instant::now();
+        let error = engine(&drive, Scope::Write).upload(&local(&scratch, "film.mkv", &bytes), into_root("film.mkv")).err().expect("given up");
+        assert_eq!(error.to_string(), "Google Drive stopped accepting this upload.");
+        let stalled = ranges(&drive).into_iter().filter(|range| range.starts_with(&format!("bytes {from}-"))).count();
+        assert_eq!(stalled, 8, "as many tries as after network errors: {:?}", ranges(&drive));
+        // Test waits double from 5 ms to 40 ms, and none follows the last try.
+        assert!(started.elapsed() >= Duration::from_millis(5 + 10 + 20 + 4 * 40), "it waited between tries");
+        assert_eq!(drive.abandoned().len(), 1, "the session is ended at Google");
+        assert!(drive.named("root", "film.mkv").is_empty());
+    }
+    // A while without progress slows the upload but does not end it.
+    let drive = FakeDrive::start();
+    drive.faults(|faults| faults.stalled = Some((8 * MIB as u64, 3)));
+    engine(&drive, Scope::Write).upload(&local(&scratch, "film.mkv", &bytes), into_root("film.mkv")).unwrap();
+    assert_eq!(drive.named("root", "film.mkv")[0].bytes.as_deref(), Some(&bytes[..]));
+    assert_eq!(ranges(&drive).len(), 6, "the first chunk, the second four times, the last");
 }
 
 #[test]

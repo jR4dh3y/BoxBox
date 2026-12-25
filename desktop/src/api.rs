@@ -947,6 +947,33 @@ impl Api {
         }
     }
 
+    /// A folder for a copy of one of this computer's folders to fill, which
+    /// only this user can open until `set_permissions`; elsewhere, as
+    /// `create_directory`.
+    pub fn create_private_directory(&self, parent: &str, name: &str) -> Result<FileInfo> {
+        match &self.provider {
+            Provider::Local(local) => local.create_private_directory(parent, name),
+            Provider::Remote(_) | Provider::Drive(_) | Provider::Bucket(_) => self.create_directory(parent, name),
+        }
+    }
+
+    /// The permissions of this computer's entry at `path`; `None` for a
+    /// provider whose entries have none.
+    pub fn permissions(&self, path: &str) -> Option<std::fs::Permissions> {
+        match &self.provider {
+            Provider::Local(local) => local.permissions(path).ok(),
+            Provider::Remote(_) | Provider::Drive(_) | Provider::Bucket(_) => None,
+        }
+    }
+
+    /// Gives this computer's folder at `path` the permissions its copy's source had.
+    pub fn set_permissions(&self, path: &str, permissions: std::fs::Permissions) -> Result<()> {
+        match &self.provider {
+            Provider::Local(local) => local.set_permissions(path, permissions),
+            Provider::Remote(_) | Provider::Drive(_) | Provider::Bucket(_) => anyhow::bail!("{path} has no permissions here"),
+        }
+    }
+
     pub fn create_file(&self, parent: &str, name: &str, content: &str) -> Result<FileInfo> {
         let _span = crate::profile::span("api.create_file").with(|| parent.to_string());
         match &self.provider {

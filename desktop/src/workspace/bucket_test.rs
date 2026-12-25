@@ -216,9 +216,9 @@ fn a_bucket_is_added_browsed_and_written_without_asking_the_server(cx: &mut Test
 
     // A taken name asks, as anywhere else.
     copy(&view, cx, (None, "home"), &["home/a.txt"], (id, "bucket"));
-    wait_for(&view, cx, "the question", |workspace| !workspace.transfer_questions.is_empty());
+    wait_for(&view, cx, "the question", |workspace| workspace.transfer_question().is_some());
     view.read_with(cx, |workspace, _| {
-        let question = &workspace.transfer_questions.front().unwrap().question;
+        let question = &workspace.transfer_question().unwrap().question;
         assert!(matches!(question, crate::transfer::Question::Conflict { name, .. } if name == "a.txt"), "{question:?}");
     });
     click(cx, "transfer-rename");
@@ -334,10 +334,10 @@ fn files_from_another_app_go_through_the_transfer_and_a_taken_name_asks(cx: &mut
     let api = view.read_with(cx, |workspace, _| workspace.pane().api.clone());
     let files = crate::os_clipboard::Files { op: crate::os_clipboard::FileOp::Copy, paths: vec![fixture.root.join("a.txt")] };
     view.update(cx, |workspace, cx| workspace.receive_files(workspace.active_pane, api.clone(), "bucket".into(), files, cx));
-    wait_for(&view, cx, "the question", |workspace| !workspace.transfer_questions.is_empty());
+    wait_for(&view, cx, "the question", |workspace| workspace.transfer_question().is_some());
     // A key is unique, so Keep both renames, as on this computer, and Replace deletes first.
     view.read_with(cx, |workspace, _| {
-        let question = &workspace.transfer_questions.front().unwrap().question;
+        let question = &workspace.transfer_question().unwrap().question;
         assert!(matches!(question, Question::Conflict { keep_both: KeepBoth::Rename(name), replace: Some(Replace::Delete), .. } if name == "a (copy 1).txt"), "{question:?}");
     });
     click(cx, "transfer-rename");

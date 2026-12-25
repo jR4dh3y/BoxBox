@@ -97,7 +97,7 @@ impl Workspace {
 
     /// Whether the card is open with no dialog over it, so its keys are its own.
     pub(crate) fn starting_point_on_top(&self) -> bool {
-        self.starting_point.is_some() && self.confirm.is_none() && self.devices.prompt.is_none() && self.transfer_questions.is_empty() && self.google_drives.adding.is_none()
+        self.starting_point.is_some() && self.confirm.is_none() && self.devices.prompt.is_none() && self.questions.is_empty()
     }
 
     /// Moves the keyboard to the next choice, or the previous one, round the ends.
