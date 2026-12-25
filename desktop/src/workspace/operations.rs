@@ -1074,8 +1074,6 @@ impl Workspace {
         if self.operation_status.is_busy() || paths.is_empty() {
             return;
         }
-        let count = paths.len();
-        let generation = self.begin_operation(format!("Importing {count} item(s)…"));
         let title = match paths.as_slice() {
             [path] => path.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default(),
             paths => format!("{} items", paths.len()),
@@ -1095,7 +1093,7 @@ impl Workspace {
                 .await;
             let _ = this.update(cx, |this, cx| {
                 this.refresh_provider(refresh_api, cx);
-                this.finish_transfer(job, generation, result, cx);
+                this.finish_transfer(job, result, cx);
             });
         })
         .detach();

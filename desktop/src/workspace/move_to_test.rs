@@ -91,13 +91,13 @@ fn move_to_keeps_the_original_when_the_server_refuses_it(cx: &mut TestAppContext
     move_to(&view, cx, "a.txt", "media on nas");
     for _ in 0..300 {
         cx.run_until_parked();
-        if view.read_with(cx, |workspace, _| workspace.transfer_question.is_some()) {
+        if view.read_with(cx, |workspace, _| !workspace.transfer_questions.is_empty()) {
             break;
         }
         std::thread::sleep(std::time::Duration::from_millis(10));
     }
     view.read_with(cx, |workspace, _| {
-        let pending = workspace.transfer_question.as_ref().expect("the failure is asked about");
+        let pending = workspace.transfer_questions.front().expect("the failure is asked about");
         assert!(matches!(&pending.question, crate::transfer::Question::Failed { error, .. } if error.contains("the disk is full")));
     });
     settle(cx);
