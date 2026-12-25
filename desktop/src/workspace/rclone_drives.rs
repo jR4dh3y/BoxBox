@@ -121,6 +121,14 @@ impl RcloneDrives {
             self.rcd = Slot::default();
         }
     }
+
+    /// Drops the cached rclone path when nothing uses it, so the next Open,
+    /// Refresh or Google Drive screen finds an upgraded or reinstalled binary.
+    fn forget_unused_rclone(&mut self) -> Option<Arc<Rcd>> {
+        let rcd = self.unused()?;
+        self.rcd = Slot::default();
+        Some(rcd)
+    }
 }
 
 /// rclone, found by this look or the one in progress. Blocks.
@@ -178,10 +186,11 @@ fn connect(slot: &Slot, finder: &Finder, locations: Vec<(RcloneLocation, Arc<Ato
 }
 
 impl Workspace {
-    /// Stops rclone while nothing uses it, off the UI thread, which a start
-    /// in progress would hold up; it starts again when asked.
+    /// Detaches and stops rclone while nothing uses it, off the UI thread,
+    /// which a start in progress would hold up; the next look or Use creates
+    /// a fresh instance so cleanup cannot interrupt it and upgrades are picked up.
     fn stop_unused_rclone(&mut self, cx: &mut Context<Self>) {
-        if let Some(rcd) = self.rclone.unused() {
+        if let Some(rcd) = self.rclone.forget_unused_rclone() {
             cx.background_executor().spawn(async move { rcd.stop() }).detach();
         }
     }
@@ -226,11 +235,6 @@ impl Workspace {
                     log::info!("rclone did not say what it has: {error:#}");
                     Found::Nothing
                 });
-                // Nothing BoxBox can use, and nothing uses it: looked for again next
-                // time, in case rclone is installed or updated meanwhile.
-                if found == Found::Nothing && this.rclone.states.is_empty() {
-                    this.rclone.rcd = Slot::default();
-                }
                 this.rclone.forget_missing_rclone();
                 this.rclone.found = Some(found);
                 this.stop_unused_rclone(cx);

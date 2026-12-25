@@ -304,13 +304,41 @@ impl BucketApi {
             return Ok(Copied { originals: vec![(source, version)], folder: false, size: head.size, modified: head.modified });
         }
         let mut originals = Vec::with_capacity(inside.len());
+        let mut created = Vec::with_capacity(inside.len());
+        // Clean up only the keys created by this attempt so a failed or cancelled
+        // folder copy leaves the destination free for Retry.
+        let cleanup = |created: Vec<String>| {
+            for key in created.into_iter().rev() {
+                if let Err(clean) = self.client.delete(&key) {
+                    log::warn!("could not clean up partial bucket copy {key}: {clean:#}");
+                }
+            }
+        };
         for object in inside {
-            crate::progress::check()?;
+            if let Err(error) = crate::progress::check() {
+                cleanup(created);
+                return Err(error);
+            }
             // `Client::page` keeps only keys under `folder`; a slice would abort the app if one slipped by.
-            let rest = object.key.strip_prefix(&folder).with_context(|| format!("the storage provider listed {:?} inside {folder:?}", object.key))?;
+            let rest = match object.key.strip_prefix(&folder).with_context(|| format!("the storage provider listed {:?} inside {folder:?}", object.key)) {
+                Ok(rest) => rest,
+                Err(error) => {
+                    cleanup(created);
+                    return Err(error);
+                }
+            };
             let listed = Version { etag: object.etag };
-            let version = self.client.copy(&object.key, &listed, &format!("{target}/{rest}"), object.size).map_err(|error| copy_failed(error, &object.key, moving))?;
-            originals.push((object.key, version));
+            let dest = format!("{target}/{rest}");
+            match self.client.copy(&object.key, &listed, &dest, object.size) {
+                Ok(version) => {
+                    created.push(dest);
+                    originals.push((object.key, version));
+                }
+                Err(error) => {
+                    cleanup(created);
+                    return Err(copy_failed(error, &object.key, moving));
+                }
+            }
         }
         Ok(Copied { originals, folder: true, size: 0, modified: None })
     }

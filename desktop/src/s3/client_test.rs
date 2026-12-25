@@ -433,3 +433,20 @@ fn refusals_and_an_unreachable_endpoint_read_in_plain_words() {
     let unreachable = Client::new(Bucket::at(&closed.to_string(), BUCKET, Style::Path), keys());
     assert_eq!(said(unreachable.check("").unwrap_err()), format!("BoxBox cannot reach {closed}. Check the address and your internet connection."));
 }
+
+#[test]
+fn a_listing_stops_when_accumulated_entries_or_bytes_exceed_the_cap() {
+    let fake = FakeS3::start();
+    for index in 0..6 {
+        fake.put(&format!("dir/file-{index:02}.txt"), b"x");
+    }
+    fake.state().page_size = 2;
+    let unreadable = "the storage provider sent an answer BoxBox does not understand";
+    let by_entries = fake.client(Style::Path).with_list_limits(5, 1024 * 1024).list("dir/", true).unwrap_err();
+    assert_eq!(said(by_entries), unreadable);
+    let by_bytes = fake.client(Style::Path).with_list_limits(100, 60).list("dir/", true).unwrap_err();
+    assert_eq!(said(by_bytes), unreadable);
+    // Within both caps, all six arrive.
+    let ok = fake.client(Style::Path).with_list_limits(6, 1024).list("dir/", true).unwrap();
+    assert_eq!(ok.objects.len(), 6);
+}

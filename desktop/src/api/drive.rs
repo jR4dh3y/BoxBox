@@ -509,7 +509,9 @@ impl DriveApi {
         }
         let (mut known, placed) = (self.known(), run.placed());
         for id in targets.iter().filter(|id| !placed.contains(*id)) {
-            known.remove(id);
+            if let Some(entry) = known.get_mut(id) {
+                entry.unchecked = true;
+            }
         }
         Ok(())
     }
@@ -573,7 +575,11 @@ impl DriveApi {
                     Place::Unknown { below, .. } => (UNKNOWN_FOLDER, below),
                 };
                 let folders = chain.split_last().map_or(&[][..], |(_, folders)| folders);
-                let inside = folders.iter().any(|folder| !searched.contains(folder.as_str()) && known.get(folder).is_some_and(|entry| entry.name.starts_with('.')));
+                let inside = folders
+                    .iter()
+                    .rev()
+                    .take_while(|folder| !searched.contains(folder.as_str()))
+                    .any(|folder| known.get(folder).is_some_and(|entry| entry.name.starts_with('.')));
                 let hidden = if inside { Hidden::Inside } else { item.hidden };
                 FileInfo { path: format!("{top}/{}", chain.join("/")), hidden, ..item }
             })
@@ -586,7 +592,7 @@ impl DriveApi {
     fn learn_placed(&self, run: &Run, id: String, mut entry: Known) {
         run.placed().insert(id.clone());
         let mut known = self.known();
-        entry.twin = known.get(&id).and_then(|old| old.twin.clone());
+        entry.twin = known.get(&id).filter(|old| old.owners == entry.owners).and_then(|old| old.twin.clone());
         remember(&mut known, id, entry);
     }
 
@@ -734,10 +740,10 @@ impl DriveApi {
         };
         let Some(shortcut) = &known.shortcut else { return formats::represent(&known.facts(), purpose) };
         match self.known().get(&shortcut.target_id) {
-            // Under its own name, with its target's extension, so its app opens it: from the
+            // Under its own name, with its target's extension for files, so its app opens it: from the
             // target's name, or from its type where its name has none or is not known.
             Some(target) => {
-                let extension = formats::extension_of(&target.name).or_else(|| formats::type_extension(&target.mime_type));
+                let extension = (target.mime_type != FOLDER).then(|| formats::extension_of(&target.name).or_else(|| formats::type_extension(&target.mime_type))).flatten();
                 let facts = formats::Facts { name: &known.name, extension, ..target.facts() };
                 // Using it reads the target again (`source`), which then decides.
                 let facts = if target.unchecked { formats::Facts { can_download: true, too_large: &[], ..facts } } else { facts };
@@ -863,6 +869,41 @@ impl DriveApi {
             return Err(error).with_context(|| format!("cannot download {}", item.name));
         }
         Ok(target)
+    }
+
+    /// Whether this item may have a Drive thumbnail to fetch (its own, or a
+    /// file shortcut's target's), regardless of whether its name has an extension.
+    pub(super) fn has_thumbnail(&self, path: &str) -> bool {
+        let Some(known) = self.known_at(path) else { return false };
+        if known.mime_type == FOLDER {
+            return false;
+        }
+        if known.thumbnail_link.is_some() {
+            return true;
+        }
+        let Some(shortcut) = known.shortcut else { return false };
+        if shortcut.target_mime_type.as_deref() == Some(FOLDER) {
+            return false;
+        }
+        match self.known().get(&shortcut.target_id) {
+            Some(target) => target.thumbnail_link.is_some(),
+            None => true,
+        }
+    }
+
+    /// The modification time and size that identify an item's current preview:
+    /// for a file shortcut whose target is cached, the target's own values, so
+    /// refreshing after the target changes invalidates the Details preview.
+    pub(super) fn preview_stamp(&self, item: &FileInfo) -> (Option<i64>, u64) {
+        let Some(known) = self.known_at(&item.path) else { return (item.mod_time, item.size) };
+        if let Some(shortcut) = &known.shortcut {
+            if shortcut.target_mime_type.as_deref() != Some(FOLDER) {
+                if let Some(target) = self.known().get(&shortcut.target_id) {
+                    return (target.modified, target.size.unwrap_or(0));
+                }
+            }
+        }
+        (item.mod_time, item.size)
     }
 
     /// The thumbnail Drive made of the item. A shortcut shows its own when
@@ -1002,9 +1043,9 @@ fn last_id(path: &str) -> Option<&str> {
 /// Where `id` sits, by the parents `known` holds for the items in `placed`:
 /// only those a search read itself, as a folder may have moved since it was listed.
 fn locate<'a>(known: &'a HashMap<String, Known>, placed: &HashSet<String>, root: &str, id: &'a str) -> Place {
-    // From the item up.
+    // From the item up: the item itself plus up to MAX_DEPTH parent folders.
     let mut chain = vec![id];
-    while chain.len() <= MAX_DEPTH {
+    while chain.len() <= MAX_DEPTH + 1 {
         let current = chain[chain.len() - 1];
         let Some(entry) = known.get(current).filter(|_| placed.contains(current)) else {
             let below = chain[..chain.len() - 1].iter().rev().map(|id| id.to_string()).collect();
@@ -1014,10 +1055,12 @@ fn locate<'a>(known: &'a HashMap<String, Known>, placed: &HashSet<String>, root:
             Some(parent) if parent == ROOT_ID || parent == root => return Place::MyDrive(chain.iter().rev().map(|id| id.to_string()).collect()),
             // Drive sends no loops; one would end where it closes.
             Some(parent) if !chain.contains(&parent) => chain.push(parent),
-            _ => break,
+            _ => return Place::Shared(chain.iter().rev().map(|id| id.to_string()).collect()),
         }
     }
-    Place::Shared(chain.iter().rev().map(|id| id.to_string()).collect())
+    let folder = chain[chain.len() - 1].to_string();
+    let below = chain[..chain.len() - 1].iter().rev().map(|id| id.to_string()).collect();
+    Place::Unknown { folder, below }
 }
 
 /// Drive IDs are letters, digits, `-` and `_`, so one is safe in a path, a

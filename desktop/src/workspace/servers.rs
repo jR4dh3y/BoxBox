@@ -308,6 +308,7 @@ impl Workspace {
 
     /// Settings, at the pairing dialog, which is where codes are entered.
     pub(crate) fn ask_to_pair(&mut self, connection: ServerConnection, reason: String, cx: &mut Context<Self>) {
+        self.starting_point = None;
         self.settings_open = true;
         self.settings_section = SettingsSection::Connections;
         self.open_settings_dialog(SettingsDialog::Pair { connection, reason }, &[(SettingsField::Code, String::new())], cx);

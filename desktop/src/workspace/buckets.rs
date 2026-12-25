@@ -283,12 +283,19 @@ impl Workspace {
                 self.settings_panel.dialog = None;
                 self.navigate_to(self.active_pane, api, ROOT.to_string(), cx);
             }
-            Some(BucketState::Checking(_)) => self.pending_opens.wait(self.active_pane, PendingOpen::Bucket { id: connection.id }),
+            Some(BucketState::Checking(_)) => {
+                self.settings_open = false;
+                self.settings_panel.dialog = None;
+                self.pending_opens.wait(self.active_pane, PendingOpen::Bucket { id: connection.id });
+                cx.notify();
+            }
             Some(BucketState::NoKey(reason)) => {
                 let reason = reason.clone();
                 self.open_bucket_dialog(Some(&connection), Some(reason), cx);
             }
             None => {
+                self.settings_open = false;
+                self.settings_panel.dialog = None;
                 self.pending_opens.wait(self.active_pane, PendingOpen::Bucket { id: connection.id.clone() });
                 self.check_bucket(connection, cx);
             }

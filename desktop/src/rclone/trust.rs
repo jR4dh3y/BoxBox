@@ -91,8 +91,80 @@ fn launchable(real: PathBuf) -> PathBuf {
     real
 }
 
-/// Who may change `path`, from its owner and mode. Group write counts
-/// unless the group is this user's private one.
+/// Whether `path`'s POSIX access list grants write access to anyone other than
+/// root, `me`, or a private group. Fails closed on unexpected xattr errors or
+/// unreadable ACL blobs.
+#[cfg(target_os = "linux")]
+fn acl_allows_other_write(path: &Path, me: u32, owning_gid: u32) -> bool {
+    use std::os::unix::ffi::OsStrExt as _;
+    let Ok(c_path) = std::ffi::CString::new(path.as_os_str().as_bytes()) else { return true };
+    let attr = c"system.posix_acl_access";
+    // SAFETY: both pointers are NUL-terminated; size 0 queries byte length.
+    let size = unsafe { libc::getxattr(c_path.as_ptr(), attr.as_ptr(), std::ptr::null_mut(), 0) };
+    if size < 0 {
+        return !matches!(std::io::Error::last_os_error().raw_os_error(), Some(libc::ENODATA | libc::ENOTSUP));
+    }
+    let Ok(len) = usize::try_from(size) else { return true };
+    if len == 0 || len > 64 * 1024 {
+        return true;
+    }
+    let mut bytes = vec![0u8; len];
+    // SAFETY: `bytes` holds `len` writable bytes.
+    let read = unsafe { libc::getxattr(c_path.as_ptr(), attr.as_ptr(), bytes.as_mut_ptr().cast(), bytes.len()) };
+    if read < 0 || read as usize > bytes.len() {
+        return true;
+    }
+    parse_posix_acl_other_write(&bytes[..read as usize], me, owning_gid, accounts::private_group)
+}
+
+/// Parses Linux's `posix_acl_xattr_header` + `posix_acl_xattr_entry` blob and
+/// reports whether any entry allows write access to another user or non-private group.
+#[cfg(target_os = "linux")]
+fn parse_posix_acl_other_write(bytes: &[u8], me: u32, owning_gid: u32, is_private_group: impl Fn(u32) -> bool) -> bool {
+    const VERSION: u32 = 2;
+    const USER_OBJ: u16 = 0x01;
+    const USER: u16 = 0x02;
+    const GROUP_OBJ: u16 = 0x04;
+    const GROUP: u16 = 0x08;
+    const MASK: u16 = 0x10;
+    const OTHER: u16 = 0x20;
+    const WRITE: u16 = 0x02;
+    if bytes.len() < 4 || !(bytes.len() - 4).is_multiple_of(8) {
+        return true;
+    }
+    let version = u32::from_ne_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]);
+    if version != VERSION {
+        return true;
+    }
+    let entries: Vec<(u16, u16, u32)> = bytes[4..]
+        .as_chunks::<8>()
+        .0
+        .iter()
+        .map(|chunk| {
+            let tag = u16::from_ne_bytes([chunk[0], chunk[1]]);
+            let perm = u16::from_ne_bytes([chunk[2], chunk[3]]);
+            let id = u32::from_ne_bytes([chunk[4], chunk[5], chunk[6], chunk[7]]);
+            (tag, perm, id)
+        })
+        .collect();
+    let mask = entries.iter().find(|(tag, _, _)| *tag == MASK).map_or(0o7, |(_, perm, _)| *perm);
+    entries.into_iter().any(|(tag, perm, id)| match tag {
+        USER_OBJ | MASK => false,
+        OTHER => perm & WRITE != 0,
+        USER => id != 0 && id != me && (perm & mask & WRITE != 0),
+        GROUP_OBJ => (perm & mask & WRITE != 0) && !is_private_group(owning_gid),
+        GROUP => (perm & mask & WRITE != 0) && !is_private_group(id),
+        _ => true,
+    })
+}
+
+#[cfg(all(unix, not(target_os = "linux")))]
+fn acl_allows_other_write(_: &Path, _: u32, _: u32) -> bool {
+    false
+}
+
+/// Who may change `path`, from its owner, mode and POSIX ACL. Group write counts
+/// unless the group is this user's private one and no ACL grants another writer.
 #[cfg(unix)]
 fn guard(path: &Path) -> Option<Guard> {
     use std::os::unix::fs::MetadataExt as _;
@@ -100,7 +172,9 @@ fn guard(path: &Path) -> Option<Guard> {
     // SAFETY: geteuid cannot fail and has no side effects.
     let me = unsafe { libc::geteuid() };
     let mode = metadata.mode();
-    let writes = mode & 0o002 != 0 || (mode & 0o020 != 0 && !accounts::private_group(metadata.gid()));
+    let writes = mode & 0o002 != 0
+        || (mode & 0o020 != 0 && !accounts::private_group(metadata.gid()))
+        || (mode & 0o020 != 0 && acl_allows_other_write(path, me, metadata.gid()));
     let folder = metadata.is_dir();
     // In a sticky folder, such as /tmp, only an entry's owner may remove it.
     let sticky = mode & 0o1000 != 0;
@@ -416,6 +490,32 @@ mod tests {
         std::fs::copy(&program, &other).unwrap();
         std::os::unix::fs::symlink(&other, links.join("rclone")).unwrap();
         assert!(trusted(&links.join("rclone")).is_err_and(|why| why.contains("python3")), "{:?}", trusted(&links.join("rclone")));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn posix_acl_checks_other_writers_but_allows_read_only_entries() {
+        let blob = |entries: &[(u16, u16, u32)]| -> Vec<u8> {
+            let mut out = 2u32.to_ne_bytes().to_vec();
+            for &(tag, perm, id) in entries {
+                out.extend_from_slice(&tag.to_ne_bytes());
+                out.extend_from_slice(&perm.to_ne_bytes());
+                out.extend_from_slice(&id.to_ne_bytes());
+            }
+            out
+        };
+        let private = |gid: u32| gid == 1000;
+        // Read-only named user + writable private group -> safe.
+        let ro_user = blob(&[(0x01, 7, u32::MAX), (0x02, 5, 1001), (0x04, 7, u32::MAX), (0x10, 7, u32::MAX), (0x20, 5, u32::MAX)]);
+        assert!(!parse_posix_acl_other_write(&ro_user, 1000, 1000, private));
+        // Writable named other user under private group -> rejected.
+        let rw_user = blob(&[(0x01, 7, u32::MAX), (0x02, 7, 1001), (0x04, 7, u32::MAX), (0x10, 7, u32::MAX), (0x20, 5, u32::MAX)]);
+        assert!(parse_posix_acl_other_write(&rw_user, 1000, 1000, private));
+        // Same entry masked to read-only by ACL_MASK -> safe.
+        let masked = blob(&[(0x01, 7, u32::MAX), (0x02, 7, 1001), (0x04, 7, u32::MAX), (0x10, 5, u32::MAX), (0x20, 5, u32::MAX)]);
+        assert!(!parse_posix_acl_other_write(&masked, 1000, 1000, private));
+        // Malformed blob fails closed.
+        assert!(parse_posix_acl_other_write(&[1, 2, 3], 1000, 1000, private));
     }
 
     /// A folder anyone may write to, as another user could make under

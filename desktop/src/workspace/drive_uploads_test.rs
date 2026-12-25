@@ -315,3 +315,60 @@ fn a_drop_on_the_sidebars_drive_uploads_without_asking_the_server(cx: &mut TestA
     assert!(boxbox.requests().is_empty(), "the BoxBox server heard: {:?}", boxbox.requests());
     assert!(drive.server.lines().iter().all(|line| line.contains(" /drive/v3/") || line.contains(" /upload/drive/v3/")), "{:?}", drive.server.lines());
 }
+
+#[gpui::test]
+fn two_queued_consents_only_ask_google_once(cx: &mut TestAppContext) {
+    let (view, cx, _fixture) = open(cx, &["a.txt", "b.txt"]);
+    let drive = FakeDrive::start_with(token);
+    let (api, _keyring) = signed_in(&view, cx, &drive, Scope::Read);
+    let (home, a, b) = view.read_with(cx, |workspace, _| {
+        let items = &workspace.pane().items;
+        (
+            workspace.home.api.clone(),
+            items.iter().find(|item| item.name == "a.txt").cloned().unwrap(),
+            items.iter().find(|item| item.name == "b.txt").cloned().unwrap(),
+        )
+    });
+    view.update(cx, |workspace, cx| {
+        let pane = workspace.active_pane;
+        let first = FileClipboard { mode: ClipboardMode::Copy, entries: vec![ClipboardEntry { api: home.clone(), item: a }] };
+        let second = FileClipboard { mode: ClipboardMode::Copy, entries: vec![ClipboardEntry { api: home.clone(), item: b }] };
+        workspace.ask_to_add_files(pane, first, api.clone(), MY_DRIVE.into(), cx);
+        workspace.ask_to_add_files(pane, second, api.clone(), MY_DRIVE.into(), cx);
+    });
+    settle(cx);
+    click(cx, "drive-consent-continue");
+    settle(cx);
+    let browser = consent(&cx.opened_url().expect("Google's consent page opened"));
+    browser.join().unwrap();
+    wait_for(&view, cx, "both files uploaded", |_| drive.named("root", "a.txt").len() == 1 && drive.named("root", "b.txt").len() == 1);
+    wait_for_transfers(&view, cx);
+    assert_eq!(drive.server.lines().iter().filter(|line| line.starts_with("POST /token")).count(), 1, "only asked Google once");
+    view.read_with(cx, |workspace, _| assert!(workspace.questions.is_empty(), "no second consent prompt left behind"));
+}
+
+#[gpui::test]
+fn a_consent_for_an_older_client_does_not_overwrite_a_newer_sign_in(cx: &mut TestAppContext) {
+    let (view, cx, _fixture) = open(cx, &["a.txt"]);
+    let (trading, traded) = mpsc::channel();
+    let (answer, answered) = mpsc::channel();
+    let drive = FakeDrive::start_with(slow_token(trading, answered));
+    let (api, keyring) = signed_in(&view, cx, &drive, Scope::Read);
+    paste_into_drive(&view, cx, &api);
+    click(cx, "drive-consent-continue");
+    settle(cx);
+    let browser = consent(&cx.opened_url().expect("Google's consent page opened"));
+    traded.recv_timeout(Duration::from_secs(10)).expect("the browser's code reached Google");
+
+    // Meanwhile the user signs the same account in with a newer OAuth client.
+    view.update(cx, |workspace, _| {
+        workspace.desktop_settings.google_drives[0].client_id = "newer-client".into();
+    });
+    answer.send(()).unwrap();
+    browser.join().unwrap();
+    wait_for(&view, cx, "stale consent revoked", |_| revoked(&drive).len() == 1);
+    settle(cx);
+    assert_eq!(revoked(&drive), ["refresh-write"]);
+    assert!(keyring.log.lock().unwrap().is_empty(), "older client did not overwrite the keyring");
+    assert!(uploads(&drive).is_empty(), "stale consent did not run the upload");
+}

@@ -330,11 +330,15 @@ fn a_folder_move_stops_at_a_file_another_app_changed() {
         fake.put(key, key.as_bytes());
     }
     let api = bucket(&fake);
-    // Replaced after the listing, before its copy: CopyObject refuses the version listed, and no original is deleted.
+    // Replaced after the listing, before its copy: CopyObject refuses the version listed,
+    // partial destination keys are cleaned up, and no original is deleted.
     another_app(&fake, "PUT /photos/shared/papers/a.txt", "shared/docs/b.txt", b"new b");
     assert_eq!(api.rename("bucket/docs", "bucket/papers").unwrap_err().to_string(), "“b.txt” changed while BoxBox was copying it. Nothing was moved.");
-    assert_eq!(fake.keys(), ["shared/docs/a.txt", "shared/docs/b.txt", "shared/papers/a.txt"]);
+    assert_eq!(fake.keys(), ["shared/docs/a.txt", "shared/docs/b.txt"]);
     assert_eq!(fake.object("shared/docs/b.txt").as_deref(), Some(&b"new b"[..]));
+    // Retrying into the same destination now succeeds because the partial copy was cleaned up.
+    api.copy("bucket/docs", "bucket/papers").unwrap();
+    assert_eq!(fake.object("shared/papers/b.txt").as_deref(), Some(&b"new b"[..]));
     let (copied, asked) = transfer(Mode::Copy, &api, &["bucket/docs"], &api, "bucket/elsewhere", Answer::Skip);
     assert_eq!((copied.unwrap().done, asked.len()), (1, 0), "a copy of what is there now works");
 

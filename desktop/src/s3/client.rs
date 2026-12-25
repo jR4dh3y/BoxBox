@@ -25,6 +25,10 @@ const MAX_ANSWER_BYTES: u64 = 8 * 1024 * 1024;
 const MAX_ERROR_BYTES: u64 = 64 * 1024;
 /// A folder that keeps sending pages past this many is not a real one.
 const MAX_PAGES: usize = 1000;
+/// Bounds total entries and key/prefix/ETag bytes accumulated by a single
+/// `Client::list` call so a lying endpoint cannot exhaust memory.
+const MAX_LIST_ENTRIES: usize = 250_000;
+const MAX_LIST_BYTES: usize = 64 * 1024 * 1024;
 /// Files up to this size go up in one request; larger ones in parts this
 /// size, or larger to stay within S3's 10,000 parts.
 const PART_SIZE: u64 = 8 * 1024 * 1024;
@@ -46,6 +50,8 @@ pub(crate) struct Client {
     /// The largest object copied in one request, and the part size above it.
     copy_limit: u64,
     copy_part: u64,
+    max_list_entries: usize,
+    max_list_bytes: usize,
 }
 
 /// An object's size and time.
@@ -136,7 +142,17 @@ impl<'a> Call<'a> {
 impl Client {
     pub(crate) fn new(bucket: Bucket, keys: Keys) -> Self {
         let agent = ureq::AgentBuilder::new().timeout_connect(CONNECT_TIMEOUT).timeout_read(IO_TIMEOUT).timeout_write(IO_TIMEOUT).redirects(0).build();
-        Self { bucket, keys: Arc::new(RwLock::new(Some(keys))), agent, clock: Utc::now, part_size: PART_SIZE, copy_limit: MAX_COPY, copy_part: COPY_PART }
+        Self {
+            bucket,
+            keys: Arc::new(RwLock::new(Some(keys))),
+            agent,
+            clock: Utc::now,
+            part_size: PART_SIZE,
+            copy_limit: MAX_COPY,
+            copy_part: COPY_PART,
+            max_list_entries: MAX_LIST_ENTRIES,
+            max_list_bytes: MAX_LIST_BYTES,
+        }
     }
 
     /// Drops the keys from this client and every copy of it: each request
@@ -168,6 +184,11 @@ impl Client {
         Self { copy_limit, copy_part, ..self }
     }
 
+    #[cfg(test)]
+    pub(crate) fn with_list_limits(self, max_list_entries: usize, max_list_bytes: usize) -> Self {
+        Self { max_list_entries, max_list_bytes, ..self }
+    }
+
     pub(crate) fn bucket(&self) -> &Bucket {
         &self.bucket
     }
@@ -183,8 +204,14 @@ impl Client {
     pub(crate) fn list(&self, prefix: &str, delimited: bool) -> Result<Page> {
         let mut all = Page::default();
         let mut token: Option<String> = None;
+        let mut bytes: usize = 0;
         for _ in 0..MAX_PAGES {
             let page = self.page(prefix, delimited, token.as_deref(), None)?;
+            let entries = all.objects.len() + all.prefixes.len() + page.objects.len() + page.prefixes.len();
+            let page_bytes: usize = page.objects.iter().map(|object| object.key.len() + object.etag.as_ref().map_or(0, String::len)).sum::<usize>()
+                + page.prefixes.iter().map(String::len).sum::<usize>();
+            bytes = bytes.saturating_add(page_bytes);
+            anyhow::ensure!(entries <= self.max_list_entries && bytes <= self.max_list_bytes, UNREADABLE);
             all.objects.extend(page.objects);
             all.prefixes.extend(page.prefixes);
             match page.next {
