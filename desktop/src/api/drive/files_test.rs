@@ -628,7 +628,9 @@ fn folder_shortcut_keeps_its_name_and_extensionless_drive_items_offer_thumbnails
                 entry("plan", "Plan", "application/vnd.google-apps.document", &thumb),
                 entry("paper", "Paper", SHORTCUT, r#","shortcutDetails":{"targetId":"t-paper","targetMimeType":"application/pdf"}"#),
             ]),
-            "/drive/v3/files/t-paper" => Reply::json(entry("t-paper", "paper.pdf", "application/pdf", &format!(r#","size":"{size}","modifiedTime":"{modified}"{thumb}"#))),
+            "/drive/v3/files/t-paper" => Reply::json(format!(
+                r#"{{"id":"t-paper","name":"paper.pdf","mimeType":"application/pdf","size":"{size}","modifiedTime":"{modified}","owners":[{{"displayName":"Ann"}}]{thumb}}}"#
+            )),
             _ => not_found(),
         }
     });
