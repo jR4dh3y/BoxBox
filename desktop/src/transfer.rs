@@ -93,6 +93,16 @@ pub struct Job {
 pub struct Outcome {
     pub done: usize,
     pub skipped: usize,
+    /// Folders a move kept, by name, because items arrived in them while it ran.
+    pub kept: Vec<String>,
+}
+
+/// How `transfer_one` left an item.
+enum Moved {
+    Whole,
+    /// A folder whose rename would cross filesystems. It is walked instead,
+    /// so only what was copied leaves.
+    Walk,
 }
 
 /// Adds the job's bytes to the current progress before it runs. A server's
@@ -239,7 +249,9 @@ impl Run<'_> {
         if item.is_dir && !is_link(source, &item.path) && self.goes_into_itself(source, item, parent)? {
             return Ok(());
         }
-        if self.fat && item.is_dir && !self.attempt(&item.name, || require_real_folder(source, &item.path))? {
+        // A move to another provider copies, then removes only what it copied.
+        let copies_to_move = self.job.mode == Mode::Move && !same;
+        if (self.fat || copies_to_move) && item.is_dir && !self.attempt(&item.name, || require_real_folder(source, &item.path))? {
             return Ok(());
         }
         let job = self.job;
@@ -287,29 +299,39 @@ impl Run<'_> {
                 _ => bail!("Cancelled"),
             }
         }
-        // FAT needs every name inside checked too, and a provider whose names
-        // can meet needs each one asked about when they leave it, so folders
-        // are walked there; inside one bucket the provider moves every key,
-        // even those no path names. Into one, each item is also its own
-        // step: Retry repeats a file, and the folder is made once.
+        // FAT needs every name inside checked too, a provider whose names can
+        // meet needs each one asked about when they leave it, and a move by
+        // copying must not remove what arrived during it, so folders are
+        // walked there; inside one bucket the provider moves every key, even
+        // those no path names. Into a provider whose names can meet, each
+        // item is also its own step: Retry repeats a file, and the folder is
+        // made once.
         let names_meet = !same && !job.destination.capabilities().unique_names;
-        if item.is_dir && (self.fat || (!same && !source.capabilities().unique_names) || names_meet) {
-            // A walk would pass over a name its listing leaves out.
-            if names_meet && !self.attempt(&item.name, || whole_listing(source, item))? {
-                return Ok(());
-            }
-            let Some(made) = self.attempt_value(&item.name, || job.destination.create_directory(parent, &name))? else { return Ok(()) };
-            return self.merge_into(source, item, &made_path(&job.destination, parent, &name, made));
+        if item.is_dir && (self.fat || (!same && !source.capabilities().unique_names) || names_meet || copies_to_move) {
+            return self.walk_into(source, item, parent, &name);
         }
         let fat = self.fat;
         let landing = match &over {
             Some(existing) => Landing::Over(existing),
             None => Landing::In(parent),
         };
-        if self.attempt(&item.name, || Self::transfer_one(job, fat, source, item, &name, landing))? {
-            self.outcome.done += 1;
+        match self.attempt_value(&item.name, || Self::transfer_one(job, fat, source, item, &name, landing))? {
+            Some(Moved::Whole) => self.outcome.done += 1,
+            Some(Moved::Walk) => return self.walk_into(source, item, parent, &name),
+            None => {}
         }
         Ok(())
+    }
+
+    /// Makes the folder `name` in `parent` and puts `item`'s contents in it one by one.
+    fn walk_into(&mut self, source: &Arc<Api>, item: &FileInfo, parent: &str, name: &str) -> Result<()> {
+        let job = self.job;
+        // Nothing is made for a folder whose listing leaves a name out.
+        let Some(made) = self.attempt_value(&item.name, || {
+            whole_listing(source, item)?;
+            job.destination.create_directory(parent, name)
+        })? else { return Ok(()) };
+        self.merge_into(source, item, &made_path(&job.destination, parent, name, made))
     }
 
     /// What a shortcut stands for: its target, fetched by ID, under the
@@ -388,6 +410,7 @@ impl Run<'_> {
         let Some(children) = self.attempt_value(&item.name, || {
             require_real_folder(source, &item.path)?;
             require_real_folder(&destination, target)?;
+            whole_listing(source, item)?;
             source.list(&item.path)
         })? else { return Ok(()) };
         // Bytes are counted only when they cross to another provider.
@@ -402,21 +425,23 @@ impl Run<'_> {
             self.put(source, child, target, true)?;
         }
         self.walking.truncate(depth);
-        // A moved folder is gone once everything left it; a skipped item keeps it.
+        // A moved folder is gone once everything left it, and only then: a
+        // skipped item keeps it, and so does one that arrived during the move.
         if self.job.mode == Mode::Move {
             crate::progress::check()?;
-            if !self.attempt(&item.name, || {
+            let Some(left) = self.attempt_value(&item.name, || {
                 require_real_folder(source, &item.path)?;
-                let empty = match source.entry_path(&item.path)? {
-                    Some(path) => fs::read_dir(path)?.next().transpose()?.is_none(),
-                    None => source.list(&item.path)?.is_empty(),
+                let left: Vec<String> = match source.entry_path(&item.path)? {
+                    Some(path) => fs::read_dir(path)?.map(|entry| entry.map(|entry| entry.file_name().to_string_lossy().into_owned())).collect::<std::io::Result<_>>()?,
+                    None => source.list(&item.path)?.into_iter().map(|child| child.name).collect(),
                 };
-                if empty {
+                if left.is_empty() {
                     source.remove_empty_directory(&item.path)?;
                 }
-                Ok(())
-            })? {
-                return Ok(());
+                Ok(left)
+            })? else { return Ok(()) };
+            if left.iter().any(|name| !children.iter().any(|child| child.name == *name)) {
+                self.outcome.kept.push(item.name.clone());
             }
         }
         self.outcome.done += 1;
@@ -501,24 +526,28 @@ impl Run<'_> {
     }
 
     /// One item, as `name`, where `landing` says.
-    fn transfer_one(job: &Job, fat: bool, source: &Arc<Api>, item: &FileInfo, name: &str, landing: Landing<'_>) -> Result<()> {
+    fn transfer_one(job: &Job, fat: bool, source: &Arc<Api>, item: &FileInfo, name: &str, landing: Landing<'_>) -> Result<Moved> {
         let dest = &job.destination;
         if same_provider(source, dest) {
             let Landing::In(parent) = landing else { bail!("a new version comes only from another provider") };
             let target = join(parent, name);
             return match job.mode {
-                Mode::Copy => dest.copy(&item.path, &target).with_context(|| format!("cannot copy {}", item.name)),
+                Mode::Copy => dest.copy(&item.path, &target).map(|_| Moved::Whole).with_context(|| format!("cannot copy {}", item.name)),
                 Mode::Move => match dest.rename(&item.path, &target) {
-                    Ok(_) => Ok(()),
+                    Ok(_) => Ok(Moved::Whole),
                     // Another filesystem on the same provider, such as a USB drive.
+                    Err(error) if crosses_devices(&error) && item.is_dir && !is_link(source, &item.path) => Ok(Moved::Walk),
                     Err(error) if crosses_devices(&error) => {
                         dest.copy(&item.path, &target).with_context(|| format!("cannot copy {}", item.name))?;
-                        dest.delete(&item.path, true).with_context(|| format!("cannot remove the original {}", item.name))
+                        dest.delete(&item.path, true).with_context(|| format!("cannot remove the original {}", item.name))?;
+                        Ok(Moved::Whole)
                     }
                     Err(error) => Err(error).with_context(|| format!("cannot move {}", item.name)),
                 },
             };
         }
+        // A folder moved to another provider is walked (`put`), so only a file gets here to be removed.
+        anyhow::ensure!(job.mode == Mode::Copy || !item.is_dir, "{} is a folder, which a move walks", item.name);
         Self::between_providers(job, fat, source, item, name, landing)?;
         // Across providers a move is a copy, then the original goes: to Trash
         // where there is one, else for good. A copy into Google Drive is done
@@ -530,7 +559,7 @@ impl Run<'_> {
                 false => source.delete(&item.path, true).with_context(|| format!("cannot delete {}", item.name))?,
             }
         }
-        Ok(())
+        Ok(Moved::Whole)
     }
 
     /// Copies `item` to another provider, as `name`, where `landing` says.
@@ -884,7 +913,7 @@ mod tests {
         };
         let outcome = run(&job, &ask).unwrap();
         assert!(matches!(&asked.borrow()[..], [Question::Conflict { name, existing, .. }] if name == "a.txt" && existing.size == Some(7)));
-        assert_eq!(outcome, Outcome { done: 0, skipped: 1 });
+        assert_eq!(outcome, Outcome { done: 0, skipped: 1, kept: Vec::new() });
         let sent: Vec<String> = requests.try_iter().collect();
         assert!(sent.iter().all(|line| line.starts_with("GET ")), "skipped, so nothing was sent: {sent:?}");
     }
@@ -900,7 +929,7 @@ mod tests {
         let outcome = run(&job(&api, Mode::Copy, &["src/a.txt", "src/b.txt", "src/c.txt"], "dst"), &ask).unwrap();
         // The second answer applied to the third item without asking.
         assert_eq!(asked.borrow().len(), 2);
-        assert_eq!(outcome, Outcome { done: 3, skipped: 0 });
+        assert_eq!(outcome, Outcome { done: 3, skipped: 0, kept: Vec::new() });
         assert_eq!(fs::read_to_string(root.0.join("dst/a (copy 1).txt")).unwrap(), "src/a.txt");
         assert_eq!(fs::read_to_string(root.0.join("dst/a.txt")).unwrap(), "dst/a.txt");
         assert_eq!(fs::read_to_string(root.0.join("dst/c.txt")).unwrap(), "src/c.txt");
@@ -996,7 +1025,7 @@ mod tests {
                 other => panic!("unexpected question: {other:?}"),
             };
             let outcome = run(&job(&api, Mode::Move, &["src/docs"], "dst"), &ask).unwrap();
-            assert_eq!(outcome, Outcome { done: 0, skipped: 1 });
+            assert_eq!(outcome, Outcome { done: 0, skipped: 1, kept: Vec::new() });
             assert!(root.0.join("real/keep.txt").is_file());
             assert!(!root.0.join("real/untouched").exists());
             assert!(root.0.join(folder).join("untouched").is_file());
@@ -1025,7 +1054,7 @@ mod tests {
             }
         };
         let outcome = run(&job(&api, Mode::Copy, &["src/a.txt", "src/b.txt"], "dst"), &ask).unwrap();
-        assert_eq!(outcome, Outcome { done: 1, skipped: 1 });
+        assert_eq!(outcome, Outcome { done: 1, skipped: 1, kept: Vec::new() });
         assert!(!root.0.join("dst/a.txt").exists());
         assert!(root.0.join("dst/b.txt").exists());
     }
@@ -1136,7 +1165,7 @@ mod tests {
             asked.borrow_mut().push(question);
             (Answer::Skip, false)
         };
-        assert_eq!(run(&job, &ask).unwrap(), Outcome { done: 0, skipped: 1 });
+        assert_eq!(run(&job, &ask).unwrap(), Outcome { done: 0, skipped: 1, kept: Vec::new() });
         assert!(matches!(&asked.borrow()[..], [Question::Failed { error, .. }] if error.contains("link")));
         let sent: Vec<String> = requests.try_iter().collect();
         assert!(sent.iter().all(|line| line.starts_with("GET ")), "nothing was created: {sent:?}");
