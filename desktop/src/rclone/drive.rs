@@ -62,7 +62,13 @@ impl RcloneEngine {
         if self.removed.load(Ordering::Relaxed) {
             return Err(Removed.into());
         }
-        self.rcd.call_started(path, input).map_err(failure)
+        self.rcd.call_started(path, input).map_err(|error| {
+            if self.removed.load(Ordering::Relaxed) {
+                Removed.into()
+            } else {
+                failure(error)
+            }
+        })
     }
 
     fn seen(&self) -> MutexGuard<'_, HashMap<String, DriveFile>> {

@@ -120,6 +120,14 @@ impl RcloneDrives {
             self.rcd = Slot::default();
         }
     }
+
+    /// Drops the cached rclone path when nothing uses it, so the next Open,
+    /// Refresh or Google Drive screen finds an upgraded or reinstalled binary.
+    fn forget_unused_rclone(&mut self) -> Option<Arc<Rcd>> {
+        let rcd = self.unused()?;
+        self.rcd = Slot::default();
+        Some(rcd)
+    }
 }
 
 /// rclone, found by this look or the one in progress. Blocks.
@@ -221,14 +229,17 @@ impl Workspace {
                 .await;
             this.update(cx, |this, cx| {
                 this.rclone.looking = false;
+                let failed = found.is_err();
                 let found = found.unwrap_or_else(|error| {
                     log::info!("rclone did not say what it has: {error:#}");
                     Found::Nothing
                 });
-                // Nothing BoxBox can use, and nothing uses it: looked for again next
-                // time, in case rclone is installed or updated meanwhile.
-                if found == Found::Nothing && this.rclone.states.is_empty() {
-                    this.rclone.rcd = Slot::default();
+                // Nothing BoxBox can use, or the cached executable failed (e.g. upgraded
+                // and old version folder removed): re-discover next time when unused.
+                if failed || found == Found::Nothing {
+                    if let Some(old) = this.rclone.forget_unused_rclone() {
+                        cx.background_executor().spawn(async move { old.stop() }).detach();
+                    }
                 }
                 this.rclone.forget_missing_rclone();
                 this.rclone.found = Some(found);
@@ -294,7 +305,15 @@ impl Workspace {
                 }
                 _ => {}
             }
+            let failed = matches!(state, RcloneState::Missing(_) | RcloneState::Offline(_));
             self.rclone.states.insert(id, state);
+            // If the cached rclone binary failed (e.g. removed by an upgrade) and
+            // nothing else uses it, drop the cached path so the next attempt re-discovers it.
+            if failed {
+                if let Some(old) = self.rclone.forget_unused_rclone() {
+                    cx.background_executor().spawn(async move { old.stop() }).detach();
+                }
+            }
         }
         self.stop_unused_rclone(cx);
         cx.notify();
