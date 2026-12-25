@@ -91,6 +91,8 @@
 		if (action === 'upload-files') uploads.openPicker();
 		else if (action === 'upload-folder') uploads.openFolderPicker();
 		else if (action === 'paste') void files.paste.paste();
+		// The menu has already asked for the card; it shows on the Overview.
+		else if (action === 'add-location') location.navigate('');
 		else void files.handleContextMenuAction(action, []);
 	}
 	// Places are the special folders, such as Downloads, whose folders carry an emblem.
@@ -550,8 +552,8 @@
 					</div>
 				{:else if data.isAtRoot}
 					<!-- The drives page loads alongside the drive list, so folder pages never download it. -->
-					{#await import('#lib/components/DrivesView.svelte') then { default: DrivesView }}
-						<DrivesView
+					{#await import('#lib/components/Overview.svelte') then { default: Overview }}
+						<Overview
 							drives={data.drives}
 							isLoading={data.isLoadingDrives}
 							viewMode={location.driveViewMode}

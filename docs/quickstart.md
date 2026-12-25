@@ -45,3 +45,5 @@ For the quick install above, open:
 ```text
 http://localhost:8080
 ```
+
+After someone signs in, the drives page shows **Choose a starting point** once for that account: **Browse server files**, **Connect Google Drive on your computer** or **Skip for now**. The Google Drive choice explains that the BoxBox desktop app connects Google Drive on that computer, and its buttons download the desktop app for Windows (the ZIP) or Linux (the x86_64 AppImage) from the server's own release, or from the [latest release](https://github.com/jR4dh3y/BoxBox/releases/latest) on a development build. The web app does not connect Google Drive itself, and nothing Drive-related passes through the server. Each browser remembers the choice per account; **Add location** in the toolbar's **+** menu shows the card again.

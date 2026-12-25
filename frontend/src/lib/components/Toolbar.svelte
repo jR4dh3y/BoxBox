@@ -19,6 +19,7 @@
 	import LoadError from '#lib/components/LoadError.svelte';
 	import type { MountPoint } from '#lib/api/files.js';
 	import type { AddAction } from '#lib/utils/addMenu.js';
+	import { isLocalDesktop } from '#lib/api/desktop.js';
 
 	interface Props {
 		actions?: Snippet;
@@ -104,7 +105,6 @@
 		searchBar?.focus();
 	}
 	let addMenu = $state<{ x: number; y: number } | null>(null);
-	const addDisabled = $derived(!canCreate && uploadDisabled);
 	function openAddMenu(event: MouseEvent & { currentTarget: HTMLButtonElement }) {
 		const bounds = event.currentTarget.getBoundingClientRect();
 		addMenu = { x: bounds.left, y: bounds.bottom + 4 };
@@ -193,12 +193,13 @@
 		{#if actions}
 			{@render actions()}
 		{:else}
+			<!-- On the web, + always offers Add location; a desktop window has none. -->
 			<button
 				type="button"
 				class={navBtnClass}
-				disabled={addDisabled}
+				disabled={!canCreate && uploadDisabled && isLocalDesktop()}
 				onclick={openAddMenu}
-				title={addDisabled ? 'Nothing can be added in this location' : 'New or upload'}
+				title="New or upload"
 				aria-haspopup="menu"
 				aria-expanded={addMenu !== null}
 			>

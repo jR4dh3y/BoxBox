@@ -82,14 +82,18 @@ jobs:
           push: false
           cache-from: type=gha,scope=docker-amd64
 
-  publish:
-    name: Publish release image
+  image:
+    name: Build release image
     permissions:
       contents: read
       packages: write
-    needs: [preflight, package, package-windows]
+    needs: preflight
     if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
+    outputs:
+      name: ${{ steps.image.outputs.name }}
+      digest: ${{ steps.build.outputs.digest }}
+      tags: ${{ steps.meta.outputs.tags }}
 
     steps:
       - name: Checkout
@@ -124,14 +128,15 @@ jobs:
             type=semver,pattern={{version}}
             type=raw,value=latest,enable=${{ !contains(github.ref_name, '-') }}
 
+      # Pushed by digest only: `publish` adds the tags once the release is public.
       - name: Build and push Docker image
+        id: build
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7
         with:
           context: .
           file: ./Dockerfile
           platforms: linux/amd64,linux/arm64
-          push: true
-          tags: ${{ steps.meta.outputs.tags }}
+          outputs: type=image,name=${{ steps.image.outputs.name }},push-by-digest=true,push=true
           labels: ${{ steps.meta.outputs.labels }}
           build-args: BOXBOX_VERSION=${{ github.ref_name }}
           cache-from: |
@@ -174,9 +179,45 @@ jobs:
     with:
       release-tag: ${{ startsWith(github.ref, 'refs/tags/v') && github.ref_name || '' }}
 
+  draft-release:
+    name: Prepare GitHub release
+    needs: preflight
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - name: Create draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ github.ref_name }}
+        shell: bash
+        run: |
+          notes="docs/releases/$RELEASE_TAG.md"
+          test -f "$notes"
+          if gh release view "$RELEASE_TAG" --json isDraft --jq .isDraft > /tmp/release-draft; then
+            test "$(cat /tmp/release-draft)" = true || { echo 'Published releases cannot be overwritten'; exit 1; }
+          else
+            gh release create "$RELEASE_TAG" --verify-tag --draft --title "BoxBox $RELEASE_TAG" --notes-file "$notes"
+          fi
+
+  appimages:
+    name: Publish desktop AppImages
+    needs: draft-release
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    uses: ./.github/workflows/appimages.yml
+    with:
+      tag: ${{ github.ref_name }}
+
+  # Public only once every desktop download is attached, including both AppImages, so the
+  # release server's web app never links a file that is not there yet.
   github-release:
     name: Publish GitHub downloads
-    needs: [package, package-windows, publish]
+    needs: [package, package-windows, appimages, image]
     if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-24.04
     permissions:
@@ -197,8 +238,12 @@ jobs:
         run: |
           version=$(jq -er '.version' release-manifest.json)
           asset="boxbox-desktop-v${version}-windows-amd64.zip"
-          sha256sum "$asset" >> SHA256SUMS
-          jq --arg asset "$asset" '.desktop += ["windows-amd64"] | .assets += [$asset]' \
+          # Version-free copy: releases/latest/download/<name> always gets the newest ZIP.
+          latest="boxbox-desktop-windows-amd64.zip"
+          cp "$asset" "$latest"
+          sha256sum "$asset" "$latest" >> SHA256SUMS
+          jq --arg asset "$asset" --arg latest "$latest" \
+            '.desktop += ["windows-amd64"] | .assets += [$asset, $latest]' \
             release-manifest.json > manifest.tmp
           mv manifest.tmp release-manifest.json
       - name: Publish complete release
@@ -207,13 +252,8 @@ jobs:
           RELEASE_TAG: ${{ github.ref_name }}
         shell: bash
         run: |
-          notes="docs/releases/$RELEASE_TAG.md"
-          test -f "$notes"
-          if gh release view "$RELEASE_TAG" --json isDraft --jq .isDraft > /tmp/release-draft; then
-            test "$(cat /tmp/release-draft)" = true || { echo 'Published releases cannot be overwritten'; exit 1; }
-          else
-            gh release create "$RELEASE_TAG" --verify-tag --draft --title "BoxBox $RELEASE_TAG" --notes-file "$notes"
-          fi
+          draft=$(gh release view "$RELEASE_TAG" --json isDraft --jq .isDraft)
+          [[ "$draft" == true ]] || { echo 'Published releases cannot be overwritten'; exit 1; }
           gh release upload "$RELEASE_TAG" release/* --clobber
           if [[ "$RELEASE_TAG" == *-* ]]; then
             gh release edit "$RELEASE_TAG" --draft=false --prerelease --latest=false
@@ -221,20 +261,42 @@ jobs:
             gh release edit "$RELEASE_TAG" --draft=false --latest
           fi
 
-  appimages:
-    name: Publish desktop AppImages
-    needs: github-release
+  # Moves the version tags and `latest` to the image built above, after the release is public.
+  publish:
+    name: Publish release image
     permissions:
-      contents: write
-      id-token: write
-      attestations: write
-    uses: ./.github/workflows/appimages.yml
-    with:
-      tag: ${{ github.ref_name }}
+      contents: read
+      packages: write
+    needs: [image, github-release]
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    steps:
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
+
+      - name: Log in to GitHub Container Registry
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Tag release image
+        env:
+          IMAGE: ${{ needs.image.outputs.name }}@${{ needs.image.outputs.digest }}
+          TAGS: ${{ needs.image.outputs.tags }}
+        shell: bash
+        run: |
+          args=()
+          while IFS= read -r tag; do
+            if [[ -n "$tag" ]]; then args+=(--tag "$tag"); fi
+          done <<< "$TAGS"
+          (( ${#args[@]} > 0 ))
+          docker buildx imagetools create "${args[@]}" "$IMAGE"
 
   apt-repo:
     name: Publish apt repository
-    needs: appimages
+    needs: [appimages, github-release]
     # Off until the apt repository is set up; see packaging/apt/README.md.
     if: ${{ vars.APT_REPO != '' && !contains(github.ref_name, '-') }}
     permissions:
