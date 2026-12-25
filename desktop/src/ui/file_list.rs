@@ -140,7 +140,7 @@ impl Workspace {
             .icon(style.glyph)
             .tint(style.tint, style.emblem)
             .image(image)
-            .location(if pane.shows_locations() { pane.api.result_location(&pane.path, &item.path) } else { String::new() })
+            .location(pane.item_note(item).unwrap_or_default())
             .value(Column::Type, kind)
             .value(Column::Size, if is_dir { SharedString::from("—") } else { SharedString::from(file_size(item.size)) })
             .value(Column::Modified, file_date_at(item.mod_time, today, year))

@@ -2,7 +2,6 @@
 //! Mirrors `lib/browse/location.svelte.ts` and `selection.svelte.ts`.
 
 use std::collections::HashSet;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -176,9 +175,9 @@ pub struct Pane {
     /// Results stay in the search's own order, best match first, until a column is
     /// clicked; then they sort like a folder.
     search_sort: Option<Sort>,
-    /// Stops the search in flight: a walk, or a provider's own search and
-    /// the pages it has still to send.
-    search_cancel: Option<Arc<AtomicBool>>,
+    /// The search in flight, which stopping ends: a walk, or a provider's
+    /// own search and the pages it has still to send.
+    search_run: Option<Arc<search::Run>>,
     /// The folder's entries while `items` hold search results.
     folder_items: Arc<Vec<FileInfo>>,
     pub sort: Sort,
@@ -259,7 +258,7 @@ impl Pane {
             search_input: String::new(),
             search: Search::Off,
             search_sort: None,
-            search_cancel: None,
+            search_run: None,
             folder_items: Arc::default(),
             sort,
             view_mode,
@@ -540,8 +539,8 @@ impl Pane {
     fn invalidate_search(&mut self) {
         self.search_generation += 1;
         self.more = More::None;
-        if let Some(cancel) = self.search_cancel.take() {
-            cancel.store(true, Ordering::Relaxed);
+        if let Some(run) = self.search_run.take() {
+            run.stop();
         }
     }
 
@@ -594,6 +593,22 @@ impl Pane {
         self.is_searching() || self.path == crate::local::RECENT
     }
 
+    /// The muted words beside an item's name: where a search result is, then
+    /// what tells it apart from others with its name in its folder. None when
+    /// a row shows neither.
+    pub fn item_note(&self, item: &FileInfo) -> Option<String> {
+        let hint = self.api.twin(&item.path).map(|twin| twin.hint(item));
+        if !self.shows_locations() {
+            return hint;
+        }
+        let location = self.api.result_location(&self.path, &item.path);
+        Some(match hint {
+            Some(hint) if !location.is_empty() => format!("{location} · {hint}"),
+            Some(hint) => hint,
+            None => location,
+        })
+    }
+
     pub fn is_searching(&self) -> bool {
         !matches!(self.search, Search::Off)
     }
@@ -635,16 +650,16 @@ impl Pane {
         }
     }
 
-    /// The query, request generation and stop flag for a search about to be sent.
-    pub fn begin_search(&mut self) -> Option<(u64, String, Arc<AtomicBool>)> {
+    /// The query, request generation and run for a search about to be sent.
+    pub fn begin_search(&mut self) -> Option<(u64, String, Arc<search::Run>)> {
         let query = search::active_query(&self.search_input)?.to_string();
         self.invalidate_search();
         self.search = Search::Loading;
         self.search_since = Instant::now();
         self.searched_at = chrono::Local::now();
-        let cancel = Arc::new(AtomicBool::new(false));
-        self.search_cancel = Some(cancel.clone());
-        Some((self.search_generation, query, cancel))
+        let run = Arc::new(search::Run::default());
+        self.search_run = Some(run.clone());
+        Some((self.search_generation, query, run))
     }
 
     /// Shows the matches found so far while the search goes on. Returns whether the
@@ -656,7 +671,7 @@ impl Pane {
 
     /// Like `finish_load`, for search results.
     pub fn finish_search(&mut self, result: anyhow::Result<Vec<FileInfo>>, view: View) -> bool {
-        self.search_cancel = None;
+        self.search_run = None;
         match result {
             Ok(items) => {
                 self.replace_items(items);
@@ -706,12 +721,12 @@ impl Pane {
                 Err(error) => (Err(error), None),
             },
         };
-        let stop = self.search_cancel.take();
+        let run = self.search_run.take();
         let changed = self.finish_search(result, view);
         self.more = match next {
             Some(next) => {
-                // Its next pages stop with it.
-                self.search_cancel = stop;
+                // Its next pages go on with it, and stop with it.
+                self.search_run = run;
                 More::Ready { next }
             }
             None => More::None,
@@ -719,12 +734,12 @@ impl Pane {
         Some(changed)
     }
 
-    /// The search, page and stop flag to ask for next, when the provider has more.
-    pub fn begin_more(&mut self) -> Option<(u64, String, Arc<AtomicBool>)> {
-        let (Search::Done, More::Ready { next }, Some(stop)) = (&self.search, &self.more, &self.search_cancel) else { return None };
-        let (next, stop) = (next.clone(), stop.clone());
+    /// The search, page and run to ask for next, when the provider has more.
+    pub fn begin_more(&mut self) -> Option<(u64, String, Arc<search::Run>)> {
+        let (Search::Done, More::Ready { next }, Some(run)) = (&self.search, &self.more, &self.search_run) else { return None };
+        let (next, run) = (next.clone(), run.clone());
         self.more = More::Loading { next: next.clone(), since: Instant::now() };
-        Some((self.search_generation, next, stop))
+        Some((self.search_generation, next, run))
     }
 
     /// Adds a page asked for as `generation` after the results, leaving out
@@ -759,7 +774,7 @@ impl Pane {
     /// Google refused the account's sign-in while it searched: nothing it
     /// found can be trusted to open, and signing in again is what helps.
     fn signed_out(&mut self, reason: String) {
-        self.search_cancel = None;
+        self.search_run = None;
         self.items = Arc::default();
         self.clear_selection();
         self.more = More::None;
@@ -1033,8 +1048,8 @@ impl Pane {
 /// A closed tab or split leaves its search: it stops.
 impl Drop for Pane {
     fn drop(&mut self) {
-        if let Some(stop) = self.search_cancel.take() {
-            stop.store(true, Ordering::Relaxed);
+        if let Some(run) = self.search_run.take() {
+            run.stop();
         }
     }
 }
@@ -1325,10 +1340,10 @@ mod tests {
         pane.set_search_input("cat".into());
         assert_ne!(stale, pane.search_generation);
         // The walk for the old text is told to stop.
-        assert!(cancel.load(Ordering::Relaxed));
+        assert!(cancel.stopped());
         // The workspace drops responses whose generation no longer matches.
         let (current, query, cancel) = pane.begin_search().unwrap();
-        assert!(!cancel.load(Ordering::Relaxed));
+        assert!(!cancel.stopped());
         assert_eq!(query, "cat");
         assert_eq!(current, pane.search_generation);
         assert!(matches!(pane.search, Search::Loading));
@@ -1429,7 +1444,7 @@ mod tests {
         pane.set_search_input("ab".into());
         let (stale, _, cancel) = pane.begin_search().unwrap();
         assert!(pane.navigate("e".into()));
-        assert!(cancel.load(Ordering::Relaxed));
+        assert!(cancel.stopped());
         assert!(!pane.is_searching() && pane.search_input.is_empty());
         assert_ne!(stale, pane.search_generation);
         assert!(pane.items.is_empty());
@@ -1451,6 +1466,12 @@ mod tests {
             anyhow::bail!("offline")
         }
         fn quota(&self) -> anyhow::Result<crate::api::drive::Quota> {
+            anyhow::bail!("offline")
+        }
+        fn open(&self, _: &str, _: Option<&str>) -> anyhow::Result<Box<dyn std::io::Read + Send>> {
+            anyhow::bail!("offline")
+        }
+        fn thumbnail(&self, _: &str, _: u32) -> anyhow::Result<Vec<u8>> {
             anyhow::bail!("offline")
         }
     }
@@ -1575,16 +1596,16 @@ mod tests {
             let view = pane.search_view();
             pane.finish_first_page(generation, page(&["my-drive/a1"], Some("p2")), view);
             let (_, _, next) = pane.begin_more().unwrap();
-            assert!(Arc::ptr_eq(&stop, &next) && !stop.load(Ordering::Relaxed), "one flag for the search and its pages");
+            assert!(Arc::ptr_eq(&stop, &next) && !stop.stopped(), "one run for the search and its pages");
             change(&mut pane);
-            assert!(stop.load(Ordering::Relaxed), "the old search asks for nothing more");
+            assert!(stop.stopped(), "the old search asks for nothing more");
         }
         // As when its tab closes.
         let mut pane = drive_pane();
         pane.set_search_input("report".into());
         let (_, _, stop) = pane.begin_search().unwrap();
         drop(pane);
-        assert!(stop.load(Ordering::Relaxed));
+        assert!(stop.stopped());
     }
 
     #[test]

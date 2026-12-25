@@ -3,7 +3,9 @@
 //! ask the server; this file decides what counts and what comes first.
 
 use std::cmp::Ordering;
-use std::sync::atomic::AtomicBool;
+use std::collections::HashSet;
+use std::sync::atomic::{self, AtomicBool};
+use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use crate::api::FileInfo;
@@ -200,6 +202,31 @@ pub fn prune_by<T>(values: &mut Vec<T>, hit: impl Fn(&T) -> &Hit) {
 pub fn best_by<T>(values: &mut Vec<T>, hit: impl Fn(&T) -> &Hit) {
     prune_by(values, &hit);
     values.sort_unstable_by(|left, right| compare(hit(left), hit(right)));
+}
+
+/// One search from its first page to its last, as its pane keeps it. Each
+/// search has its own, so a search in another pane cannot change it.
+#[derive(Default)]
+pub struct Run {
+    /// Set when the search is no longer wanted.
+    pub cancel: AtomicBool,
+    /// The items whose folder this search has read, by ID. A provider's
+    /// search places its later pages' results by them.
+    placed: Mutex<HashSet<String>>,
+}
+
+impl Run {
+    pub fn stop(&self) {
+        self.cancel.store(true, atomic::Ordering::Relaxed);
+    }
+
+    pub fn stopped(&self) -> bool {
+        self.cancel.load(atomic::Ordering::Relaxed)
+    }
+
+    pub(crate) fn placed(&self) -> MutexGuard<'_, HashSet<String>> {
+        self.placed.lock().unwrap_or_else(PoisonError::into_inner)
+    }
 }
 
 /// One search, as a provider receives it.

@@ -1,0 +1,268 @@
+//! Google Drive files through the rendered window: two files with one name
+//! told apart and the right one copied out, Quick Look and the Details
+//! panel on a picture, a Doc and a form, a folder shortcut opened, and a
+//! Doc copied as `Plan.docx`. A paired BoxBox server records every request
+//! and hears none of it; the journey runs again with the server unreachable.
+
+use std::sync::{Arc, OnceLock};
+
+use gpui::{Entity, TestAppContext, VisualTestContext};
+
+use super::features_test::{names, open, settle, wait_for_transfers};
+use super::google_drive::DriveState;
+use super::parity_test::click;
+use super::servers::ServerState;
+use super::{PaneTarget, Workspace};
+use crate::api::drive::files_test::{entry, listing};
+use crate::api::Api;
+use crate::google::fake::{FakeServer, Reply};
+use crate::google::Endpoints;
+use crate::pane::Move;
+use crate::settings_state::{DriveConnection, ServerConnection};
+use crate::transfer::server_moves_test::{Behaviour, FakeServer as BoxBoxServer};
+
+const FOLDER: &str = "application/vnd.google-apps.folder";
+
+/// A 3 × 2 PNG.
+fn png() -> Vec<u8> {
+    let mut png = Vec::new();
+    image::RgbaImage::from_pixel(3, 2, image::Rgba([0, 120, 255, 255])).write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png).unwrap();
+    png
+}
+
+/// My Drive: two report.txt files that match in time, size and owner, a
+/// picture, a Doc, a form, the folder Docs and a shortcut to it.
+fn google() -> FakeServer {
+    let url = Arc::new(OnceLock::<String>::new());
+    let link = url.clone();
+    let server = FakeServer::start(move |request| match (request.path(), request.query("q").as_deref()) {
+        ("/drive/v3/about", _) => Reply::json(r#"{"storageQuota":{"limit":"1000","usage":"100"}}"#),
+        ("/drive/v3/files", Some("'root' in parents and trashed = false")) => listing(&[
+            entry("report-a", "report.txt", "text/plain", r#","size":"7""#),
+            entry("report-b", "report.txt", "text/plain", r#","size":"7""#),
+            entry("photo", "photo.png", "image/png", &format!(r#","size":"70","thumbnailLink":"{}/thumb/photo=s220""#, link.get().unwrap())),
+            entry("plan", "Plan", "application/vnd.google-apps.document", ""),
+            entry("survey", "Survey", "application/vnd.google-apps.form", ""),
+            entry("docs", "Docs", FOLDER, ""),
+            entry("s-docs", "Docs link", "application/vnd.google-apps.shortcut", &format!(r#","shortcutDetails":{{"targetId":"docs","targetMimeType":"{FOLDER}"}}"#)),
+        ]),
+        ("/drive/v3/files", Some("'docs' in parents and trashed = false")) => listing(&[entry("notes", "notes.txt", "text/plain", r#","size":"5""#)]),
+        ("/drive/v3/files/docs", _) => Reply::json(entry("docs", "Docs", FOLDER, "")),
+        ("/drive/v3/files/report-a", _) => Reply::bytes("text/plain", &b"A bytes"[..]),
+        ("/drive/v3/files/report-b", _) => Reply::bytes("text/plain", &b"B bytes"[..]),
+        ("/drive/v3/files/photo", _) => Reply::bytes("image/png", png()),
+        ("/drive/v3/files/plan/export", _) => match request.query("mimeType").as_deref() {
+            Some("application/pdf") => Reply::bytes("application/pdf", crate::quick_look::pdf::tests::sample(1)),
+            Some(mime_type) => Reply::bytes("application/octet-stream", format!("plan as {mime_type}").into_bytes()),
+            None => Reply::status(400, "{}"),
+        },
+        (path, _) if path.starts_with("/thumb/photo=s") => Reply::bytes("image/png", png()),
+        _ => Reply::status(404, r#"{"error":{"code":404,"message":"File not found."}}"#),
+    });
+    url.set(server.url.clone()).unwrap();
+    server
+}
+
+fn endpoints(google: &FakeServer) -> Endpoints {
+    Endpoints { authorize: format!("{}/auth", google.url), token: format!("{}/token", google.url), revoke: format!("{}/revoke", google.url), drive: format!("{}/drive/v3", google.url) }
+}
+
+fn index_of(view: &Entity<Workspace>, cx: &mut VisualTestContext, path: &str) -> usize {
+    view.read_with(cx, |workspace, _| workspace.pane().items.iter().position(|item| item.path == path)).unwrap_or_else(|| panic!("{path} is listed"))
+}
+
+/// Puts the cursor on `path` alone and selects it.
+pub(super) fn select(view: &Entity<Workspace>, cx: &mut VisualTestContext, path: &str) {
+    let index = index_of(view, cx, path);
+    view.update(cx, |workspace, cx| {
+        workspace.pane_mut().move_cursor(index, Move::Select);
+        cx.notify();
+    });
+    settle(cx);
+}
+
+/// What Quick Look shows for `path` once it has loaded.
+pub(super) fn quick_look(view: &Entity<Workspace>, cx: &mut VisualTestContext, path: &str) -> String {
+    select(view, cx, path);
+    cx.simulate_keystrokes("space");
+    let look = view.read_with(cx, |workspace, _| workspace.quick_look.clone()).expect("Space opens Quick Look");
+    for _ in 0..500 {
+        cx.run_until_parked();
+        let shown = look.read_with(cx, |look, _| look.shown());
+        if !shown.starts_with("loading") {
+            return shown;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    panic!("Quick Look did not load {path}");
+}
+
+/// The file the transfers left at `path`, or what the window said instead.
+pub(super) fn landed(view: &Entity<Workspace>, cx: &mut VisualTestContext, path: &std::path::Path) -> String {
+    std::fs::read_to_string(path).unwrap_or_else(|error| {
+        let said = view.read_with(cx, |workspace, _| {
+            let notices: Vec<String> = workspace.notices.visible().iter().map(|notice| notice.message.clone()).collect();
+            let jobs: Vec<String> = workspace
+                .jobs
+                .iter()
+                .map(|job| match &job.state {
+                    super::jobs::JobState::Failed(reason) => format!("{} failed: {reason}", job.title),
+                    super::jobs::JobState::Running => format!("{} running", job.title),
+                    super::jobs::JobState::Done => format!("{} done", job.title),
+                    super::jobs::JobState::Cancelled => format!("{} cancelled", job.title),
+                })
+                .collect();
+            format!("notices {notices:?}, jobs {jobs:?}")
+        });
+        panic!("{}: {error}; {said}", path.display())
+    })
+}
+
+fn open_drive(view: &Entity<Workspace>, cx: &mut VisualTestContext, api: &Arc<Api>) {
+    view.update(cx, |workspace, cx| workspace.navigate_to(workspace.active_pane, api.clone(), "my-drive".into(), cx));
+    settle(cx);
+}
+
+/// Copies `path` from Drive with Ctrl+C and pastes it into this computer's home.
+fn copy_home(view: &Entity<Workspace>, cx: &mut VisualTestContext, api: &Arc<Api>, path: &str) {
+    open_drive(view, cx, api);
+    select(view, cx, path);
+    cx.simulate_keystrokes("ctrl-c");
+    // This computer's home, so the pane leaves Google Drive.
+    view.update(cx, |workspace, cx| workspace.navigate_to(workspace.active_pane, workspace.home.api.clone(), "home".into(), cx));
+    settle(cx);
+    cx.simulate_keystrokes("ctrl-v");
+}
+
+/// The whole journey; `boxbox` is the paired server's fake when it is online.
+fn journey(cx: &mut TestAppContext, boxbox: Option<&BoxBoxServer>) {
+    let (view, cx, fixture) = open(cx, &["a.txt"]);
+    let google = google();
+    let account = DriveConnection { id: "drive-1".into(), account_email: "ann@example.com".into(), client_id: "id".into() };
+    let api = view.update(cx, |workspace, _| {
+        workspace.google_drives.config.endpoints = endpoints(&google);
+        workspace.desktop_settings.google_drives.push(account.clone());
+        workspace.google_drives.test_sign_in(&account)
+    });
+    let drive = api.drives().unwrap().remove(0);
+    // The server is paired either way; offline, it is a port nobody listens on.
+    let url = boxbox.map_or_else(|| format!("http://{}", std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap()), |server| server.url.clone());
+    view.update(cx, |workspace, cx| {
+        workspace.desktop_settings.connections.push(ServerConnection { id: "nas".into(), name: "nas".into(), url: url.clone() });
+        let state = match boxbox {
+            Some(server) => ServerState::Ready { api: server.api(), drives: Vec::new() },
+            None => ServerState::Offline("cannot reach nas".into()),
+        };
+        workspace.servers.set("nas", state);
+        workspace.google_drives.set("drive-1", DriveState::Ready { api: api.clone(), drive: Some(drive) });
+        cx.notify();
+    });
+    open_drive(&view, cx, &api);
+
+    // Two report.txt files match in time, size and owner, so the ends of their IDs tell them apart.
+    let hints: Vec<String> = view.read_with(cx, |workspace, _| {
+        let pane = workspace.pane();
+        ["my-drive/report-a", "my-drive/report-b"].iter().map(|path| {
+            let item = pane.items.iter().find(|item| item.path == *path).unwrap();
+            pane.api.twin(path).expect("a twin").hint(item)
+        }).collect()
+    });
+    assert!(hints[0].ends_with("ID …rt-a") && hints[1].ends_with("ID …rt-b"), "{hints:?}");
+    assert!(hints[0].contains("7 B"), "{hints:?}");
+
+    // Quick Look draws the picture, and the Doc as a PDF.
+    assert_eq!(quick_look(&view, cx, "my-drive/photo"), "picture photo.png: 3x2");
+    cx.simulate_keystrokes("escape");
+    assert_eq!(quick_look(&view, cx, "my-drive/plan"), "pdf Plan: 1 pages");
+    cx.simulate_keystrokes("escape");
+    // A form has no file: Quick Look says why, and Enter opens it in Google Drive.
+    let survey = quick_look(&view, cx, "my-drive/survey");
+    assert!(survey.starts_with("other Survey: Google Drive has no file version"), "{survey}");
+    cx.simulate_keystrokes("enter");
+    settle(cx);
+    assert_eq!(cx.opened_url().as_deref(), Some("https://drive.google.com/file/d/survey/view"));
+    assert!(view.read_with(cx, |workspace, _| workspace.quick_look.is_none()));
+
+    // The Details panel previews the Doc and offers Open in Google Drive for the form.
+    view.update(cx, |workspace, cx| {
+        workspace.preferences.details_panel = true;
+        cx.notify();
+    });
+    select(&view, cx, "my-drive/plan");
+    for _ in 0..300 {
+        cx.run_until_parked();
+        if view.read_with(cx, |workspace, cx| workspace.details_preview.read(cx).claims()) {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    assert!(view.read_with(cx, |workspace, cx| workspace.details_preview.read(cx).claims()), "the Doc's first page shows");
+    assert!(cx.debug_bounds("details-open-web").is_none());
+    select(&view, cx, "my-drive/survey");
+    click(cx, "details-open-web");
+    assert_eq!(cx.opened_url().as_deref(), Some("https://drive.google.com/file/d/survey/view"));
+    view.update(cx, |workspace, cx| {
+        workspace.preferences.details_panel = false;
+        cx.notify();
+    });
+
+    // A folder shortcut opens its target and keeps its own place in the history.
+    select(&view, cx, "my-drive/s-docs");
+    cx.simulate_keystrokes("enter");
+    settle(cx);
+    assert_eq!(names(&view, cx), ["notes.txt"]);
+    view.read_with(cx, |workspace, _| {
+        assert_eq!(workspace.pane().path, "my-drive/s-docs");
+        assert_eq!(workspace.breadcrumbs(workspace.active_pane).into_iter().map(|crumb| crumb.label).collect::<Vec<_>>(), ["My Drive", "Docs link"]);
+        let back = workspace.pane().history().0.remove(0);
+        assert_eq!(workspace.place_label(PaneTarget(workspace.pane().id), &back), "My Drive");
+    });
+
+    // The second report.txt is copied out with its own bytes; the first then asks about the name.
+    copy_home(&view, cx, &api, "my-drive/report-b");
+    wait_for_transfers(&view, cx);
+    assert_eq!(landed(&view, cx, &fixture.root.join("report.txt")), "B bytes");
+    copy_home(&view, cx, &api, "my-drive/report-a");
+    for _ in 0..300 {
+        cx.run_until_parked();
+        if view.read_with(cx, |workspace, _| workspace.transfer_question.is_some()) {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    view.read_with(cx, |workspace, _| {
+        let question = &workspace.transfer_question.as_ref().expect("the name is taken").question;
+        assert!(matches!(question, crate::transfer::Question::Conflict { name, .. } if name == "report.txt"), "{question:?}");
+    });
+    settle(cx);
+    click(cx, "transfer-rename");
+    wait_for_transfers(&view, cx);
+    assert_eq!(landed(&view, cx, &fixture.root.join("report (copy 1).txt")), "A bytes");
+
+    // The Doc arrives as Plan.docx, and its job says so.
+    copy_home(&view, cx, &api, "my-drive/plan");
+    wait_for_transfers(&view, cx);
+    assert!(landed(&view, cx, &fixture.root.join("Plan.docx")).starts_with("plan as application/vnd.openxmlformats"));
+    assert_eq!(view.read_with(cx, |workspace, _| workspace.jobs.last().map(|job| job.title.clone())).as_deref(), Some("Plan.docx"));
+    // Opening it stages the same copy for its app.
+    let plan = api.list("my-drive").unwrap().into_iter().find(|item| item.path == "my-drive/plan").unwrap();
+    let staged = crate::media::prepare_file(&api, &plan).unwrap();
+    assert_eq!(staged.file_name().unwrap(), "Plan.docx");
+    std::fs::remove_dir_all(staged.parent().unwrap()).unwrap();
+
+    if let Some(boxbox) = boxbox {
+        assert!(boxbox.requests().is_empty(), "the BoxBox server heard: {:?}", boxbox.requests());
+    }
+    assert!(google.lines().iter().all(|line| line.starts_with("GET /drive/v3/") || line.starts_with("GET /thumb/")), "{:?}", google.lines());
+}
+
+#[gpui::test]
+fn drive_files_preview_and_copy_out_without_asking_the_server(cx: &mut TestAppContext) {
+    let boxbox = BoxBoxServer::start(&[], Behaviour::Works);
+    journey(cx, Some(&boxbox));
+}
+
+#[gpui::test]
+fn drive_files_preview_and_copy_out_while_the_server_is_unreachable(cx: &mut TestAppContext) {
+    journey(cx, None);
+}

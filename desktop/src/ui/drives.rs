@@ -54,7 +54,13 @@ impl Workspace {
         let open = drive.clone();
         let card = DriveCard::new(("drive-card", index), self.drive_info(drive), c(self.accent_hex()), self.fonts.mono.clone())
             .on_click(cx.listener(move |this, _, window, cx| this.open_storage(open.clone(), window, cx)));
-        self.with_drive_menu(div().flex_1().min_w_0().flex().child(card), drive, cx)
+        // How its files travel, where that matters.
+        let cell = div().id(("drive-card-cell", index)).flex_1().min_w_0().flex().child(card);
+        let cell = match drive.route() {
+            Some(route) => cell.tooltip(crate::components::Tooltip::text(route)),
+            None => cell,
+        };
+        self.with_drive_menu(cell, drive, cx)
     }
 
     /// The drive's right-click menu: a device's own, or Rename and Reset Name.
@@ -143,8 +149,10 @@ impl Workspace {
             let wait = drive.state.wait();
             let mono = self.fonts.mono.clone();
             let detail = |text: Option<String>| text.filter(|text| !text.is_empty()).unwrap_or("—".into());
+            let route = storage.route();
             let row = div()
                 .id(("drive-row", index))
+                .when_some(route, |row, route| row.tooltip(crate::components::Tooltip::text(route)))
                 .flex()
                 .h(px(32.))
                 .items_center()

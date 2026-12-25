@@ -56,8 +56,9 @@ impl Workspace {
             return;
         }
         let generation = self.begin_operation(format!("Transferring {} item(s)…", items.len()));
+        // Named as it arrives: a Google Doc as `Report.docx`.
         let title = match items.as_slice() {
-            [(_, item)] => item.name.clone(),
+            [(api, item)] => api.representation(item, crate::api::Purpose::Copy).name,
             items => format!("{} items", items.len()),
         };
         let folder = self.folder_label(&destination, &parent);

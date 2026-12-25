@@ -75,6 +75,18 @@ impl std::fmt::Display for Refused {
 
 impl std::error::Error for Refused {}
 
+/// The account was disconnected on this computer, so its session sends nothing.
+#[derive(Debug)]
+pub(crate) struct Disconnected;
+
+impl std::fmt::Display for Disconnected {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("This Google account was disconnected on this computer.")
+    }
+}
+
+impl std::error::Error for Disconnected {}
+
 pub(crate) fn agent() -> ureq::Agent {
     ureq::AgentBuilder::new().timeout_connect(CONNECT_TIMEOUT).timeout_read(READ_TIMEOUT).build()
 }
@@ -92,11 +104,12 @@ pub(crate) fn valid_email(email: &str) -> bool {
     (3..=254).contains(&email.len()) && email.contains('@') && !email.chars().any(|letter| letter.is_control() || letter.is_whitespace())
 }
 
-/// What Google said went wrong. Drive (`{"error": {"message"}}`) and OAuth
-/// (`{"error", "error_description"}`) word it differently.
+/// What Google said went wrong. Drive (`{"error": {"message", "errors":
+/// [{"reason"}]}}`) and OAuth (`{"error", "error_description"}`) word it differently.
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) struct Failure {
-    /// OAuth's error code, such as `invalid_grant`.
+    /// OAuth's error code, such as `invalid_grant`, or Drive's first reason,
+    /// such as `exportSizeLimitExceeded`.
     pub code: Option<String>,
     pub message: String,
 }
@@ -112,11 +125,18 @@ impl Failure {
         #[derive(Deserialize)]
         struct DriveError {
             message: String,
+            #[serde(default)]
+            errors: Vec<DriveReason>,
+        }
+        #[derive(Deserialize)]
+        struct DriveReason {
+            #[serde(default)]
+            reason: Option<String>,
         }
         let mut bytes = Vec::new();
         let _ = response.into_reader().take(MAX_ERROR_BYTES).read_to_end(&mut bytes);
         let (code, message) = match serde_json::from_slice::<Body>(&bytes) {
-            Ok(Body::Drive { error }) => (None, error.message),
+            Ok(Body::Drive { error }) => (error.errors.into_iter().find_map(|reason| reason.reason), error.message),
             Ok(Body::OAuth { error, error_description }) => (Some(error.clone()), error_description.unwrap_or(error)),
             Err(_) => (None, format!("HTTP {status}")),
         };
@@ -125,13 +145,25 @@ impl Failure {
     }
 }
 
-/// A failed request as the user reads it.
+/// A request Google answered with an error status.
+#[derive(Debug)]
+pub(crate) struct Rejected {
+    pub status: u16,
+    pub failure: Failure,
+}
+
+impl std::fmt::Display for Rejected {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(formatter, "Google refused the request: {}", self.failure.message)
+    }
+}
+
+impl std::error::Error for Rejected {}
+
+/// A failed request as the user reads it; a refusal stays a `Rejected`.
 pub(crate) fn failure(error: ureq::Error) -> anyhow::Error {
     match error {
-        ureq::Error::Status(status, response) => {
-            let failure = Failure::of(status, response);
-            anyhow::anyhow!("Google refused the request: {}", failure.message)
-        }
+        ureq::Error::Status(status, response) => Rejected { status, failure: Failure::of(status, response) }.into(),
         ureq::Error::Transport(_) => anyhow::anyhow!("cannot reach Google"),
     }
 }

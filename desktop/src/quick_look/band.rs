@@ -94,6 +94,18 @@ const TIME_WIDTH: f32 = 40.;
 const SEEK_MIN: f32 = 80.;
 const VOLUME_WIDTH: f32 = 72.;
 
+/// What Open does: a folder opens here, a file in its app, and one that
+/// gives no bytes on its provider's website.
+fn open_label(subject: &super::Subject) -> &'static str {
+    if subject.item.is_dir {
+        "Open"
+    } else if subject.api.representation(&subject.item, crate::api::Purpose::Copy).unavailable().is_some() {
+        "Open in Google Drive"
+    } else {
+        "Open in App"
+    }
+}
+
 /// A glass button that sends `action`.
 fn action_button(id: &'static str, glyph: &'static str, action: Box<dyn Action>, enabled: bool) -> Stateful<Div> {
     glass_button(id, GlassFace::Glyph(glyph), enabled).on_click(move |_, window, cx| window.dispatch_action(action.boxed_clone(), cx))
@@ -180,7 +192,6 @@ impl QuickLook {
     }
 
     fn row(&self, count: usize, title: f32, actions: f32, window: &mut Window, cx: &mut Context<Self>) -> Div {
-        let item = &self.subject.item;
         let actions = div()
             .w(px(actions))
             .flex_none()
@@ -188,7 +199,7 @@ impl QuickLook {
             .items_center()
             .justify_end()
             .gap(px(10.))
-            .child(glass_button("quick-look-open", GlassFace::Words(if item.is_dir { "Open" } else { "Open in App" }), true).on_click(|_, window, cx| window.dispatch_action(OpenInApp.boxed_clone(), cx)))
+            .child(glass_button("quick-look-open", GlassFace::Words(open_label(&self.subject)), true).on_click(|_, window, cx| window.dispatch_action(OpenInApp.boxed_clone(), cx)))
             .child(glass_button("quick-look-close", GlassFace::Glyph("x"), true).on_click(|_, window, cx| window.dispatch_action(Close.boxed_clone(), cx)));
         div()
             .flex_none()

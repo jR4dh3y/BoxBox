@@ -124,11 +124,11 @@ impl Workspace {
         .icon(style.glyph)
         .tint(style.tint, style.emblem)
         .image(image)
-        .detail(match (pane.shows_locations(), is_dir) {
-            // A search result says where it is; a file in its folder, how big.
-            (true, _) => pane.api.result_location(&pane.path, &item.path).into(),
-            (false, true) => gpui::SharedString::default(),
-            (false, false) => file_size(item.size).into(),
+        .detail(match (pane.item_note(&item), is_dir) {
+            // A file with nothing to note says how big it is.
+            (Some(note), _) => note.into(),
+            (None, true) => gpui::SharedString::default(),
+            (None, false) => file_size(item.size).into(),
         })
         .badge(thumbnail.as_ref().and_then(|_| self.app_badge(&pane.api, &item, metrics.theme_icon())))
         .peek(self.peek_cards(&pane.api, &item, style.emblem, metrics.peek_icon()))

@@ -1,18 +1,20 @@
 //! Google Drive's own search through the rendered window: typing searches
 //! Drive by name and contents, pages follow as the list shows its end, the
-//! filters change the query Drive gets, a same-named result opens itself,
-//! and a paired BoxBox server hears none of it.
+//! filters change the query Drive gets, a result previews, opens and copies
+//! out as from its folder, and a paired BoxBox server hears none of it.
 
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 
 use gpui::{Entity, TestAppContext, VisualTestContext};
 
-use super::features_test::{names, open, settle};
+use super::features_test::{names, open, settle, wait_for_transfers};
 use super::google_drive::DriveState;
+use super::google_drive_files_test::{landed, quick_look, select};
 use super::parity_test::click;
 use super::servers::ServerState;
-use super::{PaneTarget, Workspace};
+use super::Workspace;
+use crate::api::drive::files_test::{entry, listing};
 use crate::api::drive::search::{Filters, Kind, Scope};
 use crate::google::fake::{FakeServer, Reply};
 use crate::google::{Endpoints, SIGN_IN_AGAIN};
@@ -53,6 +55,8 @@ fn google(broken: Arc<AtomicUsize>) -> FakeServer {
                 file("report-b", "report.txt", false, "0Aroot")
             )),
             ("/drive/v3/files", Some("p2")) if q == SEARCH => Reply::json(format!(r#"{{"files":[{}]}}"#, file("plan", "report plan.txt", false, "docs"))),
+            ("/drive/v3/files/report-a", _) => Reply::bytes("text/plain", &b"A bytes"[..]),
+            ("/drive/v3/files/report-b", _) => Reply::bytes("text/plain", &b"B bytes"[..]),
             _ => Reply::status(404, r#"{"error":{"code":404,"message":"File not found."}}"#),
         }
     })
@@ -124,14 +128,14 @@ fn typing_in_my_drive_searches_google_drive_and_never_the_server(cx: &mut TestAp
     });
     assert!(cx.debug_bounds("search-filter-scope").is_some() && cx.debug_bounds("search-filter-kind").is_some());
 
-    // Each same-named result opens itself, as from its folder.
-    for (index, id) in [(1, "report-b"), (0, "report-a")] {
-        view.update(cx, |workspace, cx| {
-            let item = workspace.pane().items[index].clone();
-            workspace.activate_item(PaneTarget(workspace.pane().id), item, cx);
-        });
-        settle(cx);
+    // Each same-named result is itself: its own page in Google Drive, and its own bytes.
+    for (index, id, bytes) in [(1, "report-b", "B bytes"), (0, "report-a", "A bytes")] {
+        let (api, item) = view.read_with(cx, |workspace, _| (workspace.pane().api.clone(), workspace.pane().items[index].clone()));
+        view.update(cx, |workspace, cx| workspace.open_on_web(&api, &item, cx));
         assert_eq!(cx.opened_url(), Some(format!("https://drive.google.com/file/d/{id}/view")));
+        let staged = crate::media::prepare_file(&api, &item).unwrap();
+        assert_eq!(std::fs::read_to_string(&staged).unwrap(), bytes);
+        std::fs::remove_dir_all(staged.parent().unwrap()).unwrap();
     }
 
     // A type from its chip's menu; Drive gets the type in its query, and × takes it off.
@@ -152,6 +156,77 @@ fn typing_in_my_drive_searches_google_drive_and_never_the_server(cx: &mut TestAp
     settle(cx);
     view.read_with(cx, |workspace, _| assert_eq!(workspace.pane().filters.scope, Scope::ThisFolder));
     assert_eq!(searches(&google).last().map(String::as_str), Some("(name contains 'report' or fullText contains 'report') and 'root' in parents and trashed = false"));
+
+    assert!(boxbox.requests().is_empty(), "the BoxBox server heard: {:?}", boxbox.requests());
+    assert!(google.lines().iter().all(|line| line.starts_with("GET /drive/v3/")), "{:?}", google.lines());
+}
+
+/// My Drive holds Docs and Reports, a shortcut to Docs. A search for
+/// "report" finds two report.txt files in Docs alike in all but their IDs,
+/// the Doc Plan and the shortcut.
+fn files_google() -> FakeServer {
+    const FOLDER: &str = "application/vnd.google-apps.folder";
+    let at = |parent: &str| format!(r#","parents":["{parent}"]"#);
+    FakeServer::start(move |request| match (request.path(), request.query("q").as_deref()) {
+        ("/drive/v3/about", _) => Reply::json(r#"{"storageQuota":{"limit":"1000","usage":"100"}}"#),
+        ("/drive/v3/files/root", _) => Reply::json(file("0Aroot", "My Drive", true, "none")),
+        ("/drive/v3/files/docs", _) => Reply::json(file("docs", "Docs", true, "0Aroot")),
+        ("/drive/v3/files", Some("'root' in parents and trashed = false")) => listing(&[file("docs", "Docs", true, "0Aroot")]),
+        ("/drive/v3/files", Some("'docs' in parents and trashed = false")) => listing(&[file("notes", "notes.txt", false, "docs")]),
+        ("/drive/v3/files", Some(q)) if q.contains("'report'") => listing(&[
+            file("report-a", "report.txt", false, "docs"),
+            file("report-b", "report.txt", false, "docs"),
+            entry("plan", "Plan", "application/vnd.google-apps.document", &at("0Aroot")),
+            entry("s-docs", "Reports", "application/vnd.google-apps.shortcut", &format!(r#","shortcutDetails":{{"targetId":"docs","targetMimeType":"{FOLDER}"}}{}"#, at("0Aroot"))),
+        ]),
+        ("/drive/v3/files/report-a", _) => Reply::bytes("text/plain", &b"A bytes"[..]),
+        ("/drive/v3/files/report-b", _) => Reply::bytes("text/plain", &b"B bytes"[..]),
+        ("/drive/v3/files/plan/export", _) if request.query("mimeType").as_deref() == Some("application/pdf") => Reply::bytes("application/pdf", crate::quick_look::pdf::tests::sample(1)),
+        _ => Reply::status(404, r#"{"error":{"code":404,"message":"File not found."}}"#),
+    })
+}
+
+#[gpui::test]
+fn a_search_result_previews_opens_and_copies_out_as_from_its_folder(cx: &mut TestAppContext) {
+    let boxbox = BoxBoxServer::start(&[], Behaviour::Works);
+    let google = files_google();
+    let (view, cx, fixture) = my_drive(cx, &google, &boxbox);
+    search_for(cx, "report");
+    assert_eq!(paths(&view, cx), ["my-drive/docs/report-a", "my-drive/docs/report-b", "my-drive/plan", "my-drive/s-docs"]);
+    // From the search field to the results, as a click on them does.
+    view.update_in(cx, |workspace, window, cx| workspace.focus_handle.focus(window, cx));
+
+    // Where each result is, then what tells the same-named ones in Docs apart.
+    let notes: Vec<String> = view.read_with(cx, |workspace, _| {
+        let pane = workspace.pane();
+        pane.items.iter().map(|item| pane.item_note(item).unwrap_or_default()).collect()
+    });
+    assert!(notes[0].starts_with("Docs · ") && notes[0].ends_with("ID …rt-a"), "{notes:?}");
+    assert!(notes[1].starts_with("Docs · ") && notes[1].ends_with("ID …rt-b"), "{notes:?}");
+    assert_eq!(notes[2..], ["", ""], "Plan and Reports are in the folder searched, and their names are their own");
+
+    // Quick Look draws the Doc as a PDF Google made.
+    assert_eq!(quick_look(&view, cx, "my-drive/plan"), "pdf Plan: 1 pages");
+    cx.simulate_keystrokes("escape");
+
+    // The second report.txt is copied, and the shortcut opens its target under its own place.
+    select(&view, cx, "my-drive/docs/report-b");
+    cx.simulate_keystrokes("ctrl-c");
+    select(&view, cx, "my-drive/s-docs");
+    cx.simulate_keystrokes("enter");
+    settle(cx);
+    assert_eq!(names(&view, cx), ["notes.txt"]);
+    view.read_with(cx, |workspace, _| {
+        assert_eq!(workspace.pane().path, "my-drive/s-docs");
+        assert_eq!(workspace.breadcrumbs(workspace.active_pane).into_iter().map(|crumb| crumb.label).collect::<Vec<_>>(), ["My Drive", "Reports"]);
+    });
+
+    // Pasted on this computer, it is the second file's own bytes.
+    view.update(cx, |workspace, cx| workspace.navigate_to(workspace.active_pane, workspace.home.api.clone(), "home".into(), cx));
+    settle(cx);
+    cx.simulate_keystrokes("ctrl-v");
+    wait_for_transfers(&view, cx);
+    assert_eq!(landed(&view, cx, &fixture.root.join("report.txt")), "B bytes");
 
     assert!(boxbox.requests().is_empty(), "the BoxBox server heard: {:?}", boxbox.requests());
     assert!(google.lines().iter().all(|line| line.starts_with("GET /drive/v3/")), "{:?}", google.lines());
