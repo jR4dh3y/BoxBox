@@ -509,7 +509,9 @@ impl DriveApi {
         }
         let (mut known, placed) = (self.known(), run.placed());
         for id in targets.iter().filter(|id| !placed.contains(*id)) {
-            known.remove(id);
+            if let Some(entry) = known.get_mut(id) {
+                entry.unchecked = true;
+            }
         }
         Ok(())
     }
