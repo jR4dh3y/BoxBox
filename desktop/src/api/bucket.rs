@@ -4,9 +4,10 @@
 //! the part of the bucket the connection shows. A key that no path can name
 //! without doubt (one with an empty, `.` or `..` step) is left out, and a
 //! folder hides a file of its own name. Buckets cannot rename or move, so
-//! both copy on the provider and then delete the original; they have no
-//! Trash, so a deletion is final. No write replaces what is there: a taken
-//! name, or one the keys may not look at, is refused.
+//! both copy on the provider and then delete the original, unless another
+//! app changed it meanwhile; they have no Trash, so a deletion is final. No
+//! write replaces what is there: a taken name, or one the keys may not look
+//! at, is refused.
 
 use std::collections::HashSet;
 use std::fs::{self, OpenOptions};
@@ -17,6 +18,7 @@ use anyhow::{Context as _, Result};
 
 use super::drive::{display_name, formats};
 use super::{DriveStats, FileInfo, Hidden, MountPoint, ObjectLocation, Representation, RootKind};
+use crate::s3::client::Version;
 use crate::s3::{Client, Problem};
 
 /// The one drive a bucket has here.
@@ -33,7 +35,8 @@ pub(super) struct BucketApi {
 
 /// What a copy on the provider copied.
 struct Copied {
-    keys: Vec<String>,
+    /// Each original's key, and the version of it the copy read.
+    originals: Vec<(String, Version)>,
     folder: bool,
     size: u64,
     modified: Option<i64>,
@@ -222,17 +225,20 @@ impl BucketApi {
 
     /// Copies the object or folder at `from` to `to`, on the provider.
     pub(super) fn copy(&self, from: &str, to: &str) -> Result<()> {
-        self.copy_keys(from, to).map(drop)
+        self.copy_keys(from, to, false).map(drop)
     }
 
     /// A copy to the new name, then the original's deletion: a bucket has
-    /// no rename. Each original goes only once every copy is confirmed, and
-    /// none after a cancel.
+    /// no rename. Each original goes only once every copy is confirmed,
+    /// none after a cancel, and none that changed since its copy read it.
     pub(super) fn rename(&self, from: &str, to: &str) -> Result<FileInfo> {
-        let copied = self.copy_keys(from, to)?;
-        for key in &copied.keys {
+        let copied = self.copy_keys(from, to, true)?;
+        for (key, version) in &copied.originals {
             crate::progress::check()?;
-            self.client.delete(key).context("the copy under the new name is made, but the original could not be deleted")?;
+            self.client.delete_original(key, version).map_err(|error| match changed(&error) {
+                true => anyhow::anyhow!("“{}” changed while BoxBox was moving it, so the original was kept. The copy may be out of date.", key_name(key)),
+                false => error.context("the copy under the new name is made, but the original could not be deleted"),
+            })?;
         }
         let name = display_name(to.rsplit('/').next().unwrap_or_default());
         Ok(FileInfo { name, path: to.into(), size: copied.size, is_dir: copied.folder, hidden: Hidden::No, mod_time: copied.modified })
@@ -261,7 +267,9 @@ impl BucketApi {
 
     /// Every key of the object or folder at `from`, copied to `to`. Keys
     /// no path names are copied too, so a renamed folder loses nothing.
-    fn copy_keys(&self, from: &str, to: &str) -> Result<Copied> {
+    /// Each copy reads the version listed or found, and stops at one that
+    /// changed, saying so for a move when `moving`.
+    fn copy_keys(&self, from: &str, to: &str, moving: bool) -> Result<Copied> {
         let (source, target) = (self.key(from)?, self.key(to)?);
         let folder = format!("{source}/");
         anyhow::ensure!(source != target && !target.starts_with(&folder), "“{}” cannot go inside itself", display_name(from.rsplit('/').next().unwrap_or_default()));
@@ -270,18 +278,19 @@ impl BucketApi {
         reachable(from, &folder, inside.iter().map(|object| object.key.as_str()))?;
         if inside.is_empty() {
             let head = self.client.head(&source)?.ok_or(Problem::Gone)?;
-            self.client.copy(&source, &target, head.size)?;
-            return Ok(Copied { keys: vec![source], folder: false, size: head.size, modified: head.modified });
+            let version = self.client.copy(&source, &head.version, &target, head.size).map_err(|error| copy_failed(error, &source, moving))?;
+            return Ok(Copied { originals: vec![(source, version)], folder: false, size: head.size, modified: head.modified });
         }
-        let mut keys = Vec::with_capacity(inside.len());
+        let mut originals = Vec::with_capacity(inside.len());
         for object in inside {
             crate::progress::check()?;
             // `Client::page` keeps only keys under `folder`; a slice would abort the app if one slipped by.
             let rest = object.key.strip_prefix(&folder).with_context(|| format!("the storage provider listed {:?} inside {folder:?}", object.key))?;
-            self.client.copy(&object.key, &format!("{target}/{rest}"), object.size)?;
-            keys.push(object.key);
+            let listed = Version { etag: object.etag, id: None };
+            let version = self.client.copy(&object.key, &listed, &format!("{target}/{rest}"), object.size).map_err(|error| copy_failed(error, &object.key, moving))?;
+            originals.push((object.key, version));
         }
-        Ok(Copied { keys, folder: true, size: 0, modified: None })
+        Ok(Copied { originals, folder: true, size: 0, modified: None })
     }
 
     /// The key for `name` in `parent`, which nothing holds yet.
@@ -319,6 +328,27 @@ impl BucketApi {
             false => Ok(format!("{}/", self.key(path)?)),
         }
     }
+}
+
+/// Whether a request failed because the object is no longer the version
+/// it was meant to read or delete.
+fn changed(error: &anyhow::Error) -> bool {
+    error.downcast_ref::<Problem>() == Some(&Problem::Changed)
+}
+
+/// A copy refused because its original at `key` changed, naming it. A move
+/// stops there, before any original is deleted.
+fn copy_failed(error: anyhow::Error, key: &str, moving: bool) -> anyhow::Error {
+    match (changed(&error), moving) {
+        (false, _) => error,
+        (true, true) => anyhow::anyhow!("“{}” changed while BoxBox was copying it. Nothing was moved.", key_name(key)),
+        (true, false) => anyhow::anyhow!("“{}” changed while BoxBox was copying it, so it was not copied.", key_name(key)),
+    }
+}
+
+/// A key's last step, as it is shown.
+fn key_name(key: &str) -> String {
+    display_name(key.trim_end_matches('/').rsplit('/').next().unwrap_or_default())
 }
 
 /// Refuses a folder holding a key with a `.` or `..` step below `folder`,

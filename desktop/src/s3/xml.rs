@@ -20,6 +20,8 @@ pub(crate) struct Object {
     pub size: u64,
     /// Milliseconds since the Unix epoch.
     pub modified: Option<i64>,
+    /// The version listed, as `etag` reads it.
+    pub etag: Option<String>,
 }
 
 /// An `<Error>` answer.
@@ -51,7 +53,7 @@ pub(crate) fn page(xml: &str) -> Result<Page> {
                 let Some(key) = text(node, "Key").and_then(key) else { continue };
                 let size = text(node, "Size").and_then(|size| size.trim().parse().ok()).context(UNREADABLE)?;
                 let modified = text(node, "LastModified").and_then(|time| chrono::DateTime::parse_from_rfc3339(time.trim()).ok()).map(|time| time.timestamp_millis());
-                page.objects.push(Object { key, size, modified });
+                page.objects.push(Object { key, size, modified, etag: text(node, "ETag").and_then(etag) });
             }
             "CommonPrefixes" => page.prefixes.extend(text(node, "Prefix").and_then(key)),
             _ => {}
@@ -73,6 +75,13 @@ pub(crate) fn failure(xml: &str) -> Option<Failure> {
     }
     let owned = |name: &str| text(root, name).map(|value| value.trim().to_string());
     Some(Failure { code: owned("Code")?, message: owned("Message").unwrap_or_default(), region: owned("Region"), server_time: owned("ServerTime") })
+}
+
+/// An ETag without its quotes or a weak one's `W/`, which a listing, a
+/// HeadObject and a proxy between may write differently; none when empty.
+pub(crate) fn etag(raw: &str) -> Option<String> {
+    let bare = raw.trim().trim_start_matches("W/").trim_matches('"');
+    (!bare.is_empty()).then(|| bare.to_string())
 }
 
 /// Whether `xml` is the result `root` names, as a write that worked
@@ -158,8 +167,8 @@ mod tests {
         assert_eq!(
             page.objects,
             [
-                Object { key: "2024/a b+c.jpg".into(), size: 434234, modified: Some(1_767_323_045_000) },
-                Object { key: "2024/\u{1}\u{202e}gpj.exe".into(), size: 1, modified: None },
+                Object { key: "2024/a b+c.jpg".into(), size: 434234, modified: Some(1_767_323_045_000), etag: Some("x".into()) },
+                Object { key: "2024/\u{1}\u{202e}gpj.exe".into(), size: 1, modified: None, etag: None },
             ],
             "a key that is not text is left out"
         );
@@ -170,7 +179,7 @@ mod tests {
     #[test]
     fn a_provider_that_ignores_url_encoding_is_read_as_sent() {
         let xml = "<ListBucketResult><IsTruncated>false</IsTruncated><Contents><Key>a+b%20c</Key><Size>3</Size></Contents></ListBucketResult>";
-        assert_eq!(page(xml).unwrap(), Page { objects: vec![Object { key: "a+b%20c".into(), size: 3, modified: None }], prefixes: Vec::new(), next: None });
+        assert_eq!(page(xml).unwrap(), Page { objects: vec![Object { key: "a+b%20c".into(), size: 3, modified: None, etag: None }], prefixes: Vec::new(), next: None });
     }
 
     #[test]
@@ -203,6 +212,14 @@ mod tests {
         for xml in ["", "not xml", "<CopyObjectResult/>", "<CopyObjectResult><ETag> </ETag></CopyObjectResult>", "<CompleteMultipartUploadResult><ETag>x</ETag></CompleteMultipartUploadResult>", "<html>ok</html>"] {
             assert!(!result(xml, "CopyObjectResult", true), "{xml:?}");
         }
+    }
+
+    #[test]
+    fn an_etag_reads_the_same_however_it_is_quoted() {
+        for raw in ["\"9b2cf535f27731c974343645a3985328\"", "9b2cf535f27731c974343645a3985328", " W/\"9b2cf535f27731c974343645a3985328\" "] {
+            assert_eq!(etag(raw).as_deref(), Some("9b2cf535f27731c974343645a3985328"), "{raw:?}");
+        }
+        assert_eq!((etag(""), etag("\"\"")), (None, None));
     }
 
     #[test]

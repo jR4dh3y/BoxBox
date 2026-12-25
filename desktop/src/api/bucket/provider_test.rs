@@ -1,7 +1,7 @@
 //! The bucket provider against the fake S3 server: prefixes as folders
 //! inside the connection's folder, hostile keys left out or shown safely,
-//! uploads and downloads byte for byte, and folders, renames and deletions
-//! made of keys.
+//! uploads and downloads byte for byte, folders, renames and deletions
+//! made of keys, and moves that keep an original another app changed.
 
 use std::path::Path;
 use std::sync::Arc;
@@ -9,7 +9,7 @@ use std::sync::Arc;
 use super::ROOT;
 use crate::api::{Api, FileInfo, ProviderId, Purpose};
 use crate::transfer::{Answer, Job, Mode, Outcome, Question};
-use crate::s3::fake::FakeS3;
+use crate::s3::fake::{FakeS3, Meanwhile};
 use crate::s3::service::Style;
 
 /// The fake's bucket as a provider showing its `shared` folder.
@@ -280,6 +280,62 @@ fn a_move_keeps_its_original_unless_the_copy_is_confirmed() {
     assert_eq!(progress.scope(|| api.rename("bucket/a.txt", "bucket/b.txt")).unwrap_err().to_string(), "Cancelled");
     assert_eq!(fake.keys(), ["shared/a.txt"]);
     assert!(fake.state().uploads.is_empty());
+}
+
+/// Another app writes `bytes` at `key` once the request `after` is handled.
+fn another_app(fake: &FakeS3, after: &str, key: &str, bytes: &[u8]) {
+    fake.state().meanwhile = Some(Meanwhile { after: after.into(), key: key.into(), bytes: bytes.to_vec() });
+}
+
+#[test]
+fn a_move_never_deletes_an_original_another_app_changed_meanwhile() {
+    let fake = FakeS3::start();
+    fake.put("shared/a.txt", b"0123456789");
+    let api = Arc::new(Api::bucket("b1".into(), fake.client(Style::Path).with_copy_parts(8, 4), "shared"));
+    let kept = "“a.txt” changed while BoxBox was moving it, so the original was kept. The copy may be out of date.";
+
+    // Replaced between the copy's parts: the provider refuses the rest, the copy is aborted and nothing is deleted.
+    another_app(&fake, "PUT /photos/shared/b.txt?partNumber=1&uploadId=upload-1", "shared/a.txt", b"ABCDEFGHIJ");
+    assert_eq!(api.rename("bucket/a.txt", "bucket/b.txt").unwrap_err().to_string(), "“a.txt” changed while BoxBox was copying it. Nothing was moved.");
+    assert_eq!(fake.keys(), ["shared/a.txt"]);
+    assert!(fake.state().uploads.is_empty(), "no parts are left");
+
+    // Replaced once copied, before the original's deletion: a Move keeps it and says so.
+    another_app(&fake, "POST /photos/shared/sub/a.txt?uploadId=upload-2", "shared/a.txt", b"abcdefghij");
+    let (moved, asked) = transfer(Mode::Move, &api, &["bucket/a.txt"], &api, "bucket/sub", Answer::Skip);
+    assert_eq!(moved.unwrap().skipped, 1);
+    assert!(matches!(asked.as_slice(), [Question::Failed { error, .. }] if error == &format!("cannot move a.txt: {kept}")), "{asked:?}");
+    assert_eq!(fake.object("shared/sub/a.txt").as_deref(), Some(&b"ABCDEFGHIJ"[..]), "the copy is the version before");
+
+    // A server that ignores the condition copies a mix of both, as before, but the original still stays.
+    fake.state().ignore_conditions = true;
+    another_app(&fake, "PUT /photos/shared/c.txt?partNumber=1&uploadId=upload-3", "shared/a.txt", b"0123456789");
+    assert_eq!(api.rename("bucket/a.txt", "bucket/c.txt").unwrap_err().to_string(), kept);
+    assert_eq!(fake.object("shared/c.txt").as_deref(), Some(&b"abcd456789"[..]));
+    assert_eq!(fake.object("shared/a.txt").as_deref(), Some(&b"0123456789"[..]), "the other app's bytes stay");
+    assert!(fake.lines().iter().all(|line| line != "DELETE /photos/shared/a.txt"), "no original was deleted");
+}
+
+#[test]
+fn a_folder_move_stops_at_a_file_another_app_changed() {
+    let fake = FakeS3::start();
+    for key in ["shared/docs/a.txt", "shared/docs/b.txt"] {
+        fake.put(key, key.as_bytes());
+    }
+    let api = bucket(&fake);
+    // Replaced after the listing, before its copy: CopyObject refuses the version listed, and no original is deleted.
+    another_app(&fake, "PUT /photos/shared/papers/a.txt", "shared/docs/b.txt", b"new b");
+    assert_eq!(api.rename("bucket/docs", "bucket/papers").unwrap_err().to_string(), "“b.txt” changed while BoxBox was copying it. Nothing was moved.");
+    assert_eq!(fake.keys(), ["shared/docs/a.txt", "shared/docs/b.txt", "shared/papers/a.txt"]);
+    assert_eq!(fake.object("shared/docs/b.txt").as_deref(), Some(&b"new b"[..]));
+    let (copied, asked) = transfer(Mode::Copy, &api, &["bucket/docs"], &api, "bucket/elsewhere", Answer::Skip);
+    assert_eq!((copied.unwrap().done, asked.len()), (1, 0), "a copy of what is there now works");
+
+    // Replaced once copied, before its deletion: it stays, and so do the originals after it.
+    another_app(&fake, "PUT /photos/shared/notes/b.txt", "shared/docs/a.txt", b"new a");
+    assert_eq!(api.rename("bucket/docs", "bucket/notes").unwrap_err().to_string(), "“a.txt” changed while BoxBox was moving it, so the original was kept. The copy may be out of date.");
+    assert_eq!((fake.object("shared/docs/a.txt").as_deref(), fake.object("shared/docs/b.txt").as_deref()), (Some(&b"new a"[..]), Some(&b"new b"[..])));
+    assert!(fake.lines().iter().all(|line| !line.starts_with("DELETE /photos/shared/docs/")), "no original was deleted");
 }
 
 #[test]

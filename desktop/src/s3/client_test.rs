@@ -2,17 +2,30 @@
 //! against what arrived: listings across pages, both address styles and
 //! each AWS partition's host, a download's exact bytes, uploads in one
 //! request and in parts, aborts on cancel, failure and removal, copies on
-//! the provider, and refusals in plain words.
+//! the provider that read one version of their source, and refusals in
+//! plain words.
 
 use std::io::Read as _;
 
-use super::fake::{keys, FakeS3, BUCKET, KEY_ID};
+use super::client::Version;
+use super::fake::{keys, FakeS3, Meanwhile, BUCKET, KEY_ID};
 use super::service::{Bucket, Style};
 use super::{Client, Keys, Problem};
 use crate::progress::Progress;
 
 fn said(error: anyhow::Error) -> String {
     error.to_string()
+}
+
+/// Copies `from` as the bucket provider does: the version its HeadObject finds.
+fn copy_found(client: &Client, from: &str, to: &str, size: u64) -> anyhow::Result<Version> {
+    let seen = client.head(from)?.map(|head| head.version).unwrap_or_default();
+    client.copy(from, &seen, to, size)
+}
+
+/// Another app writes `bytes` at `key` once the request `after` is handled.
+fn meanwhile(fake: &FakeS3, after: &str, key: &str, bytes: &[u8]) {
+    fake.state().meanwhile = Some(Meanwhile { after: after.into(), key: key.into(), bytes: bytes.to_vec() });
 }
 
 #[test]
@@ -131,13 +144,13 @@ fn copies_stay_on_the_provider_and_large_ones_go_in_parts() {
     let fake = FakeS3::start();
     fake.put("a.txt", b"0123456789");
     let client = fake.client(Style::Path).with_copy_parts(8, 4);
-    client.copy("a.txt", "small/a.txt", 8).unwrap();
-    client.copy("a.txt", "large/a b.txt", 10).unwrap();
+    copy_found(&client, "a.txt", "small/a.txt", 8).unwrap();
+    copy_found(&client, "a.txt", "large/a b.txt", 10).unwrap();
     assert_eq!(fake.object("small/a.txt").as_deref(), Some(&b"0123456789"[..]));
     assert_eq!(fake.object("large/a b.txt").as_deref(), Some(&b"0123456789"[..]));
     assert_eq!(fake.lines().iter().filter(|line| line.contains("partNumber=")).count(), 3);
     assert!(fake.state().uploads.is_empty());
-    let missing = client.copy("gone.txt", "b.txt", 1).unwrap_err();
+    let missing = copy_found(&client, "gone.txt", "b.txt", 1).unwrap_err();
     assert_eq!(missing.downcast_ref::<Problem>(), Some(&Problem::Gone));
     client.delete("small/a.txt").unwrap();
     assert_eq!(fake.keys(), ["a.txt", "large/a b.txt"]);
@@ -153,16 +166,16 @@ fn a_write_is_done_only_when_its_answer_says_so() {
     // Empty, broken, someone else's, or a result without its ETag, and nothing was written.
     for answer in ["", "<CopyObjectResult", "<html><body>OK</body></html>", "<CopyObjectResult></CopyObjectResult>"] {
         fake.state().odd_answer = Some((answer.into(), false));
-        assert_eq!(said(client.copy("a.txt", "b.txt", 8).unwrap_err()), unreadable, "{answer:?}");
-        assert_eq!(said(client.copy("big.txt", "c.txt", 10).unwrap_err()), unreadable, "in parts: {answer:?}");
+        assert_eq!(said(copy_found(&client, "a.txt", "b.txt", 8).unwrap_err()), unreadable, "{answer:?}");
+        assert_eq!(said(copy_found(&client, "big.txt", "c.txt", 10).unwrap_err()), unreadable, "in parts: {answer:?}");
         assert_eq!(said(client.upload("d.bin", &mut &b"0123456789"[..], 10).unwrap_err()), unreadable, "an upload in parts: {answer:?}");
         assert_eq!(fake.keys(), ["a.txt", "big.txt"]);
         assert!(fake.state().uploads.is_empty());
     }
     // An answer that says nothing, for a write that happened: the object is there, at its size.
     fake.state().odd_answer = Some((String::new(), true));
-    client.copy("big.txt", "b.txt", 10).unwrap();
-    client.copy("a.txt", "e.txt", 8).unwrap();
+    copy_found(&client, "big.txt", "b.txt", 10).unwrap();
+    copy_found(&client, "a.txt", "e.txt", 8).unwrap();
     assert_eq!(fake.object("b.txt").as_deref(), Some(&b"0123456789"[..]));
     assert!(fake.lines().iter().any(|line| line == "HEAD /photos/e.txt"), "looked for: {:?}", fake.lines());
 }
@@ -182,7 +195,7 @@ fn a_cancel_while_the_last_part_goes_aborts_instead_of_completing() {
             }
         }));
         let cancelled = match copy {
-            true => progress.scope(|| client.copy("a.txt", "copy.txt", 10)),
+            true => progress.scope(|| copy_found(&client, "a.txt", "copy.txt", 10).map(drop)),
             false => progress.scope(|| client.upload("up.bin", &mut &b"0123456789"[..], 10)),
         };
         assert_eq!(said(cancelled.unwrap_err()), "Cancelled");
@@ -192,6 +205,78 @@ fn a_cancel_while_the_last_part_goes_aborts_instead_of_completing() {
         assert_eq!(fake.keys(), ["a.txt"]);
         assert!(fake.state().uploads.is_empty());
     }
+}
+
+#[test]
+fn a_source_that_changes_while_it_is_copied_is_refused_and_leaves_no_parts() {
+    let fake = FakeS3::start();
+    fake.put("a.txt", b"0123456789");
+    let client = fake.client(Style::Path).with_copy_parts(8, 4);
+    // Replaced once the first part is copied: the provider refuses the second, and the upload is aborted.
+    meanwhile(&fake, "PUT /photos/copy.txt?partNumber=1&uploadId=upload-1", "a.txt", b"ABCDEFGHIJ");
+    let refused = copy_found(&client, "a.txt", "copy.txt", 10).unwrap_err();
+    assert_eq!(refused.downcast_ref::<Problem>(), Some(&Problem::Changed));
+    let lines = fake.lines();
+    assert_eq!(
+        lines[lines.len() - 2..],
+        ["PUT /photos/copy.txt?partNumber=2&uploadId=upload-1", "DELETE /photos/copy.txt?uploadId=upload-1"],
+        "the refused part, then the abort and no completion: {lines:?}"
+    );
+    assert!(fake.state().uploads.is_empty() && fake.object("copy.txt").is_none(), "no parts are left");
+    assert_eq!(fake.object("a.txt").as_deref(), Some(&b"ABCDEFGHIJ"[..]), "the other app's bytes stay");
+
+    // In one CopyObject: a version seen before the source changed is refused, and the one there now copies.
+    let seen = client.head("a.txt").unwrap().unwrap().version;
+    fake.put("a.txt", b"abcdefgh");
+    let stale = client.copy("a.txt", &seen, "b.txt", 8).unwrap_err();
+    assert_eq!(stale.downcast_ref::<Problem>(), Some(&Problem::Changed));
+    assert_eq!(fake.object("b.txt"), None);
+    let now = client.head("a.txt").unwrap().unwrap().version;
+    assert_ne!(now, seen);
+    assert_eq!(client.copy("a.txt", &now, "b.txt", 8).unwrap(), now, "it says which version it copied");
+    assert_eq!(fake.object("b.txt").as_deref(), Some(&b"abcdefgh"[..]));
+}
+
+#[test]
+fn where_a_bucket_keeps_versions_every_part_reads_the_version_the_copy_began_with() {
+    let fake = FakeS3::start();
+    fake.state().versioned = true;
+    fake.put("a.txt", b"0123456789");
+    let client = fake.client(Style::Path).with_copy_parts(8, 4);
+    let first = client.head("a.txt").unwrap().unwrap().version;
+    assert!(first.id.is_some() && first.etag.is_some(), "{first:?}");
+    meanwhile(&fake, "PUT /photos/copy.txt?partNumber=1&uploadId=upload-1", "a.txt", b"ABCDEFGHIJ");
+    assert_eq!(copy_found(&client, "a.txt", "copy.txt", 10).unwrap(), first);
+    assert_eq!(fake.object("copy.txt").as_deref(), Some(&b"0123456789"[..]), "one version, not a mix of two");
+    // A move then keeps the original, which is not the version copied.
+    assert_eq!(client.delete_original("a.txt", &first).unwrap_err().downcast_ref::<Problem>(), Some(&Problem::Changed));
+    assert_eq!(fake.object("a.txt").as_deref(), Some(&b"ABCDEFGHIJ"[..]));
+}
+
+#[test]
+fn a_moves_original_is_deleted_only_while_it_is_the_version_copied() {
+    let fake = FakeS3::start();
+    fake.put("a.txt", b"0123456789");
+    let client = fake.client(Style::Path).with_copy_parts(8, 4);
+    // A server that ignores the condition copies a mix of both versions, as before.
+    fake.state().ignore_conditions = true;
+    meanwhile(&fake, "PUT /photos/copy.txt?partNumber=1&uploadId=upload-1", "a.txt", b"ABCDEFGHIJ");
+    let copied = copy_found(&client, "a.txt", "copy.txt", 10).unwrap();
+    assert_eq!(fake.object("copy.txt").as_deref(), Some(&b"0123EFGHIJ"[..]));
+    // The original is no longer the version copied, so it stays.
+    assert_eq!(client.delete_original("a.txt", &copied).unwrap_err().downcast_ref::<Problem>(), Some(&Problem::Changed));
+    assert_eq!(fake.object("a.txt").as_deref(), Some(&b"ABCDEFGHIJ"[..]));
+    assert!(fake.lines().iter().all(|line| line != "DELETE /photos/a.txt"));
+    // Unchanged, it goes; already gone, nothing is sent; with no ETag to compare, it goes unchecked.
+    let now = client.head("a.txt").unwrap().unwrap().version;
+    client.delete_original("a.txt", &now).unwrap();
+    assert_eq!(fake.object("a.txt"), None);
+    let before = fake.lines().len();
+    client.delete_original("a.txt", &now).unwrap();
+    assert_eq!(fake.lines()[before..], ["HEAD /photos/a.txt"]);
+    client.delete_original("copy.txt", &Version::default()).unwrap();
+    assert_eq!(fake.lines().last().map(String::as_str), Some("DELETE /photos/copy.txt"));
+    assert!(fake.keys().is_empty());
 }
 
 #[test]
@@ -209,8 +294,8 @@ fn a_copy_in_parts_keeps_the_headers_its_original_has() {
     .to_vec();
     fake.state().stored.insert("film.mkv".into(), kept.clone());
     let client = fake.client(Style::Path).with_copy_parts(8, 4);
-    client.copy("film.mkv", "large.mkv", 10).unwrap();
-    client.copy("film.mkv", "small.mkv", 8).unwrap();
+    copy_found(&client, "film.mkv", "large.mkv", 10).unwrap();
+    copy_found(&client, "film.mkv", "small.mkv", 8).unwrap();
     let state = fake.state();
     let sorted = |key: &str| {
         let mut headers = state.stored.get(key).cloned().unwrap_or_default();
@@ -254,7 +339,7 @@ fn a_bucket_removed_while_parts_go_still_aborts_them_and_sends_nothing_else() {
         fake.state().on_part = Some(Box::new(move |_| ended.end()));
         let before = fake.lines().len();
         let failed = match copy {
-            true => client.copy("a.txt", "copy.txt", 10),
+            true => copy_found(&client, "a.txt", "copy.txt", 10).map(drop),
             false => client.upload("up.bin", &mut &b"0123456789"[..], 10),
         };
         assert_eq!(failed.unwrap_err().downcast_ref::<Problem>(), Some(&Problem::Removed));

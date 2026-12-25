@@ -2,8 +2,8 @@
 //! up to a limit, downloads stream, and uploads go up in parts of a fixed
 //! size, so memory stays flat whatever the file. A multipart upload or copy
 //! that fails or is cancelled is aborted, even when its bucket is removed
-//! meanwhile, so it leaves no parts behind. A write counts as done only
-//! when the provider's answer says so.
+//! meanwhile, so it leaves no parts behind. A copy reads one version of its
+//! source, and a write counts as done only when the provider's answer says so.
 
 use std::io::Read;
 use std::sync::{Arc, PoisonError, RwLock};
@@ -53,8 +53,20 @@ pub(crate) struct Head {
     pub size: u64,
     /// Milliseconds since the Unix epoch.
     pub modified: Option<i64>,
+    pub version: Version,
     /// The headers S3 keeps with it, which CopyObject carries over.
     pub stored: Vec<(String, String)>,
+}
+
+/// Which version of an object a listing or HeadObject saw. A copy reads
+/// only that version, and a move deletes its original only while it is
+/// still that one.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Version {
+    /// Without its quotes (`xml::etag`); none from a server that sends none.
+    pub etag: Option<String>,
+    /// Where the bucket keeps versions.
+    pub id: Option<String>,
 }
 
 /// What a write's answer must be to count as done.
@@ -214,6 +226,7 @@ impl Client {
             Ok(response) => Ok(Some(Head {
                 size: response.header("content-length").and_then(|length| length.parse().ok()).context(UNREADABLE)?,
                 modified: response.header("last-modified").and_then(|time| DateTime::parse_from_rfc2822(time).ok()).map(|time| time.timestamp_millis()),
+                version: Version { etag: response.header("etag").and_then(xml::etag), id: response.header("x-amz-version-id").filter(|id| !id.is_empty()).map(str::to_string) },
                 stored: response.headers_names().into_iter().filter(|name| kept(name)).filter_map(|name| Some((name.clone(), response.header(&name)?.to_string()))).collect(),
             })),
             Err(error) if matches!(error.downcast_ref::<Problem>(), Some(Problem::Gone)) => Ok(None),
@@ -295,27 +308,40 @@ impl Client {
         }
     }
 
-    /// Copies `from` to `to` on the provider, without the bytes passing
-    /// through this computer: CopyObject up to 5 GiB, in parts beyond. In
-    /// parts the copy is a new upload, so it is given the headers the
-    /// original keeps, as CopyObject does.
-    pub(crate) fn copy(&self, from: &str, to: &str, size: u64) -> Result<()> {
-        let source = self.bucket.copy_source(from);
+    /// Copies `from`, the version of it `seen` names, to `to` on the
+    /// provider, without the bytes passing through this computer:
+    /// CopyObject up to 5 GiB, in parts beyond. In parts the copy is a new
+    /// upload, so it is given the headers the original keeps, as CopyObject
+    /// does, and every part reads the version its HeadObject found. Returns
+    /// the version copied, which a move checks before it deletes `from`.
+    pub(crate) fn copy(&self, from: &str, seen: &Version, to: &str, size: u64) -> Result<Version> {
         if size <= self.copy_limit {
-            let call = Call::new("PUT", Some(to), Action::Write).header("x-amz-copy-source", source).body(Body::Bytes(&[]));
-            return self.confirmed(call, Expected { root: "CopyObjectResult", etag: true, key: to, size });
+            let call = Call::new("PUT", Some(to), Action::Write).headers(self.copy_source(from, seen)).body(Body::Bytes(&[]));
+            self.confirmed(call, Expected { root: "CopyObjectResult", etag: true, key: to, size })?;
+            return Ok(seen.clone());
         }
         let original = self.head(from)?.ok_or(Problem::Gone)?;
+        let source = self.copy_source(from, &original.version);
         let upload = self.start_multipart(to, original.stored)?;
         let copied = self.copy_parts(&source, to, &upload.id, original.size).and_then(|parts| self.complete(to, &upload.id, &parts, original.size));
         if copied.is_err() {
             self.abort(to, &upload);
         }
-        copied
+        copied.map(|()| original.version)
+    }
+
+    /// `x-amz-copy-source` for `version` of `key`, by its ID where the
+    /// bucket keeps versions, read only while its ETag still matches: the
+    /// provider answers 412 for a source that changed. A provider that
+    /// ignores both copies the key as it is now.
+    fn copy_source(&self, key: &str, version: &Version) -> Vec<(String, String)> {
+        let mut headers = vec![("x-amz-copy-source".to_string(), self.bucket.copy_source(key, version.id.as_deref()))];
+        headers.extend(version.etag.iter().map(|etag| ("x-amz-copy-source-if-match".to_string(), format!("\"{etag}\""))));
+        headers
     }
 
     /// UploadPartCopy for each range of the source.
-    fn copy_parts(&self, source: &str, to: &str, id: &str, size: u64) -> Result<Vec<(u32, String)>> {
+    fn copy_parts(&self, source: &[(String, String)], to: &str, id: &str, size: u64) -> Result<Vec<(u32, String)>> {
         let mut parts = Vec::new();
         for (index, start) in (0..size).step_by(usize::try_from(self.copy_part)?).enumerate() {
             crate::progress::check()?;
@@ -324,7 +350,7 @@ impl Client {
             let call = Call::new("PUT", Some(to), Action::Write)
                 .query("partNumber", number.to_string())
                 .query("uploadId", id)
-                .header("x-amz-copy-source", source)
+                .headers(source.to_vec())
                 .header("x-amz-copy-source-range", range)
                 .body(Body::Bytes(&[]));
             parts.push((number, xml::copied_part(&read_text(self.send(call)?)?)?));
@@ -334,6 +360,21 @@ impl Client {
 
     pub(crate) fn delete(&self, key: &str) -> Result<()> {
         self.send(Call::new("DELETE", Some(key), Action::Delete)).map(drop)
+    }
+
+    /// Deletes a move's original at `key` only while it is still `version`,
+    /// the one its copy read: what another app put there since stays. An
+    /// original already gone is left so. Without an ETag to compare, from a
+    /// server that sends none, it is deleted as before.
+    pub(crate) fn delete_original(&self, key: &str, version: &Version) -> Result<()> {
+        if version.etag.is_some() {
+            match self.head(key)? {
+                None => return Ok(()),
+                Some(now) if now.version.etag == version.etag => {}
+                Some(_) => return Err(Problem::Changed.into()),
+            }
+        }
+        self.delete(key)
     }
 
     /// Sends a write whose 200 may still carry an `<Error>`, as

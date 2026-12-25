@@ -1,7 +1,8 @@
 //! A loopback S3 server for tests. It checks every request's signature as
-//! S3 does, from what arrived on the wire; keeps objects and multipart
-//! uploads in memory; lists with a prefix, a delimiter and continuation
-//! tokens; and records each request.
+//! S3 does, from what arrived on the wire; keeps objects, their versions
+//! when asked to, and multipart uploads in memory; lists with a prefix, a
+//! delimiter and continuation tokens; copies only the version and ETag a
+//! copy names; and records each request.
 
 use std::collections::{BTreeMap, HashMap};
 use std::io::{BufRead as _, BufReader, Read as _, Write as _};
@@ -28,6 +29,14 @@ pub(crate) struct Seen {
     pub host: String,
     /// The path with its query, as sent.
     pub target: String,
+}
+
+/// Another app's write of `bytes` at `key`, made once the request `after`
+/// names (as `METHOD target`) has been handled, before its answer goes out.
+pub(crate) struct Meanwhile {
+    pub after: String,
+    pub key: String,
+    pub bytes: Vec<u8>,
 }
 
 /// A multipart upload's key, the headers it was started with, and each
@@ -64,7 +73,35 @@ pub(crate) struct State {
     pub strays: Vec<String>,
     /// The region requests must be signed for, as the bucket's own.
     pub region: String,
+    /// The bucket keeps every version written from now on, and HeadObject names each.
+    pub versioned: bool,
+    /// Copies read the key as it is now, whatever version or ETag they
+    /// name, as a server without conditional copies would.
+    pub ignore_conditions: bool,
+    pub meanwhile: Option<Meanwhile>,
+    /// Each kept version's key and bytes, by its ID.
+    versions: HashMap<String, (String, Vec<u8>)>,
     next_upload: u64,
+}
+
+impl State {
+    /// Writes `bytes` at `key`, keeping the version when the bucket keeps versions.
+    pub(crate) fn keep(&mut self, key: String, bytes: Vec<u8>) {
+        if self.versioned {
+            self.versions.insert(version_id(&key, &bytes), (key.clone(), bytes.clone()));
+        }
+        self.objects.insert(key, bytes);
+    }
+}
+
+/// An object's ETag, quoted as S3 sends it: its bytes' hash, as S3's MD5 is.
+pub(crate) fn etag(bytes: &[u8]) -> String {
+    format!("\"{}\"", &sigv4::sha256_hex(bytes)[..32])
+}
+
+/// A version's ID, from its key and bytes.
+fn version_id(key: &str, bytes: &[u8]) -> String {
+    format!("v-{}", &sigv4::sha256_hex(&[key.as_bytes(), b"\0", bytes].concat())[..16])
 }
 
 pub(crate) struct FakeS3 {
@@ -92,7 +129,7 @@ impl FakeS3 {
     }
 
     pub(crate) fn put(&self, key: &str, bytes: &[u8]) {
-        self.state().objects.insert(key.into(), bytes.to_vec());
+        self.state().keep(key.into(), bytes.to_vec());
     }
 
     pub(crate) fn object(&self, key: &str) -> Option<Vec<u8>> {
@@ -169,10 +206,15 @@ fn serve(mut stream: TcpStream, state: &Mutex<State>) {
         let mut state = state.lock().unwrap();
         let seen = Seen { method: request.method.clone(), host: request.header("host").unwrap_or_default().to_string(), target: request.target.clone() };
         state.requests.push(seen);
-        match authenticate(&request, &state.region) {
+        let reply = match authenticate(&request, &state.region) {
             Err(reply) => reply,
             Ok(()) => answer(&mut state, &request),
+        };
+        match state.meanwhile.take() {
+            Some(write) if write.after == format!("{} {}", request.method, request.target) => state.keep(write.key, write.bytes),
+            other => state.meanwhile = other,
         }
+        reply
     };
     // A HEAD's length is the object's, with no body after it.
     let mut head = format!("HTTP/1.1 {} Fake\r\nContent-Length: {}\r\nConnection: close\r\n", reply.status, reply.body.len());
@@ -313,7 +355,10 @@ fn answer(state: &mut State, request: &Request) -> Reply {
         ("HEAD" | "GET", None) if state.deny_read => Reply::empty(403),
         ("HEAD", None) => match state.objects.get(&key) {
             Some(bytes) => {
-                let mut headers = vec![("Last-Modified".to_string(), "Fri, 02 Jan 2026 03:04:05 GMT".to_string())];
+                let mut headers = vec![("Last-Modified".to_string(), "Fri, 02 Jan 2026 03:04:05 GMT".to_string()), ("ETag".to_string(), etag(bytes))];
+                if state.versioned {
+                    headers.push(("x-amz-version-id".to_string(), version_id(&key, bytes)));
+                }
                 headers.extend(state.stored.get(&key).cloned().unwrap_or_default());
                 Reply { status: 200, headers, body: bytes.clone() }
             }
@@ -324,21 +369,21 @@ fn answer(state: &mut State, request: &Request) -> Reply {
             None => Reply::error(404, "NoSuchKey", ""),
         },
         ("PUT", None) => match request.header("x-amz-copy-source") {
-            Some(source) => match source_object(state, source) {
-                Some((from, bytes)) => {
+            Some(_) => match copy_source(state, request) {
+                Ok((from, bytes)) => {
                     let (answer, lands) = state.odd_answer.clone().unwrap_or_else(|| ("<CopyObjectResult><ETag>\"copied\"</ETag></CopyObjectResult>".into(), true));
                     if lands {
                         let stored = state.stored.get(&from).cloned().unwrap_or_default();
                         state.stored.insert(key.clone(), stored);
-                        state.objects.insert(key, bytes);
+                        state.keep(key, bytes);
                     }
                     Reply::xml(answer)
                 }
-                None => Reply::error(404, "NoSuchKey", ""),
+                Err(reply) => reply,
             },
             None => {
                 state.stored.insert(key.clone(), stored(request));
-                state.objects.insert(key, request.body.clone());
+                state.keep(key, request.body.clone());
                 Reply { status: 200, headers: vec![("ETag".into(), "\"whole\"".into())], body: Vec::new() }
             }
         },
@@ -366,7 +411,7 @@ fn answer(state: &mut State, request: &Request) -> Reply {
             let (answer, lands) = state.odd_answer.clone().unwrap_or_else(|| ("<CompleteMultipartUploadResult><ETag>\"whole\"</ETag></CompleteMultipartUploadResult>".into(), true));
             if lands {
                 state.stored.insert(key.clone(), stored);
-                state.objects.insert(key, parts.into_values().flat_map(|(bytes, _)| bytes).collect());
+                state.keep(key, parts.into_values().flat_map(|(bytes, _)| bytes).collect());
             }
             Reply::xml(answer)
         }
@@ -389,16 +434,20 @@ fn part(state: &mut State, request: &Request, id: &str) -> Reply {
         return Reply::error(500, "InternalError", "");
     }
     let copied = request.header("x-amz-copy-source").is_some();
-    let bytes = match request.header("x-amz-copy-source") {
-        Some(source) => {
+    let bytes = match copied {
+        true => {
+            let whole = match copy_source(state, request) {
+                Ok((_, whole)) => whole,
+                Err(reply) => return reply,
+            };
             let range = request.header("x-amz-copy-source-range").and_then(|range| range.strip_prefix("bytes=")).and_then(|range| range.split_once('-'));
             let bounds = range.and_then(|(start, end)| Some((start.parse::<usize>().ok()?, end.parse::<usize>().ok()?)));
-            match (source_object(state, source), bounds) {
-                (Some((_, whole)), Some((start, end))) if start <= end && end < whole.len() => whole[start..=end].to_vec(),
+            match bounds {
+                Some((start, end)) if start <= end && end < whole.len() => whole[start..=end].to_vec(),
                 _ => return Reply::error(400, "InvalidArgument", ""),
             }
         }
-        None => request.body.clone(),
+        false => request.body.clone(),
     };
     let tag = format!("\"part-{number}-{}\"", &sigv4::sha256_hex(&bytes)[..8]);
     let Some(upload) = state.uploads.get_mut(id) else { return Reply::error(404, "NoSuchUpload", "") };
@@ -412,11 +461,23 @@ fn part(state: &mut State, request: &Request, id: &str) -> Reply {
     }
 }
 
-/// The key and bytes `x-amz-copy-source` names: `bucket/key`, encoded.
-fn source_object(state: &State, source: &str) -> Option<(String, Vec<u8>)> {
-    let decoded = decode(source.trim_start_matches('/'));
-    let (bucket, key) = decoded.split_once('/')?;
-    (bucket == BUCKET).then(|| state.objects.get(key).map(|bytes| (key.to_string(), bytes.clone()))).flatten()
+/// The key and bytes a copy reads: what `x-amz-copy-source` names
+/// (`bucket/key`, encoded, then `?versionId=` for one version), refused
+/// with 412 unless its ETag is the one `x-amz-copy-source-if-match` asks for.
+fn copy_source(state: &State, request: &Request) -> Result<(String, Vec<u8>), Reply> {
+    let source = request.header("x-amz-copy-source").unwrap_or_default();
+    let (path, version) = source.split_once("?versionId=").map_or((source, None), |(path, id)| (path, Some(decode(id))));
+    let decoded = decode(path.trim_start_matches('/'));
+    let Some(key) = decoded.split_once('/').filter(|(bucket, _)| *bucket == BUCKET).map(|(_, key)| key) else { return Err(Reply::error(404, "NoSuchKey", "")) };
+    let bytes = match version.filter(|_| !state.ignore_conditions) {
+        Some(id) => state.versions.get(&id).filter(|(kept, _)| kept == key).map(|(_, bytes)| bytes.clone()).ok_or_else(|| Reply::error(404, "NoSuchVersion", ""))?,
+        None => state.objects.get(key).cloned().ok_or_else(|| Reply::error(404, "NoSuchKey", ""))?,
+    };
+    let wanted = request.header("x-amz-copy-source-if-match").filter(|_| !state.ignore_conditions);
+    if wanted.is_some_and(|tag| tag.trim_matches('"') != etag(&bytes).trim_matches('"')) {
+        return Err(Reply::error(412, "PreconditionFailed", ""));
+    }
+    Ok((key.to_string(), bytes))
 }
 
 /// The request's headers that S3 keeps with the object it makes.
@@ -431,8 +492,8 @@ fn list(state: &State, request: &Request) -> Reply {
     let after = request.query("continuation-token").map(|token| String::from_utf8(hex::decode(token).unwrap_or_default()).unwrap_or_default());
     let limit = request.query("max-keys").and_then(|max| max.parse::<usize>().ok()).unwrap_or(1000).min(state.page_size);
     // Keys and folders in key order, each folder once: keys that share a
-    // prefix sit together.
-    let mut entries: Vec<(String, Option<usize>)> = Vec::new();
+    // prefix sit together. A key has its size and ETag.
+    let mut entries: Vec<(String, Option<(usize, String)>)> = Vec::new();
     for (key, bytes) in state.objects.range(prefix.to_string()..).take_while(|(key, _)| key.starts_with(prefix)) {
         let rest = &key[prefix.len()..];
         match rest.find('/').filter(|_| delimited) {
@@ -442,10 +503,10 @@ fn list(state: &State, request: &Request) -> Reply {
                     entries.push((folder, None));
                 }
             }
-            None => entries.push((key.clone(), Some(bytes.len()))),
+            None => entries.push((key.clone(), Some((bytes.len(), etag(bytes))))),
         }
     }
-    entries.extend(state.strays.iter().map(|key| (key.clone(), (!key.ends_with('/')).then_some(1))));
+    entries.extend(state.strays.iter().map(|key| (key.clone(), (!key.ends_with('/')).then(|| (1, etag(b"x"))))));
     entries.sort();
     let start = after.map_or(0, |after| entries.iter().position(|(key, _)| *key > after).unwrap_or(entries.len()));
     let page = &entries[start..(start + limit).min(entries.len())];
@@ -460,9 +521,9 @@ fn list(state: &State, request: &Request) -> Reply {
     if encoded {
         xml.push_str("<EncodingType>url</EncodingType>");
     }
-    for (key, size) in page {
-        match size {
-            Some(size) => xml.push_str(&format!("<Contents><Key>{}</Key><LastModified>2026-01-02T03:04:05.000Z</LastModified><ETag>\"x\"</ETag><Size>{size}</Size></Contents>", name(key))),
+    for (key, object) in page {
+        match object {
+            Some((size, tag)) => xml.push_str(&format!("<Contents><Key>{}</Key><LastModified>2026-01-02T03:04:05.000Z</LastModified><ETag>{tag}</ETag><Size>{size}</Size></Contents>", name(key))),
             None => xml.push_str(&format!("<CommonPrefixes><Prefix>{}</Prefix></CommonPrefixes>", name(key))),
         }
     }

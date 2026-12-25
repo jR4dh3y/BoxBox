@@ -24,6 +24,9 @@ pub(crate) enum Problem {
     Unreachable { host: String },
     /// The item is no longer there.
     Gone,
+    /// The object is no longer the version a copy began with: another app
+    /// replaced it meanwhile.
+    Changed,
     /// The bucket was removed from BoxBox here, so nothing is sent with its keys.
     Removed,
     /// Any other refusal, in the provider's words.
@@ -48,6 +51,7 @@ impl std::fmt::Display for Problem {
             Self::ClockSkew { minutes: None } => "This computer’s clock is off, so the storage provider refuses it. Set the correct date and time, then try again.".to_string(),
             Self::Unreachable { host } => format!("BoxBox cannot reach {host}. Check the address and your internet connection."),
             Self::Gone => "This item is no longer in the bucket.".to_string(),
+            Self::Changed => "This item changed while BoxBox was copying it.".to_string(),
             Self::Removed => "This bucket was removed from BoxBox on this computer.".to_string(),
             Self::Refused { code, message } if message.is_empty() => format!("The storage provider refused: {code}."),
             Self::Refused { code, message } => format!("The storage provider refused: {message} ({code})"),
@@ -66,6 +70,10 @@ impl Problem {
     /// The problem an answer with `status` and an error `code` (absent for
     /// a body-less HEAD) describes.
     pub(crate) fn of(status: u16, failure: Option<super::xml::Failure>, context: Context<'_>) -> Self {
+        // Only a copy's `x-amz-copy-source-if-match` is a precondition BoxBox sends.
+        if status == 412 {
+            return Self::Changed;
+        }
         let Some(failure) = failure else {
             return match status {
                 401 => Self::WrongKeys,
@@ -87,6 +95,7 @@ impl Problem {
                 Self::ClockSkew { minutes: server.map(|server| (context.sent - server.with_timezone(&chrono::Utc)).num_seconds().saturating_add(30).div_euclid(60)) }
             }
             "NoSuchKey" | "NoSuchUpload" => Self::Gone,
+            "PreconditionFailed" => Self::Changed,
             code => Self::Refused { code: clean(code, 64), message: clean(&failure.message, 300) },
         }
     }
@@ -130,6 +139,9 @@ mod tests {
         assert!(said(403, None, Action::Write).contains("not allowed to add files"), "a HEAD or PUT refused without a body");
         assert!(said(403, coded("AccessDenied"), Action::Delete).contains("not allowed to delete files"));
         assert_eq!(Problem::of(404, None, context(Action::Read)), Problem::Gone);
+        for (status, failure) in [(412, coded("PreconditionFailed")), (412, None), (200, coded("PreconditionFailed"))] {
+            assert_eq!(Problem::of(status, failure, context(Action::Write)), Problem::Changed, "{status}");
+        }
         let unknown = Problem::of(500, Some(Failure { code: "InternalError".into(), message: "We encountered an\ninternal error.".into(), ..Failure::default() }), context(Action::Read));
         assert_eq!(unknown.to_string(), "The storage provider refused: We encountered an internal error. (InternalError)");
     }
