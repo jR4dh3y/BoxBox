@@ -103,7 +103,7 @@ fn a_taken_file_name_asks_and_skip_sends_nothing() {
     let (asked, outcome) = copied(&job(&local, Mode::Copy, &["a.txt"], &api, "my-drive"), |_| (Answer::Skip, false));
     let [Question::Conflict { name, keep_both, replace, existing, .. }] = &asked[..] else { panic!("one question: {asked:?}") };
     assert_eq!((name.as_str(), keep_both, *replace, existing.size), ("a.txt", &KeepBoth::SameName, Some(Replace::NewVersion), Some(9)));
-    assert_eq!(outcome, Outcome { done: 0, skipped: 1 });
+    assert_eq!(outcome, Outcome { done: 0, skipped: 1, kept: Vec::new() });
     assert_eq!(drive.named("root", "a.txt").iter().map(bytes).collect::<Vec<_>>(), ["old a.txt"]);
     assert_eq!(uploads(&drive), 0);
 }
@@ -112,7 +112,7 @@ fn a_taken_file_name_asks_and_skip_sends_nothing() {
 fn keep_both_adds_a_second_file_with_the_same_name() {
     let (drive, api, _scratch, local, _) = taken();
     let (asked, outcome) = copied(&job(&local, Mode::Copy, &["a.txt"], &api, "my-drive"), |_| (Answer::Rename, false));
-    assert_eq!((asked.len(), outcome), (1, Outcome { done: 1, skipped: 0 }));
+    assert_eq!((asked.len(), outcome), (1, Outcome { done: 1, skipped: 0, kept: Vec::new() }));
     let mut both: Vec<String> = drive.named("root", "a.txt").iter().map(bytes).collect();
     both.sort();
     assert_eq!(both, ["new a.txt", "old a.txt"], "Drive keeps the name, and the hints tell them apart");
@@ -123,7 +123,7 @@ fn replace_uploads_a_new_version_of_the_file_there() {
     let (drive, api, _scratch, local, _) = taken();
     let before = drive.named("root", "a.txt")[0].id.clone();
     let (_, outcome) = copied(&job(&local, Mode::Copy, &["a.txt"], &api, "my-drive"), |_| (Answer::Replace, false));
-    assert_eq!(outcome, Outcome { done: 1, skipped: 0 });
+    assert_eq!(outcome, Outcome { done: 1, skipped: 0, kept: Vec::new() });
     let files = drive.named("root", "a.txt");
     let [file] = &files[..] else { panic!("still one a.txt: {files:?}") };
     assert_eq!((file.id.as_str(), bytes(file).as_str(), file.versions), (before.as_str(), "new a.txt", 2));
@@ -191,7 +191,7 @@ fn a_move_removes_the_original_only_once_drive_confirmed_it() {
     drive.faults(|faults| faults.corrupt = true);
     let (asked, outcome) = copied(&job(&local, Mode::Move, &["b.txt"], &api, "my-drive"), |_| (Answer::Skip, false));
     assert!(matches!(&asked[..], [Question::Failed { error, .. }] if error.contains("different copy")), "{asked:?}");
-    assert_eq!(outcome, Outcome { done: 0, skipped: 1 });
+    assert_eq!(outcome, Outcome { done: 0, skipped: 1, kept: Vec::new() });
     assert_eq!(fs::read_to_string(scratch.0.join("b.txt")).unwrap(), "new b.txt");
 }
 
