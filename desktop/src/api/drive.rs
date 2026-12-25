@@ -445,7 +445,11 @@ impl DriveApi {
                     Place::Unknown { below, .. } => (UNKNOWN_FOLDER, below),
                 };
                 let folders = chain.split_last().map_or(&[][..], |(_, folders)| folders);
-                let inside = folders.iter().any(|folder| !searched.contains(folder.as_str()) && known.get(folder).is_some_and(|entry| entry.name.starts_with('.')));
+                let inside = folders
+                    .iter()
+                    .rev()
+                    .take_while(|folder| !searched.contains(folder.as_str()))
+                    .any(|folder| known.get(folder).is_some_and(|entry| entry.name.starts_with('.')));
                 let hidden = if inside { Hidden::Inside } else { item.hidden };
                 FileInfo { path: format!("{top}/{}", chain.join("/")), hidden, ..item }
             })
@@ -458,7 +462,7 @@ impl DriveApi {
     fn learn_placed(&self, run: &Run, id: String, mut entry: Known) {
         run.placed().insert(id.clone());
         let mut known = self.known();
-        entry.twin = known.get(&id).and_then(|old| old.twin.clone());
+        entry.twin = known.get(&id).filter(|old| old.owners == entry.owners).and_then(|old| old.twin.clone());
         remember(&mut known, id, entry);
     }
 
@@ -882,9 +886,9 @@ fn last_id(path: &str) -> Option<&str> {
 /// Where `id` sits, by the parents `known` holds for the items in `placed`:
 /// only those a search read itself, as a folder may have moved since it was listed.
 fn locate<'a>(known: &'a HashMap<String, Known>, placed: &HashSet<String>, root: &str, id: &'a str) -> Place {
-    // From the item up.
+    // From the item up: the item itself plus up to MAX_DEPTH parent folders.
     let mut chain = vec![id];
-    while chain.len() <= MAX_DEPTH {
+    while chain.len() <= MAX_DEPTH + 1 {
         let current = chain[chain.len() - 1];
         let Some(entry) = known.get(current).filter(|_| placed.contains(current)) else {
             let below = chain[..chain.len() - 1].iter().rev().map(|id| id.to_string()).collect();
@@ -894,10 +898,12 @@ fn locate<'a>(known: &'a HashMap<String, Known>, placed: &HashSet<String>, root:
             Some(parent) if parent == ROOT_ID || parent == root => return Place::MyDrive(chain.iter().rev().map(|id| id.to_string()).collect()),
             // Drive sends no loops; one would end where it closes.
             Some(parent) if !chain.contains(&parent) => chain.push(parent),
-            _ => break,
+            _ => return Place::Shared(chain.iter().rev().map(|id| id.to_string()).collect()),
         }
     }
-    Place::Shared(chain.iter().rev().map(|id| id.to_string()).collect())
+    let folder = chain[chain.len() - 1].to_string();
+    let below = chain[..chain.len() - 1].iter().rev().map(|id| id.to_string()).collect();
+    Place::Unknown { folder, below }
 }
 
 /// Drive IDs are letters, digits, `-` and `_`, so one is safe in a path, a
