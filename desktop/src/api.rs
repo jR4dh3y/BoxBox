@@ -873,6 +873,25 @@ impl Api {
         }
     }
 
+    /// Whether a tile can ask this provider for a thumbnail of `item`.
+    pub fn has_thumbnail(&self, item: &FileInfo) -> bool {
+        if item.is_dir || !self.capabilities().thumbnails {
+            return false;
+        }
+        match &self.provider {
+            Provider::Local(_) | Provider::Remote(_) => crate::workspace::thumbnails::has_inline_thumbnail(&item.name),
+            Provider::Drive(drive) => drive.has_thumbnail(&item.path),
+        }
+    }
+
+    /// Modification time and size that identify `item`'s current preview.
+    pub fn preview_stamp(&self, item: &FileInfo) -> (Option<i64>, u64) {
+        match &self.provider {
+            Provider::Local(_) | Provider::Remote(_) => (item.mod_time, item.size),
+            Provider::Drive(drive) => drive.preview_stamp(item),
+        }
+    }
+
     pub fn thumbnail(&self, path: &str, width: u32, height: u32) -> Result<Vec<u8>> {
         let _span = crate::profile::span("api.thumbnail").with(|| path.to_string());
         match &self.provider {

@@ -606,9 +606,10 @@ impl DriveApi {
         };
         let Some(shortcut) = &known.shortcut else { return formats::represent(&known.facts(), purpose) };
         match self.known().get(&shortcut.target_id) {
-            // Under its own name, with its target's extension, so its app opens it.
+            // Under its own name, with its target's extension for files, so its app opens it.
             Some(target) => {
-                let facts = formats::Facts { name: &known.name, extension: formats::extension_of(&target.name), ..target.facts() };
+                let extension = (target.mime_type != FOLDER).then(|| formats::extension_of(&target.name)).flatten();
+                let facts = formats::Facts { name: &known.name, extension, ..target.facts() };
                 // Using it reads the target again (`source`), which then decides.
                 let facts = if target.unchecked { formats::Facts { can_download: true, too_large: &[], ..facts } } else { facts };
                 formats::represent(&facts, purpose)
@@ -719,6 +720,41 @@ impl DriveApi {
             return Err(error).with_context(|| format!("cannot download {}", item.name));
         }
         Ok(target)
+    }
+
+    /// Whether this item may have a Drive thumbnail to fetch (its own, or a
+    /// file shortcut's target's), regardless of whether its name has an extension.
+    pub(super) fn has_thumbnail(&self, path: &str) -> bool {
+        let Some(known) = self.known_at(path) else { return false };
+        if known.mime_type == FOLDER {
+            return false;
+        }
+        if known.thumbnail_link.is_some() {
+            return true;
+        }
+        let Some(shortcut) = known.shortcut else { return false };
+        if shortcut.target_mime_type.as_deref() == Some(FOLDER) {
+            return false;
+        }
+        match self.known().get(&shortcut.target_id) {
+            Some(target) => target.thumbnail_link.is_some(),
+            None => true,
+        }
+    }
+
+    /// The modification time and size that identify an item's current preview:
+    /// for a file shortcut whose target is cached, the target's own values, so
+    /// refreshing after the target changes invalidates the Details preview.
+    pub(super) fn preview_stamp(&self, item: &FileInfo) -> (Option<i64>, u64) {
+        let Some(known) = self.known_at(&item.path) else { return (item.mod_time, item.size) };
+        if let Some(shortcut) = &known.shortcut {
+            if shortcut.target_mime_type.as_deref() != Some(FOLDER) {
+                if let Some(target) = self.known().get(&shortcut.target_id) {
+                    return (target.modified, target.size.unwrap_or(0));
+                }
+            }
+        }
+        (item.mod_time, item.size)
     }
 
     /// The thumbnail Drive made of the item. A shortcut shows its own when
