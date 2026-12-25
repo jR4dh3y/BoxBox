@@ -45,6 +45,10 @@ struct Extra {
 pub(crate) struct HoverCard {
     item: FileInfo,
     kind: String,
+    /// The provider's own facts, such as a Drive item's owner.
+    facts: Vec<(&'static str, String)>,
+    /// A Google Doc has no size until it is converted.
+    converted: bool,
     location: Option<String>,
     picture: Picture,
     extra: Extra,
@@ -91,7 +95,7 @@ impl Workspace {
         if !self.preferences.hover_details || self.renaming(target, &item.path) {
             return None;
         }
-        let location = pane.shows_locations().then(|| crate::search::location(&pane.path, &item.path).to_string());
+        let location = pane.shows_locations().then(|| pane.api.result_location(&pane.path, &item.path));
         Some(builder(cx.entity().downgrade(), pane.api.clone(), item.clone(), location))
     }
 }
@@ -115,14 +119,17 @@ fn picture(workspace: &Workspace, api: &Arc<Api>, item: &FileInfo) -> Picture {
 
 impl HoverCard {
     fn new(workspace: WeakEntity<Workspace>, api: Arc<Api>, item: FileInfo, location: Option<String>, picture: Option<Picture>, cx: &mut Context<Self>) -> Self {
-        let kind = if item.is_dir { "Folder".to_string() } else { type_description(&item.name).into_owned() };
+        let mut facts = api.facts(&item.path);
+        let google_kind = facts.iter().position(|(label, _)| *label == "Kind").map(|index| facts.remove(index).1);
+        let kind = google_kind.unwrap_or_else(|| if item.is_dir { "Folder".to_string() } else { type_description(&item.name).into_owned() });
+        let converted = api.representation(&item, crate::api::Purpose::Copy).form == crate::api::Form::Export;
         let picture = picture.unwrap_or(Picture::Glyph { glyph: "file", emblem: None, tone: TEXT_SECONDARY });
         let cancel = Arc::new(AtomicBool::new(false));
         // GPUI keeps a tooltip through a right-click, so the card watches for menus itself.
         if let Some(workspace) = workspace.upgrade() {
             cx.observe(&workspace, |_, _, cx| cx.notify()).detach();
         }
-        let mut card = Self { item, kind, location, picture, extra: Extra::default(), cancel: cancel.clone(), workspace, dismissed: false, due: false };
+        let mut card = Self { item, kind, facts, converted, location, picture, extra: Extra::default(), cancel: cancel.clone(), workspace, dismissed: false, due: false };
         cx.spawn(async move |this, cx| {
             cx.background_executor().timer(EXTRA_DELAY).await;
             this.update(cx, |card, cx| {
@@ -241,7 +248,8 @@ impl Render for HoverCard {
         let mut rows = Vec::new();
         match &self.extra.contents {
             Some(contents) => rows.extend(contents_rows(contents, true)),
-            None => rows.push(row("Size", file_size(self.item.size))),
+            None if !self.converted => rows.push(row("Size", file_size(self.item.size))),
+            None => {}
         }
         if let Some((width, height)) = self.extra.dimensions {
             rows.push(row("Dimensions", format!("{width} × {height}")));
@@ -250,6 +258,7 @@ impl Render for HoverCard {
             rows.push(row("Opens with", app.clone()));
         }
         rows.push(row("Modified", full_date(self.item.mod_time)));
+        rows.extend(self.facts.iter().map(|(label, value)| row(label, value.clone())));
         if let Some(location) = &self.location {
             rows.push(row("Location", location.clone()));
         }
@@ -338,7 +347,10 @@ impl Workspace {
                 }
                 .into()
             }
-            Storage::ServerDrive { server, .. } | Storage::Remembered { server, .. } => server.name.clone().into(),
+            Storage::ServerDrive { server, .. } | Storage::Remembered { server, .. } => {
+                details.extend(storage.route().map(|route| ("Route", route)));
+                server.name.clone().into()
+            }
             Storage::Server { reason, .. } => {
                 if let Some(reason) = reason {
                     details.push(("Reason", reason.clone()));
@@ -349,6 +361,14 @@ impl Workspace {
                 details.push(("Account", account.account_email.clone()));
                 details.push(("Route", crate::workspace::google_drive::DIRECT_ROUTE.into()));
                 if let Storage::GoogleAccount { reason: Some(reason), .. } = storage {
+                    details.push(("Reason", reason.clone()));
+                }
+                "Google".into()
+            }
+            Storage::RcloneDrive { .. } | Storage::RcloneLocation { .. } => {
+                details.push(("Through", "rclone on this computer".into()));
+                details.push(("Route", crate::workspace::google_drive::DIRECT_ROUTE.into()));
+                if let Storage::RcloneLocation { reason: Some(reason), .. } = storage {
                     details.push(("Reason", reason.clone()));
                 }
                 "Google".into()
@@ -526,7 +546,10 @@ impl Workspace {
     fn provider_name(&self, api: &Api) -> SharedString {
         let url = match api.identity() {
             crate::api::ProviderId::Local => return "This computer".into(),
-            crate::api::ProviderId::GoogleDrive { .. } => return crate::workspace::google_drive::DIRECT_LABEL.into(),
+            crate::api::ProviderId::GoogleDrive { connection } => {
+                let rclone = self.desktop_settings.rclone_drives.iter().find(|location| location.id == connection);
+                return rclone.map_or_else(|| crate::workspace::google_drive::DIRECT_LABEL.into(), |location| crate::workspace::rclone_drives::label(&location.remote).into());
+            }
             crate::api::ProviderId::Server { url } => url,
         };
         let saved = self.desktop_settings.connections.iter().find(|connection| connection.url.trim_end_matches('/') == url.trim_end_matches('/'));

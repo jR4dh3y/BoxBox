@@ -114,6 +114,7 @@ impl Workspace {
             .min_w_0()
             .bg(self.shell_background())
             .child(self.render_toolbar(target, window, cx))
+            .children(self.render_search_filters(target, cx))
             .when_some(stale_error, |browser, error| {
                 browser.child(
                     div()

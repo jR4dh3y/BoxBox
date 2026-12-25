@@ -1,8 +1,11 @@
 //! A copy or move of items into a folder, run on its own thread, that asks as
 //! it goes, as Thunar and Nautilus do: a name already taken (Skip, Rename,
 //! Replace, or Merge for two folders), an item that failed (Retry or Skip),
-//! and too little space before it starts. A remembered "Apply to all" answers
-//! the rest of the same kind. Names are made valid on FAT and exFAT drives.
+//! a shortcut to a folder (Skip or Copy the folder), an item that gives no
+//! bytes (Skip), and too little space before it starts. A remembered "Apply
+//! to all" answers the rest of the same kind. Names are made valid on FAT
+//! and exFAT drives. Items arrive under their representation's name, so a
+//! Google Doc lands as `Report.docx`.
 
 use std::collections::HashSet;
 use std::fs;
@@ -12,7 +15,7 @@ use std::sync::Arc;
 
 use anyhow::{bail, Context as _, Result};
 
-use crate::api::{Api, FileInfo};
+use crate::api::{Api, FileInfo, Form, Purpose};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Mode {
@@ -24,13 +27,14 @@ pub enum Mode {
 #[derive(Clone, Debug)]
 pub struct Side {
     pub is_dir: bool,
-    pub size: u64,
+    /// Unknown for a file its provider converts on the way.
+    pub size: Option<u64>,
     pub mod_time: Option<i64>,
 }
 
 impl Side {
     fn of(item: &FileInfo) -> Self {
-        Self { is_dir: item.is_dir, size: item.size, mod_time: item.mod_time }
+        Self { is_dir: item.is_dir, size: Some(item.size), mod_time: item.mod_time }
     }
 }
 
@@ -39,6 +43,11 @@ pub enum Question {
     /// `name` is taken in the folder at virtual path `parent`. `rename_to` is the free name Rename uses.
     Conflict { name: String, parent: String, existing: Side, incoming: Side, rename_to: String },
     Failed { name: String, error: String },
+    /// `name` is a shortcut to a folder, named `target` once known; copying
+    /// it copies that folder.
+    Shortcut { name: String, target: Option<String> },
+    /// `name` cannot be copied, for a reason a retry does not change.
+    Unavailable { name: String, reason: String },
     /// The items need `needed` bytes and the destination has `free`.
     NoSpace { needed: u64, free: u64 },
 }
@@ -50,6 +59,8 @@ pub enum Answer {
     Replace,
     Merge,
     Retry,
+    /// Copy the folder a shortcut leads to.
+    Follow,
     /// Go on despite too little space.
     Continue,
     Cancel,
@@ -86,7 +97,7 @@ pub fn measure(job: &Job) {
 }
 
 pub fn run(job: &Job, ask: &Ask) -> Result<Outcome> {
-    let mut run = Run { job, ask, policy: Policy::default(), outcome: Outcome::default(), fat: false };
+    let mut run = Run { job, ask, policy: Policy::default(), outcome: Outcome::default(), fat: false, walking: Vec::new() };
     if let Ok(Some(folder)) = job.destination.local_path(&job.parent) {
         run.fat = is_fat(&folder);
         run.check_space(&folder)?;
@@ -99,12 +110,58 @@ pub fn run(job: &Job, ask: &Ask) -> Result<Outcome> {
     Ok(run.outcome)
 }
 
+/// What `copy_out` put in its folder.
+#[derive(Debug)]
+pub struct CopiedOut {
+    /// What landed in the folder, if anything did.
+    pub path: Option<PathBuf>,
+    /// Shortcuts to folders and items that give no bytes, by name.
+    pub left_out: Vec<String>,
+}
+
+/// Copies `item` into `folder` on this computer for another app, as a drag
+/// out of the window does. Nobody is there to ask, so shortcuts to folders
+/// and items that give no bytes are left out, names that meet inside a
+/// folder are both kept, and an item that fails fails the copy.
+pub fn copy_out(source: &Arc<Api>, item: &FileInfo, folder: &Path) -> Result<CopiedOut> {
+    let destination = Arc::new(Api::local_with_root(folder.to_path_buf())?);
+    let job = Job { mode: Mode::Copy, items: vec![(source.clone(), item.clone())], destination, parent: "home".into() };
+    let left_out = std::cell::RefCell::new(Vec::new());
+    let failure = std::cell::RefCell::new(None);
+    let answer = |question: Question, _| match question {
+        Question::Conflict { .. } => (Answer::Rename, true),
+        // Each is asked about, so each is named.
+        Question::Shortcut { name, .. } | Question::Unavailable { name, .. } => {
+            left_out.borrow_mut().push(name);
+            (Answer::Skip, false)
+        }
+        // A folder that arrived without it would pass for a whole copy.
+        Question::Failed { name, error } => {
+            *failure.borrow_mut() = Some(anyhow::anyhow!("“{name}” could not be copied: {error}"));
+            (Answer::Cancel, false)
+        }
+        Question::NoSpace { needed, free } => {
+            let (needed, free) = (crate::format::file_size(needed), crate::format::file_size(free));
+            *failure.borrow_mut() = Some(anyhow::anyhow!("There is not enough free space: it needs {needed}, and {free} is free."));
+            (Answer::Cancel, false)
+        }
+    };
+    let ran = run(&job, &answer);
+    if let Some(error) = failure.into_inner() {
+        return Err(error);
+    }
+    ran?;
+    Ok(CopiedOut { path: fs::read_dir(folder)?.flatten().map(|entry| entry.path()).next(), left_out: left_out.into_inner() })
+}
+
 /// Answers kept by "Apply to all", one per kind of question.
 #[derive(Default)]
 struct Policy {
     file_conflict: Option<Answer>,
     folder_conflict: Option<Answer>,
     failure: Option<Answer>,
+    shortcut: Option<Answer>,
+    unavailable: Option<Answer>,
 }
 
 struct Run<'a> {
@@ -114,6 +171,11 @@ struct Run<'a> {
     outcome: Outcome,
     /// The destination is FAT or exFAT, so names lose what those refuse.
     fat: bool,
+    /// What names each folder this copy has entered and not left, outermost
+    /// first, where the provider can say: one met again is a circle of
+    /// shortcuts. The folders above a chosen item do not count, so a chosen
+    /// shortcut to one of them copies it.
+    walking: Vec<String>,
 }
 
 impl Run<'_> {
@@ -148,7 +210,18 @@ impl Run<'_> {
     /// Puts `item` into `parent` on the destination, asking about a taken name.
     /// `more` is whether items of this kind may follow, so "Apply to all" helps.
     fn put(&mut self, source: &Arc<Api>, item: &FileInfo, parent: &str, more: bool) -> Result<()> {
-        let mut name = if self.fat { fat_safe(&item.name) } else { item.name.clone() };
+        let Some(item) = self.through_shortcut(source, item, more)? else { return Ok(()) };
+        let item = &item;
+        let representation = source.representation(item, Purpose::Copy);
+        if let Some(unavailable) = representation.unavailable() {
+            return self.leave_out(&item.name, unavailable.to_string(), more);
+        }
+        if item.is_dir && self.leads_back(source, item) {
+            let reason = "It leads back into a folder this copy is already in, so copying it would go round in a circle.";
+            return self.leave_out(&item.name, reason.into(), more);
+        }
+        let converted = representation.form == Form::Export;
+        let mut name = if self.fat { fat_safe(&representation.name) } else { representation.name };
         let target = join(parent, &name);
         let same = same_provider(source, self.dest());
         // Before anything is replaced or copied; a folder link is pasted as a link.
@@ -168,7 +241,7 @@ impl Run<'_> {
             let answer = if itself {
                 Answer::Rename
             } else {
-                self.conflict(item, &existing, parent, &name, more)?
+                self.conflict(item, converted, &existing, parent, &name, more)?
             };
             match answer {
                 Answer::Skip => {
@@ -197,8 +270,9 @@ impl Run<'_> {
                 _ => bail!("Cancelled"),
             }
         }
-        // FAT needs every name inside checked too, so folders are walked there.
-        if self.fat && item.is_dir {
+        // FAT needs every name inside checked too, and a provider whose names
+        // can meet needs each one asked about, so folders are walked there.
+        if item.is_dir && (self.fat || !source.capabilities().unique_names) {
             if !self.attempt(&item.name, || self.job.destination.create_directory(parent, &name).map(|_| ()))? {
                 return Ok(());
             }
@@ -209,6 +283,65 @@ impl Run<'_> {
             self.outcome.done += 1;
         }
         Ok(())
+    }
+
+    /// What a shortcut stands for: its target, fetched by ID, under the
+    /// shortcut's name. One to a folder is copied only when the user says
+    /// so; `None` when it is left out.
+    fn through_shortcut(&mut self, source: &Arc<Api>, item: &FileInfo, more: bool) -> Result<Option<FileInfo>> {
+        let Some(shortcut) = source.shortcut(&item.path) else { return Ok(Some(item.clone())) };
+        if shortcut.folder {
+            let answer = match self.policy.shortcut {
+                Some(answer) => answer,
+                None => {
+                    let (answer, all) = (self.ask)(Question::Shortcut { name: item.name.clone(), target: shortcut.target }, more);
+                    if all {
+                        self.policy.shortcut = Some(answer);
+                    }
+                    answer
+                }
+            };
+            match answer {
+                Answer::Follow => {}
+                Answer::Skip => {
+                    self.outcome.skipped += 1;
+                    return Ok(None);
+                }
+                _ => bail!("Cancelled"),
+            }
+        }
+        let resolved = self.attempt_value(&item.name, || source.resolve(item))?;
+        // The total counted the shortcut's own size; its target's bytes are what arrive.
+        if let Some(target) = resolved.as_ref().filter(|target| !target.is_dir && !same_provider(source, self.dest())) {
+            crate::progress::add_total(target.size.saturating_sub(item.size));
+        }
+        Ok(resolved)
+    }
+
+    /// Whether walking the folder `item` would enter one this walk is already in.
+    fn leads_back(&self, source: &Api, item: &FileInfo) -> bool {
+        source.folder_identity(&item.path).is_some_and(|identity| self.walking.contains(&identity))
+    }
+
+    /// Says why `name` is left out, unless "Apply to all" already did.
+    fn leave_out(&mut self, name: &str, reason: String, more: bool) -> Result<()> {
+        let answer = match self.policy.unavailable {
+            Some(answer) => answer,
+            None => {
+                let (answer, all) = (self.ask)(Question::Unavailable { name: name.to_string(), reason }, more);
+                if all && answer == Answer::Skip {
+                    self.policy.unavailable = Some(answer);
+                }
+                answer
+            }
+        };
+        match answer {
+            Answer::Skip => {
+                self.outcome.skipped += 1;
+                Ok(())
+            }
+            _ => bail!("Cancelled"),
+        }
     }
 
     /// Whether `item` would go into `parent`, itself or inside it, which reports
@@ -234,10 +367,14 @@ impl Run<'_> {
         if !source.is_local() && !same_provider(source, &destination) {
             crate::progress::add_total(children.iter().filter(|child| !child.is_dir).map(|child| child.size).sum());
         }
+        let identity = source.folder_identity(&item.path);
+        let depth = self.walking.len();
+        self.walking.extend(identity);
         for child in &children {
             crate::progress::check()?;
             self.put(source, child, target, true)?;
         }
+        self.walking.truncate(depth);
         // A moved folder is gone once everything left it; a skipped item keeps it.
         if self.job.mode == Mode::Move {
             crate::progress::check()?;
@@ -259,7 +396,7 @@ impl Run<'_> {
         Ok(())
     }
 
-    fn conflict(&mut self, item: &FileInfo, existing: &FileInfo, parent: &str, name: &str, more: bool) -> Result<Answer> {
+    fn conflict(&mut self, item: &FileInfo, converted: bool, existing: &FileInfo, parent: &str, name: &str, more: bool) -> Result<Answer> {
         let folders = item.is_dir && existing.is_dir;
         let remembered = if folders { self.policy.folder_conflict } else { self.policy.file_conflict };
         if let Some(answer) = remembered {
@@ -269,7 +406,7 @@ impl Run<'_> {
             name: name.to_string(),
             parent: parent.to_string(),
             existing: Side::of(existing),
-            incoming: Side::of(item),
+            incoming: Side { size: (!converted).then_some(item.size), ..Side::of(item) },
             rename_to: self.free_name(parent, name)?,
         };
         let (mut answer, all) = (self.ask)(question, more);
@@ -298,6 +435,15 @@ impl Run<'_> {
                 Err(error) => error,
             };
             crate::progress::check()?;
+            // A sign-in that ended stops the whole transfer: every item would fail.
+            if crate::api::stopped(&error) {
+                return Err(error);
+            }
+            // A provider's refusal that a retry does not change only asks to skip.
+            if let Some(unavailable) = crate::api::unavailable(&error) {
+                self.leave_out(name, unavailable.to_string(), true)?;
+                return Ok(None);
+            }
             let answer = match self.policy.failure {
                 Some(answer) => answer,
                 None => {
@@ -385,7 +531,9 @@ impl Run<'_> {
                 fs::copy(&path, &staged).with_context(|| format!("cannot stage {}", item.name))?;
             }
             None => {
-                let download = || source.download(item, &stage);
+                // Under the name it gets, which is safe and has its type's extension.
+                let named = FileInfo { name: name.to_string(), ..item.clone() };
+                let download = || source.download(&named, &stage);
                 let downloaded = match dest.is_local() {
                     true => download(),
                     false => crate::progress::uncounted(download),
@@ -557,7 +705,13 @@ fn crosses_devices(error: &anyhow::Error) -> bool {
 }
 
 /// A staging folder, removed when dropped.
-struct TempDir(PathBuf);
+pub(crate) struct TempDir(PathBuf);
+
+impl TempDir {
+    pub(crate) fn path(&self) -> &Path {
+        &self.0
+    }
+}
 
 impl Drop for TempDir {
     fn drop(&mut self) {
@@ -570,7 +724,8 @@ fn next_stage() -> u64 {
     NEXT.fetch_add(1, Ordering::Relaxed)
 }
 
-fn temp_dir() -> Result<TempDir> {
+/// A new folder only this user can open, in the system's temporary folder.
+pub(crate) fn temp_dir() -> Result<TempDir> {
     for _ in 0..100 {
         let path = std::env::temp_dir().join(format!("boxbox-transfer-{}-{}", std::process::id(), next_stage()));
         let mut builder = fs::DirBuilder::new();
@@ -587,6 +742,8 @@ fn temp_dir() -> Result<TempDir> {
 
 #[cfg(test)]
 pub(crate) mod server_moves_test;
+#[cfg(test)]
+pub(crate) mod drive_copy_test;
 
 #[cfg(test)]
 mod tests {
@@ -660,7 +817,7 @@ mod tests {
             answers.borrow_mut().next().unwrap()
         };
         let outcome = run(&job, &ask).unwrap();
-        assert!(matches!(&asked.borrow()[..], [Question::Conflict { name, existing, .. }] if name == "a.txt" && existing.size == 7));
+        assert!(matches!(&asked.borrow()[..], [Question::Conflict { name, existing, .. }] if name == "a.txt" && existing.size == Some(7)));
         assert_eq!(outcome, Outcome { done: 0, skipped: 1 });
         let sent: Vec<String> = requests.try_iter().collect();
         assert!(sent.iter().all(|line| line.starts_with("GET ")), "skipped, so nothing was sent: {sent:?}");
@@ -751,7 +908,7 @@ mod tests {
         let (root, api) = fixture(&["src/docs/sub/notes.txt", "dst/"]);
         let job = job(&api, Mode::Move, &["src/docs"], "dst");
         let ask = |question, _| panic!("unexpected question: {question:?}");
-        let mut run = Run { job: &job, ask: &ask, policy: Policy::default(), outcome: Outcome::default(), fat: true };
+        let mut run = Run { job: &job, ask: &ask, policy: Policy::default(), outcome: Outcome::default(), fat: true, walking: Vec::new() };
         let (source, item) = &job.items[0];
         run.put(source, item, &job.parent, false).unwrap();
         assert!(root.0.join("dst/docs/sub/notes.txt").is_file());

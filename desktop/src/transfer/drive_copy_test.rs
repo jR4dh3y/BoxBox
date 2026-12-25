@@ -1,0 +1,327 @@
+//! Copies out of Google Drive through the normal transfer: the right one of
+//! two same-named files, Google's documents converted on the way, shortcuts
+//! asked about, circles and dead ends left out with a reason, and copies to
+//! a paired server or into a folder for another app.
+
+use std::cell::RefCell;
+use std::sync::Arc;
+
+use super::server_moves_test::{Behaviour, FakeServer as BoxBoxServer};
+use super::{copy_out, run, Answer, Job, Mode, Question};
+use crate::api::drive::files_test::{entry, listing, Scratch};
+use crate::api::{Api, FileInfo};
+use crate::google::fake::{FakeServer, Reply};
+use crate::google::oauth::AccessToken;
+use crate::google::session::Session;
+use crate::google::Endpoints;
+
+const SHORTCUT: &str = "application/vnd.google-apps.shortcut";
+const FOLDER: &str = "application/vnd.google-apps.folder";
+
+fn shortcut(id: &str, name: &str, target: &str, target_mime_type: &str) -> String {
+    entry(id, name, SHORTCUT, &format!(r#","shortcutDetails":{{"targetId":"{target}","targetMimeType":"{target_mime_type}"}}"#))
+}
+
+fn sized(id: &str, name: &str, bytes: &str) -> String {
+    entry(id, name, "text/plain", &format!(r#","size":"{}""#, bytes.len()))
+}
+
+/// The bytes Drive holds for each plain file.
+const BYTES: [(&str, &str); 6] = [("report-a", "A bytes"), ("report-b", "B bytes!"), ("notes", "notes"), ("d", "in docs"), ("twin-1", "first x"), ("twin-2", "second x")];
+
+/// My Drive: two report.txt files and the folder Project, which holds a
+/// Doc, a form, two x.txt files, and shortcuts to Docs, back to Project and
+/// to a file that is gone.
+fn google() -> (FakeServer, Arc<Api>) {
+    let (server, _, api) = google_with_session();
+    (server, api)
+}
+
+/// As `google`, with the account's session, which a disconnect ends.
+fn google_with_session() -> (FakeServer, Arc<Session>, Arc<Api>) {
+    let server = FakeServer::start(|request| match (request.path(), request.query("q").as_deref()) {
+        ("/drive/v3/files", Some("'root' in parents and trashed = false")) => {
+            listing(&[entry("proj", "Project", FOLDER, ""), sized("report-a", "report.txt", BYTES[0].1), sized("report-b", "report.txt", BYTES[1].1)])
+        }
+        ("/drive/v3/files", Some("'proj' in parents and trashed = false")) => listing(&[
+            entry("plan", "Plan", "application/vnd.google-apps.document", ""),
+            sized("notes", "notes.txt", BYTES[2].1),
+            shortcut("s-docs", "Docs link", "docs", FOLDER),
+            entry("survey", "Survey", "application/vnd.google-apps.form", ""),
+            shortcut("s-loop", "Back to Project", "proj", FOLDER),
+            shortcut("s-gone", "Old paper", "gone", "application/pdf"),
+            sized("twin-1", "x.txt", BYTES[4].1),
+            sized("twin-2", "x.txt", BYTES[5].1),
+        ]),
+        ("/drive/v3/files", Some("'docs' in parents and trashed = false")) => listing(&[sized("d", "d.txt", BYTES[3].1)]),
+        ("/drive/v3/files/docs", _) => Reply::json(entry("docs", "Docs", FOLDER, "")),
+        ("/drive/v3/files/proj", _) => Reply::json(entry("proj", "Project", FOLDER, "")),
+        ("/drive/v3/files/plan/export", _) => Reply::bytes("application/octet-stream", format!("plan as {}", request.query("mimeType").unwrap()).into_bytes()),
+        (path, _) if request.query("alt").as_deref() == Some("media") => {
+            let id = path.trim_start_matches("/drive/v3/files/");
+            match BYTES.iter().find(|(known, _)| *known == id) {
+                Some((_, bytes)) => Reply::bytes("text/plain", bytes.as_bytes()),
+                None => Reply::status(404, r#"{"error":{"code":404,"message":"File not found."}}"#),
+            }
+        }
+        _ => not_found(),
+    });
+    let (session, api) = signed_in(&server);
+    (server, session, api)
+}
+
+fn not_found() -> Reply {
+    Reply::status(404, r#"{"error":{"code":404,"message":"File not found.","errors":[{"reason":"notFound"}]}}"#)
+}
+
+/// Google Drive at `server`, signed in.
+pub(crate) fn signed_in(server: &FakeServer) -> (Arc<Session>, Arc<Api>) {
+    let endpoints = Endpoints { authorize: String::new(), token: format!("{}/token", server.url), revoke: String::new(), drive: format!("{}/drive/v3", server.url) };
+    let access = AccessToken { value: "token".into(), expires: std::time::Instant::now() + std::time::Duration::from_secs(3600) };
+    let session = Arc::new(crate::google::session::signed_in(endpoints, "refresh", Some(access)));
+    let engine = crate::google::drive::DriveV3::new(session.clone());
+    (session, Arc::new(Api::google_drive("drive-1".into(), "ann@example.com".into(), Box::new(engine))))
+}
+
+fn item(drive: &Api, folder: &str, id: &str) -> FileInfo {
+    drive.list(folder).unwrap().into_iter().find(|item| item.path.ends_with(&format!("/{id}"))).unwrap()
+}
+
+/// This computer, with an empty home.
+fn home() -> (Scratch, Arc<Api>) {
+    let scratch = Scratch::new();
+    let api = Arc::new(Api::local_with_root(scratch.0.clone()).unwrap());
+    (scratch, api)
+}
+
+fn read(scratch: &Scratch, path: &str) -> String {
+    std::fs::read_to_string(scratch.0.join(path)).unwrap_or_else(|error| panic!("{path}: {error}"))
+}
+
+/// Runs `job`, answering with `answer` and keeping each question.
+fn copied(job: &Job, answer: impl Fn(&Question) -> (Answer, bool)) -> (Vec<Question>, super::Outcome) {
+    let asked = RefCell::new(Vec::new());
+    let ask = |question: Question, _| {
+        let reply = answer(&question);
+        asked.borrow_mut().push(question);
+        reply
+    };
+    let outcome = run(job, &ask).unwrap();
+    (asked.into_inner(), outcome)
+}
+
+#[test]
+fn the_second_of_two_same_named_files_arrives_with_its_own_bytes() {
+    let (google, drive) = google();
+    let (scratch, local) = home();
+    let second = item(&drive, "my-drive", "report-b");
+    let job = Job { mode: Mode::Copy, items: vec![(drive.clone(), second)], destination: local.clone(), parent: "home".into() };
+    let (asked, outcome) = copied(&job, |question| panic!("nothing to ask: {question:?}"));
+    assert!(asked.is_empty());
+    assert_eq!((outcome.done, read(&scratch, "report.txt")), (1, "B bytes!".to_string()));
+    assert!(google.lines().contains(&"GET /drive/v3/files/report-b?alt=media".to_string()), "{:?}", google.lines());
+
+    // Both into one folder: the second meets the first's name, and Rename keeps both.
+    std::fs::create_dir(scratch.0.join("both")).unwrap();
+    let both = ["report-a", "report-b"].map(|id| (drive.clone(), item(&drive, "my-drive", id))).to_vec();
+    let job = Job { mode: Mode::Copy, items: both, destination: local, parent: "home/both".into() };
+    let (asked, _) = copied(&job, |_| (Answer::Rename, false));
+    assert!(matches!(&asked[..], [Question::Conflict { name, .. }] if name == "report.txt"), "{asked:?}");
+    assert_eq!((read(&scratch, "both/report.txt"), read(&scratch, "both/report (copy 1).txt")), ("A bytes".to_string(), "B bytes!".to_string()));
+}
+
+#[test]
+fn a_folder_copies_with_docs_converted_and_shortcuts_asked_about() {
+    let (_google, drive) = google();
+    let (scratch, local) = home();
+    let project = item(&drive, "my-drive", "proj");
+    let job = Job { mode: Mode::Copy, items: vec![(drive.clone(), project)], destination: local, parent: "home".into() };
+    let (asked, outcome) = copied(&job, |question| match question {
+        Question::Shortcut { .. } => (Answer::Follow, false),
+        Question::Conflict { .. } => (Answer::Rename, false),
+        _ => (Answer::Skip, false),
+    });
+    assert_eq!(read(&scratch, "Project/Plan.docx"), "plan as application/vnd.openxmlformats-officedocument.wordprocessingml.document");
+    assert_eq!(read(&scratch, "Project/notes.txt"), "notes");
+    assert_eq!(read(&scratch, "Project/Docs link/d.txt"), "in docs", "the shortcut's folder, copied on request");
+    // Two x.txt files in one Drive folder: the second asks, and both are kept.
+    assert_eq!((read(&scratch, "Project/x.txt"), read(&scratch, "Project/x (copy 1).txt")), ("first x".to_string(), "second x".to_string()));
+
+    let shortcuts: Vec<&str> = asked.iter().filter_map(|question| if let Question::Shortcut { name, .. } = question { Some(name.as_str()) } else { None }).collect();
+    assert_eq!(shortcuts, ["Docs link", "Back to Project"], "every folder shortcut asks; a file shortcut does not");
+    let left_out: Vec<(&str, &str)> = asked.iter().filter_map(|question| if let Question::Unavailable { name, reason } = question { Some((name.as_str(), reason.as_str())) } else { None }).collect();
+    assert_eq!(left_out.len(), 3, "{left_out:?}");
+    assert!(left_out[0].0 == "Survey" && left_out[0].1.contains("opens only in Google Drive"), "{left_out:?}");
+    assert!(left_out[1].0 == "Back to Project" && left_out[1].1.contains("go round in a circle"), "a circle ends: {left_out:?}");
+    assert!(left_out[2].0 == "Old paper" && left_out[2].1.contains("can no longer open"), "{left_out:?}");
+    assert!(!scratch.0.join("Project/Back to Project").exists() && !scratch.0.join("Project/Survey").exists());
+    assert_eq!(outcome.skipped, 3);
+}
+
+#[test]
+fn a_chosen_shortcut_to_its_own_folder_copies_and_stops_inside() {
+    let (_google, drive) = google();
+    let (scratch, local) = home();
+    // Back to Project, chosen in Project, leads to Project itself.
+    let back = item(&drive, "my-drive/proj", "s-loop");
+    let job = Job { mode: Mode::Copy, items: vec![(drive.clone(), back)], destination: local, parent: "home".into() };
+    let (asked, _) = copied(&job, |question| match question {
+        Question::Shortcut { .. } => (Answer::Follow, false),
+        Question::Conflict { .. } => (Answer::Rename, false),
+        _ => (Answer::Skip, false),
+    });
+    assert_eq!(read(&scratch, "Back to Project/notes.txt"), "notes", "the chosen shortcut's folder is copied");
+    assert_eq!(read(&scratch, "Back to Project/Docs link/d.txt"), "in docs");
+    // Met again inside it, the same shortcut is a circle.
+    let circles: Vec<&str> = asked.iter().filter_map(|question| if let Question::Unavailable { name, reason } = question { reason.contains("go round in a circle").then_some(name.as_str()) } else { None }).collect();
+    assert_eq!(circles, ["Back to Project"], "{asked:?}");
+    assert!(!scratch.0.join("Back to Project/Back to Project").exists());
+}
+
+#[test]
+fn skipping_folder_shortcuts_for_the_rest_asks_once_and_follows_none() {
+    let (_google, drive) = google();
+    let (scratch, local) = home();
+    let job = Job { mode: Mode::Copy, items: vec![(drive.clone(), item(&drive, "my-drive", "proj"))], destination: local, parent: "home".into() };
+    let (asked, _) = copied(&job, |question| match question {
+        Question::Shortcut { .. } => (Answer::Skip, true),
+        Question::Conflict { .. } => (Answer::Skip, true),
+        _ => (Answer::Skip, true),
+    });
+    assert_eq!(asked.iter().filter(|question| matches!(question, Question::Shortcut { .. })).count(), 1);
+    assert!(!scratch.0.join("Project/Docs link").exists());
+    assert!(scratch.0.join("Project/notes.txt").is_file());
+}
+
+#[test]
+fn a_converted_file_meeting_a_taken_name_shows_its_extension() {
+    let (_google, drive) = google();
+    let (scratch, local) = home();
+    std::fs::write(scratch.0.join("Plan.docx"), "mine").unwrap();
+    let plan = item(&drive, "my-drive/proj", "plan");
+    let job = Job { mode: Mode::Copy, items: vec![(drive.clone(), plan)], destination: local, parent: "home".into() };
+    let (asked, outcome) = copied(&job, |_| (Answer::Skip, false));
+    assert!(matches!(&asked[..], [Question::Conflict { name, incoming, .. }] if name == "Plan.docx" && incoming.size.is_none()), "{asked:?}");
+    assert_eq!((outcome.skipped, read(&scratch, "Plan.docx")), (1, "mine".to_string()));
+}
+
+#[test]
+fn drive_files_copy_to_a_paired_server() {
+    let (_google, drive) = google();
+    let server = BoxBoxServer::start(&[], Behaviour::Works);
+    let items = vec![(drive.clone(), item(&drive, "my-drive", "report-b")), (drive.clone(), item(&drive, "my-drive/proj", "plan"))];
+    let job = Job { mode: Mode::Copy, items, destination: server.api(), parent: "media".into() };
+    let (asked, outcome) = copied(&job, |question| panic!("nothing to ask: {question:?}"));
+    assert!(asked.is_empty());
+    assert_eq!(outcome.done, 2);
+    assert_eq!(server.file("report.txt").as_deref(), Some(&b"B bytes!"[..]));
+    assert!(server.file("Plan.docx").is_some_and(|bytes| bytes.starts_with(b"plan as application/vnd.openxmlformats")));
+}
+
+#[test]
+fn a_folder_staged_for_another_app_keeps_both_names_and_leaves_shortcuts_out() {
+    let (_google, drive) = google();
+    let scratch = Scratch::new();
+    let copied = copy_out(&drive, &item(&drive, "my-drive", "proj"), &scratch.0).unwrap();
+    let staged = copied.path.expect("the folder landed");
+    assert_eq!(staged, scratch.0.join("Project"));
+    let mut inside: Vec<String> = std::fs::read_dir(&staged).unwrap().map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned()).collect();
+    inside.sort();
+    assert_eq!(inside, ["Plan.docx", "notes.txt", "x (copy 1).txt", "x.txt"]);
+    assert_eq!(copied.left_out, ["Docs link", "Survey", "Back to Project", "Old paper"], "each one left out is named");
+}
+
+#[test]
+fn a_folder_for_another_app_fails_when_part_of_it_cannot_be_fetched() {
+    let server = FakeServer::start(|request| match (request.path(), request.query("q").as_deref()) {
+        ("/drive/v3/files", Some("'root' in parents and trashed = false")) => listing(&[entry("p", "Photos", FOLDER, ""), entry("q", "Broken", FOLDER, "")]),
+        ("/drive/v3/files", Some("'p' in parents and trashed = false")) => listing(&[sized("kept", "kept.txt", "kept"), sized("lost", "lost.txt", "lost")]),
+        ("/drive/v3/files", Some("'q' in parents and trashed = false")) => Reply::status(500, r#"{"error":{"code":500,"message":"Backend Error"}}"#),
+        ("/drive/v3/files/kept", _) => Reply::bytes("text/plain", &b"kept"[..]),
+        _ => not_found(),
+    });
+    let (_session, drive) = signed_in(&server);
+    // A file that will not download, and a folder that will not list.
+    for (id, missing) in [("p", "lost.txt"), ("q", "Broken")] {
+        let scratch = Scratch::new();
+        let error = copy_out(&drive, &item(&drive, "my-drive", id), &scratch.0).unwrap_err();
+        assert!(format!("{error:#}").contains(&format!("“{missing}” could not be copied")), "{error:#}");
+    }
+}
+
+#[test]
+fn a_file_shortcut_adds_its_targets_size_to_the_progress() {
+    let server = FakeServer::start(|request| match (request.path(), request.query("alt").as_deref()) {
+        ("/drive/v3/files", _) => listing(&[sized("small", "small.txt", "small"), shortcut("s-big", "Big link", "big", "application/octet-stream")]),
+        ("/drive/v3/files/small", Some("media")) => Reply::bytes("text/plain", &b"small"[..]),
+        ("/drive/v3/files/big", Some("media")) => Reply::bytes("application/octet-stream", vec![1; 300_000]),
+        ("/drive/v3/files/big", _) => Reply::json(entry("big", "big.bin", "application/octet-stream", r#","size":"300000""#)),
+        _ => not_found(),
+    });
+    let (_session, drive) = signed_in(&server);
+    let (scratch, local) = home();
+    let items = ["small", "s-big"].map(|id| (drive.clone(), item(&drive, "my-drive", id))).to_vec();
+    let job = Job { mode: Mode::Copy, items, destination: local, parent: "home".into() };
+    let progress = crate::progress::Progress::default();
+    let measured = progress.scope(|| {
+        super::measure(&job);
+        progress.total()
+    });
+    assert_eq!(measured, 5, "the shortcut lists without a size");
+    let outcome = progress.scope(|| run(&job, &|question, _| panic!("nothing to ask: {question:?}"))).unwrap();
+    assert_eq!(outcome.done, 2);
+    assert_eq!(std::fs::metadata(scratch.0.join("Big link")).unwrap().len(), 300_000);
+    assert_eq!((progress.done(), progress.total()), (300_005, 300_005), "the bar ends full, not before");
+}
+
+#[test]
+fn a_shortcut_whose_target_went_since_it_was_looked_up_is_explained() {
+    let deleted = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let gone = deleted.clone();
+    let server = FakeServer::start(move |request| match (request.path(), request.query("alt").as_deref()) {
+        ("/drive/v3/files", _) => listing(&[shortcut("s-paper", "Paper", "paper", "application/pdf")]),
+        _ if gone.load(std::sync::atomic::Ordering::Relaxed) => not_found(),
+        ("/drive/v3/files/paper", Some("media")) => Reply::bytes("application/pdf", &b"paper"[..]),
+        ("/drive/v3/files/paper", _) => Reply::json(entry("paper", "paper.pdf", "application/pdf", r#","size":"5""#)),
+        _ => not_found(),
+    });
+    let (_session, drive) = signed_in(&server);
+    let (scratch, local) = home();
+    let paper = item(&drive, "my-drive", "s-paper");
+    // Looked up while it was there, as a preview does; then its owner deleted it.
+    assert_eq!(drive.resolve(&paper).unwrap().size, 5);
+    deleted.store(true, std::sync::atomic::Ordering::Relaxed);
+    let job = Job { mode: Mode::Copy, items: vec![(drive.clone(), paper.clone())], destination: local, parent: "home".into() };
+    let (asked, outcome) = copied(&job, |question| match question {
+        Question::Unavailable { .. } => (Answer::Skip, false),
+        question => panic!("only Skip helps: {question:?}"),
+    });
+    assert!(matches!(&asked[..], [Question::Unavailable { name, reason }] if name == "Paper" && reason.contains("can no longer open")), "{asked:?}");
+    assert_eq!(outcome.skipped, 1);
+    assert!(!scratch.0.join("Paper").exists());
+    // What BoxBox knew of the target is gone too, so the next look asks Google.
+    let error = drive.resolve(&paper).unwrap_err();
+    assert_eq!(crate::api::unavailable(&error), Some(crate::api::Unavailable::BrokenShortcut), "{error:#}");
+}
+
+#[test]
+fn a_disconnected_account_ends_the_transfer_without_asking() {
+    let (google, session, drive) = google_with_session();
+    let (scratch, local) = home();
+    let project = item(&drive, "my-drive", "proj");
+    let listed = google.lines().len();
+    // Disconnected after the folder was listed, before it is copied.
+    session.end();
+    let job = Job { mode: Mode::Copy, items: vec![(drive.clone(), project)], destination: local, parent: "home".into() };
+    let asked = RefCell::new(Vec::new());
+    let error = run(&job, &|question, _| {
+        asked.borrow_mut().push(question);
+        (Answer::Skip, false)
+    })
+    .unwrap_err();
+    assert!(crate::api::stopped(&error), "{error:#}");
+    assert!(error.to_string().contains("disconnected"), "{error:#}");
+    assert!(asked.borrow().is_empty(), "nothing to ask about: {:?}", asked.borrow());
+    assert_eq!(google.lines().len(), listed, "nothing more reached Google");
+    assert!(!scratch.0.join("Project/notes.txt").exists());
+}

@@ -74,7 +74,8 @@ impl Workspace {
                 this.commit_preferences(cx);
                 let connections = std::mem::take(&mut this.desktop_settings.connections);
                 let google_drives = std::mem::take(&mut this.desktop_settings.google_drives);
-                this.desktop_settings = DesktopSettings { connections, google_drives, ..DesktopSettings::default() };
+                let rclone_drives = std::mem::take(&mut this.desktop_settings.rclone_drives);
+                this.desktop_settings = DesktopSettings { connections, google_drives, rclone_drives, ..DesktopSettings::default() };
                 this.favorites.entries.retain(|favorite| favorite.provider == crate::workspace::favorites::FavoriteProvider::Local);
                 this.save_favorites(false, cx);
                 this.reload_wallpaper(cx);
@@ -855,6 +856,11 @@ impl Workspace {
                 self.settings_panel.dialog = None;
                 self.disconnect_google_drive(&id, cx);
             }
+            Some(SettingsDialog::RemoveRcloneDrive { id, .. }) => {
+                let id = id.clone();
+                self.settings_panel.dialog = None;
+                self.remove_rclone_drive(&id, cx);
+            }
             _ => {}
         }
     }
@@ -1582,6 +1588,17 @@ impl Workspace {
                     .child(div().text_13().text_color(c(TEXT_SECONDARY)).child("This removes access on this computer. Your files stay in Google Drive."))
                     .into_any_element(),
                 confirm("settings-google-disconnect-confirm", "Disconnect Google Drive", true, ButtonVariant::Danger, cx),
+            ),
+            SettingsDialog::RemoveRcloneDrive { remote, .. } => (
+                "Remove from BoxBox",
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(6.))
+                    .child(div().text_13().text_color(c(TEXT_PRIMARY)).child(crate::workspace::rclone_drives::label(remote)))
+                    .child(div().text_13().text_color(c(TEXT_SECONDARY)).child("Your existing connection and files will stay in place."))
+                    .into_any_element(),
+                confirm("settings-rclone-remove-confirm", "Remove from BoxBox", true, ButtonVariant::Danger, cx),
             ),
         };
         div()

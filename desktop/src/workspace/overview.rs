@@ -13,8 +13,9 @@ use crate::components::skeleton::Wait;
 use crate::components::{DriveInfo, DriveState, Usage};
 use crate::devices::{Kind, State, Volume};
 use crate::pane::Load;
-use crate::settings_state::{DriveConnection, ServerConnection};
+use crate::settings_state::{DriveConnection, RcloneLocation, ServerConnection};
 use crate::workspace::google_drive::{self, DIRECT_LABEL};
+use crate::workspace::rclone_drives::{self, RcloneState};
 use crate::workspace::servers::{RememberedDrive, ServerState};
 use crate::workspace::Workspace;
 
@@ -51,6 +52,12 @@ pub(crate) enum Storage {
     /// A Google account whose drive is not open: connecting, signed out or
     /// unreachable, with Google's words when it gave any.
     GoogleAccount { account: DriveConnection, status: &'static str, reason: Option<String> },
+    /// A Google Drive remote of rclone's, open as a location, with its space
+    /// once rclone has reported it.
+    RcloneDrive { location: RcloneLocation, api: Arc<Api>, drive: Option<DriveStats> },
+    /// A location whose remote is not open: connecting, gone from rclone,
+    /// or unreachable, with the reason.
+    RcloneLocation { location: RcloneLocation, status: &'static str, reason: Option<String> },
 }
 
 pub(crate) fn volume_glyph(volume: &Volume) -> &'static str {
@@ -62,11 +69,42 @@ pub(crate) fn volume_glyph(volume: &Volume) -> &'static str {
     }
 }
 
+/// A server's drive that rclone mounts there, which can be any cloud.
+const RCLONE: &str = "fuse.rclone";
+
 fn usage(drive: &DriveStats) -> DriveState {
     DriveState::Usage(Usage { total: drive.total_bytes, used: drive.used_bytes, free: drive.free_bytes, pct: drive.used_pct })
 }
 
 impl Storage {
+    /// The server a drive's files pass through on their way, for a cloud
+    /// drive a server mounts with rclone. It is not called Google Drive:
+    /// rclone reaches many clouds.
+    pub(crate) fn via(&self) -> Option<&str> {
+        match self {
+            Storage::ServerDrive { server, drive, .. } if drive.fs_type.as_deref() == Some(RCLONE) => Some(&server.name),
+            Storage::Remembered { server, drive, .. } if drive.fs_type.as_deref() == Some(RCLONE) => Some(&server.name),
+            _ => None,
+        }
+    }
+
+    /// How the drive's files travel, where that matters: straight from
+    /// Google, or through a server that must be online.
+    pub(crate) fn route(&self) -> Option<String> {
+        match self {
+            Storage::GoogleDrive { .. } | Storage::GoogleAccount { .. } | Storage::RcloneDrive { .. } | Storage::RcloneLocation { .. } => Some(google_drive::DIRECT_ROUTE.into()),
+            _ => self.via().map(|server| format!("Your files pass through {server}. It needs to be online.")),
+        }
+    }
+
+    /// `name` with the server its files pass through, when they do.
+    pub(crate) fn routed(&self, name: &str) -> String {
+        match self.via() {
+            Some(server) => format!("{name} · Via {server}"),
+            None => name.to_string(),
+        }
+    }
+
     pub fn info(&self) -> DriveInfo {
         match self {
             Storage::Drive(drive) => DriveInfo {
@@ -101,7 +139,7 @@ impl Storage {
                 }
             }
             Storage::ServerDrive { server, drive, .. } => DriveInfo {
-                name: drive.display_name().to_string().into(),
+                name: self.routed(drive.display_name()).into(),
                 glyph: "server",
                 state: usage(drive),
                 read_only: drive.read_only,
@@ -119,7 +157,7 @@ impl Storage {
                 fs_type: None,
             },
             Storage::Remembered { server, drive, status, wait, .. } => DriveInfo {
-                name: drive.display_name().to_string().into(),
+                name: self.routed(drive.display_name()).into(),
                 glyph: "server",
                 state: DriveState::Pending { status: (*status).into(), wait: *wait },
                 read_only: false,
@@ -149,6 +187,27 @@ impl Storage {
                 device: None,
                 fs_type: None,
             },
+            Storage::RcloneDrive { location, api, drive } => DriveInfo {
+                name: rclone_drives::label(&location.remote).into(),
+                glyph: "cloud",
+                state: match drive {
+                    Some(drive) if drive.total_bytes > 0 => usage(drive),
+                    _ => DriveState::Status { status: "Connected".into(), size: None },
+                },
+                read_only: !api.capabilities().writable,
+                origin: Some(rclone_drives::THROUGH.into()),
+                device: None,
+                fs_type: None,
+            },
+            Storage::RcloneLocation { location, status, .. } => DriveInfo {
+                name: rclone_drives::label(&location.remote).into(),
+                glyph: "cloud",
+                state: DriveState::Status { status: (*status).into(), size: None },
+                read_only: false,
+                origin: Some(rclone_drives::THROUGH.into()),
+                device: None,
+                fs_type: None,
+            },
         }
     }
 
@@ -158,8 +217,8 @@ impl Storage {
         match self {
             Storage::Drive(drive) => Arc::ptr_eq(api, &workspace.home.api) && under(&drive.name),
             Storage::ServerDrive { api: server, drive, .. } => Arc::ptr_eq(api, server) && under(&drive.name),
-            Storage::GoogleDrive { api: account, .. } => Arc::ptr_eq(api, account) && under(MY_DRIVE),
-            Storage::Volume(_) | Storage::Server { .. } | Storage::Remembered { .. } | Storage::GoogleAccount { .. } => false,
+            Storage::GoogleDrive { api: account, .. } | Storage::RcloneDrive { api: account, .. } => Arc::ptr_eq(api, account) && under(MY_DRIVE),
+            Storage::Volume(_) | Storage::Server { .. } | Storage::Remembered { .. } | Storage::GoogleAccount { .. } | Storage::RcloneLocation { .. } => false,
         }
     }
 }
@@ -212,6 +271,18 @@ impl Workspace {
             };
             storage.push(Storage::GoogleAccount { account: account.clone(), status, reason });
         }
+        for location in &self.desktop_settings.rclone_drives {
+            let (status, reason) = match self.rclone.state(&location.id) {
+                Some(RcloneState::Ready { api, drive }) => {
+                    storage.push(Storage::RcloneDrive { location: location.clone(), api: api.clone(), drive: drive.clone() });
+                    continue;
+                }
+                Some(RcloneState::Connecting) | None => ("Connecting…", None),
+                Some(RcloneState::Missing(reason)) => ("Unavailable", Some(reason.clone())),
+                Some(RcloneState::Offline(reason)) => ("Can’t reach Google", Some(reason.clone())),
+            };
+            storage.push(Storage::RcloneLocation { location: location.clone(), status, reason });
+        }
         Some(storage)
     }
 
@@ -226,8 +297,30 @@ impl Workspace {
             Storage::Server { server, .. } => self.connect_server(server, true, cx),
             // Opens when the server answers, or tries a failed one again.
             Storage::Remembered { server, drive, .. } => self.open_server_drive_when_ready(server, Some(drive.name), cx),
-            Storage::GoogleDrive { api, .. } => self.navigate_to(self.active_pane, api, MY_DRIVE.to_string(), cx),
+            Storage::GoogleDrive { api, .. } | Storage::RcloneDrive { api, .. } => self.navigate_to(self.active_pane, api, MY_DRIVE.to_string(), cx),
             Storage::GoogleAccount { account, .. } => self.open_google_drive(account, cx),
+            Storage::RcloneLocation { location, .. } => self.open_rclone_drive(location, cx),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn server_drive(fs_type: Option<&str>) -> Storage {
+        let server = ServerConnection { id: "nas".into(), name: "nas".into(), url: "http://nas:8080".into() };
+        let drive = DriveStats { name: "cloud".into(), label: None, device: None, fs_type: fs_type.map(str::to_string), total_bytes: 100, free_bytes: 60, used_bytes: 40, used_pct: 40., read_only: false };
+        Storage::ServerDrive { server, api: Arc::new(Api::new("http://nas:8080", None)), drive }
+    }
+
+    #[test]
+    fn a_servers_rclone_drive_is_labelled_by_the_server_it_passes_through() {
+        let rclone = server_drive(Some("fuse.rclone"));
+        assert_eq!(rclone.info().name.to_string(), "cloud · Via nas");
+        assert_eq!(rclone.route().as_deref(), Some("Your files pass through nas. It needs to be online."));
+        assert!(!rclone.info().name.contains("Google"), "rclone reaches many clouds");
+        let disk = server_drive(Some("ext4"));
+        assert_eq!((disk.info().name.to_string(), disk.route()), ("cloud".to_string(), None));
     }
 }

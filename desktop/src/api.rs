@@ -1,5 +1,6 @@
 //! File-manager operations backed by a native filesystem, a remote BoxBox
-//! HTTP server, or a Google Drive reached directly from this device.
+//! HTTP server, or a Google Drive reached directly from this device, through
+//! Google's API or through rclone.
 
 use std::path::{Path, PathBuf};
 
@@ -10,8 +11,11 @@ use crate::local::LocalFiles;
 
 pub(crate) mod drive;
 mod http;
+mod representation;
 use drive::{DriveApi, DriveEngine};
 use http::RemoteApi;
+pub(crate) use drive::Twin;
+pub use representation::{unavailable, Form, Purpose, Representation, ShortcutTo, Unavailable, WebOnly};
 
 #[derive(Clone, Debug, Deserialize)]
 #[serde(from = "WireFileInfo")]
@@ -248,7 +252,8 @@ pub enum ProviderId {
     Local,
     /// A BoxBox server by its credential-free URL; empty when the URL is invalid.
     Server { url: String },
-    /// A Google Drive connection by its saved id.
+    /// A Google Drive connection by its saved id: an account signed in here,
+    /// or an rclone remote used as a location.
     GoogleDrive { connection: String },
 }
 
@@ -264,6 +269,18 @@ impl ProviderId {
     }
 }
 
+/// Whether `error` says the provider stopped serving this computer: Google
+/// refused its sign-in, the account was disconnected, or the rclone
+/// location was removed. Nothing after it can work, so a transfer ends
+/// rather than asking about each item. A download cut off part way carries
+/// it inside its read error.
+pub fn stopped(error: &anyhow::Error) -> bool {
+    let ended = |cause: &(dyn std::error::Error + 'static)| {
+        cause.is::<crate::google::Refused>() || cause.is::<crate::google::Disconnected>() || cause.is::<crate::rclone::Removed>()
+    };
+    error.chain().any(|cause| ended(cause) || cause.downcast_ref::<std::io::Error>().and_then(std::io::Error::get_ref).is_some_and(|inner| ended(inner)))
+}
+
 /// What a provider can do, so the window offers only that.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Capabilities {
@@ -276,8 +293,14 @@ pub struct Capabilities {
     pub thumbnails: bool,
     /// Its files' bytes, for copies out, previews and drags to other apps.
     pub download: bool,
-    /// Name search below a folder.
+    /// A search box: by name below a folder, or the provider's own search.
     pub search: bool,
+    /// Searching is the provider's own, a page at a time, with filters for
+    /// contents, type, date and owner.
+    pub filters: bool,
+    /// Two items in one folder never share a name. Drive's can, so a copy
+    /// out of it walks folders item by item and asks where names meet.
+    pub unique_names: bool,
 }
 
 enum Provider {
@@ -323,6 +346,14 @@ impl Api {
         }
     }
 
+    /// A Google Drive remote of rclone's, read through `engine`; its top is
+    /// called after the remote.
+    pub(crate) fn rclone_drive(connection: String, remote: String, engine: Box<dyn DriveEngine>) -> Self {
+        Self {
+            provider: Provider::Drive(DriveApi::new(connection, format!("rclone remote “{remote}”"), engine).with_top(remote)),
+        }
+    }
+
     pub fn is_local(&self) -> bool {
         matches!(&self.provider, Provider::Local(_))
     }
@@ -337,10 +368,13 @@ impl Api {
 
     pub fn capabilities(&self) -> Capabilities {
         match &self.provider {
-            Provider::Local(_) => Capabilities { writable: true, trash: true, shares: false, thumbnails: true, download: true, search: true },
-            Provider::Remote(_) => Capabilities { writable: true, trash: false, shares: true, thumbnails: true, download: true, search: true },
-            // Read-only browsing; copies out and search come with their own engines' support.
-            Provider::Drive(_) => Capabilities { writable: false, trash: false, shares: false, thumbnails: false, download: false, search: false },
+            Provider::Local(_) => Capabilities { writable: true, trash: true, shares: false, thumbnails: true, download: true, search: true, filters: false, unique_names: true },
+            Provider::Remote(_) => Capabilities { writable: true, trash: false, shares: true, thumbnails: true, download: true, search: true, filters: false, unique_names: true },
+            // Read-only: files are looked at, copied out and, where the engine can, found by Drive's own search; nothing is changed.
+            Provider::Drive(drive) => {
+                let offers = drive.offers();
+                Capabilities { writable: false, trash: false, shares: false, thumbnails: offers.thumbnails, download: true, search: offers.search, filters: offers.search, unique_names: false }
+            }
         }
     }
 
@@ -383,6 +417,46 @@ impl Api {
         }
     }
 
+    /// The folder a search result is in, as its row shows it: below the
+    /// searched folder, the way from there; elsewhere, the whole way.
+    pub fn result_location(&self, searched: &str, result: &str) -> String {
+        match &self.provider {
+            Provider::Local(_) | Provider::Remote(_) => crate::search::location(searched, result).to_string(),
+            // Segments are IDs, named one prefix at a time.
+            Provider::Drive(_) => {
+                let Some((parent, _)) = result.rsplit_once('/') else { return String::new() };
+                if parent == searched {
+                    return String::new();
+                }
+                let names = self.display_path(parent);
+                let Some(below) = parent.strip_prefix(searched).and_then(|rest| rest.strip_prefix('/')) else { return names };
+                let skip = names.split('/').count().saturating_sub(below.split('/').count());
+                names.split('/').skip(skip).collect::<Vec<_>>().join("/")
+            }
+        }
+    }
+
+    /// Whether a search can keep to the folder at `path`, for a provider whose
+    /// search covers everything by default.
+    pub fn searches_folder(&self, path: &str) -> bool {
+        match &self.provider {
+            Provider::Local(_) | Provider::Remote(_) => false,
+            Provider::Drive(drive) => drive.searches_folder(path),
+        }
+    }
+
+    /// One page of the provider's own search, as `filters` narrow it, from the
+    /// folder at `path`; `page` is where the last page said to go on. Every
+    /// page of one search shares its `run`, and sends nothing more once it
+    /// is stopped.
+    pub(crate) fn search_page(&self, path: &str, text: &str, filters: &drive::search::Filters, now: chrono::DateTime<chrono::Local>, page: Option<&str>, run: &crate::search::Run) -> Result<drive::search::Results> {
+        let _span = crate::profile::span("api.search_page").with(|| path.to_string());
+        match &self.provider {
+            Provider::Local(_) | Provider::Remote(_) => anyhow::bail!("this location searches by name"),
+            Provider::Drive(drive) => drive.search(path, text, filters, now, page, run),
+        }
+    }
+
     /// Where the item opens on the provider's own website.
     pub fn web_link(&self, path: &str) -> Option<String> {
         match &self.provider {
@@ -396,6 +470,49 @@ impl Api {
         match &self.provider {
             Provider::Local(_) | Provider::Remote(_) => Vec::new(),
             Provider::Drive(drive) => drive.facts(path),
+        }
+    }
+
+    /// What `item` gives when it is previewed or copied out, from what is
+    /// known already; nothing is fetched.
+    pub fn representation(&self, item: &FileInfo, purpose: Purpose) -> Representation {
+        match &self.provider {
+            Provider::Local(_) | Provider::Remote(_) => Representation::own(&item.name),
+            Provider::Drive(drive) => drive.representation(item, purpose),
+        }
+    }
+
+    /// The shortcut `path` is, if it is one.
+    pub fn shortcut(&self, path: &str) -> Option<ShortcutTo> {
+        match &self.provider {
+            Provider::Local(_) | Provider::Remote(_) => None,
+            Provider::Drive(drive) => drive.shortcut(path),
+        }
+    }
+
+    /// `item` as what it stands for: a shortcut's target, fetched by ID,
+    /// under the shortcut's name. Blocks on the network.
+    pub fn resolve(&self, item: &FileInfo) -> Result<FileInfo> {
+        match &self.provider {
+            Provider::Local(_) | Provider::Remote(_) => Ok(item.clone()),
+            Provider::Drive(drive) => drive.resolve(item),
+        }
+    }
+
+    /// What names the folder at `path` whichever way it was reached, so a
+    /// walk that meets it again knows; `None` where paths alone say it.
+    pub fn folder_identity(&self, path: &str) -> Option<String> {
+        match &self.provider {
+            Provider::Local(_) | Provider::Remote(_) => None,
+            Provider::Drive(drive) => drive.folder_identity(path),
+        }
+    }
+
+    /// What tells the item apart from others with its name in its folder.
+    pub(crate) fn twin(&self, path: &str) -> Option<Twin> {
+        match &self.provider {
+            Provider::Local(_) | Provider::Remote(_) => None,
+            Provider::Drive(drive) => drive.twin(path),
         }
     }
 
@@ -605,6 +722,7 @@ impl Api {
         match &self.provider {
             Provider::Local(local) => local.search(request, progress),
             Provider::Remote(remote) => remote.search(request),
+            // Google Drive searches a page at a time, through `search_page`.
             Provider::Drive(_) => anyhow::bail!(DRIVE_CANNOT),
         }
     }
@@ -664,17 +782,18 @@ impl Api {
         }
     }
 
+    /// Writes the item into `dir` as `item.name`, for a copy.
     pub fn download(&self, item: &FileInfo, dir: &Path) -> Result<PathBuf> {
-        self.download_at_most(item, dir, None)
+        self.download_at_most(item, Purpose::Copy, dir, None)
     }
 
-    /// As `download`, stopping a server's file at `limit` bytes.
-    pub fn download_at_most(&self, item: &FileInfo, dir: &Path, limit: Option<u64>) -> Result<PathBuf> {
+    /// As `download`, for `purpose`, stopping a provider's file at `limit` bytes.
+    pub fn download_at_most(&self, item: &FileInfo, purpose: Purpose, dir: &Path, limit: Option<u64>) -> Result<PathBuf> {
         let _span = crate::profile::span("api.download").with(|| item.path.to_string());
         match &self.provider {
             Provider::Local(local) => local.download(item, dir),
             Provider::Remote(remote) => remote.download(item, dir, limit),
-            Provider::Drive(_) => anyhow::bail!(DRIVE_CANNOT),
+            Provider::Drive(drive) => drive.download(item, purpose, dir, limit),
         }
     }
 
@@ -706,7 +825,7 @@ impl Api {
                     .map_err(anyhow::Error::new)
             }
             Provider::Remote(remote) => remote.thumbnail(path, width, height),
-            Provider::Drive(_) => anyhow::bail!(DRIVE_CANNOT),
+            Provider::Drive(drive) => drive.thumbnail(path, width.max(height)),
         }
     }
 
@@ -1006,11 +1125,26 @@ mod tests {
         fn list(&self, _: &str) -> Result<Vec<drive::DriveFile>> {
             anyhow::bail!("offline")
         }
+        fn shared_with_me(&self) -> Result<Vec<drive::DriveFile>> {
+            anyhow::bail!("offline")
+        }
+        fn search(&self, _: &drive::search::Query, _: Option<&str>) -> Result<drive::search::Page> {
+            anyhow::bail!("offline")
+        }
         fn get(&self, _: &str) -> Result<drive::DriveFile> {
             anyhow::bail!("offline")
         }
         fn quota(&self) -> Result<drive::Quota> {
             anyhow::bail!("offline")
+        }
+        fn open(&self, _: &str, _: Option<&str>) -> Result<Box<dyn std::io::Read + Send>> {
+            anyhow::bail!("offline")
+        }
+        fn thumbnail(&self, _: &str, _: u32) -> Result<Vec<u8>> {
+            anyhow::bail!("offline")
+        }
+        fn offers(&self) -> drive::Offers {
+            drive::Offers { thumbnails: true, search: true }
         }
     }
 
@@ -1039,8 +1173,25 @@ mod tests {
         let server = Api::new("http://nas:8080", None).capabilities();
         assert!(server.writable && !server.trash && server.shares && server.download);
         let drive = google("a").capabilities();
-        assert!(!drive.writable && !drive.trash && !drive.shares && !drive.download && !drive.thumbnails && !drive.search, "read-only browsing");
+        assert!(!drive.writable && !drive.trash && !drive.shares, "read-only");
+        assert!(drive.download && drive.thumbnails && !drive.unique_names, "files are looked at and copied out");
+        assert!(drive.search && drive.filters, "Drive's own search");
+        assert!(!local.filters && !server.filters, "a search by name");
+        assert!(local.unique_names && server.unique_names);
         assert!(google("a").create_directory("my-drive", "x").is_err());
+    }
+
+    #[test]
+    fn a_result_location_names_the_folders_on_the_way() {
+        let local = Api::local_with_root(std::env::temp_dir()).unwrap();
+        assert_eq!(local.result_location("home/docs", "home/docs/tax/2024/a.txt"), "tax/2024");
+        assert_eq!(local.result_location("home/docs", "home/docs/a.txt"), "");
+        let drive = google("a");
+        // Unlisted IDs show as they are; a listing would have named them.
+        assert_eq!(drive.result_location("my-drive/d1", "my-drive/d1/d2/f"), "d2");
+        assert_eq!(drive.result_location("my-drive/d1", "my-drive/d1/f"), "");
+        assert_eq!(drive.result_location("my-drive/d1", "my-drive/d10/f"), "My Drive/d10", "d10 is not below d1");
+        assert_eq!(drive.result_location("my-drive/d1", "shared-with-me/s1/f"), "Shared with me/s1");
     }
 
     #[test]
