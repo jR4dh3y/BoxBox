@@ -542,7 +542,7 @@ impl Api {
     /// searched folder, the way from there; elsewhere, the whole way.
     pub fn result_location(&self, searched: &str, result: &str) -> String {
         match &self.provider {
-            Provider::Local(_) | Provider::Remote(_) => crate::search::location(searched, result).to_string(),
+            Provider::Local(_) | Provider::Remote(_) | Provider::Bucket(_) => crate::search::location(searched, result).to_string(),
             // Segments are IDs, named one prefix at a time.
             Provider::Drive(_) => {
                 let Some((parent, _)) = result.rsplit_once('/') else { return String::new() };
@@ -561,7 +561,7 @@ impl Api {
     /// search covers everything by default.
     pub fn searches_folder(&self, path: &str) -> bool {
         match &self.provider {
-            Provider::Local(_) | Provider::Remote(_) => false,
+            Provider::Local(_) | Provider::Remote(_) | Provider::Bucket(_) => false,
             Provider::Drive(drive) => drive.searches_folder(path),
         }
     }
@@ -575,6 +575,7 @@ impl Api {
         match &self.provider {
             Provider::Local(_) | Provider::Remote(_) => anyhow::bail!("this location searches by name"),
             Provider::Drive(drive) => drive.search(path, text, filters, now, page, run),
+            Provider::Bucket(_) => anyhow::bail!(BUCKET_CANNOT),
         }
     }
 

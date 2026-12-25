@@ -213,9 +213,9 @@ fn a_bucket_is_added_browsed_and_written_without_asking_the_server(cx: &mut Test
 
     // A taken name asks, as anywhere else.
     copy(&view, cx, (None, "home"), &["home/a.txt"], (id, "bucket"));
-    wait_for(&view, cx, "the question", |workspace| workspace.transfer_question.is_some());
+    wait_for(&view, cx, "the question", |workspace| !workspace.transfer_questions.is_empty());
     view.read_with(cx, |workspace, _| {
-        let question = &workspace.transfer_question.as_ref().unwrap().question;
+        let question = &workspace.transfer_questions.front().unwrap().question;
         assert!(matches!(question, crate::transfer::Question::Conflict { name, .. } if name == "a.txt"), "{question:?}");
     });
     click(cx, "transfer-rename");
