@@ -204,8 +204,12 @@ jobs:
         run: |
           version=$(jq -er '.version' release-manifest.json)
           asset="boxbox-desktop-v${version}-windows-amd64.zip"
-          sha256sum "$asset" >> SHA256SUMS
-          jq --arg asset "$asset" '.desktop += ["windows-amd64"] | .assets += [$asset]' \
+          # Version-free copy: releases/latest/download/<name> always gets the newest ZIP.
+          latest="boxbox-desktop-windows-amd64.zip"
+          cp "$asset" "$latest"
+          sha256sum "$asset" "$latest" >> SHA256SUMS
+          jq --arg asset "$asset" --arg latest "$latest" \
+            '.desktop += ["windows-amd64"] | .assets += [$asset, $latest]' \
             release-manifest.json > manifest.tmp
           mv manifest.tmp release-manifest.json
       - name: Publish complete release
