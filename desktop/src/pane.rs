@@ -2,14 +2,20 @@
 //! Mirrors `lib/browse/location.svelte.ts` and `selection.svelte.ts`.
 
 use std::collections::HashSet;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use gpui::{Modifiers, Pixels, Point, UniformListScrollHandle};
 
+use crate::api::drive::search::{Filters, Scope};
 use crate::api::{Api, DriveStats, FileInfo, MountPoint};
+use crate::google::Refused;
 use crate::search;
 use crate::sort::{sort_files, Sort};
+
+/// How long a provider's own search runs before it shows that it is
+/// running, so a quick answer does not flash a spinner.
+pub const SPINNER_DELAY: Duration = Duration::from_millis(150);
 
 /// A folder in a pane's history, on the provider that holds it: a tab moves
 /// between this computer and paired servers.
@@ -129,6 +135,20 @@ pub enum Search {
     Loading,
     Done,
     Failed(String),
+    /// The provider stopped accepting this computer's sign-in; the reason
+    /// says to sign in again.
+    SignedOut(String),
+}
+
+/// How far the results of a provider's own search go, a page at a time.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum More {
+    /// Every result is in, or the search does not page.
+    None,
+    /// The provider has more after `next`.
+    Ready { next: String },
+    Loading { next: String, since: Instant },
+    Failed { next: String, error: String },
 }
 
 pub struct Pane {
@@ -155,8 +175,9 @@ pub struct Pane {
     /// Results stay in the search's own order, best match first, until a column is
     /// clicked; then they sort like a folder.
     search_sort: Option<Sort>,
-    /// Stops the walk of the search in flight.
-    search_cancel: Option<Arc<AtomicBool>>,
+    /// The search in flight, which stopping ends: a walk, or a provider's
+    /// own search and the pages it has still to send.
+    search_run: Option<Arc<search::Run>>,
     /// The folder's entries while `items` hold search results.
     folder_items: Arc<Vec<FileInfo>>,
     pub sort: Sort,
@@ -174,6 +195,14 @@ pub struct Pane {
     pub drives_busy: bool,
     /// Bumped per input change and request, so a late search response is ignored.
     pub search_generation: u64,
+    /// A provider's own search filters, kept until the pane opens another folder.
+    pub(crate) filters: Filters,
+    pub more: More,
+    /// When the search on its way was asked for.
+    search_since: Instant,
+    /// The moment a provider's own search counts dates back from, the same
+    /// for each of its pages.
+    pub(crate) searched_at: chrono::DateTime<chrono::Local>,
     pub list_scroll: UniformListScrollHandle,
     pub grid_scroll: UniformListScrollHandle,
     /// A history entry's view, put back when its listing arrives.
@@ -229,7 +258,7 @@ impl Pane {
             search_input: String::new(),
             search: Search::Off,
             search_sort: None,
-            search_cancel: None,
+            search_run: None,
             folder_items: Arc::default(),
             sort,
             view_mode,
@@ -242,6 +271,10 @@ impl Pane {
             busy: false,
             drives_busy: false,
             search_generation: 0,
+            filters: Filters::default(),
+            more: More::None,
+            search_since: Instant::now(),
+            searched_at: chrono::Local::now(),
             list_scroll: UniformListScrollHandle::new(),
             grid_scroll: UniformListScrollHandle::new(),
             restore: None,
@@ -428,6 +461,7 @@ impl Pane {
         self.search_input.clear();
         self.search = Search::Off;
         self.search_sort = None;
+        self.filters = Filters::default();
         // A search still in flight is for the old folder.
         self.invalidate_search();
         self.clear_selection();
@@ -504,8 +538,9 @@ impl Pane {
     /// Makes any search in flight stale and stops its walk.
     fn invalidate_search(&mut self) {
         self.search_generation += 1;
-        if let Some(cancel) = self.search_cancel.take() {
-            cancel.store(true, Ordering::Relaxed);
+        self.more = More::None;
+        if let Some(run) = self.search_run.take() {
+            run.stop();
         }
     }
 
@@ -558,6 +593,22 @@ impl Pane {
         self.is_searching() || self.path == crate::local::RECENT
     }
 
+    /// The muted words beside an item's name: where a search result is, then
+    /// what tells it apart from others with its name in its folder. None when
+    /// a row shows neither.
+    pub fn item_note(&self, item: &FileInfo) -> Option<String> {
+        let hint = self.api.twin(&item.path).map(|twin| twin.hint(item));
+        if !self.shows_locations() {
+            return hint;
+        }
+        let location = self.api.result_location(&self.path, &item.path);
+        Some(match hint {
+            Some(hint) if !location.is_empty() => format!("{location} · {hint}"),
+            Some(hint) => hint,
+            None => location,
+        })
+    }
+
     pub fn is_searching(&self) -> bool {
         !matches!(self.search, Search::Off)
     }
@@ -576,6 +627,7 @@ impl Pane {
                 self.clear_selection();
             }
             self.search = Search::Loading;
+            self.search_since = Instant::now();
             true
         } else {
             self.end_search();
@@ -598,14 +650,16 @@ impl Pane {
         }
     }
 
-    /// The query, request generation and stop flag for a search about to be sent.
-    pub fn begin_search(&mut self) -> Option<(u64, String, Arc<AtomicBool>)> {
+    /// The query, request generation and run for a search about to be sent.
+    pub fn begin_search(&mut self) -> Option<(u64, String, Arc<search::Run>)> {
         let query = search::active_query(&self.search_input)?.to_string();
         self.invalidate_search();
         self.search = Search::Loading;
-        let cancel = Arc::new(AtomicBool::new(false));
-        self.search_cancel = Some(cancel.clone());
-        Some((self.search_generation, query, cancel))
+        self.search_since = Instant::now();
+        self.searched_at = chrono::Local::now();
+        let run = Arc::new(search::Run::default());
+        self.search_run = Some(run.clone());
+        Some((self.search_generation, query, run))
     }
 
     /// Shows the matches found so far while the search goes on. Returns whether the
@@ -617,7 +671,7 @@ impl Pane {
 
     /// Like `finish_load`, for search results.
     pub fn finish_search(&mut self, result: anyhow::Result<Vec<FileInfo>>, view: View) -> bool {
-        self.search_cancel = None;
+        self.search_run = None;
         match result {
             Ok(items) => {
                 self.replace_items(items);
@@ -633,10 +687,126 @@ impl Pane {
         }
     }
 
+    /// Applies new filters for a provider's own search. Returns whether the
+    /// search should be sent again at once.
+    pub(crate) fn set_filters(&mut self, filters: Filters) -> bool {
+        if filters == self.filters {
+            return false;
+        }
+        self.filters = filters;
+        if !self.is_searching() {
+            return false;
+        }
+        // The results shown stay until the new ones come, as while typing.
+        self.invalidate_search();
+        self.search = Search::Loading;
+        self.search_since = Instant::now();
+        true
+    }
+
+    /// Like `finish_search`, for the first page of a provider's own search
+    /// asked for as `generation`, with where the next page starts. None when a
+    /// later search made it stale, else whether the view changed meanwhile.
+    pub fn finish_first_page(&mut self, generation: u64, result: anyhow::Result<(Vec<FileInfo>, Option<String>)>, view: View) -> Option<bool> {
+        if generation != self.search_generation {
+            return None;
+        }
+        let (result, next) = match result {
+            Ok((items, next)) => (Ok(items), next),
+            Err(error) => match error.downcast::<Refused>() {
+                Ok(Refused(reason)) => {
+                    self.signed_out(reason);
+                    return Some(false);
+                }
+                Err(error) => (Err(error), None),
+            },
+        };
+        let run = self.search_run.take();
+        let changed = self.finish_search(result, view);
+        self.more = match next {
+            Some(next) => {
+                // Its next pages go on with it, and stop with it.
+                self.search_run = run;
+                More::Ready { next }
+            }
+            None => More::None,
+        };
+        Some(changed)
+    }
+
+    /// The search, page and run to ask for next, when the provider has more.
+    pub fn begin_more(&mut self) -> Option<(u64, String, Arc<search::Run>)> {
+        let (Search::Done, More::Ready { next }, Some(run)) = (&self.search, &self.more, &self.search_run) else { return None };
+        let (next, run) = (next.clone(), run.clone());
+        self.more = More::Loading { next: next.clone(), since: Instant::now() };
+        Some((self.search_generation, next, run))
+    }
+
+    /// Adds a page asked for as `generation` after the results, leaving out
+    /// any already shown. None when a later search made it stale, else
+    /// whether the results need sorting again.
+    pub fn finish_more(&mut self, generation: u64, result: anyhow::Result<(Vec<FileInfo>, Option<String>)>, view: View) -> Option<bool> {
+        let More::Loading { next, .. } = &self.more else { return None };
+        let next = next.clone();
+        if generation != self.search_generation {
+            return None;
+        }
+        match result {
+            Ok((page, following)) => {
+                let shown: HashSet<&str> = self.items.iter().map(|item| item.path.as_str()).collect();
+                let fresh: Vec<FileInfo> = page.into_iter().filter(|item| !shown.contains(item.path.as_str())).collect();
+                let items = self.items.iter().cloned().chain(fresh).collect();
+                self.replace_items(items);
+                self.more = following.map_or(More::None, |next| More::Ready { next });
+                // A page arrives in the provider's order, after rows a column click sorted.
+                Some(view != self.search_view() || self.search_sort.is_some())
+            }
+            Err(error) => {
+                match error.downcast::<Refused>() {
+                    Ok(Refused(reason)) => self.signed_out(reason),
+                    Err(error) => self.more = More::Failed { next, error: format!("{error:#}") },
+                }
+                Some(false)
+            }
+        }
+    }
+
+    /// Google refused the account's sign-in while it searched: nothing it
+    /// found can be trusted to open, and signing in again is what helps.
+    fn signed_out(&mut self, reason: String) {
+        self.search_run = None;
+        self.items = Arc::default();
+        self.clear_selection();
+        self.more = More::None;
+        self.search = Search::SignedOut(reason);
+    }
+
+    /// Lets a page that failed be asked for again.
+    pub fn retry_more(&mut self) -> bool {
+        let More::Failed { next, .. } = &self.more else { return false };
+        self.more = More::Ready { next: next.clone() };
+        true
+    }
+
+    /// Whether the search field shows a search running. A provider's own
+    /// search shows it only after `SPINNER_DELAY`.
+    pub fn search_spinner(&self, now: Instant) -> bool {
+        match (&self.search, &self.more) {
+            (Search::Loading, _) => !self.api.capabilities().filters || now >= self.search_since + SPINNER_DELAY,
+            // Until a result shows, the wait is the whole search's.
+            (_, More::Loading { .. }) if self.items.is_empty() => now >= self.search_since + SPINNER_DELAY,
+            (_, More::Loading { since, .. }) => now >= *since + SPINNER_DELAY,
+            _ => false,
+        }
+    }
+
     /// What replaces an empty list: an icon and its message.
     pub fn placeholder(&self) -> Option<(&'static str, String)> {
         if !self.items.is_empty() {
             return None;
+        }
+        if self.api.capabilities().filters && self.is_searching() {
+            return self.drive_placeholder();
         }
         match &self.search {
             Search::Off if matches!(self.listing, Listing::Loaded) => {
@@ -651,7 +821,25 @@ impl Pane {
                     search::active_query(&self.search_input).unwrap_or_default()
                 ),
             )),
-            Search::Failed(error) => Some(("search", error.clone())),
+            Search::Failed(error) | Search::SignedOut(error) => Some(("search", error.clone())),
+        }
+    }
+
+    /// `placeholder` while Google Drive is searched.
+    fn drive_placeholder(&self) -> Option<(&'static str, String)> {
+        let query = search::active_query(&self.search_input).unwrap_or_default();
+        let searching = || (Instant::now() >= self.search_since + SPINNER_DELAY).then(|| ("search", String::from("Searching Google Drive…")));
+        match (&self.search, &self.more) {
+            (Search::Off, _) => None,
+            (Search::Loading, _) => searching(),
+            // Every result so far is hidden; the next page may have one to show.
+            (Search::Done, More::Ready { .. } | More::Loading { .. }) => searching(),
+            (Search::Done, More::Failed { error, .. }) | (Search::Failed(error), _) => Some(("search", format!("Could not search Google Drive: {error}"))),
+            (Search::Done, More::None) => Some(("search", match self.filters.scope {
+                Scope::Everywhere => format!("Nothing in Google Drive matches “{query}”"),
+                Scope::ThisFolder => format!("Nothing directly in this folder matches “{query}”"),
+            })),
+            (Search::SignedOut(reason), _) => Some(("search", reason.clone())),
         }
     }
 
@@ -854,6 +1042,15 @@ impl Pane {
             .filter(|item| !item.is_dir && self.selected.contains(&item.path))
             .map(|item| item.size)
             .sum()
+    }
+}
+
+/// A closed tab or split leaves its search: it stops.
+impl Drop for Pane {
+    fn drop(&mut self) {
+        if let Some(run) = self.search_run.take() {
+            run.stop();
+        }
     }
 }
 
@@ -1143,10 +1340,10 @@ mod tests {
         pane.set_search_input("cat".into());
         assert_ne!(stale, pane.search_generation);
         // The walk for the old text is told to stop.
-        assert!(cancel.load(Ordering::Relaxed));
+        assert!(cancel.stopped());
         // The workspace drops responses whose generation no longer matches.
         let (current, query, cancel) = pane.begin_search().unwrap();
-        assert!(!cancel.load(Ordering::Relaxed));
+        assert!(!cancel.stopped());
         assert_eq!(query, "cat");
         assert_eq!(current, pane.search_generation);
         assert!(matches!(pane.search, Search::Loading));
@@ -1247,9 +1444,193 @@ mod tests {
         pane.set_search_input("ab".into());
         let (stale, _, cancel) = pane.begin_search().unwrap();
         assert!(pane.navigate("e".into()));
-        assert!(cancel.load(Ordering::Relaxed));
+        assert!(cancel.stopped());
         assert!(!pane.is_searching() && pane.search_input.is_empty());
         assert_ne!(stale, pane.search_generation);
         assert!(pane.items.is_empty());
+    }
+
+    struct Offline;
+
+    impl crate::api::drive::DriveEngine for Offline {
+        fn list(&self, _: &str) -> anyhow::Result<Vec<crate::api::drive::DriveFile>> {
+            anyhow::bail!("offline")
+        }
+        fn shared_with_me(&self) -> anyhow::Result<Vec<crate::api::drive::DriveFile>> {
+            anyhow::bail!("offline")
+        }
+        fn search(&self, _: &crate::api::drive::search::Query, _: Option<&str>) -> anyhow::Result<crate::api::drive::search::Page> {
+            anyhow::bail!("offline")
+        }
+        fn get(&self, _: &str) -> anyhow::Result<crate::api::drive::DriveFile> {
+            anyhow::bail!("offline")
+        }
+        fn quota(&self) -> anyhow::Result<crate::api::drive::Quota> {
+            anyhow::bail!("offline")
+        }
+        fn open(&self, _: &str, _: Option<&str>) -> anyhow::Result<Box<dyn std::io::Read + Send>> {
+            anyhow::bail!("offline")
+        }
+        fn thumbnail(&self, _: &str, _: u32) -> anyhow::Result<Vec<u8>> {
+            anyhow::bail!("offline")
+        }
+        fn offers(&self) -> crate::api::drive::Offers {
+            crate::api::drive::Offers { thumbnails: true, search: true }
+        }
+    }
+
+    fn drive_pane() -> Pane {
+        let api = Arc::new(Api::google_drive("drive-1".into(), "ann@example.com".into(), Box::new(Offline)));
+        let mut pane = Pane::with_api(0, "my-drive".into(), api, false, Sort::default(), ViewMode::List);
+        load(&mut pane, vec![hit("my-drive/a")]);
+        pane
+    }
+
+    fn page(paths: &[&str], next: Option<&str>) -> anyhow::Result<(Vec<FileInfo>, Option<String>)> {
+        Ok((paths.iter().map(|path| hit(path)).collect(), next.map(str::to_string)))
+    }
+
+    #[test]
+    fn pages_follow_on_one_at_a_time_until_the_provider_has_no_more() {
+        let mut pane = drive_pane();
+        pane.set_search_input("report".into());
+        let (generation, _, _) = pane.begin_search().unwrap();
+        let view = pane.search_view();
+        assert_eq!(pane.finish_first_page(generation, page(&["my-drive/x/a", "my-drive/b"], Some("p2")), view), Some(false));
+        assert_eq!(pane.more, More::Ready { next: "p2".into() });
+        assert_eq!(pane.begin_more().map(|(at, next, _)| (at == generation, next)), Some((true, "p2".into())));
+        assert!(pane.begin_more().is_none(), "one page at a time");
+        // A result the last page already brought is not shown twice.
+        assert_eq!(pane.finish_more(generation, page(&["my-drive/b", "my-drive/c"], None), view), Some(false));
+        assert_eq!(pane.items.iter().map(|item| item.path.as_str()).collect::<Vec<_>>(), ["my-drive/x/a", "my-drive/b", "my-drive/c"]);
+        assert_eq!(pane.more, More::None);
+        assert!(pane.begin_more().is_none());
+    }
+
+    #[test]
+    fn a_page_for_an_older_search_is_dropped() {
+        let mut pane = drive_pane();
+        pane.set_search_input("old".into());
+        let (stale, _, _) = pane.begin_search().unwrap();
+        pane.set_search_input("new".into());
+        let view = pane.search_view();
+        assert_eq!(pane.finish_first_page(stale, page(&["my-drive/old"], None), view), None);
+        assert!(pane.items.is_empty() && matches!(pane.search, Search::Loading), "still waiting for the new text");
+
+        let (current, _, _) = pane.begin_search().unwrap();
+        pane.finish_first_page(current, page(&["my-drive/new"], Some("p2")), view);
+        let (asked, _, _) = pane.begin_more().unwrap();
+        // A filter changes while the next page is on its way.
+        assert!(pane.set_filters(Filters { scope: Scope::ThisFolder, ..Filters::default() }));
+        assert_eq!(pane.more, More::None);
+        assert_eq!(pane.finish_more(asked, page(&["my-drive/new-2"], None), view), None);
+        assert_eq!(pane.items.iter().map(|item| item.path.as_str()).collect::<Vec<_>>(), ["my-drive/new"], "shown until the new answer");
+
+        let (current, _, _) = pane.begin_search().unwrap();
+        pane.finish_first_page(current, page(&["my-drive/new"], Some("p2")), view);
+        pane.begin_more().unwrap();
+        assert_eq!(pane.finish_more(current, Err(anyhow::anyhow!("cannot reach Google")), view), Some(false));
+        assert_eq!(pane.more, More::Failed { next: "p2".into(), error: "cannot reach Google".into() });
+        assert!(pane.retry_more() && pane.begin_more().is_some());
+    }
+
+    #[test]
+    fn filters_search_again_and_last_until_another_folder_opens() {
+        let mut pane = drive_pane();
+        let names_only = Filters { within: crate::api::drive::search::Within::Names, ..Filters::default() };
+        assert!(!pane.set_filters(names_only), "nothing to search yet");
+        pane.set_search_input("ab".into());
+        pane.clear_search();
+        assert_eq!(pane.filters, names_only, "clearing the text keeps them");
+        pane.set_search_input("ab".into());
+        assert!(!pane.set_filters(names_only));
+        assert!(pane.set_filters(Filters::default()));
+        pane.set_filters(names_only);
+        pane.navigate("my-drive/d1".into());
+        assert_eq!(pane.filters, Filters::default());
+    }
+
+    #[test]
+    fn a_drive_search_shows_it_is_running_only_after_a_moment() {
+        let mut local = pane_in_folder();
+        local.set_search_input("ab".into());
+        assert!(local.search_spinner(Instant::now()), "a name search shows it at once, as before");
+        assert_eq!(local.placeholder().unwrap().1, "Searching...");
+
+        let mut pane = drive_pane();
+        pane.set_search_input("ab".into());
+        let now = Instant::now();
+        assert!(!pane.search_spinner(now));
+        assert!(pane.placeholder().is_none());
+        assert!(pane.search_spinner(now + SPINNER_DELAY));
+        std::thread::sleep(SPINNER_DELAY);
+        assert_eq!(pane.placeholder().unwrap().1, "Searching Google Drive…");
+
+        let (generation, _, _) = pane.begin_search().unwrap();
+        let view = pane.search_view();
+        pane.finish_first_page(generation, page(&[], None), view);
+        assert_eq!(pane.placeholder().unwrap().1, "Nothing in Google Drive matches “ab”");
+        pane.set_filters(Filters { scope: Scope::ThisFolder, ..Filters::default() });
+        let (generation, _, _) = pane.begin_search().unwrap();
+        pane.finish_first_page(generation, page(&[], None), view);
+        assert_eq!(pane.placeholder().unwrap().1, "Nothing directly in this folder matches “ab”");
+        let (generation, _, _) = pane.begin_search().unwrap();
+        pane.finish_first_page(generation, Err(anyhow::anyhow!("cannot reach Google")), view);
+        assert_eq!(pane.placeholder().unwrap().1, "Could not search Google Drive: cannot reach Google");
+    }
+
+    #[test]
+    fn a_search_and_its_next_pages_stop_when_it_is_replaced_or_left() {
+        let changes: [fn(&mut Pane); 3] = [
+            |pane| {
+                pane.set_search_input("reports".into());
+            },
+            |pane| {
+                pane.set_filters(Filters { scope: Scope::ThisFolder, ..Filters::default() });
+            },
+            |pane| {
+                pane.navigate("my-drive/d1".into());
+            },
+        ];
+        for change in changes {
+            let mut pane = drive_pane();
+            pane.set_search_input("report".into());
+            let (generation, _, stop) = pane.begin_search().unwrap();
+            let view = pane.search_view();
+            pane.finish_first_page(generation, page(&["my-drive/a1"], Some("p2")), view);
+            let (_, _, next) = pane.begin_more().unwrap();
+            assert!(Arc::ptr_eq(&stop, &next) && !stop.stopped(), "one run for the search and its pages");
+            change(&mut pane);
+            assert!(stop.stopped(), "the old search asks for nothing more");
+        }
+        // As when its tab closes.
+        let mut pane = drive_pane();
+        pane.set_search_input("report".into());
+        let (_, _, stop) = pane.begin_search().unwrap();
+        drop(pane);
+        assert!(stop.stopped());
+    }
+
+    #[test]
+    fn a_page_of_only_hidden_results_keeps_the_search_running() {
+        let mut pane = drive_pane();
+        pane.set_search_input("ab".into());
+        let (generation, _, _) = pane.begin_search().unwrap();
+        let view = pane.search_view();
+        // What the workspace does: the hidden result is arranged away before the page applies.
+        let hidden = FileInfo { hidden: crate::api::Hidden::Inside, ..hit("my-drive/secret/ab") };
+        pane.finish_first_page(generation, Ok((arrange(vec![hidden], view), Some("p2".into()))), view);
+        assert!(pane.items.is_empty() && pane.placeholder().is_none(), "no message before the spinner's moment");
+        std::thread::sleep(SPINNER_DELAY);
+        pane.begin_more().unwrap();
+        assert!(pane.search_spinner(Instant::now()), "the wait counts from the search, not the page");
+        assert_eq!(pane.placeholder().unwrap().1, "Searching Google Drive…");
+
+        pane.finish_more(generation, Err(anyhow::anyhow!("cannot reach Google")), view);
+        assert_eq!(pane.placeholder().unwrap().1, "Could not search Google Drive: cannot reach Google");
+        assert!(pane.retry_more() && pane.begin_more().is_some());
+        assert_eq!(pane.placeholder().unwrap().1, "Searching Google Drive…");
+        pane.finish_more(generation, page(&[], None), view);
+        assert_eq!(pane.placeholder().unwrap().1, "Nothing in Google Drive matches “ab”", "once there are no more pages");
     }
 }

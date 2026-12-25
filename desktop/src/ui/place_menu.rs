@@ -152,6 +152,7 @@ impl Workspace {
                 }));
                 items
             }
+            Place::SearchFilter { pane, menu } => self.search_filter_items(*pane, *menu, cx),
             Place::TrashItems => {
                 let selected = self.selected_trash();
                 let restorable = selected.iter().any(|item| item.can_restore);

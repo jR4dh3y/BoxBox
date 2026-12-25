@@ -22,6 +22,7 @@ use serde_json::{json, Value};
 use super::detect::Remote;
 use super::rcd::{Rcd, Refusal};
 use super::{Locked, NotInRclone, Removed};
+use crate::api::drive::search::{Page, Query};
 use crate::api::drive::{DriveEngine, DriveFile, Gone, Offers, Quota, Shortcut, FOLDER, SHORTCUT};
 use crate::api::{Unavailable, WebOnly};
 use crate::transfer::TempDir;
@@ -77,7 +78,7 @@ impl DriveEngine for RcloneEngine {
         let mut seen = self.seen();
         let mut files = Vec::with_capacity(listing.list.len());
         for listed in listing.list {
-            let (file, target) = listed.into_files();
+            let (file, target) = listed.into_files(folder);
             if let Some(target) = target {
                 seen.insert(target.id.clone(), target);
             }
@@ -85,6 +86,16 @@ impl DriveEngine for RcloneEngine {
             files.push(file);
         }
         Ok(files)
+    }
+
+    fn shared_with_me(&self) -> Result<Vec<DriveFile>> {
+        anyhow::bail!("BoxBox does not list Shared with me through rclone")
+    }
+
+    /// Not offered: rclone's `query` reads every page of results before it
+    /// answers, and searches past the remote's root.
+    fn search(&self, _: &Query, _: Option<&str>) -> Result<Page> {
+        anyhow::bail!("BoxBox does not search Google Drive through rclone")
     }
 
     fn get(&self, id: &str) -> Result<DriveFile> {
@@ -154,7 +165,7 @@ impl DriveEngine for RcloneEngine {
     }
 
     fn offers(&self) -> Offers {
-        Offers { thumbnails: false }
+        Offers { thumbnails: false, search: false }
     }
 }
 
@@ -177,15 +188,16 @@ struct Listed {
 }
 
 impl Listed {
-    /// The item and, for a shortcut, its target. rclone lists a shortcut as
-    /// its target under the shortcut's name, with the ID `<target>\t<shortcut>`,
-    /// and one whose target is gone with its own ID and a type of its own.
-    fn into_files(self) -> (DriveFile, Option<DriveFile>) {
+    /// The item, listed in `folder`, and for a shortcut its target. rclone
+    /// lists a shortcut as its target under the shortcut's name, with the ID
+    /// `<target>\t<shortcut>`, and one whose target is gone with its own ID
+    /// and a type of its own.
+    fn into_files(self, folder: &str) -> (DriveFile, Option<DriveFile>) {
         let Listed { name, size, mime_type, mod_time, is_dir, id } = self;
         let modified = mod_time.as_deref().and_then(|time| chrono::DateTime::parse_from_rfc3339(time).ok()).map(|time| time.timestamp_millis());
         let mime_type = if is_dir { FOLDER.to_string() } else { mime_type };
         let size = u64::try_from(size).ok().filter(|_| !is_dir);
-        let file = |id: &str, mime_type: &str, shortcut: Option<Shortcut>| DriveFile {
+        let file = |id: &str, mime_type: &str, shortcut: Option<Shortcut>, parent: Option<String>| DriveFile {
             id: id.to_string(),
             name: name.clone(),
             mime_type: mime_type.to_string(),
@@ -196,14 +208,17 @@ impl Listed {
             owners: Vec::new(),
             can_download: true,
             shortcut,
+            parent,
         };
+        let parent = Some(folder.to_string());
         match id.split_once('\t') {
             Some((target, shortcut)) => {
                 let to = Shortcut { target_id: target.to_string(), target_mime_type: Some(mime_type.clone()) };
-                (file(shortcut, SHORTCUT, Some(to)), Some(file(target, &mime_type, None)))
+                // Where the target itself is, rclone does not say.
+                (file(shortcut, SHORTCUT, Some(to), parent), Some(file(target, &mime_type, None, None)))
             }
-            None if mime_type == DANGLING => (file(&id, SHORTCUT, None), None),
-            None => (file(&id, &mime_type, None), None),
+            None if mime_type == DANGLING => (file(&id, SHORTCUT, None, parent), None),
+            None => (file(&id, &mime_type, None, parent), None),
         }
     }
 }
@@ -523,7 +538,7 @@ mod tests {
         let drive = api.drives().unwrap().remove(0);
         assert_eq!((drive.total_bytes, drive.used_bytes, drive.display_name()), (15_000_000_000, 2_500_000, "Personal Drive"));
         let can = api.capabilities();
-        assert!(can.download && !can.thumbnails && !can.search && !can.writable && !can.unique_names, "{can:?}");
+        assert!(can.download && !can.thumbnails && !can.search && !can.filters && !can.writable && !can.unique_names, "{can:?}");
         assert!(api.thumbnail("my-drive/dupB", 64, 64).is_err());
         assert_eq!(inputs(&rclone, "operations/about"), [json!({"fs": "Personal Drive,root_folder_id=root:"})]);
     }

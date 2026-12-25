@@ -25,6 +25,7 @@ impl Workspace {
                 .gap(px(8.))
                 .child(icon(glyph, 32., alpha(TEXT_MUTED, 0.5)))
                 .child(div().text_13().text_color(c(TEXT_MUTED)).child(message))
+                .children(self.search_action(target, cx))
                 .into_any_element();
         }
         let width = self.pane_width(target, window);
@@ -42,6 +43,7 @@ impl Workspace {
                     cx.processor(move |this, range: std::ops::Range<usize>, _window, cx| {
                         let _span = crate::profile::span("grid rows").with(|| format!("{} rows", range.len()));
                         let count = this.pane_by_id(target.0).map_or(0, |pane| pane.items.len());
+                        this.request_more_results(target, (range.end * columns).min(count), cx);
                         range
                             .map(|row| {
                                 let start = row * columns;
@@ -122,13 +124,11 @@ impl Workspace {
         .icon(style.glyph)
         .tint(style.tint, style.emblem)
         .image(image)
-        .detail(match (pane.shows_locations(), pane.api.twin(&item.path), is_dir) {
-            // A search result says where it is; one sharing its name with another,
-            // what sets it apart; a file in its folder, how big.
-            (true, _, _) => crate::search::location(&pane.path, &item.path).to_string().into(),
-            (false, Some(twin), _) => twin.hint(&item).into(),
-            (false, None, true) => gpui::SharedString::default(),
-            (false, None, false) => file_size(item.size).into(),
+        .detail(match (pane.item_note(&item), is_dir) {
+            // A file with nothing to note says how big it is.
+            (Some(note), _) => note.into(),
+            (None, true) => gpui::SharedString::default(),
+            (None, false) => file_size(item.size).into(),
         })
         .badge(thumbnail.as_ref().and_then(|_| self.app_badge(&pane.api, &item, metrics.theme_icon())))
         .peek(self.peek_cards(&pane.api, &item, style.emblem, metrics.peek_icon()))

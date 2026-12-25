@@ -28,6 +28,7 @@ use gpui::{
 
 use crate::api::Api;
 use crate::api::FileInfo;
+use crate::components::ToastKind;
 use crate::theme::*;
 use crate::workspace::operations::PaneTarget;
 use crate::workspace::Workspace;
@@ -91,12 +92,12 @@ pub fn draggable<E: StatefulInteractiveElement>(
             {
                 let scale = window.scale_factor().ceil().max(1.) as u32;
                 let picture = files.first().and_then(|first| workspace.upgrade()?.read(cx).drag_picture(&api, first)).and_then(|image| icon::compose(&image, files.len(), scale));
-                start(files, api.clone(), picture, cx);
+                start(files, api.clone(), picture, workspace.clone(), cx);
             }
             #[cfg(windows)]
             {
                 let _ = window;
-                windows::prepare(files, api.clone(), cx);
+                windows::prepare(files, api.clone(), workspace.clone(), cx);
             }
             cx.new(|_| DragPreview { label: label.into(), grip })
         },
@@ -104,7 +105,7 @@ pub fn draggable<E: StatefulInteractiveElement>(
 }
 
 #[cfg(target_os = "linux")]
-fn start(files: Vec<FileInfo>, api: Arc<Api>, picture: Option<icon::DragIcon>, cx: &mut App) {
+fn start(files: Vec<FileInfo>, api: Arc<Api>, picture: Option<icon::DragIcon>, workspace: WeakEntity<Workspace>, cx: &mut App) {
     #[cfg(target_os = "linux")]
     if let Some(drag) = wayland_drag(cx) {
         drag.pending = None;
@@ -112,7 +113,7 @@ fn start(files: Vec<FileInfo>, api: Arc<Api>, picture: Option<icon::DragIcon>, c
     if files.is_empty() {
         return;
     }
-    let prepare: Prepare = Box::new(move || stage(&api, &files));
+    let prepare = staging(api, files, workspace, cx);
     match cx.compositor_name() {
         "X11" => {
             std::thread::spawn(move || {
@@ -192,17 +193,57 @@ pub fn moved(event: &DragMoveEvent<DraggedItem>, window: &mut Window, cx: &mut A
 /// Names the temporary folder of each staged drag.
 const STAGE_PREFIX: &str = "boxbox-gpui-drag-";
 
+/// Stages `files` once another app asks for them. That app cannot say what
+/// failed or what was left out, so the window does.
+fn staging(api: Arc<Api>, files: Vec<FileInfo>, workspace: WeakEntity<Workspace>, cx: &mut App) -> Prepare {
+    let (tell, heard) = async_channel::bounded::<(ToastKind, String)>(1);
+    cx.spawn(async move |cx| {
+        if let Ok((kind, message)) = heard.recv().await {
+            let _ = workspace.update(cx, |workspace, cx| workspace.notify(kind, message, cx));
+        }
+    })
+    .detach();
+    Box::new(move || {
+        let staged = stage(&api, &files);
+        let notice = match &staged {
+            Ok(staged) => left_out_notice(&staged.left_out).map(|message| (ToastKind::Info, message)),
+            Err(error) => Some((ToastKind::Error, format!("The drag to the other app failed: {error:#}"))),
+        };
+        if let Some(notice) = notice {
+            let _ = tell.try_send(notice);
+        }
+        staged.map(|staged| staged.paths)
+    })
+}
+
+/// What a drag did not copy, by name, or `None` when it copied everything.
+fn left_out_notice(names: &[String]) -> Option<String> {
+    let named = match names {
+        [] => return None,
+        [name] => format!("“{name}”"),
+        [name, rest @ ..] => format!("“{name}” and {} more", rest.len()),
+    };
+    Some(format!("Left out {named}: shortcuts to folders and items that cannot be downloaded stay in Google Drive."))
+}
+
+/// Files ready for another app, and the names left out of them.
+struct Staged {
+    paths: Vec<PathBuf>,
+    left_out: Vec<String>,
+}
+
 /// Remote files are staged for other apps; local files keep their original filesystem paths.
-fn stage(api: &Arc<Api>, files: &[FileInfo]) -> Result<Vec<PathBuf>> {
+fn stage(api: &Arc<Api>, files: &[FileInfo]) -> Result<Staged> {
     if api.is_local() {
-        return files
+        let paths = files
             .iter()
             // The entries themselves: a dragged link is the link, not its target.
             .map(|item| {
                 api.entry_path(&item.path)?
                     .context("local file has no filesystem path")
             })
-            .collect();
+            .collect::<Result<_>>()?;
+        return Ok(Staged { paths, left_out: Vec::new() });
     }
     let stamp = SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos();
     // Only this user may read authenticated downloads, whatever the umask.
@@ -215,7 +256,8 @@ fn stage(api: &Arc<Api>, files: &[FileInfo]) -> Result<Vec<PathBuf>> {
         builder
     };
     builder.create(&dir).with_context(|| format!("cannot create {}", dir.display()))?;
-    let files: Result<Vec<_>> = match api.capabilities().unique_names {
+    let mut left_out = Vec::new();
+    let paths: Result<Vec<_>> = match api.capabilities().unique_names {
         true => files.iter().map(|item| api.download(item, &dir)).collect(),
         // Each in a folder of its own, since two may share a name: Docs
         // converted, folders walked, and what gives no bytes left out.
@@ -224,14 +266,21 @@ fn stage(api: &Arc<Api>, files: &[FileInfo]) -> Result<Vec<PathBuf>> {
             .enumerate()
             .filter_map(|(index, item)| {
                 let folder = dir.join(index.to_string());
-                std::fs::create_dir(&folder).map_err(anyhow::Error::from).and_then(|()| crate::transfer::copy_out(api, item, &folder)).transpose()
+                std::fs::create_dir(&folder)
+                    .map_err(anyhow::Error::from)
+                    .and_then(|()| crate::transfer::copy_out(api, item, &folder))
+                    .map(|copied| {
+                        left_out.extend(copied.left_out);
+                        copied.path
+                    })
+                    .transpose()
             })
             .collect(),
     };
-    if files.is_err() {
+    if paths.is_err() {
         let _ = std::fs::remove_dir_all(dir);
     }
-    files
+    Ok(Staged { paths: paths?, left_out })
 }
 
 /// `text/uri-list`: one percent-encoded `file://` URI per line, CRLF-terminated.
@@ -263,6 +312,36 @@ fn encode_path(path: &Path) -> String {
 #[cfg(all(test, target_os = "linux"))]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_drag_names_what_it_left_out() {
+        assert_eq!(left_out_notice(&[]), None);
+        let one = left_out_notice(&["Survey".into()]).unwrap();
+        assert_eq!(one, "Left out “Survey”: shortcuts to folders and items that cannot be downloaded stay in Google Drive.");
+        let three = left_out_notice(&["Survey".into(), "Docs link".into(), "Old paper".into()]).unwrap();
+        assert!(three.starts_with("Left out “Survey” and 2 more:"), "{three}");
+    }
+
+    #[test]
+    fn a_drive_folder_is_staged_with_what_it_left_out_named() {
+        use crate::api::drive::files_test::{entry, listing};
+        use crate::google::fake::{FakeServer, Reply};
+        let server = FakeServer::start(|request| match (request.path(), request.query("q").as_deref()) {
+            ("/drive/v3/files", Some("'root' in parents and trashed = false")) => listing(&[entry("p", "Project", "application/vnd.google-apps.folder", "")]),
+            ("/drive/v3/files", Some("'p' in parents and trashed = false")) => {
+                listing(&[entry("n", "notes.txt", "text/plain", r#","size":"5""#), entry("f", "Survey", "application/vnd.google-apps.form", "")])
+            }
+            ("/drive/v3/files/n", _) => Reply::bytes("text/plain", &b"notes"[..]),
+            _ => Reply::status(404, "{}"),
+        });
+        let (_session, drive) = crate::transfer::drive_copy_test::signed_in(&server);
+        let project = drive.list("my-drive").unwrap().remove(0);
+        let staged = stage(&drive, &[project]).unwrap();
+        assert_eq!(staged.left_out, ["Survey"]);
+        let [folder] = staged.paths.as_slice() else { panic!("one folder: {:?}", staged.paths) };
+        assert_eq!(std::fs::read_to_string(folder.join("notes.txt")).unwrap(), "notes");
+        std::fs::remove_dir_all(folder.parent().and_then(Path::parent).unwrap()).unwrap();
+    }
 
     #[test]
     fn uri_list_encodes_each_path() {
