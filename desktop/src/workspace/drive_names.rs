@@ -18,12 +18,9 @@ use crate::devices::Volume;
 pub(crate) struct DriveKey(String);
 
 impl DriveKey {
-    /// A drive of a provider, by its root name: this computer's or a server's.
+    /// A drive of a provider, by its root name: this computer's, a server's or a Google account's.
     pub fn root(api: &Api, name: &str) -> Self {
-        match api.server_url() {
-            Some(url) => Self(format!("drive:{url} {name}")),
-            None => Self(format!("drive:{name}")),
-        }
+        Self(format!("drive:{}", api.identity().scoped(name)))
     }
 
     /// A disk, phone or share, by its filesystem UUID or network location.
@@ -72,11 +69,12 @@ impl Workspace {
             Storage::Drive(drive) => Some((DriveKey::root(&self.home.api, &drive.name), drive.display_name().to_string())),
             Storage::Volume(volume) => Some((DriveKey::volume(volume), volume.name.clone())),
             Storage::ServerDrive { api, drive, .. } => Some((DriveKey::root(api, &drive.name), drive.display_name().to_string())),
+            Storage::GoogleDrive { api, .. } => Some((DriveKey::root(api, crate::api::drive::MY_DRIVE), crate::workspace::google_drive::DIRECT_LABEL.to_string())),
             // The URL as `Api` keeps it, so the key matches once the server answers.
             Storage::Remembered { server, drive, .. } => {
                 Some((DriveKey(format!("drive:{} {}", server.url.trim_end_matches('/'), drive.name)), drive.display_name().to_string()))
             }
-            Storage::Server { .. } => None,
+            Storage::Server { .. } | Storage::GoogleAccount { .. } => None,
         }
     }
 

@@ -1,17 +1,20 @@
 //! The Overview: every drive the window can open, in one list that the cards,
 //! the table, the sidebar and the status bar share. This computer's drives and
-//! devices come first, then each paired server's drives, as if they were local.
+//! devices come first, then each paired server's drives, as if they were local,
+//! then each Google Drive this computer signs in to itself.
 
 use std::sync::Arc;
 
 use gpui::{Context, Window};
 
+use crate::api::drive::MY_DRIVE;
 use crate::api::{Api, DriveStats, MountPoint};
 use crate::components::skeleton::Wait;
 use crate::components::{DriveInfo, DriveState, Usage};
 use crate::devices::{Kind, State, Volume};
 use crate::pane::Load;
-use crate::settings_state::SavedConnection;
+use crate::settings_state::{DriveConnection, ServerConnection};
+use crate::workspace::google_drive::{self, DIRECT_LABEL};
 use crate::workspace::servers::{RememberedDrive, ServerState};
 use crate::workspace::Workspace;
 
@@ -35,13 +38,19 @@ pub(crate) enum Storage {
     /// A disk, phone or share the system reports.
     Volume(Volume),
     /// A drive on a paired server.
-    ServerDrive { server: SavedConnection, api: Arc<Api>, drive: DriveStats },
+    ServerDrive { server: ServerConnection, api: Arc<Api>, drive: DriveStats },
     /// A saved server whose drives are not known: connecting, unpaired or offline,
     /// with the server's own words when it gave any.
-    Server { server: SavedConnection, status: &'static str, reason: Option<String> },
+    Server { server: ServerConnection, status: &'static str, reason: Option<String> },
     /// A drive a server had at the last run, in its place until the server
     /// answers, or with the reason it did not.
-    Remembered { server: SavedConnection, drive: RememberedDrive, status: &'static str, reason: Option<String>, wait: Wait },
+    Remembered { server: ServerConnection, drive: RememberedDrive, status: &'static str, reason: Option<String>, wait: Wait },
+    /// My Drive of a Google account signed in on this computer, with its
+    /// space once Google has reported it.
+    GoogleDrive { account: DriveConnection, api: Arc<Api>, drive: Option<DriveStats> },
+    /// A Google account whose drive is not open: connecting, signed out or
+    /// unreachable, with Google's words when it gave any.
+    GoogleAccount { account: DriveConnection, status: &'static str, reason: Option<String> },
 }
 
 pub(crate) fn volume_glyph(volume: &Volume) -> &'static str {
@@ -118,6 +127,28 @@ impl Storage {
                 device: drive.device.clone(),
                 fs_type: drive.fs_type.clone(),
             },
+            Storage::GoogleDrive { account, api, drive } => DriveInfo {
+                name: DIRECT_LABEL.into(),
+                glyph: "cloud",
+                // No usage to draw before Google reports the space, or for an account without a limit.
+                state: match drive {
+                    Some(drive) if drive.total_bytes > 0 => usage(drive),
+                    _ => DriveState::Status { status: "Connected".into(), size: None },
+                },
+                read_only: !api.capabilities().writable,
+                origin: Some(account.account_email.clone().into()),
+                device: None,
+                fs_type: None,
+            },
+            Storage::GoogleAccount { account, status, .. } => DriveInfo {
+                name: DIRECT_LABEL.into(),
+                glyph: "cloud",
+                state: DriveState::Status { status: (*status).into(), size: None },
+                read_only: false,
+                origin: Some(account.account_email.clone().into()),
+                device: None,
+                fs_type: None,
+            },
         }
     }
 
@@ -127,7 +158,8 @@ impl Storage {
         match self {
             Storage::Drive(drive) => Arc::ptr_eq(api, &workspace.home.api) && under(&drive.name),
             Storage::ServerDrive { api: server, drive, .. } => Arc::ptr_eq(api, server) && under(&drive.name),
-            Storage::Volume(_) | Storage::Server { .. } | Storage::Remembered { .. } => false,
+            Storage::GoogleDrive { api: account, .. } => Arc::ptr_eq(api, account) && under(MY_DRIVE),
+            Storage::Volume(_) | Storage::Server { .. } | Storage::Remembered { .. } | Storage::GoogleAccount { .. } => false,
         }
     }
 }
@@ -164,9 +196,21 @@ impl Workspace {
             }
             storage.extend(remembered.iter().map(|drive| {
                 // The one the user opened says it is on its way.
-                let status = if self.servers.is_wanted(&server.id, Some(&drive.name)) { "Opening…" } else { status };
+                let status = if self.pending_opens.opens_server_drive(&server.id, &drive.name) { "Opening…" } else { status };
                 Storage::Remembered { server: server.clone(), drive: drive.clone(), status, reason: reason.clone(), wait }
             }));
+        }
+        for account in &self.desktop_settings.google_drives {
+            let (status, reason) = match self.google_drives.state(&account.id) {
+                Some(google_drive::DriveState::Ready { api, drive }) => {
+                    storage.push(Storage::GoogleDrive { account: account.clone(), api: api.clone(), drive: drive.clone() });
+                    continue;
+                }
+                Some(google_drive::DriveState::Connecting(_)) | None => ("Connecting…", None),
+                Some(google_drive::DriveState::SignedOut(reason)) => ("Signed out", Some(reason.clone())),
+                Some(google_drive::DriveState::Offline(reason)) => ("Can’t reach Google", Some(reason.clone())),
+            };
+            storage.push(Storage::GoogleAccount { account: account.clone(), status, reason });
         }
         Some(storage)
     }
@@ -182,6 +226,8 @@ impl Workspace {
             Storage::Server { server, .. } => self.connect_server(server, true, cx),
             // Opens when the server answers, or tries a failed one again.
             Storage::Remembered { server, drive, .. } => self.open_server_drive_when_ready(server, Some(drive.name), cx),
+            Storage::GoogleDrive { api, .. } => self.navigate_to(self.active_pane, api, MY_DRIVE.to_string(), cx),
+            Storage::GoogleAccount { account, .. } => self.open_google_drive(account, cx),
         }
     }
 }

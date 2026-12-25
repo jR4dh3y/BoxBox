@@ -36,7 +36,7 @@ pub(crate) enum DropTarget {
     Favorites,
 }
 
-/// The provider a sidebar entry belongs to: this computer or a paired server.
+/// The provider a sidebar entry belongs to: this computer, a paired server or a Google account.
 /// Two handles to one provider are the same place.
 #[derive(Clone)]
 pub(crate) struct Provider(pub Arc<Api>);
@@ -51,7 +51,7 @@ impl Eq for Provider {}
 
 impl std::fmt::Debug for Provider {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        formatter.write_str(self.0.server_url().unwrap_or("local"))
+        write!(formatter, "{:?}", self.0.identity())
     }
 }
 
@@ -315,15 +315,17 @@ impl Workspace {
             }
         }
         let allowed = match (origin, &target) {
-            (Origin::Window, DropTarget::Trash) => self.drag_drop.source.as_ref().is_some_and(|source| source.api.is_local()),
+            (Origin::Window, DropTarget::Trash) => self.drag_drop.source.as_ref().is_some_and(|source| source.api.capabilities().trash),
             (Origin::Outside, DropTarget::Trash) => true,
             (_, DropTarget::Back(pane)) => self.pane_by_id(pane.0).is_some_and(|pane| pane.can_go_back()),
-            (Origin::Window, DropTarget::Favorites) => self.drag_drop.source.as_ref().is_some_and(|source| source.items.iter().any(|item| item.is_dir)),
+            (Origin::Window, DropTarget::Favorites) => self.drag_drop.source.as_ref().is_some_and(|source| {
+                source.items.iter().any(|item| item.is_dir) && super::favorites::FavoriteProvider::for_api(&source.api).is_some()
+            }),
             // Whether they are folders is known once they are read, at the drop.
             (Origin::Outside, DropTarget::Favorites) => self.home.api.is_local(),
             (Origin::Window, _) => self.drop_allowed(&target, request(window.modifiers())),
             // The Overview holds drives, not files; any folder takes files from outside.
-            (Origin::Outside, _) => self.drop_destination(&target).is_some_and(|(_, _, folder)| takes_files(&folder)),
+            (Origin::Outside, _) => self.drop_destination(&target).is_some_and(|(_, api, folder)| takes_files(&folder) && api.capabilities().writable),
         };
         if allowed {
             self.drag_drop.candidate = Some(target);
@@ -350,6 +352,10 @@ impl Workspace {
             return false;
         };
         let same = same_provider(&source.api, &api);
+        // Bytes leave a provider only by download, and arrive only where it takes them.
+        if !api.capabilities().writable || (!same && !source.api.capabilities().download) {
+            return false;
+        }
         match request {
             Request::Link => links(&source.api, &api) && takes_files(&folder),
             // The menu offers a copy, which any folder takes.

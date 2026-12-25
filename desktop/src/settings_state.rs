@@ -3,7 +3,7 @@ use std::{
     io,
     path::PathBuf,
     sync::{
-        atomic::{AtomicU64, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
         Arc,
     },
     time::{SystemTime, UNIX_EPOCH},
@@ -59,11 +59,21 @@ impl AccentColor {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub(crate) struct SavedConnection {
+pub(crate) struct ServerConnection {
     #[serde(default = "new_connection_id")]
     pub(crate) id: String,
     pub(crate) name: String,
     pub(crate) url: String,
+}
+
+/// A Google account signed in on this computer. Its refresh token and client
+/// secret are in the keyring, under this id.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct DriveConnection {
+    pub(crate) id: String,
+    pub(crate) account_email: String,
+    /// The OAuth client it signed in with: BoxBox's own, or one from Advanced.
+    pub(crate) client_id: String,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -76,7 +86,11 @@ pub(crate) struct DesktopSettings {
     pub(crate) accent: AccentColor,
     pub(crate) custom_accent: Option<u32>,
     pub(crate) accent_from_wallpaper: bool,
-    pub(crate) connections: Vec<SavedConnection>,
+    /// Paired servers, in the shape every BoxBox build reads.
+    pub(crate) connections: Vec<ServerConnection>,
+    /// Google accounts signed in on this computer. A field of their own, which
+    /// builds without Google Drive skip, so they still read every server.
+    pub(crate) google_drives: Vec<DriveConnection>,
     #[serde(skip)]
     pub(crate) load_error: Option<String>,
 }
@@ -91,6 +105,7 @@ impl Default for DesktopSettings {
             custom_accent: None,
             accent_from_wallpaper: true,
             connections: Vec::new(),
+            google_drives: Vec::new(),
             load_error: None,
         }
     }
@@ -120,7 +135,7 @@ impl DesktopSettings {
             }
         };
 
-        let original_len = settings.connections.len();
+        let original_len = settings.connections.len() + settings.google_drives.len();
         settings.connections.retain_mut(|connection| {
             if connection.id.is_empty() {
                 return false;
@@ -135,7 +150,8 @@ impl DesktopSettings {
             connection.url = url;
             true
         });
-        if settings.connections.len() != original_len {
+        settings.google_drives.retain(|drive| validate_drive_connection(drive).is_ok());
+        if settings.connections.len() + settings.google_drives.len() != original_len {
             settings.load_error = Some(
                 "Some saved connections were invalid and have been omitted.".to_string(),
             );
@@ -154,8 +170,24 @@ impl DesktopSettings {
             validate_server_url(&connection.url)
                 .map_err(|error| format!("Could not save desktop settings: {error}"))?;
         }
+        for drive in &self.google_drives {
+            validate_drive_connection(drive).map_err(|error| format!("Could not save desktop settings: {error}"))?;
+        }
         serde_json::to_vec_pretty(self).map_err(|error| format!("Could not encode desktop settings: {error}"))
     }
+}
+
+fn validate_drive_connection(drive: &DriveConnection) -> Result<(), String> {
+    if drive.id.is_empty() {
+        return Err("A Google Drive connection has no id.".into());
+    }
+    if !crate::google::valid_email(&drive.account_email) {
+        return Err("A Google Drive connection has no valid account address.".into());
+    }
+    if drive.client_id.is_empty() || drive.client_id.len() > 256 || drive.client_id.chars().any(|letter| letter.is_control() || letter.is_whitespace()) {
+        return Err("A Google Drive connection has no valid client ID.".into());
+    }
+    Ok(())
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -187,11 +219,31 @@ impl ShareExpiry {
 pub(crate) enum SettingsDialog {
     EditConnection { index: Option<usize> },
     /// The server has no credential for this computer, or refused it.
-    Pair { connection: SavedConnection, reason: String },
+    Pair { connection: ServerConnection, reason: String },
     RemoveConnection { index: usize, name: String },
     CreateShare { permissions: SharePermissions, expires: ShareExpiry },
     EditShare { id: String, label: String, permissions: SharePermissions },
     RevokeShare { id: String, label: String },
+    GoogleDrive(GoogleSignIn),
+    DisconnectGoogleDrive { id: String, account: String },
+}
+
+/// The Google Drive sign-in dialog.
+pub(crate) enum GoogleSignIn {
+    /// Before the browser opens; `advanced` unfolds the own-client fields.
+    Choosing { advanced: bool },
+    /// Google's consent page is open in the browser.
+    Waiting(SignInCancel),
+}
+
+/// Stops a sign-in waiting on the browser once the dialog showing it goes,
+/// however it goes.
+pub(crate) struct SignInCancel(pub(crate) Arc<AtomicBool>);
+
+impl Drop for SignInCancel {
+    fn drop(&mut self) {
+        self.0.store(true, Ordering::Relaxed);
+    }
 }
 
 pub(crate) enum ShareListState {
@@ -245,10 +297,10 @@ impl Default for SettingsPanelState {
     }
 }
 
-pub(crate) fn validate_connection(name: &str, url: &str) -> Result<SavedConnection, String> {
+pub(crate) fn validate_connection(name: &str, url: &str) -> Result<ServerConnection, String> {
     let name = validate_connection_name(name)?;
     let url = validate_server_url(url)?;
-    Ok(SavedConnection {
+    Ok(ServerConnection {
         id: new_connection_id(),
         name: name.to_string(),
         url,
@@ -340,7 +392,7 @@ fn validate_authority(authority: &str) -> Result<(), String> {
     Ok(())
 }
 
-fn new_connection_id() -> String {
+pub(crate) fn new_connection_id() -> String {
     static NEXT_ID: AtomicU64 = AtomicU64::new(0);
     let timestamp = SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -381,3 +433,68 @@ fn settings_path() -> PathBuf {
     crate::persist::DESKTOP_SETTINGS.path().to_path_buf()
 }
 
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// `SavedConnection` and `DesktopSettings` as builds before Google Drive have them.
+    #[derive(Deserialize)]
+    struct OldSavedConnection {
+        #[serde(default = "new_connection_id")]
+        id: String,
+        name: String,
+        url: String,
+    }
+
+    #[derive(Default, Deserialize)]
+    #[serde(default)]
+    struct OldDesktopSettings {
+        wallpaper: Option<PathBuf>,
+        wallpaper_fit: WallpaperFit,
+        transparent: bool,
+        accent: AccentColor,
+        custom_accent: Option<u32>,
+        accent_from_wallpaper: bool,
+        connections: Vec<OldSavedConnection>,
+    }
+
+    fn with_a_google_drive() -> DesktopSettings {
+        DesktopSettings {
+            wallpaper_fit: WallpaperFit::Tile,
+            accent: AccentColor::Rose,
+            connections: vec![ServerConnection { id: "a1".into(), name: "nas".into(), url: "http://nas:8080".into() }],
+            google_drives: vec![DriveConnection { id: "g1".into(), account_email: "ann@example.com".into(), client_id: "123.apps.googleusercontent.com".into() }],
+            ..DesktopSettings::default()
+        }
+    }
+
+    #[test]
+    fn an_older_build_reads_every_server_and_setting_beside_a_google_drive() {
+        let written = with_a_google_drive().encode().unwrap();
+        let OldDesktopSettings { wallpaper, wallpaper_fit, transparent, accent, custom_accent, accent_from_wallpaper, connections } =
+            serde_json::from_slice(&written).expect("an older build reads the whole file");
+        assert_eq!(connections.iter().map(|server| (server.id.as_str(), server.name.as_str(), server.url.as_str())).collect::<Vec<_>>(), [("a1", "nas", "http://nas:8080")]);
+        assert_eq!((wallpaper, wallpaper_fit, transparent, accent, custom_accent, accent_from_wallpaper), (None, WallpaperFit::Tile, false, AccentColor::Rose, None, true));
+        let json: serde_json::Value = serde_json::from_slice(&written).unwrap();
+        assert_eq!(json["connections"], serde_json::json!([{"id": "a1", "name": "nas", "url": "http://nas:8080"}]), "servers only, in the old shape");
+    }
+
+    #[test]
+    fn google_drives_round_trip_and_files_from_before_load_unchanged() {
+        let settings = with_a_google_drive();
+        let again: DesktopSettings = serde_json::from_slice(&settings.encode().unwrap()).unwrap();
+        assert_eq!((&again.connections, &again.google_drives, again.accent), (&settings.connections, &settings.google_drives, AccentColor::Rose));
+        let before: DesktopSettings = serde_json::from_str(r#"{"accent":"green","connections":[{"id":"a1","name":"nas","url":"http://nas:8080"}]}"#).unwrap();
+        assert_eq!((before.connections, before.google_drives, before.accent), (settings.connections, Vec::new(), AccentColor::Green));
+    }
+
+    #[test]
+    fn a_google_drive_needs_an_account_and_a_client() {
+        let drive = |email: &str, client: &str| DriveConnection { id: "g1".into(), account_email: email.into(), client_id: client.into() };
+        assert!(validate_drive_connection(&drive("ann@example.com", "any-client-id")).is_ok());
+        assert!(validate_drive_connection(&drive("ann", "id")).is_err());
+        assert!(validate_drive_connection(&drive("ann@example.com", "")).is_err());
+        assert!(validate_drive_connection(&drive("ann@example.com", "two words")).is_err());
+    }
+}

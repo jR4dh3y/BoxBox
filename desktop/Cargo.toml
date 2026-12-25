@@ -17,6 +17,8 @@ chrono = { version = "0.4", default-features = false, features = ["clock", "std"
 crc32fast = "1.5.4"
 env_logger = { version = "0.11", default-features = false, features = ["auto-color", "humantime"] }
 flate2 = "1"
+# PKCE verifiers and OAuth state; already in the tree.
+getrandom = "0.4"
 gpui = "0.3.0"
 gpui_platform = { version = "0.3.0", features = ["wayland", "x11"] }
 # Quick Look's text reader: GPUI Kit's code editor, read-only, as plain text.
@@ -37,16 +39,16 @@ sha2 = "0.11"
 shlex = "2"
 unicode-segmentation = "1"
 ureq = { version = "2", features = ["json"] }
+# OAuth addresses and redirects; already in the tree through ureq.
+url = "2"
 zip = { version = "9", default-features = false, features = ["deflate-flate2"] }
 
 [build-dependencies]
 flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
 
 [target.'cfg(windows)'.dependencies]
-getrandom = "0.4"
 raw-window-handle = "0.6"
 tempfile = "3"
-url = "2"
 # The version GPUI uses, so there is one copy. Features GPUI enables are listed
 # too: this code must not lean on what a dependency happens to turn on.
 windows = { version = "0.62", features = [

@@ -4,7 +4,7 @@ use gpui::RenderImage;
 
 use crate::{api::{Api, FileInfo}, format::extension};
 
-use super::favorites::FavoriteProvider;
+use crate::api::ProviderId;
 
 /// More than a large screen of tiles. Each 256 px thumbnail takes about 200 KB
 /// of decoded pixels.
@@ -16,7 +16,7 @@ const ON_SCREEN: Duration = Duration::from_secs(2);
 
 #[derive(Clone, Debug, Hash, PartialEq, Eq)]
 pub(crate) struct ThumbnailKey {
-    pub provider: FavoriteProvider,
+    pub provider: ProviderId,
     pub path: String,
     pub mod_time: Option<i64>,
     pub size: u64,
@@ -27,7 +27,7 @@ pub(crate) struct ThumbnailKey {
 impl ThumbnailKey {
     pub fn new(api: &Api, item: &FileInfo, edge: u32) -> Self {
         Self {
-            provider: FavoriteProvider::for_api(api),
+            provider: api.identity(),
             path: item.path.clone(),
             mod_time: item.mod_time,
             size: item.size,
@@ -137,7 +137,7 @@ mod tests {
     use super::*;
 
     fn key(index: usize) -> ThumbnailKey {
-        ThumbnailKey { provider: FavoriteProvider::Local, path: format!("home/{index}.png"), mod_time: None, size: 0, edge: 128 }
+        ThumbnailKey { provider: ProviderId::Local, path: format!("home/{index}.png"), mod_time: None, size: 0, edge: 128 }
     }
 
     fn image() -> anyhow::Result<Arc<RenderImage>> {

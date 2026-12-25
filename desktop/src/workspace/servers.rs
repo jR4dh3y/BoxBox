@@ -11,9 +11,11 @@ use std::time::Instant;
 use anyhow::Result;
 use gpui::Context;
 
-use crate::api::{Api, DriveStats, Unauthorized};
-use crate::settings_state::{SavedConnection, SettingsDialog};
+use crate::api::{Api, DriveStats, ProviderId, Unauthorized};
+use crate::secrets::Owner;
+use crate::settings_state::{ServerConnection, SettingsDialog};
 use crate::ui::SettingsField;
+use crate::workspace::pending_open::PendingOpen;
 use crate::workspace::{PaneTarget, SettingsSection, Workspace};
 
 pub(crate) enum ServerState {
@@ -55,21 +57,11 @@ pub(crate) fn load_remembered() -> Remembered {
     std::fs::read(crate::persist::SERVER_DRIVES.path()).ok().and_then(|bytes| serde_json::from_slice(&bytes).ok()).unwrap_or_default()
 }
 
-/// A drive the user opened before its server answered. It opens when the
-/// server does, unless the pane went somewhere else first.
-pub(crate) struct Wanted {
-    pub server: String,
-    /// A drive, or a folder inside one such as a favorite; None for the server's first drive.
-    pub drive: Option<String>,
-    pub pane: PaneTarget,
-}
-
 /// Each saved connection's state, by its id.
 #[derive(Default)]
 pub(crate) struct Servers {
     states: HashMap<String, ServerState>,
     remembered: Remembered,
-    wanted: Option<Wanted>,
     /// Servers whose drive list Refresh asked for and has not arrived. One at a
     /// time per server, so an older answer cannot land after a newer one.
     refreshing: HashSet<String>,
@@ -89,19 +81,9 @@ impl Servers {
         self.remembered = remembered;
     }
 
-    /// Whether this drive is waiting to open; `None` asks about the first.
-    pub fn is_wanted(&self, server: &str, drive: Option<&str>) -> bool {
-        self.wanted.as_ref().is_some_and(|wanted| wanted.server == server && wanted.drive.as_deref() == drive)
-    }
-
     /// Whether any server is connecting or listing its drives again.
     pub fn busy(&self) -> bool {
         !self.refreshing.is_empty() || self.states.values().any(|state| matches!(state, ServerState::Connecting { .. }))
-    }
-
-    /// Drops a waiting open: the user went elsewhere.
-    pub fn forget_wanted(&mut self) {
-        self.wanted = None;
     }
 
     #[cfg(test)]
@@ -125,8 +107,8 @@ fn client_name() -> String {
 }
 
 /// The saved connection with its keyring credential, and its drives once the server accepts it.
-pub(crate) fn connect(connection: &SavedConnection) -> Result<Connected> {
-    let Some(credential) = crate::secrets::lookup(&connection.id)? else {
+pub(crate) fn connect(connection: &ServerConnection) -> Result<Connected> {
+    let Some(credential) = crate::secrets::lookup(Owner::Server(&connection.id))? else {
         return Ok(Connected::NeedsPairing("This computer is not paired with the server yet.".into()));
     };
     let api = Api::new(&connection.url, Some(credential));
@@ -147,20 +129,20 @@ fn listed(api: Arc<Api>, drives: Result<Vec<DriveStats>>) -> Result<Connected> {
 }
 
 /// Redeems a pairing code and keeps the credential in the keyring.
-pub(crate) fn pair(connection: &SavedConnection, code: &str) -> Result<()> {
+pub(crate) fn pair(connection: &ServerConnection, code: &str) -> Result<()> {
     let credential = Api::redeem(&connection.url, code.trim(), &client_name())?;
-    crate::secrets::store(&connection.id, &format!("BoxBox server “{}”", connection.name), &credential)
+    crate::secrets::store(Owner::Server(&connection.id), &format!("BoxBox server “{}”", connection.name), &credential)
 }
 
 /// Asks the server to forget this computer, then drops the credential. The
 /// server may be gone, so only the keyring has to succeed.
-fn forget(connection: &SavedConnection) -> Result<()> {
-    if let Some(credential) = crate::secrets::lookup(&connection.id)? {
+fn forget(connection: &ServerConnection) -> Result<()> {
+    if let Some(credential) = crate::secrets::lookup(Owner::Server(&connection.id))? {
         if let Err(error) = Api::new(&connection.url, Some(credential)).revoke_self() {
             log::info!("{} did not revoke this computer: {error:#}", connection.url);
         }
     }
-    crate::secrets::delete(&connection.id)
+    crate::secrets::delete(Owner::Server(&connection.id))
 }
 
 impl Workspace {
@@ -174,20 +156,20 @@ impl Workspace {
 
     /// Opens a server's drive in the active pane: now when the server has
     /// answered, else as soon as it does. A server that failed is tried again.
-    pub(crate) fn open_server_drive_when_ready(&mut self, connection: SavedConnection, drive: Option<String>, cx: &mut Context<Self>) {
+    pub(crate) fn open_server_drive_when_ready(&mut self, connection: ServerConnection, drive: Option<String>, cx: &mut Context<Self>) {
         if let Some(ServerState::Ready { api, drives }) = self.servers.states.get(&connection.id) {
             let drive = drive.or_else(|| drives.first().map(|drive| drive.name.clone())).unwrap_or_default();
             self.open_server_drive(self.active_pane, api.clone(), drive, cx);
             return;
         }
-        self.servers.wanted = Some(Wanted { server: connection.id.clone(), drive, pane: self.active_pane });
+        self.pending_opens.wait(self.active_pane, PendingOpen::ServerDrive { server: connection.id.clone(), drive });
         cx.notify();
         self.connect_server(connection, false, cx);
     }
 
     /// Connects a saved server. When `open`, the user asked for it: its first
     /// drive opens, or Settings asks for a pairing code, or the failure shows.
-    pub(crate) fn connect_server(&mut self, connection: SavedConnection, open: bool, cx: &mut Context<Self>) {
+    pub(crate) fn connect_server(&mut self, connection: ServerConnection, open: bool, cx: &mut Context<Self>) {
         if open {
             self.open_server_drive_when_ready(connection, None, cx);
             return;
@@ -205,35 +187,35 @@ impl Workspace {
         .detach();
     }
 
-    /// A server answered, or failed to. A drive the user opened while it
-    /// connected opens now; a failure they were waiting on is shown.
-    fn connected(&mut self, connection: SavedConnection, result: Result<Connected>, cx: &mut Context<Self>) {
+    /// A server answered, or failed to. A drive a pane still waits for opens
+    /// now; a failure one was waiting on is shown.
+    fn connected(&mut self, connection: ServerConnection, result: Result<Connected>, cx: &mut Context<Self>) {
         // Removed while it connected.
         if !self.desktop_settings.connections.iter().any(|saved| saved.id == connection.id) {
             self.servers.states.remove(&connection.id);
             return;
         }
-        let wanted = self.servers.wanted.take_if(|wanted| wanted.server == connection.id);
+        let waiting = self.pending_opens.take_server_drives(&connection.id);
         let state = match result {
             Ok(Connected::Ready(api, drives)) => {
                 self.remember(&connection.id, &drives, cx);
-                if let Some(wanted) = wanted {
+                for (pane, drive) in waiting {
                     // A remembered drive the server no longer has opens its first.
-                    let drive = wanted.drive.filter(|path| drives.iter().any(|drive| path.split('/').next() == Some(drive.name.as_str())));
+                    let drive = drive.filter(|path| drives.iter().any(|drive| path.split('/').next() == Some(drive.name.as_str())));
                     let drive = drive.or_else(|| drives.first().map(|drive| drive.name.clone())).unwrap_or_default();
-                    self.open_server_drive(wanted.pane, api.clone(), drive, cx);
+                    self.open_server_drive(pane, api.clone(), drive, cx);
                 }
                 ServerState::Ready { api, drives }
             }
             Ok(Connected::NeedsPairing(reason)) => {
-                if wanted.is_some() {
+                if !waiting.is_empty() {
                     self.ask_to_pair(connection.clone(), reason.clone(), cx);
                 }
                 ServerState::NeedsPairing(reason)
             }
             Err(error) => {
                 let message = format!("{error:#}");
-                if wanted.is_some() {
+                if !waiting.is_empty() {
                     let shown = format!("Could not open {}: {message}", connection.name);
                     match self.settings_open {
                         true => self.settings_panel.error = Some(shown),
@@ -284,7 +266,7 @@ impl Workspace {
 
     /// What `connect` gives when the server lists `drives`, without the network.
     #[cfg(test)]
-    pub(crate) fn server_answered(&mut self, connection: SavedConnection, api: Arc<Api>, drives: Vec<DriveStats>, cx: &mut Context<Self>) {
+    pub(crate) fn server_answered(&mut self, connection: ServerConnection, api: Arc<Api>, drives: Vec<DriveStats>, cx: &mut Context<Self>) {
         self.connected(connection, Ok(Connected::Ready(api, drives)), cx);
     }
 
@@ -309,7 +291,7 @@ impl Workspace {
     }
 
     /// Connects again from scratch, as after pairing gave a new credential.
-    pub(crate) fn reconnect_server(&mut self, connection: SavedConnection, open: bool, cx: &mut Context<Self>) {
+    pub(crate) fn reconnect_server(&mut self, connection: ServerConnection, open: bool, cx: &mut Context<Self>) {
         self.servers.states.remove(&connection.id);
         self.connect_server(connection, open, cx);
     }
@@ -322,7 +304,7 @@ impl Workspace {
     }
 
     /// Settings, at the pairing dialog, which is where codes are entered.
-    pub(crate) fn ask_to_pair(&mut self, connection: SavedConnection, reason: String, cx: &mut Context<Self>) {
+    pub(crate) fn ask_to_pair(&mut self, connection: ServerConnection, reason: String, cx: &mut Context<Self>) {
         self.settings_open = true;
         self.settings_section = SettingsSection::Connections;
         self.open_settings_dialog(SettingsDialog::Pair { connection, reason }, &[(SettingsField::Code, String::new())], cx);
@@ -333,19 +315,23 @@ impl Workspace {
     /// Sends every pane on this server back to the Overview. By address, not by
     /// `Api`: after a failed refresh or a new pairing, open panes hold an `Api`
     /// the server's state no longer has.
-    pub(crate) fn leave_server(&mut self, connection: &SavedConnection, cx: &mut Context<Self>) {
-        let Some(url) = Api::new(&connection.url, None).server_url().map(str::to_string) else { return };
-        let inside: Vec<_> = self.tabs.iter().chain(self.split_panes.values()).filter(|pane| pane.api.server_url() == Some(url.as_str())).map(|pane| super::PaneTarget(pane.id)).collect();
+    pub(crate) fn leave_server(&mut self, connection: &ServerConnection, cx: &mut Context<Self>) {
+        let server = Api::new(&connection.url, None).identity();
+        if server == (ProviderId::Server { url: String::new() }) {
+            return;
+        }
+        let inside: Vec<_> = self.tabs.iter().chain(self.split_panes.values()).filter(|pane| pane.api.identity() == server).map(|pane| super::PaneTarget(pane.id)).collect();
         for target in inside {
             self.navigate_in(target, String::new(), cx);
         }
     }
 
-    pub(crate) fn forget_server(&mut self, connection: SavedConnection, cx: &mut Context<Self>) {
+    pub(crate) fn forget_server(&mut self, connection: ServerConnection, cx: &mut Context<Self>) {
         if self.servers.remembered.remove(&connection.id).is_some() {
             self.save_remembered(cx);
         }
         self.servers.states.remove(&connection.id);
+        self.pending_opens.take_server_drives(&connection.id);
         self.leave_server(&connection, cx);
         cx.spawn(async move |this, cx| {
             let name = connection.name.clone();

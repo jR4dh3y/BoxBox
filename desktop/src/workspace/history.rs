@@ -31,7 +31,7 @@ impl Workspace {
     /// Moves `steps` existing places back or forward in a pane's history, dropping
     /// the places on the way that no longer exist.
     pub(crate) fn travel(&mut self, target: PaneTarget, back: bool, steps: usize, cx: &mut Context<Self>) {
-        self.servers.forget_wanted();
+        self.pending_opens.forget(target);
         let Some(pane) = self.pane_by_id(target.0) else { return };
         let (backward, forward) = pane.history();
         let places = if back { backward } else { forward };
@@ -100,7 +100,7 @@ impl Workspace {
                 }
             }
         }
-        path.rsplit('/').next().unwrap_or(path).to_string()
+        place.api.label(path).unwrap_or_else(|| path.rsplit('/').next().unwrap_or(path).to_string())
     }
 
     /// Loads what a pane needs after it moved: the folder, and the drives of a

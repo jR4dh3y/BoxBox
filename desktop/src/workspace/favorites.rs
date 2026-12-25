@@ -10,7 +10,7 @@ use std::sync::Mutex;
 use anyhow::Result;
 use serde::{Deserialize, Serialize};
 
-use crate::api::Api;
+use crate::api::{Api, ProviderId};
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub(crate) struct Favorite {
@@ -34,10 +34,12 @@ pub(crate) enum FavoriteProvider {
 }
 
 impl FavoriteProvider {
-    pub fn for_api(api: &Api) -> Self {
-        match api.server_url() {
-            Some(url) => Self::Remote(url.to_string()),
-            None => Self::Local,
+    /// None for Google Drive, whose folders cannot be favorites yet.
+    pub fn for_api(api: &Api) -> Option<Self> {
+        match api.identity() {
+            ProviderId::Local => Some(Self::Local),
+            ProviderId::Server { url } => Some(Self::Remote(url)),
+            ProviderId::GoogleDrive { .. } => None,
         }
     }
 }

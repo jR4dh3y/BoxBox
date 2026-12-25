@@ -106,13 +106,15 @@ impl Workspace {
         self.sidebar_row(row, folder, menu, cx).debug_selector(selector)
     }
 
-    /// Each paired server's drives, or one row for a server that has none to show yet.
+    /// Each paired server's drives, or one row for a server that has none to
+    /// show yet, then each Google Drive signed in on this computer.
     fn server_rows(&self, cx: &mut Context<Self>) -> Vec<gpui::AnyElement> {
+        use crate::workspace::google_drive::DIRECT_ROUTE;
         let pane = self.pane();
         let storage = self.storage().unwrap_or_default();
         storage
             .into_iter()
-            .filter(|entry| matches!(entry, Storage::ServerDrive { .. } | Storage::Server { .. } | Storage::Remembered { .. }))
+            .filter(|entry| !matches!(entry, Storage::Drive(_) | Storage::Volume(_)))
             .enumerate()
             .map(|(index, entry)| {
                 let info = self.drive_info(&entry);
@@ -120,10 +122,12 @@ impl Workspace {
                     Storage::ServerDrive { server, .. } => (server.name.clone(), false, server.url.clone()),
                     Storage::Server { server, status, reason } => ((*status).to_string(), true, reason.clone().unwrap_or_else(|| server.url.clone())),
                     Storage::Remembered { server, status, reason, .. } => (server.name.clone(), true, reason.clone().unwrap_or_else(|| (*status).to_string())),
-                    _ => unreachable!("filtered above"),
+                    Storage::GoogleDrive { account, .. } => (account.account_email.clone(), false, DIRECT_ROUTE.to_string()),
+                    Storage::GoogleAccount { status, reason, .. } => ((*status).to_string(), true, reason.clone().unwrap_or_else(|| DIRECT_ROUTE.to_string())),
+                    Storage::Drive(_) | Storage::Volume(_) => unreachable!("filtered above"),
                 };
                 let active = entry.holds(self, &pane.api, &pane.path);
-                let row = components::NavItem::new(SharedString::from(format!("server-{index}")), info.name, "server")
+                let row = components::NavItem::new(SharedString::from(format!("server-{index}")), info.name, info.glyph)
                     .detail(detail)
                     .muted(waiting)
                     .active(active);
@@ -224,7 +228,7 @@ impl Workspace {
             .enumerate()
             // A bookmark of a drive or place, such as GTK's default Documents or Music, is
             // already in the sidebar; it stays in the file for other apps.
-            .filter(|(_, favorite)| favorite.provider != home_provider || !roots.iter().any(|root| root.name == favorite.path))
+            .filter(|(_, favorite)| home_provider.as_ref() != Some(&favorite.provider) || !roots.iter().any(|root| root.name == favorite.path))
             .map(|(index, favorite)| {
                 let row = components::NavItem::new(SharedString::from(format!("favorite-{index}")), favorite.name.clone(), "star")
                     .trailing("x", format!("Unpin {}", favorite.name), cx.listener(move |this, _, _, cx| this.remove_favorite(index, cx)))
@@ -234,7 +238,7 @@ impl Workspace {
                     None => row,
                 };
                 // A favorite on another provider is not a folder this pane can write to.
-                let folder = (favorite.provider == provider).then(|| DropTarget::Place { provider: Provider(pane.api.clone()), path: favorite.path.clone() });
+                let folder = (provider.as_ref() == Some(&favorite.provider)).then(|| DropTarget::Place { provider: Provider(pane.api.clone()), path: favorite.path.clone() });
                 let row = self.sidebar_row(row, folder, Place::Favorite(index), cx);
                 // Dragged onto another favorite, it takes that one's place.
                 let name: SharedString = favorite.name.clone().into();
@@ -264,7 +268,7 @@ impl Workspace {
             .bg(self.shell_background())
             .child(self.section("Drives", cx).children(drives))
             .when(!places.is_empty(), |sidebar| sidebar.child(self.section("Places", cx).children(places)))
-            .when(pane.api.is_local(), |sidebar| {
+            .when(pane.api.capabilities().trash, |sidebar| {
                 // trash-2 has the lines of a full bin; trash is the empty one.
                 let row = components::NavItem::new("trash", "Trash", if self.trash_full { "trash-2" } else { "trash" })
                     .dim_icon(false)

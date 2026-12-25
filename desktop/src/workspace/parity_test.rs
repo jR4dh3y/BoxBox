@@ -281,7 +281,7 @@ fn desktop_workflow(cx: &mut TestAppContext) {
     view.read_with(cx, |workspace, _| assert!(workspace.settings_section == SettingsSection::Connections));
     click(cx, "settings-appearance");
     cx.update(|_, app| view.update(app, |workspace, _| {
-        workspace.desktop_settings.connections.push(crate::settings_state::SavedConnection {
+        workspace.desktop_settings.connections.push(crate::settings_state::ServerConnection {
             id: "kept".into(), name: "Kept server".into(), url: "http://127.0.0.1:1234".into(),
         });
     }));
@@ -297,6 +297,13 @@ fn desktop_workflow(cx: &mut TestAppContext) {
         assert!(workspace.desktop_settings.custom_accent.is_none());
         assert!(workspace.favorites.entries.is_empty());
     });
+    // The settings file is shared by the tests in a process: the kept server
+    // would be the first sidebar row of the next one.
+    cx.update(|_, app| view.update(app, |workspace, cx| {
+        workspace.desktop_settings.connections.clear();
+        workspace.save_desktop_settings(cx);
+    }));
+    cx.run_until_parked();
     drop(server);
     fs::remove_dir_all(&fixture).unwrap();
     if !local { fs::remove_dir_all(fixture.with_extension("server")).unwrap(); }

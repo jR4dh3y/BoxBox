@@ -14,7 +14,6 @@ use std::sync::Arc;
 use anyhow::{Context as _, Result};
 use gpui::Context;
 
-use super::favorites::FavoriteProvider;
 use super::operations::PaneTarget;
 use super::thumbnails::has_inline_thumbnail;
 use super::Workspace;
@@ -29,7 +28,7 @@ const CAPACITY: usize = 1024;
 
 #[derive(Clone, Debug, Hash, PartialEq, Eq)]
 pub(crate) struct PeekKey {
-    provider: FavoriteProvider,
+    provider: crate::api::ProviderId,
     path: String,
     mod_time: Option<i64>,
     show_hidden: bool,
@@ -141,7 +140,7 @@ impl Workspace {
 
     fn peek_key(&self, api: &Api, folder: &FileInfo) -> PeekKey {
         PeekKey {
-            provider: FavoriteProvider::for_api(api),
+            provider: api.identity(),
             path: folder.path.clone(),
             mod_time: folder.mod_time,
             show_hidden: self.preferences.show_hidden_files,

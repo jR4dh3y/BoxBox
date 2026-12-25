@@ -68,6 +68,7 @@ impl Render for DragPreview {
 }
 
 /// Makes the item at `index` of `pane` draggable within the window and out to other apps.
+/// Items whose bytes the provider does not hand over have nowhere to go.
 pub fn draggable<E: StatefulInteractiveElement>(
     element: E,
     pane: PaneTarget,
@@ -75,6 +76,9 @@ pub fn draggable<E: StatefulInteractiveElement>(
     workspace: WeakEntity<Workspace>,
     api: Arc<Api>,
 ) -> E {
+    if !api.capabilities().download {
+        return element;
+    }
     element.on_drag(
         DraggedItem { pane, index },
         move |item: &DraggedItem, grip, window: &mut Window, cx: &mut App| -> Entity<DragPreview> {

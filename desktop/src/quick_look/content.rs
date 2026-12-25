@@ -107,6 +107,10 @@ fn read(subject: &Subject, room: Room) -> Load {
     if !subject.api.is_local() && !previewable(kind(&item.name, Path::new(&item.name)), Path::new(&item.name)) {
         return Load { loaded: Loaded::Other { poster: poster(subject), note: None }, _staged: None };
     }
+    // A provider that hands over no bytes shows the file's icon.
+    if !subject.api.capabilities().download {
+        return Load { loaded: Loaded::Other { poster: None, note: None }, _staged: None };
+    }
     let found = file(&subject.api, item);
     // Superseded while it was copied: neither its poster nor the file is read.
     if crate::progress::check().is_err() {
