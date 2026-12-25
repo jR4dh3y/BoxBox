@@ -323,13 +323,26 @@ impl Run<'_> {
 
     /// Makes the folder `name` in `parent` and puts `item`'s contents in it one by one.
     fn walk_into(&mut self, source: &Arc<Api>, item: &FileInfo, parent: &str, name: &str) -> Result<()> {
-        let job = self.job;
+        // A folder of this computer copied to another of its filesystems keeps
+        // its permissions, and only this user can open the copy until its
+        // contents are in, as `cp -a` and Nautilus do. FAT keeps none, and
+        // Windows keeps its own behaviour.
+        let model = if cfg!(unix) && !self.fat && self.dest().is_local() { source.permissions(&item.path) } else { None };
+        let destination = self.job.destination.clone();
         // Nothing is made for a folder whose listing leaves a name out.
         let Some(made) = self.attempt_value(&item.name, || {
             whole_listing(source, item)?;
-            job.destination.create_directory(parent, name)
+            match model {
+                Some(_) => destination.create_private_directory(parent, name),
+                None => destination.create_directory(parent, name),
+            }
         })? else { return Ok(()) };
-        self.merge_into(source, item, &made_path(&job.destination, parent, name, made))
+        let target = made_path(&destination, parent, name, made);
+        self.merge_into(source, item, &target)?;
+        if let Some(permissions) = model {
+            self.attempt(&item.name, || destination.set_permissions(&target, permissions.clone()))?;
+        }
+        Ok(())
     }
 
     /// What a shortcut stands for: its target, fetched by ID, under the
@@ -438,7 +451,8 @@ impl Run<'_> {
                 }
                 Ok(left)
             })? else { return Ok(()) };
-            if left.iter().any(|name| !children.iter().any(|child| child.name == *name)) {
+            let listed: HashSet<&str> = children.iter().map(|child| child.name.as_str()).collect();
+            if left.iter().any(|name| !listed.contains(name.as_str())) {
                 self.outcome.kept.push(item.name.clone());
             }
         }
@@ -1006,6 +1020,45 @@ mod tests {
         run.put(source, item, &job.parent, false).unwrap();
         assert!(root.0.join("dst/docs/sub/notes.txt").is_file());
         assert!(!root.0.join("src/docs").exists());
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_walked_folder_keeps_its_permissions_and_its_files() {
+        use std::os::unix::fs::PermissionsExt as _;
+        // A move across filesystems walks the folder, as does any copy that walks it.
+        for (mode, folder) in [(Mode::Move, 0o700), (Mode::Copy, 0o700), (Mode::Move, 0o750)] {
+            let (root, api) = fixture(&["src/private/secret.txt", "dst/"]);
+            let set = |path: &str, bits| fs::set_permissions(root.0.join(path), fs::Permissions::from_mode(bits)).unwrap();
+            set("src/private/secret.txt", 0o600);
+            set("src/private", folder);
+            let job = job(&api, mode, &["src/private"], "dst");
+            let ask = |question, _| panic!("unexpected question: {question:?}");
+            let mut run = Run { job: &job, ask: &ask, policy: Policy::default(), outcome: Outcome::default(), fat: false, walking: Vec::new() };
+            let (source, item) = &job.items[0];
+            run.walk_into(source, item, &job.parent, &item.name).unwrap();
+            let bits = |path: &str| fs::symlink_metadata(root.0.join(path)).unwrap().permissions().mode() & 0o777;
+            assert_eq!((bits("dst/private"), bits("dst/private/secret.txt")), (folder, 0o600), "{mode:?} of a {folder:o} folder");
+            assert_eq!(root.0.join("src/private").exists(), mode == Mode::Copy);
+        }
+    }
+
+    #[test]
+    fn a_move_that_skips_a_large_folder_keeps_it_without_a_note() {
+        let (root, api) = fixture(&["src/many/", "dst/many/"]);
+        for index in 0..3000 {
+            for side in ["src", "dst"] {
+                fs::write(root.0.join(format!("{side}/many/{index}.txt")), "x").unwrap();
+            }
+        }
+        let ask = |question, _| match question {
+            Question::Conflict { existing, .. } if existing.is_dir => (Answer::Merge, false),
+            Question::Conflict { .. } => (Answer::Skip, true),
+            other => panic!("unexpected question: {other:?}"),
+        };
+        let outcome = run(&job(&api, Mode::Move, &["src/many"], "dst"), &ask).unwrap();
+        assert_eq!((outcome.skipped, outcome.kept.len()), (3000, 0), "what was skipped is no news");
+        assert_eq!(fs::read_dir(root.0.join("src/many")).unwrap().count(), 3000, "and it stays where it was");
     }
 
     #[cfg(target_os = "linux")]

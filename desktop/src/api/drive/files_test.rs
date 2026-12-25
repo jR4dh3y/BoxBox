@@ -264,7 +264,8 @@ fn a_shortcut_stands_for_its_target() {
     assert_eq!(drive.resolve(paper).unwrap().size, 5);
     let dir = Scratch::new();
     let path = fetch(&drive, paper, Purpose::Copy, &dir.0, None).unwrap();
-    assert_eq!((dir.entries(), std::fs::read(path).unwrap()), (vec!["Paper".to_string()], b"paper".to_vec()));
+    assert_eq!((dir.entries(), std::fs::read(path).unwrap()), (vec!["Paper.pdf".to_string()], b"paper".to_vec()), "with its target's extension");
+    assert_eq!(paper.name, "Paper", "shown under its own name");
     google.with_requests(|requests| {
         let fetched = requests.iter().find(|request| request.path() == "/drive/v3/files/paper" && media(request)).expect("the target's bytes");
         assert_eq!(fetched.header("x-goog-drive-resource-keys"), Some("paper/key-1"));
@@ -274,6 +275,53 @@ fn a_shortcut_stands_for_its_target() {
     let error = drive.list("my-drive/s-gone").unwrap_err();
     assert_eq!(crate::api::unavailable(&error), Some(Unavailable::BrokenShortcut));
     assert!(error.to_string().contains("no longer open"), "{error}");
+}
+
+#[test]
+fn refreshing_a_shortcuts_folder_reads_its_target_again() {
+    use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
+    let (allowed, edited) = (Arc::new(AtomicBool::new(false)), Arc::new(AtomicBool::new(false)));
+    let (allow, edit) = (allowed.clone(), edited.clone());
+    let (google, drive) = drive(move |request| {
+        let locked = if allow.load(Relaxed) { "" } else { r#","capabilities":{"canDownload":false}"# };
+        let paper = entry("paper", "paper.pdf", "application/pdf", &format!(r#","size":"5"{locked}"#));
+        let plan = entry("plan", "Plan", DOC, "");
+        let plan = if edit.load(Relaxed) { plan.replace("2026-01-02T03:04:05Z", "2026-01-03T09:00:00Z") } else { plan };
+        match (request.path(), request.query("mimeType").as_deref()) {
+            ("/drive/v3/files", _) => listing(&[
+                entry("s-paper", "Paper", "application/vnd.google-apps.shortcut", r#","shortcutDetails":{"targetId":"paper","targetMimeType":"application/pdf"}"#),
+                entry("s-plan", "Plan link", "application/vnd.google-apps.shortcut", &format!(r#","shortcutDetails":{{"targetId":"plan","targetMimeType":"{DOC}"}}"#)),
+            ]),
+            ("/drive/v3/files/paper", _) if media(request) => Reply::bytes("application/pdf", &b"paper"[..]),
+            ("/drive/v3/files/paper", _) => Reply::json(paper),
+            ("/drive/v3/files/plan", _) => Reply::json(plan),
+            ("/drive/v3/files/plan/export", Some("application/pdf")) => Reply::status(
+                403,
+                r#"{"error":{"code":403,"message":"This file is too large to be exported.","errors":[{"domain":"global","reason":"exportSizeLimitExceeded","message":"This file is too large to be exported."}]}}"#,
+            ),
+            _ => not_found(),
+        }
+    });
+    let dir = Scratch::new();
+    let paper = listed(&drive, MY_DRIVE, "s-paper");
+    drive.resolve(&paper).unwrap();
+    assert_eq!(drive.representation(&paper, Purpose::Copy).form, Form::WebOnly(WebOnly::DownloadOff));
+    // Its owner turns downloading back on; a refresh of the folder sees it.
+    allowed.store(true, Relaxed);
+    let paper = listed(&drive, MY_DRIVE, "s-paper");
+    assert_eq!(drive.representation(&paper, Purpose::Copy).form, Form::Own);
+    assert_eq!(std::fs::read(fetch(&drive, &paper, Purpose::Copy, &dir.0, None).unwrap()).unwrap(), b"paper");
+
+    // A refused conversion of the target lasts while the target is unchanged.
+    let plan = listed(&drive, MY_DRIVE, "s-plan");
+    drive.resolve(&plan).unwrap();
+    assert!(fetch(&drive, &plan, Purpose::Preview, &dir.0, None).is_err());
+    let plan = listed(&drive, MY_DRIVE, "s-plan");
+    assert_eq!(drive.representation(&plan, Purpose::Preview).form, Form::WebOnly(WebOnly::TooLargeToExport));
+    edited.store(true, Relaxed);
+    let plan = listed(&drive, MY_DRIVE, "s-plan");
+    assert_eq!(drive.representation(&plan, Purpose::Preview).form, Form::Export, "edited, it may fit now");
+    assert_eq!(google.lines().iter().filter(|line| line.contains("/export?")).count(), 1);
 }
 
 #[test]
