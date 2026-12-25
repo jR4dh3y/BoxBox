@@ -1112,7 +1112,11 @@ impl Workspace {
             let _ = this.update(cx, |this, cx| match result {
                 Ok(Ok(Some(paths))) if !paths.is_empty() => {
                     this.operation_status = OperationStatus::Idle;
-                    this.import_paths_to(api, parent, paths, cx);
+                    if !api.capabilities().unique_names {
+                        this.receive_from_this_computer(target, api, parent, os_clipboard::Files { op: os_clipboard::FileOp::Copy, paths }, cx);
+                    } else {
+                        this.import_paths_to(api, parent, paths, cx);
+                    }
                 }
                 Ok(Ok(None)) => {
                     this.operation_status = OperationStatus::Idle;
