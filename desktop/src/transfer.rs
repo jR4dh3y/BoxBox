@@ -271,8 +271,10 @@ impl Run<'_> {
             }
         }
         // FAT needs every name inside checked too, and a provider whose names
-        // can meet needs each one asked about, so folders are walked there.
-        if item.is_dir && (self.fat || !source.capabilities().unique_names) {
+        // can meet needs each one asked about when they leave it, so folders
+        // are walked there. Inside one bucket the provider moves every key,
+        // even those no path names.
+        if item.is_dir && (self.fat || (!same && !source.capabilities().unique_names)) {
             if !self.attempt(&item.name, || self.job.destination.create_directory(parent, &name).map(|_| ()))? {
                 return Ok(());
             }

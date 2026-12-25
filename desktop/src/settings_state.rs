@@ -299,10 +299,12 @@ pub(crate) struct BucketDialog {
     pub(crate) test: BucketTest,
 }
 
-/// Where the dialog's connection test is; a failure's reason is the panel's error.
+/// Where the dialog's connection test is; a failure's reason is the panel's
+/// error. A pass holds only for the values it tested.
 pub(crate) enum BucketTest {
     Idle,
-    Running { attempt: u64 },
+    /// With `saving`, a bucket that passes is kept.
+    Running { attempt: u64, saving: bool },
     Passed,
     Failed,
 }

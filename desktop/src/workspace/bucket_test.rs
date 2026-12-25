@@ -4,6 +4,8 @@
 //! copied in (a large one in parts) and out byte for byte; a taken name
 //! asked about; a folder made; a deletion that says it is final; and the
 //! bucket removed from BoxBox. A bucket whose key is gone asks for it again.
+//! A bucket keeps one `Api` through Refresh, which stops everywhere once it
+//! is removed, and a Save that ends after Remove keeps nothing.
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -13,6 +15,7 @@ use gpui::{Entity, TestAppContext, VisualTestContext};
 use super::buckets::tests::FakeKeyring;
 use super::buckets::{BucketState, ROUTE};
 use super::features_test::{names, open, settle, wait_for_transfers};
+use super::jobs::JobState;
 use super::parity_test::click;
 use super::servers::ServerState;
 use super::{overview, PaneTarget, Workspace};
@@ -94,6 +97,17 @@ fn go(view: &Entity<Workspace>, cx: &mut VisualTestContext, bucket: Option<&str>
     focus_files(view, cx);
 }
 
+/// The fake's bucket, saved as `b1`.
+fn saved(s3: &FakeS3) -> BucketConnection {
+    BucketConnection {
+        id: "b1".into(),
+        service: Service::Other { endpoint: format!("http://{}", s3.addr), region: String::new() },
+        bucket: "photos".into(),
+        folder: String::new(),
+        access_key_id: KEY_ID.into(),
+    }
+}
+
 /// Copies `paths` from one place with Ctrl+C and pastes them into another.
 fn copy(view: &Entity<Workspace>, cx: &mut VisualTestContext, from: (Option<&str>, &str), paths: &[&str], to: (Option<&str>, &str)) {
     go(view, cx, from.0, from.1);
@@ -145,6 +159,17 @@ fn a_bucket_is_added_browsed_and_written_without_asking_the_server(cx: &mut Test
     assert_eq!(error(&view, cx), None);
     assert!(cx.debug_bounds("bucket-tested").is_some(), "the dialog says it connected");
     assert!(keyring.log.lock().unwrap().is_empty() && view.read_with(cx, |workspace, _| workspace.desktop_settings.buckets.is_empty()), "a test keeps nothing");
+    // Typing in a field makes that pass old: it was for the values before.
+    view.update(cx, |workspace, cx| {
+        workspace.pending_field_focus = Some(SettingsField::BucketName);
+        cx.notify();
+    });
+    settle(cx);
+    cx.simulate_input("x");
+    settle(cx);
+    assert!(cx.debug_bounds("bucket-tested").is_none(), "no longer says it connected");
+    view.read_with(cx, |workspace, _| assert!(matches!(&workspace.settings_panel.dialog, Some(SettingsDialog::Bucket(dialog)) if matches!(dialog.test, BucketTest::Idle))));
+    fill(&view, cx, &[(SettingsField::BucketName, "photos")]);
 
     // Add bucket tests again, keeps the secret in the keyring and the rest in settings, and opens it.
     click(cx, "bucket-add");
@@ -255,13 +280,7 @@ fn a_bucket_whose_secret_is_gone_asks_for_it_again(cx: &mut TestAppContext) {
     let s3 = FakeS3::start();
     s3.put("notes.txt", b"bucket notes");
     let keyring = Arc::new(FakeKeyring::default());
-    let bucket = BucketConnection {
-        id: "b1".into(),
-        service: Service::Other { endpoint: format!("http://{}", s3.addr), region: String::new() },
-        bucket: "photos".into(),
-        folder: String::new(),
-        access_key_id: KEY_ID.into(),
-    };
+    let bucket = saved(&s3);
     view.update(cx, |workspace, cx| {
         workspace.buckets.keyring = keyring.clone();
         workspace.desktop_settings.buckets.push(bucket.clone());
@@ -290,5 +309,95 @@ fn a_bucket_whose_secret_is_gone_asks_for_it_again(cx: &mut TestAppContext) {
         assert_eq!(workspace.active_pane, PaneTarget(workspace.pane().id));
     });
     assert_eq!(keyring.items.lock().unwrap().get("b1").map(String::as_str), Some(SECRET));
+    forget_settings(&view, cx);
+}
+
+#[gpui::test]
+fn a_bucket_keeps_one_api_that_stops_everywhere_once_removed(cx: &mut TestAppContext) {
+    let (view, cx, fixture) = open(cx, &["a.txt"]);
+    let s3 = FakeS3::start();
+    s3.put("notes.txt", b"bucket notes");
+    let keyring = Arc::new(FakeKeyring::default());
+    keyring.items.lock().unwrap().insert("b1".into(), SECRET.into());
+    view.update(cx, |workspace, cx| {
+        workspace.buckets.keyring = keyring.clone();
+        workspace.desktop_settings.buckets.push(saved(&s3));
+        workspace.connect_buckets(cx);
+    });
+    wait_for(&view, cx, "the check", |workspace| matches!(workspace.buckets.state("b1"), Some(BucketState::Connected(_))));
+
+    // A tab opened before the Overview's Refresh and one opened after share one Api.
+    go(&view, cx, Some("b1"), "bucket");
+    let first = view.read_with(cx, |workspace, _| workspace.pane().api.clone());
+    view.update(cx, |workspace, cx| workspace.refresh_buckets(cx));
+    wait_for(&view, cx, "the refresh", |workspace| !workspace.buckets.busy());
+    assert_eq!(s3.lines().iter().filter(|line| line.contains("max-keys=1")).count(), 2, "Refresh asked the bucket again: {:?}", s3.lines());
+    cx.simulate_keystrokes("ctrl-t");
+    settle(cx);
+    go(&view, cx, Some("b1"), "bucket");
+    assert!(view.read_with(cx, |workspace, _| Arc::ptr_eq(&workspace.pane().api, &first)));
+    // So a copy pasted in the second tab shows in the first.
+    select(&view, cx, &["bucket/notes.txt"]);
+    cx.simulate_keystrokes("ctrl-c ctrl-v");
+    wait_for_transfers(&view, cx);
+    assert!(s3.object("notes (copy 1).txt").is_some());
+    wait_for(&view, cx, "the first tab", |workspace| workspace.tabs[0].items.iter().any(|item| item.name == "notes (copy 1).txt"));
+
+    // Cut in the bucket, then Remove from BoxBox: the Api every tab and the
+    // clipboard held stops, so the paste fails in plain words and deletes nothing.
+    select(&view, cx, &["bucket/notes.txt"]);
+    cx.simulate_keystrokes("ctrl-x");
+    view.update(cx, |workspace, cx| workspace.remove_bucket("b1", cx));
+    settle(cx);
+    let heard = s3.lines().len();
+    let removed = "This bucket was removed from BoxBox on this computer.";
+    assert_eq!(first.list("bucket").unwrap_err().to_string(), removed);
+    go(&view, cx, None, "home");
+    cx.simulate_keystrokes("ctrl-v");
+    wait_for(&view, cx, "the question", |workspace| workspace.confirm.is_some());
+    click(cx, "confirm-accept");
+    wait_for_transfers(&view, cx);
+    view.read_with(cx, |workspace, _| {
+        let failed: Vec<&str> = workspace.jobs.iter().filter_map(|job| match &job.state {
+            JobState::Failed(message) => Some(message.as_str()),
+            _ => None,
+        }).collect();
+        assert!(matches!(failed.as_slice(), [message] if message.ends_with(removed)), "{failed:?}");
+    });
+    assert_eq!(s3.lines().len(), heard, "nothing reached the bucket after it was removed: {:?}", &s3.lines()[heard..]);
+    assert!(s3.object("notes.txt").is_some() && !fixture.root.join("notes.txt").exists());
+    forget_settings(&view, cx);
+}
+
+#[gpui::test]
+fn a_save_that_ends_after_remove_keeps_nothing(cx: &mut TestAppContext) {
+    let (view, cx, _fixture) = open(cx, &["a.txt"]);
+    let s3 = FakeS3::start();
+    let keyring = Arc::new(FakeKeyring::default());
+    let bucket = saved(&s3);
+    view.update(cx, |workspace, cx| {
+        workspace.buckets.keyring = keyring.clone();
+        workspace.desktop_settings.buckets.push(bucket.clone());
+        workspace.connect_buckets(cx);
+    });
+    wait_for(&view, cx, "the check", |workspace| matches!(workspace.buckets.state("b1"), Some(BucketState::NoKey(_))));
+    view.update(cx, |workspace, cx| workspace.open_bucket(bucket.clone(), cx));
+    settle(cx);
+    fill(&view, cx, &[(SettingsField::BucketSecret, SECRET)]);
+    // Save, close the dialog, and Remove from BoxBox before the bucket answers.
+    view.update(cx, |workspace, cx| {
+        workspace.test_bucket(true, cx);
+        workspace.settings_panel.dialog = None;
+        workspace.remove_bucket("b1", cx);
+    });
+    wait_for(&view, cx, "the save's test", |_| s3.lines().iter().any(|line| line.contains("max-keys=1")));
+    wait_for(&view, cx, "the removal", |_| keyring.log.lock().unwrap().iter().any(|line| line == "delete b1"));
+    settle(cx);
+    view.read_with(cx, |workspace, _| {
+        assert!(workspace.desktop_settings.buckets.is_empty(), "the bucket did not come back");
+        assert!(workspace.buckets.state("b1").is_none());
+    });
+    assert_eq!(*keyring.log.lock().unwrap(), ["delete b1"], "the Save kept no secret");
+    assert!(keyring.items.lock().unwrap().is_empty());
     forget_settings(&view, cx);
 }

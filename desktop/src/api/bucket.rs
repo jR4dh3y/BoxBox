@@ -5,7 +5,8 @@
 //! without doubt (one with an empty, `.` or `..` step) is left out, and a
 //! folder hides a file of its own name. Buckets cannot rename or move, so
 //! both copy on the provider and then delete the original; they have no
-//! Trash, so a deletion is final.
+//! Trash, so a deletion is final. No write replaces what is there: a taken
+//! name, or one the keys may not look at, is refused.
 
 use std::collections::HashSet;
 use std::fs::{self, OpenOptions};
@@ -176,8 +177,10 @@ impl BucketApi {
         let metadata = fs::symlink_metadata(source).with_context(|| format!("cannot inspect {}", source.display()))?;
         anyhow::ensure!(metadata.is_file(), "{} is not a file", source.display());
         let path = format!("{parent}/{name}");
+        let key = self.key(&path)?;
+        self.ensure_free(&key, name)?;
         let mut file = fs::File::open(source).with_context(|| format!("cannot open {}", source.display()))?;
-        self.client.upload(&self.key(&path)?, &mut file, metadata.len())?;
+        self.client.upload(&key, &mut file, metadata.len())?;
         Ok(FileInfo { name: display_name(name), path, size: metadata.len(), is_dir: false, hidden: Hidden::No, mod_time: super::mod_time(std::time::SystemTime::now()) })
     }
 
@@ -200,10 +203,13 @@ impl BucketApi {
         self.copy_keys(from, to).map(drop)
     }
 
-    /// A copy to the new name, then the original's deletion: a bucket has no rename.
+    /// A copy to the new name, then the original's deletion: a bucket has
+    /// no rename. Each original goes only once every copy is confirmed, and
+    /// none after a cancel.
     pub(super) fn rename(&self, from: &str, to: &str) -> Result<FileInfo> {
         let copied = self.copy_keys(from, to)?;
         for key in &copied.keys {
+            crate::progress::check()?;
             self.client.delete(key).context("the copy under the new name is made, but the original could not be deleted")?;
         }
         let name = display_name(to.rsplit('/').next().unwrap_or_default());
@@ -213,7 +219,9 @@ impl BucketApi {
     /// Deletes the object, or everything in the folder, for good.
     pub(super) fn delete(&self, path: &str) -> Result<()> {
         let key = self.key(path)?;
-        let inside = self.client.list(&format!("{key}/"), false)?.objects;
+        let folder = format!("{key}/");
+        let inside = self.client.list(&folder, false)?.objects;
+        reachable(path, &folder, inside.iter().map(|object| object.key.as_str()))?;
         if inside.is_empty() {
             return self.client.delete(&key);
         }
@@ -233,8 +241,11 @@ impl BucketApi {
     /// no path names are copied too, so a renamed folder loses nothing.
     fn copy_keys(&self, from: &str, to: &str) -> Result<Copied> {
         let (source, target) = (self.key(from)?, self.key(to)?);
-        anyhow::ensure!(source != target && !target.starts_with(&format!("{source}/")), "“{}” cannot go inside itself", display_name(from.rsplit('/').next().unwrap_or_default()));
-        let inside = self.client.list(&format!("{source}/"), false)?.objects;
+        let folder = format!("{source}/");
+        anyhow::ensure!(source != target && !target.starts_with(&folder), "“{}” cannot go inside itself", display_name(from.rsplit('/').next().unwrap_or_default()));
+        self.ensure_free(&target, to.rsplit('/').next().unwrap_or_default())?;
+        let inside = self.client.list(&folder, false)?.objects;
+        reachable(from, &folder, inside.iter().map(|object| object.key.as_str()))?;
         if inside.is_empty() {
             let head = self.client.head(&source)?.ok_or(Problem::Gone)?;
             self.client.copy(&source, &target, head.size)?;
@@ -243,7 +254,9 @@ impl BucketApi {
         let mut keys = Vec::with_capacity(inside.len());
         for object in inside {
             crate::progress::check()?;
-            self.client.copy(&object.key, &format!("{target}{}", &object.key[source.len()..]), object.size)?;
+            // `Client::page` keeps only keys under `folder`; a slice would abort the app if one slipped by.
+            let rest = object.key.strip_prefix(&folder).with_context(|| format!("the storage provider listed {:?} inside {folder:?}", object.key))?;
+            self.client.copy(&object.key, &format!("{target}/{rest}"), object.size)?;
             keys.push(object.key);
         }
         Ok(Copied { keys, folder: true, size: 0, modified: None })
@@ -253,8 +266,16 @@ impl BucketApi {
     fn free_key(&self, parent: &str, name: &str) -> Result<String> {
         anyhow::ensure!(valid_step(name), "“{name}” cannot be a name in a bucket");
         let key = self.key(&format!("{parent}/{name}"))?;
-        anyhow::ensure!(!self.is_folder(&key)? && self.client.head(&key)?.is_none(), "“{name}” already exists");
+        self.ensure_free(&key, name)?;
         Ok(key)
+    }
+
+    /// Refuses `key`, named `name`, unless the bucket says it holds neither
+    /// an object nor a folder there, right before a write. A HeadObject the
+    /// keys may not make refuses too: a lookup that failed proves nothing.
+    fn ensure_free(&self, key: &str, name: &str) -> Result<()> {
+        anyhow::ensure!(!self.is_folder(key)? && self.client.head(key)?.is_none(), "“{}” already exists", display_name(name));
+        Ok(())
     }
 
     fn is_folder(&self, key: &str) -> Result<bool> {
@@ -275,6 +296,17 @@ impl BucketApi {
             true => Ok(self.prefix.clone()),
             false => Ok(format!("{}/", self.key(path)?)),
         }
+    }
+}
+
+/// Refuses a folder holding a key with a `.` or `..` step below `folder`,
+/// before anything in it changes: a URL folds such steps, so no request
+/// reaches that key.
+fn reachable<'a>(path: &str, folder: &str, keys: impl IntoIterator<Item = &'a str>) -> Result<()> {
+    let unreachable = keys.into_iter().filter_map(|key| key.strip_prefix(folder)).find(|rest| rest.split('/').any(|step| matches!(step, "." | "..")));
+    match unreachable {
+        Some(rest) => anyhow::bail!("“{}” holds {rest:?}, a name with a . or .. step that BoxBox cannot reach, so nothing in it was changed", display_name(path.rsplit('/').next().unwrap_or_default())),
+        None => Ok(()),
     }
 }
 

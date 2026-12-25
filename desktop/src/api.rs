@@ -274,11 +274,14 @@ impl ProviderId {
 }
 
 /// Whether `error` says the provider stopped serving this computer: Google
-/// refused its sign-in, or the account was disconnected. Nothing after it
-/// can work, so a transfer ends rather than asking about each item.
-/// A download cut off part way carries it inside its read error.
+/// refused its sign-in, or the account was disconnected, or the bucket was
+/// removed. Nothing after it can work, so a transfer ends rather than
+/// asking about each item. A download cut off part way carries it inside
+/// its read error.
 pub fn stopped(error: &anyhow::Error) -> bool {
-    let ended = |cause: &(dyn std::error::Error + 'static)| cause.is::<crate::google::Refused>() || cause.is::<crate::google::Disconnected>();
+    let ended = |cause: &(dyn std::error::Error + 'static)| {
+        cause.is::<crate::google::Refused>() || cause.is::<crate::google::Disconnected>() || cause.downcast_ref::<crate::s3::Problem>() == Some(&crate::s3::Problem::Removed)
+    };
     error.chain().any(|cause| ended(cause) || cause.downcast_ref::<std::io::Error>().and_then(std::io::Error::get_ref).is_some_and(|inner| ended(inner)))
 }
 

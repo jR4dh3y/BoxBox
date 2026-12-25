@@ -37,6 +37,20 @@ fn a_listing_pages_through_continuation_tokens_and_shows_folders() {
 }
 
 #[test]
+fn a_listing_leaves_out_keys_outside_its_prefix() {
+    let fake = FakeS3::start();
+    fake.put("2024/a.jpg", b"bytes");
+    // Shorter than the prefix, a character split where the prefix ends, a
+    // neighbour, and a folder elsewhere.
+    fake.state().strays = ["x", "202\u{20ac}/b.jpg", "2025/c.jpg", "2026/"].map(String::from).to_vec();
+    for delimited in [true, false] {
+        let page = fake.client(Style::Path).list("2024/", delimited).unwrap();
+        let keys: Vec<&str> = page.objects.iter().map(|object| object.key.as_str()).collect();
+        assert_eq!((keys, page.prefixes), (vec!["2024/a.jpg"], Vec::<String>::new()), "delimited: {delimited}");
+    }
+}
+
+#[test]
 fn path_style_and_virtual_hosted_requests_are_signed_as_sent() {
     let fake = FakeS3::start();
     for style in [Style::Path, Style::VirtualHosted] {
@@ -53,7 +67,7 @@ fn path_style_and_virtual_hosted_requests_are_signed_as_sent() {
     assert_eq!(seen[0], (format!("127.0.0.1:{port}"), "/photos/notes/a%20b%2Bc.txt".to_string()), "MinIO's style names the bucket in the path");
     assert_eq!(seen[4], (format!("photos.s3.test:{port}"), "/notes/a%20b%2Bc.txt".to_string()), "AWS's names it in the host");
     let named = crate::local::mime::from_name(std::path::Path::new("a b+c.txt")).unwrap_or_else(|| "application/octet-stream".into());
-    assert_eq!(fake.state().types.get("notes/a b+c.txt"), Some(&named), "served as its name says");
+    assert_eq!(fake.state().stored.get("notes/a b+c.txt"), Some(&vec![("content-type".to_string(), named)]), "served as its name says");
 }
 
 #[test]
@@ -126,6 +140,106 @@ fn copies_stay_on_the_provider_and_large_ones_go_in_parts() {
     assert_eq!(missing.downcast_ref::<Problem>(), Some(&Problem::Gone));
     client.delete("small/a.txt").unwrap();
     assert_eq!(fake.keys(), ["a.txt", "large/a b.txt"]);
+}
+
+#[test]
+fn a_write_is_done_only_when_its_answer_says_so() {
+    let fake = FakeS3::start();
+    fake.put("a.txt", b"01234567");
+    fake.put("big.txt", b"0123456789");
+    let client = fake.client(Style::Path).with_copy_parts(8, 4).with_part_size(4);
+    let unreadable = "the storage provider sent an answer BoxBox does not understand";
+    // Empty, broken, someone else's, or a result without its ETag, and nothing was written.
+    for answer in ["", "<CopyObjectResult", "<html><body>OK</body></html>", "<CopyObjectResult></CopyObjectResult>"] {
+        fake.state().odd_answer = Some((answer.into(), false));
+        assert_eq!(said(client.copy("a.txt", "b.txt", 8).unwrap_err()), unreadable, "{answer:?}");
+        assert_eq!(said(client.copy("big.txt", "c.txt", 10).unwrap_err()), unreadable, "in parts: {answer:?}");
+        assert_eq!(said(client.upload("d.bin", &mut &b"0123456789"[..], 10).unwrap_err()), unreadable, "an upload in parts: {answer:?}");
+        assert_eq!(fake.keys(), ["a.txt", "big.txt"]);
+        assert!(fake.state().uploads.is_empty());
+    }
+    // An answer that says nothing, for a write that happened: the object is there, at its size.
+    fake.state().odd_answer = Some((String::new(), true));
+    client.copy("big.txt", "b.txt", 10).unwrap();
+    client.copy("a.txt", "e.txt", 8).unwrap();
+    assert_eq!(fake.object("b.txt").as_deref(), Some(&b"0123456789"[..]));
+    assert!(fake.lines().iter().any(|line| line == "HEAD /photos/e.txt"), "looked for: {:?}", fake.lines());
+}
+
+#[test]
+fn a_cancel_while_the_last_part_goes_aborts_instead_of_completing() {
+    let fake = FakeS3::start();
+    fake.put("a.txt", b"0123456789");
+    let client = fake.client(Style::Path).with_copy_parts(8, 4).with_part_size(4);
+    for copy in [false, true] {
+        let progress = Progress::default();
+        let cancel = progress.clone();
+        // Ten bytes in parts of four: the third part is the last.
+        fake.state().on_part = Some(Box::new(move |number| {
+            if number == 3 {
+                cancel.cancel();
+            }
+        }));
+        let cancelled = match copy {
+            true => progress.scope(|| client.copy("a.txt", "copy.txt", 10)),
+            false => progress.scope(|| client.upload("up.bin", &mut &b"0123456789"[..], 10)),
+        };
+        assert_eq!(said(cancelled.unwrap_err()), "Cancelled");
+        let lines = fake.lines();
+        assert!(!lines.iter().any(|line| line.starts_with("POST") && line.contains("?uploadId=")), "no completion: {lines:?}");
+        assert!(lines.last().is_some_and(|line| line.starts_with("DELETE") && line.contains("?uploadId=")), "aborted: {lines:?}");
+        assert_eq!(fake.keys(), ["a.txt"]);
+        assert!(fake.state().uploads.is_empty());
+    }
+}
+
+#[test]
+fn a_copy_in_parts_keeps_the_headers_its_original_has() {
+    let fake = FakeS3::start();
+    fake.put("film.mkv", b"0123456789");
+    let kept: Vec<(String, String)> = [
+        ("content-type", "video/x-matroska"),
+        ("content-disposition", "attachment; filename=\"Holiday.mkv\""),
+        ("content-encoding", "identity"),
+        ("cache-control", "max-age=60"),
+        ("x-amz-meta-camera", "X100V"),
+    ]
+    .map(|(name, value)| (name.to_string(), value.to_string()))
+    .to_vec();
+    fake.state().stored.insert("film.mkv".into(), kept.clone());
+    let client = fake.client(Style::Path).with_copy_parts(8, 4);
+    client.copy("film.mkv", "large.mkv", 10).unwrap();
+    client.copy("film.mkv", "small.mkv", 8).unwrap();
+    let state = fake.state();
+    let sorted = |key: &str| {
+        let mut headers = state.stored.get(key).cloned().unwrap_or_default();
+        headers.sort();
+        headers
+    };
+    let mut expected = kept;
+    expected.sort();
+    assert_eq!(sorted("large.mkv"), expected, "as CopyObject keeps them");
+    assert_eq!(sorted("small.mkv"), expected);
+}
+
+#[test]
+fn an_ended_client_sends_nothing_and_stops_its_downloads() {
+    let fake = FakeS3::start();
+    fake.put("big.bin", &vec![1u8; 2 * 1024 * 1024]);
+    let client = fake.client(Style::Path);
+    let copy = client.clone();
+    let mut download = copy.get("big.bin").unwrap();
+    let mut first = [0u8; 16];
+    download.read_exact(&mut first).unwrap();
+    let before = fake.lines().len();
+    client.end();
+    let removed = "This bucket was removed from BoxBox on this computer.";
+    assert_eq!(said(copy.list("", true).unwrap_err()), removed, "every copy of the client ended");
+    assert_eq!(said(client.delete("big.bin").unwrap_err()), removed);
+    let stopped = download.read_to_end(&mut Vec::new()).unwrap_err();
+    assert_eq!(stopped.get_ref().and_then(|inner| inner.downcast_ref::<Problem>()), Some(&Problem::Removed));
+    assert_eq!(fake.lines().len(), before, "nothing reached the provider");
+    assert!(fake.object("big.bin").is_some());
 }
 
 #[test]

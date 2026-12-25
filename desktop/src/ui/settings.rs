@@ -485,7 +485,7 @@ impl Workspace {
         match event {
             InputEvent::Submit => self.submit_settings_dialog(cx),
             InputEvent::Cancel => self.cancel_settings_dialog(window, cx),
-            InputEvent::Changed => {}
+            InputEvent::Changed => self.bucket_field_changed(cx),
         }
     }
 

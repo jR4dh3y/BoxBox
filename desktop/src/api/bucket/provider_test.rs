@@ -8,6 +8,7 @@ use std::sync::Arc;
 
 use super::ROOT;
 use crate::api::{Api, FileInfo, ProviderId, Purpose};
+use crate::transfer::{Answer, Job, Mode, Question};
 use crate::s3::fake::FakeS3;
 use crate::s3::service::Style;
 
@@ -155,6 +156,130 @@ fn folders_renames_and_deletions_are_made_of_keys() {
     api.delete("bucket/papers", true).unwrap();
     api.remove_empty_directory("bucket/New Folder").unwrap();
     assert_eq!(fake.keys(), ["shared/New Folder/renamed.txt"]);
+}
+
+#[test]
+fn a_lying_bucket_cannot_steer_a_folder_copy_outside_its_keys() {
+    let fake = FakeS3::start();
+    for key in ["shared/docs/a.txt", "shared/docs/sub/b.txt", "shared/elsewhere.txt"] {
+        fake.put(key, key.as_bytes());
+    }
+    // Every listing also names keys outside what it was asked for: one
+    // shorter than the folder's key, one whose character the folder's key
+    // ends inside, and one a blind cut would have copied and then deleted.
+    fake.state().strays = ["x", "shared/doc\u{20ac}s/euro.txt", "shared/elsewhere.txt"].map(String::from).to_vec();
+    let api = bucket(&fake);
+    assert_eq!(listed(&api, "bucket/docs"), [entry("a.txt", "bucket/docs/a.txt", false), entry("sub", "bucket/docs/sub", true)]);
+    api.copy("bucket/docs", "bucket/copy").unwrap();
+    api.rename("bucket/docs", "bucket/papers").unwrap();
+    assert_eq!(fake.keys(), ["shared/copy/a.txt", "shared/copy/sub/b.txt", "shared/elsewhere.txt", "shared/papers/a.txt", "shared/papers/sub/b.txt"]);
+    assert_eq!(fake.object("shared/papers/sub/b.txt").as_deref(), Some(&b"shared/docs/sub/b.txt"[..]));
+    api.delete("bucket/copy", true).unwrap();
+    assert_eq!(fake.keys(), ["shared/elsewhere.txt", "shared/papers/a.txt", "shared/papers/sub/b.txt"], "only the folder's own keys are deleted");
+    let requested: Vec<String> = fake.lines().into_iter().filter(|line| !line.starts_with("GET /photos?")).collect();
+    let asked_about = |line: &String| ["/photos/shared/docs/", "/photos/shared/copy", "/photos/shared/papers"].iter().any(|place| line.contains(place));
+    assert!(requested.iter().all(asked_about), "{requested:#?}");
+}
+
+/// Runs a transfer of `paths` in `api` into `parent` on `destination`, answering each question with `answer`.
+fn transfer(mode: Mode, api: &Arc<Api>, paths: &[&str], destination: &Arc<Api>, parent: &str, answer: Answer) -> (anyhow::Result<crate::transfer::Outcome>, Vec<Question>) {
+    let items = paths.iter().map(|path| (api.clone(), api.stat(path).unwrap())).collect();
+    let job = Job { mode, items, destination: destination.clone(), parent: parent.into() };
+    let asked = std::cell::RefCell::new(Vec::new());
+    let ran = crate::transfer::run(&job, &|question, _| {
+        asked.borrow_mut().push(question);
+        (answer, false)
+    });
+    (ran, asked.into_inner())
+}
+
+#[test]
+fn a_folder_moved_or_copied_inside_the_bucket_takes_every_key() {
+    let fake = FakeS3::start();
+    for key in ["shared/docs/a.txt", "shared/docs/sub/b.txt", "shared/docs//odd.txt", "shared/trips/"] {
+        fake.put(key, key.as_bytes());
+    }
+    let api = bucket(&fake);
+    let (copied, asked) = transfer(Mode::Copy, &api, &["bucket/docs"], &api, "bucket/trips", Answer::Cancel);
+    assert_eq!((copied.unwrap().done, asked.len()), (1, 0));
+    let (moved, asked) = transfer(Mode::Move, &api, &["bucket/docs"], &api, "bucket/trips", Answer::Rename);
+    assert_eq!((moved.unwrap().done, asked.len()), (1, 1), "the copy took the name, so the move asks");
+    assert_eq!(
+        fake.keys(),
+        [
+            "shared/trips/",
+            "shared/trips/docs (copy 1)//odd.txt",
+            "shared/trips/docs (copy 1)/a.txt",
+            "shared/trips/docs (copy 1)/sub/b.txt",
+            "shared/trips/docs//odd.txt",
+            "shared/trips/docs/a.txt",
+            "shared/trips/docs/sub/b.txt",
+        ],
+        "a key no path names went too, and nothing is left under the old folder"
+    );
+    assert_eq!(fake.object("shared/trips/docs (copy 1)//odd.txt").as_deref(), Some(&b"shared/docs//odd.txt"[..]));
+
+    // A key with a dot step is one no request can reach, so its folder stays as it is.
+    fake.put("shared/trips/docs/./dot.txt", b"dot");
+    let before = fake.keys();
+    for refused in [api.rename("bucket/trips/docs", "bucket/papers").err(), api.copy("bucket/trips/docs", "bucket/papers").err(), api.delete("bucket/trips/docs", true).err()] {
+        let said = refused.map(|error| error.to_string());
+        assert_eq!(said.as_deref(), Some("“docs” holds \"./dot.txt\", a name with a . or .. step that BoxBox cannot reach, so nothing in it was changed"));
+    }
+    assert_eq!(fake.keys(), before);
+}
+
+#[test]
+fn no_write_replaces_what_is_there() {
+    let fake = FakeS3::start();
+    fake.put("shared/a.txt", b"first");
+    let api = bucket(&fake);
+    // Rename a.txt to b.txt, make a new a.txt, then undo the rename.
+    api.rename("bucket/a.txt", "bucket/b.txt").unwrap();
+    fake.put("shared/a.txt", b"new");
+    assert!(api.rename("bucket/b.txt", "bucket/a.txt").unwrap_err().to_string().contains("“a.txt” already exists"));
+    assert!(api.copy("bucket/b.txt", "bucket/a.txt").is_err());
+    fake.put("shared/docs/x.txt", b"x");
+    assert!(api.rename("bucket/b.txt", "bucket/docs").is_err(), "nor a folder");
+    let scratch = Scratch::new();
+    std::fs::write(scratch.0.join("a.txt"), b"upload").unwrap();
+    assert!(api.import_file(&scratch.0.join("a.txt"), ROOT).is_err());
+    assert_eq!((fake.object("shared/a.txt").as_deref(), fake.object("shared/b.txt").as_deref()), (Some(&b"new"[..]), Some(&b"first"[..])));
+
+    // Keys that may list and write but not read: a lookup that failed is no proof the name is free.
+    fake.state().deny_read = true;
+    let home = Arc::new(Api::local_with_root(scratch.0.clone()).unwrap());
+    let (ran, asked) = transfer(Mode::Copy, &home, &["home/a.txt"], &api, ROOT, Answer::Skip);
+    assert_eq!(ran.unwrap().skipped, 1);
+    assert!(matches!(asked.as_slice(), [Question::Failed { error, .. }] if error.contains("not allowed to download")), "{asked:?}");
+    assert_eq!(fake.object("shared/a.txt").as_deref(), Some(&b"new"[..]));
+}
+
+#[test]
+fn a_move_keeps_its_original_unless_the_copy_is_confirmed() {
+    let fake = FakeS3::start();
+    fake.put("shared/a.txt", b"0123456789");
+    let api = Arc::new(Api::bucket("b1".into(), fake.client(Style::Path).with_copy_parts(8, 4), "shared"));
+    // A copy whose answer says nothing, and did not happen.
+    fake.state().odd_answer = Some((String::new(), false));
+    assert!(api.rename("bucket/a.txt", "bucket/b.txt").is_err());
+    let (moved, _) = transfer(Mode::Move, &api, &["bucket/a.txt"], &api, "bucket/sub", Answer::Skip);
+    assert_eq!(moved.unwrap().skipped, 1);
+    assert_eq!(fake.keys(), ["shared/a.txt"]);
+    assert!(fake.lines().iter().all(|line| !line.starts_with("DELETE /photos/shared/a.txt")));
+
+    // Cancelled while the copy's last part goes: no completion, and the original stays.
+    fake.state().odd_answer = None;
+    let progress = crate::progress::Progress::default();
+    let cancel = progress.clone();
+    fake.state().on_part = Some(Box::new(move |number| {
+        if number == 3 {
+            cancel.cancel();
+        }
+    }));
+    assert_eq!(progress.scope(|| api.rename("bucket/a.txt", "bucket/b.txt")).unwrap_err().to_string(), "Cancelled");
+    assert_eq!(fake.keys(), ["shared/a.txt"]);
+    assert!(fake.state().uploads.is_empty());
 }
 
 #[test]

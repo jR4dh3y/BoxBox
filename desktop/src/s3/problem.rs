@@ -24,6 +24,8 @@ pub(crate) enum Problem {
     Unreachable { host: String },
     /// The item is no longer there.
     Gone,
+    /// The bucket was removed from BoxBox here, so nothing is sent with its keys.
+    Removed,
     /// Any other refusal, in the provider's words.
     Refused { code: String, message: String },
 }
@@ -46,6 +48,7 @@ impl std::fmt::Display for Problem {
             Self::ClockSkew { minutes: None } => "This computer’s clock is off, so the storage provider refuses it. Set the correct date and time, then try again.".to_string(),
             Self::Unreachable { host } => format!("BoxBox cannot reach {host}. Check the address and your internet connection."),
             Self::Gone => "This item is no longer in the bucket.".to_string(),
+            Self::Removed => "This bucket was removed from BoxBox on this computer.".to_string(),
             Self::Refused { code, message } if message.is_empty() => format!("The storage provider refused: {code}."),
             Self::Refused { code, message } => format!("The storage provider refused: {message} ({code})"),
         };

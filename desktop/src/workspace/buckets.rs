@@ -1,10 +1,12 @@
 //! S3-compatible buckets added on this computer. The secret access key stays
 //! in the keyring, and every request goes from this computer to the storage
 //! provider: nothing passes through a BoxBox server. Reading the keyring and
-//! asking the bucket block, so they run off the UI thread.
+//! asking the bucket block, so they run off the UI thread. Each bucket has
+//! one `Api`, which every pane, place and transfer shares, until Remove
+//! stops it.
 
 use std::collections::HashMap;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use anyhow::Result;
 use gpui::Context;
@@ -63,7 +65,17 @@ impl BucketKeyring for SystemKeyring {
 
 pub(crate) struct Buckets {
     states: HashMap<String, BucketState>,
+    /// The client of each bucket's one `Api`, which Remove ends.
+    clients: HashMap<String, Client>,
+    /// Buckets whose Refresh waits on the provider, by the attempt that counts.
+    refreshing: HashMap<String, Attempt>,
     pub(crate) keyring: Arc<dyn BucketKeyring>,
+    /// The newest Save of each bucket, the only one that may keep its
+    /// secret. Remove withdraws it.
+    saves: Arc<Mutex<HashMap<String, Attempt>>>,
+    /// Held across each keyring write and deletion, so a removal's deletion
+    /// comes after a save's write.
+    keyring_turn: Arc<Mutex<()>>,
     /// A bucket opened while it was being checked, and the pane it opens in.
     wanted: Option<(String, PaneTarget)>,
     attempts: u64,
@@ -71,8 +83,21 @@ pub(crate) struct Buckets {
 
 impl Default for Buckets {
     fn default() -> Self {
-        Self { states: HashMap::new(), keyring: Arc::new(SystemKeyring), wanted: None, attempts: 0 }
+        Self {
+            states: HashMap::new(),
+            clients: HashMap::new(),
+            refreshing: HashMap::new(),
+            keyring: Arc::new(SystemKeyring),
+            saves: Arc::default(),
+            keyring_turn: Arc::default(),
+            wanted: None,
+            attempts: 0,
+        }
     }
+}
+
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 impl Buckets {
@@ -82,7 +107,7 @@ impl Buckets {
 
     /// Whether any bucket is being checked.
     pub(crate) fn busy(&self) -> bool {
-        self.states.values().any(|state| matches!(state, BucketState::Checking(_)))
+        !self.refreshing.is_empty() || self.states.values().any(|state| matches!(state, BucketState::Checking(_)))
     }
 
     /// Drops a waiting open: the user went elsewhere.
@@ -94,6 +119,35 @@ impl Buckets {
         self.attempts += 1;
         Attempt(self.attempts)
     }
+
+    /// Makes `client` the one the bucket's `Api` sends with. One it replaces stops.
+    fn link(&mut self, id: &str, client: Client) {
+        if let Some(replaced) = self.clients.insert(id.to_string(), client) {
+            replaced.end();
+        }
+    }
+
+    /// Whether the Save `attempt` of bucket `id` is its newest, which then ends.
+    fn finish_save(&self, id: &str, attempt: Attempt) -> bool {
+        let mut saves = lock(&self.saves);
+        let newest = saves.get(id) == Some(&attempt);
+        if newest {
+            saves.remove(id);
+        }
+        newest
+    }
+
+    /// Forgets bucket `id` here. Its `Api` refuses from now on without a
+    /// request, wherever it is still held, and a Save under way keeps nothing.
+    fn end(&mut self, id: &str) {
+        self.states.remove(id);
+        self.refreshing.remove(id);
+        self.wanted.take_if(|(wanted, _)| wanted == id);
+        lock(&self.saves).remove(id);
+        if let Some(client) = self.clients.remove(id) {
+            client.end();
+        }
+    }
 }
 
 /// The provider for a saved bucket and its secret.
@@ -104,8 +158,8 @@ pub(crate) fn bucket_api(connection: &BucketConnection, secret: String) -> Resul
 
 /// What a check found.
 enum Checked {
-    Connected(Api),
-    Unreachable(Api, String),
+    Connected(Client, Api),
+    Unreachable(Client, Api, String),
     NoKey(String),
 }
 
@@ -121,8 +175,8 @@ fn check(connection: &BucketConnection, keyring: &dyn BucketKeyring) -> Checked 
         Err(reason) => return Checked::NoKey(reason),
     };
     match client.check(&root_prefix(&connection.folder)) {
-        Ok(()) => Checked::Connected(api),
-        Err(error) => Checked::Unreachable(api, format!("{error:#}")),
+        Ok(()) => Checked::Connected(client, api),
+        Err(error) => Checked::Unreachable(client, api, format!("{error:#}")),
     }
 }
 
@@ -134,13 +188,53 @@ impl Workspace {
         }
     }
 
-    /// Refresh on the Overview asks every bucket again.
+    /// Refresh on the Overview asks every bucket again: one whose key is
+    /// read with the `Api` it has, the rest from the keyring. A bucket
+    /// being saved waits for its Save.
     pub(crate) fn refresh_buckets(&mut self, cx: &mut Context<Self>) {
         for connection in self.desktop_settings.buckets.clone() {
-            if !matches!(self.buckets.states.get(&connection.id), Some(BucketState::Checking(_))) {
-                self.check_bucket(connection, cx);
+            let linked = match (self.buckets.states.get(&connection.id), self.buckets.clients.get(&connection.id)) {
+                (Some(BucketState::Connected(api) | BucketState::Unreachable { api, .. }), Some(client)) => Some((api.clone(), client.clone())),
+                _ => None,
+            };
+            match linked {
+                Some((api, client)) => self.recheck_bucket(connection, api, client, cx),
+                None if matches!(self.buckets.states.get(&connection.id), Some(BucketState::Checking(_))) || lock(&self.buckets.saves).contains_key(&connection.id) => {}
+                None => self.check_bucket(connection, cx),
             }
         }
+    }
+
+    /// Lists one key with the bucket's own client, and says what it found
+    /// on the same `Api`, so the panes showing it stay current.
+    fn recheck_bucket(&mut self, connection: BucketConnection, api: Arc<Api>, client: Client, cx: &mut Context<Self>) {
+        if self.buckets.refreshing.contains_key(&connection.id) {
+            return;
+        }
+        let attempt = self.buckets.attempt();
+        self.buckets.refreshing.insert(connection.id.clone(), attempt);
+        cx.notify();
+        let (id, prefix) = (connection.id, root_prefix(&connection.folder));
+        cx.spawn(async move |this, cx| {
+            let checked = cx.background_executor().spawn(async move { client.check(&prefix).map_err(|error| format!("{error:#}")) }).await;
+            this.update(cx, |this, cx| {
+                if this.buckets.refreshing.get(&id) != Some(&attempt) {
+                    return;
+                }
+                this.buckets.refreshing.remove(&id);
+                // Removed, or saved again, since.
+                if matches!(this.buckets.states.get(&id), Some(BucketState::Connected(now) | BucketState::Unreachable { api: now, .. }) if Arc::ptr_eq(now, &api)) {
+                    let state = match checked {
+                        Ok(()) => BucketState::Connected(api),
+                        Err(reason) => BucketState::Unreachable { api, reason },
+                    };
+                    this.buckets.states.insert(id, state);
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
     }
 
     fn check_bucket(&mut self, connection: BucketConnection, cx: &mut Context<Self>) {
@@ -163,8 +257,14 @@ impl Workspace {
         }
         let wanted = self.buckets.wanted.take_if(|(id, _)| *id == connection.id).map(|(_, pane)| pane);
         let state = match checked {
-            Checked::Connected(api) => BucketState::Connected(Arc::new(api)),
-            Checked::Unreachable(api, reason) => BucketState::Unreachable { api: Arc::new(api), reason },
+            Checked::Connected(client, api) => {
+                self.buckets.link(&connection.id, client);
+                BucketState::Connected(Arc::new(api))
+            }
+            Checked::Unreachable(client, api, reason) => {
+                self.buckets.link(&connection.id, client);
+                BucketState::Unreachable { api: Arc::new(api), reason }
+            }
             Checked::NoKey(reason) => {
                 if wanted.is_some() {
                     self.open_bucket_dialog(Some(&connection), Some(reason.clone()), cx);
@@ -271,8 +371,22 @@ impl Workspace {
         Ok((BucketConnection { id, service, bucket, folder, access_key_id }, secret))
     }
 
+    /// Typing in the dialog: a test of the values before no longer holds. A
+    /// Save under way goes on with the values it tested.
+    pub(crate) fn bucket_field_changed(&mut self, cx: &mut Context<Self>) {
+        let Some(SettingsDialog::Bucket(dialog)) = &mut self.settings_panel.dialog else { return };
+        match dialog.test {
+            BucketTest::Idle | BucketTest::Running { saving: true, .. } => return,
+            BucketTest::Failed => self.settings_panel.error = None,
+            BucketTest::Running { saving: false, .. } | BucketTest::Passed => {}
+        }
+        dialog.test = BucketTest::Idle;
+        cx.notify();
+    }
+
     /// Tests the dialog's bucket off the UI thread; with `saving`, a bucket
-    /// that passes is kept and opens.
+    /// that passes is kept and opens, unless it was removed or saved again
+    /// meanwhile.
     pub(crate) fn test_bucket(&mut self, saving: bool, cx: &mut Context<Self>) {
         let Some(SettingsDialog::Bucket(dialog)) = &self.settings_panel.dialog else { return };
         if matches!(dialog.test, BucketTest::Running { .. }) {
@@ -288,11 +402,14 @@ impl Workspace {
         };
         let attempt = self.buckets.attempt();
         if let Some(SettingsDialog::Bucket(dialog)) = &mut self.settings_panel.dialog {
-            dialog.test = BucketTest::Running { attempt: attempt.0 };
+            dialog.test = BucketTest::Running { attempt: attempt.0, saving };
+        }
+        if saving {
+            lock(&self.buckets.saves).insert(connection.id.clone(), attempt);
         }
         self.settings_panel.error = None;
         cx.notify();
-        let keyring = self.buckets.keyring.clone();
+        let (keyring, saves, turn) = (self.buckets.keyring.clone(), self.buckets.saves.clone(), self.buckets.keyring_turn.clone());
         cx.spawn(async move |this, cx| {
             let testing = connection.clone();
             let result = cx
@@ -301,9 +418,13 @@ impl Workspace {
                     let (client, api) = bucket_api(&testing, secret.clone())?;
                     client.check(&root_prefix(&testing.folder)).map_err(|error| format!("{error:#}"))?;
                     if saving {
+                        let _turn = lock(&turn);
+                        if lock(&saves).get(&testing.id) != Some(&attempt) {
+                            return Ok(None);
+                        }
                         keyring.store(&testing, &secret).map_err(|error| format!("BoxBox could not keep the secret access key in the keyring: {error:#}"))?;
                     }
-                    Ok::<_, String>(api)
+                    Ok::<_, String>(Some((client, api)))
                 })
                 .await;
             this.update(cx, |this, cx| this.bucket_tested(connection, attempt, saving, result, cx)).ok();
@@ -311,17 +432,24 @@ impl Workspace {
         .detach();
     }
 
-    fn bucket_tested(&mut self, connection: BucketConnection, attempt: Attempt, saving: bool, result: Result<Api, String>, cx: &mut Context<Self>) {
-        let shown = matches!(&self.settings_panel.dialog, Some(SettingsDialog::Bucket(dialog)) if matches!(dialog.test, BucketTest::Running { attempt: running } if running == attempt.0));
+    /// What a test found: the bucket's client and `Api`, or `None` for a
+    /// Save that a removal or a newer Save overtook, which kept nothing.
+    fn bucket_tested(&mut self, connection: BucketConnection, attempt: Attempt, saving: bool, result: Result<Option<(Client, Api)>, String>, cx: &mut Context<Self>) {
+        // Removed or saved again since: whatever it found is out of date.
+        if saving && !self.buckets.finish_save(&connection.id, attempt) {
+            return;
+        }
+        let shown = matches!(&self.settings_panel.dialog, Some(SettingsDialog::Bucket(dialog)) if matches!(dialog.test, BucketTest::Running { attempt: running, .. } if running == attempt.0));
         let passed = result.is_ok();
         match result {
             // The keyring holds the secret, so the bucket is kept even if the dialog has gone.
-            Ok(api) if saving => {
+            Ok(Some((client, api))) if saving => {
                 match self.desktop_settings.buckets.iter_mut().find(|saved| saved.id == connection.id) {
                     Some(saved) => *saved = connection.clone(),
                     None => self.desktop_settings.buckets.push(connection.clone()),
                 }
                 self.save_desktop_settings(cx);
+                self.buckets.link(&connection.id, client);
                 let api = Arc::new(api);
                 self.buckets.states.insert(connection.id.clone(), BucketState::Connected(api.clone()));
                 if shown {
@@ -340,20 +468,26 @@ impl Workspace {
         cx.notify();
     }
 
-    /// Forgets a bucket on this computer: its panes leave, its places leave
-    /// every pane's history, and the keyring drops its secret. The files stay
-    /// in the bucket.
+    /// Forgets a bucket on this computer: its `Api` stops wherever it is
+    /// held (a cut waiting to be pasted, Undo, a transfer under way), its
+    /// panes leave, its places leave every pane's history, and the keyring
+    /// drops its secret, after any Save's write. The files stay in the bucket.
     pub(crate) fn remove_bucket(&mut self, id: &str, cx: &mut Context<Self>) {
         let Some(index) = self.desktop_settings.buckets.iter().position(|saved| saved.id == id) else { return };
         let connection = self.desktop_settings.buckets.remove(index);
         self.save_desktop_settings(cx);
-        self.buckets.states.remove(id);
-        self.buckets.wanted.take_if(|(wanted, _)| wanted == id);
+        self.buckets.end(id);
         self.leave_provider(&ProviderId::Bucket { connection: connection.id.clone() }, cx);
-        let keyring = self.buckets.keyring.clone();
+        let (keyring, turn) = (self.buckets.keyring.clone(), self.buckets.keyring_turn.clone());
         cx.spawn(async move |this, cx| {
             let (id, label) = (connection.id.clone(), connection.label());
-            let result = cx.background_executor().spawn(async move { keyring.delete(&id) }).await;
+            let result = cx
+                .background_executor()
+                .spawn(async move {
+                    let _turn = lock(&turn);
+                    keyring.delete(&id)
+                })
+                .await;
             if let Err(error) = result {
                 this.update(cx, |this, cx| {
                     this.settings_panel.error = Some(format!("Removed {label} from BoxBox, but its secret access key is still in the keyring: {error:#}"));

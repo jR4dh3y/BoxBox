@@ -1,9 +1,11 @@
 //! The requests to one bucket, each signed for its region. Answers are read
 //! up to a limit, downloads stream, and uploads go up in parts of a fixed
 //! size, so memory stays flat whatever the file. A multipart upload or copy
-//! that fails or is cancelled is aborted, so it leaves no parts behind.
+//! that fails or is cancelled is aborted, so it leaves no parts behind. A
+//! write counts as done only when the provider's answer says so.
 
 use std::io::Read;
+use std::sync::{Arc, PoisonError, RwLock};
 use std::time::Duration;
 
 use anyhow::{Context as _, Result};
@@ -34,7 +36,8 @@ const CHANGED: &str = "the file changed while it was being uploaded";
 #[derive(Clone)]
 pub(crate) struct Client {
     bucket: Bucket,
-    keys: Keys,
+    /// Shared by every copy of this client, until `end` drops them.
+    keys: Arc<RwLock<Option<Keys>>>,
     agent: ureq::Agent,
     clock: fn() -> DateTime<Utc>,
     part_size: u64,
@@ -49,6 +52,20 @@ pub(crate) struct Head {
     pub size: u64,
     /// Milliseconds since the Unix epoch.
     pub modified: Option<i64>,
+    /// The headers S3 keeps with it, which CopyObject carries over.
+    pub stored: Vec<(String, String)>,
+}
+
+/// What a write's answer must be to count as done.
+struct Expected<'a> {
+    /// The answer's root element, such as `CopyObjectResult`.
+    root: &'static str,
+    /// Whether it must name the new object's ETag.
+    etag: bool,
+    /// The object the write makes, and its size, which HeadObject checks
+    /// when the answer is neither the result nor an `<Error>`.
+    key: &'a str,
+    size: u64,
 }
 
 enum Body<'a> {
@@ -64,7 +81,7 @@ struct Call<'a> {
     method: &'static str,
     key: Option<&'a str>,
     query: Vec<(&'static str, String)>,
-    headers: Vec<(&'static str, String)>,
+    headers: Vec<(String, String)>,
     body: Body<'a>,
     action: Action,
 }
@@ -80,7 +97,12 @@ impl<'a> Call<'a> {
     }
 
     fn header(mut self, name: &'static str, value: impl Into<String>) -> Self {
-        self.headers.push((name, value.into()));
+        self.headers.push((name.to_string(), value.into()));
+        self
+    }
+
+    fn headers(mut self, headers: Vec<(String, String)>) -> Self {
+        self.headers.extend(headers);
         self
     }
 
@@ -92,7 +114,14 @@ impl<'a> Call<'a> {
 impl Client {
     pub(crate) fn new(bucket: Bucket, keys: Keys) -> Self {
         let agent = ureq::AgentBuilder::new().timeout_connect(CONNECT_TIMEOUT).timeout_read(IO_TIMEOUT).timeout_write(IO_TIMEOUT).redirects(0).build();
-        Self { bucket, keys, agent, clock: Utc::now, part_size: PART_SIZE, copy_limit: MAX_COPY, copy_part: COPY_PART }
+        Self { bucket, keys: Arc::new(RwLock::new(Some(keys))), agent, clock: Utc::now, part_size: PART_SIZE, copy_limit: MAX_COPY, copy_part: COPY_PART }
+    }
+
+    /// Drops the keys from this client and every copy of it: each request
+    /// from now on, and each download under way, fails without reaching the
+    /// provider.
+    pub(crate) fn end(&self) {
+        *self.keys.write().unwrap_or_else(PoisonError::into_inner) = None;
     }
 
     /// Sends every request to `server`, whatever its host, as a test's fake answers them all.
@@ -145,7 +174,9 @@ impl Client {
         anyhow::bail!("the bucket kept sending more pages of this folder")
     }
 
-    /// One ListObjectsV2 page.
+    /// One ListObjectsV2 page. Keys and folders outside `prefix`, which only
+    /// a broken or lying provider sends, are left out, so each one a caller
+    /// gets starts with `prefix`.
     pub(crate) fn page(&self, prefix: &str, delimited: bool, token: Option<&str>, max_keys: Option<u32>) -> Result<Page> {
         let mut call = Call::new("GET", None, Action::List).query("list-type", "2").query("encoding-type", "url").query("prefix", prefix);
         if delimited {
@@ -157,7 +188,15 @@ impl Client {
         if let Some(max_keys) = max_keys {
             call = call.query("max-keys", max_keys.to_string());
         }
-        xml::page(&read_text(self.send(call)?)?)
+        let mut page = xml::page(&read_text(self.send(call)?)?)?;
+        let sent = page.objects.len() + page.prefixes.len();
+        page.objects.retain(|object| object.key.starts_with(prefix));
+        page.prefixes.retain(|folder| folder.starts_with(prefix));
+        let strays = sent - page.objects.len() - page.prefixes.len();
+        if strays > 0 {
+            log::warn!("{} listed {strays} key(s) outside the prefix {prefix:?} it was asked for; they are left out", self.bucket.host());
+        }
+        Ok(page)
     }
 
     /// The object's size and time, or `None` when there is no such object.
@@ -166,15 +205,18 @@ impl Client {
             Ok(response) => Ok(Some(Head {
                 size: response.header("content-length").and_then(|length| length.parse().ok()).context(UNREADABLE)?,
                 modified: response.header("last-modified").and_then(|time| DateTime::parse_from_rfc2822(time).ok()).map(|time| time.timestamp_millis()),
+                stored: response.headers_names().into_iter().filter(|name| kept(name)).filter_map(|name| Some((name.clone(), response.header(&name)?.to_string()))).collect(),
             })),
             Err(error) if matches!(error.downcast_ref::<Problem>(), Some(Problem::Gone)) => Ok(None),
             Err(error) => Err(error),
         }
     }
 
-    /// The object's bytes as they stream in. A body cut short fails its read.
+    /// The object's bytes as they stream in. A body cut short fails its
+    /// read, and so does one whose bucket is removed meanwhile.
     pub(crate) fn get(&self, key: &str) -> Result<Box<dyn Read + Send>> {
-        Ok(Box::new(self.send(Call::new("GET", Some(key), Action::Read))?.into_reader()))
+        let reader = self.send(Call::new("GET", Some(key), Action::Read))?.into_reader();
+        Ok(Box::new(UntilEnded { reader, keys: self.keys.clone() }))
     }
 
     /// One PutObject, counted as it goes out.
@@ -192,8 +234,8 @@ impl Client {
             return self.put(key, &body);
         }
         let part_size = self.part_size.max(size.div_ceil(MAX_PARTS));
-        let id = self.start_multipart(key)?;
-        let sent = self.send_parts(key, &id, source, size, part_size).and_then(|parts| self.complete(key, &id, &parts));
+        let id = self.start_multipart(key, vec![("content-type".into(), content_type(key))])?;
+        let sent = self.send_parts(key, &id, source, size, part_size).and_then(|parts| self.complete(key, &id, &parts, size));
         if sent.is_err() {
             self.abort(key, &id);
         }
@@ -218,15 +260,19 @@ impl Client {
         Ok(parts)
     }
 
-    fn start_multipart(&self, key: &str) -> Result<String> {
-        let call = Call::new("POST", Some(key), Action::Write).query("uploads", "").header("content-type", content_type(key)).body(Body::Bytes(&[]));
+    /// Starts a multipart upload of an object that `headers` describe.
+    fn start_multipart(&self, key: &str, headers: Vec<(String, String)>) -> Result<String> {
+        let call = Call::new("POST", Some(key), Action::Write).query("uploads", "").headers(headers).body(Body::Bytes(&[]));
         xml::upload_id(&read_text(self.send(call)?)?)
     }
 
-    fn complete(&self, key: &str, id: &str, parts: &[(u32, String)]) -> Result<()> {
+    /// Joins the parts into the object, unless the transfer was cancelled
+    /// while the last one went: then the caller aborts the upload.
+    fn complete(&self, key: &str, id: &str, parts: &[(u32, String)], size: u64) -> Result<()> {
+        crate::progress::check()?;
         let body = xml::complete(parts);
         let call = Call::new("POST", Some(key), Action::Write).query("uploadId", id).header("content-type", "application/xml").body(Body::Bytes(body.as_bytes()));
-        self.confirmed(call).map(drop)
+        self.confirmed(call, Expected { root: "CompleteMultipartUploadResult", etag: false, key, size })
     }
 
     /// Drops an unfinished upload's parts. It runs after a failure or a
@@ -238,14 +284,18 @@ impl Client {
     }
 
     /// Copies `from` to `to` on the provider, without the bytes passing
-    /// through this computer: CopyObject up to 5 GiB, in parts beyond.
+    /// through this computer: CopyObject up to 5 GiB, in parts beyond. In
+    /// parts the copy is a new upload, so it is given the headers the
+    /// original keeps, as CopyObject does.
     pub(crate) fn copy(&self, from: &str, to: &str, size: u64) -> Result<()> {
         let source = self.bucket.copy_source(from);
         if size <= self.copy_limit {
-            return self.confirmed(Call::new("PUT", Some(to), Action::Write).header("x-amz-copy-source", source).body(Body::Bytes(&[]))).map(drop);
+            let call = Call::new("PUT", Some(to), Action::Write).header("x-amz-copy-source", source).body(Body::Bytes(&[]));
+            return self.confirmed(call, Expected { root: "CopyObjectResult", etag: true, key: to, size });
         }
-        let id = self.start_multipart(to)?;
-        let copied = self.copy_parts(&source, to, &id, size).and_then(|parts| self.complete(to, &id, &parts));
+        let original = self.head(from)?.ok_or(Problem::Gone)?;
+        let id = self.start_multipart(to, original.stored)?;
+        let copied = self.copy_parts(&source, to, &id, original.size).and_then(|parts| self.complete(to, &id, &parts, original.size));
         if copied.is_err() {
             self.abort(to, &id);
         }
@@ -274,18 +324,30 @@ impl Client {
         self.send(Call::new("DELETE", Some(key), Action::Delete)).map(drop)
     }
 
-    /// The answer of a request whose 200 may still carry an `<Error>`, as
-    /// CompleteMultipartUpload's and CopyObject's can.
-    fn confirmed(&self, call: Call<'_>) -> Result<String> {
+    /// Sends a write whose 200 may still carry an `<Error>`, as
+    /// CompleteMultipartUpload's and CopyObject's can. It is done when the
+    /// answer is the result `expected` names; any other answer, empty or
+    /// not S3's, counts only if HeadObject finds the object it makes.
+    fn confirmed(&self, call: Call<'_>, expected: Expected<'_>) -> Result<()> {
         let (action, sent) = (call.action, (self.clock)());
         let text = read_text(self.send(call)?)?;
-        match xml::failure(&text) {
-            Some(failure) => Err(Problem::of(200, Some(failure), self.context(action, None, sent)).into()),
-            None => Ok(text),
+        if let Some(failure) = xml::failure(&text) {
+            return Err(Problem::of(200, Some(failure), self.context(action, None, sent)).into());
+        }
+        if xml::result(&text, expected.root, expected.etag) {
+            return Ok(());
+        }
+        match self.head(expected.key)? {
+            Some(head) if head.size == expected.size => {
+                log::info!("{} answered a write to {} with no {}, but the object is there", self.bucket.host(), expected.key, expected.root);
+                Ok(())
+            }
+            _ => anyhow::bail!(UNREADABLE),
         }
     }
 
     fn send(&self, call: Call<'_>) -> Result<ureq::Response> {
+        let keys = self.keys.read().unwrap_or_else(PoisonError::into_inner).clone().ok_or(Problem::Removed)?;
         let address = self.bucket.address(call.key);
         let query = sigv4::query(&call.query);
         let url = if query.is_empty() { address.url.clone() } else { format!("{}?{query}", address.url) };
@@ -295,9 +357,9 @@ impl Client {
         };
         let time = (self.clock)();
         let mut headers = vec![("host", address.host.clone()), ("x-amz-content-sha256", payload.clone()), ("x-amz-date", sigv4::amz_date(time))];
-        headers.extend(call.headers);
+        headers.extend(call.headers.iter().map(|(name, value)| (name.as_str(), value.clone())));
         let signed = sigv4::Request { method: call.method, path: &address.path, query: &call.query, headers: &headers, payload: &payload };
-        let authorization = sigv4::authorization(&signed, &sigv4::Scope { region: self.bucket.region(), service: "s3", time }, &self.keys);
+        let authorization = sigv4::authorization(&signed, &sigv4::Scope { region: self.bucket.region(), service: "s3", time }, &keys);
         let request = headers.iter().fold(self.agent.request(call.method, &url), |request, (name, value)| request.set(name, value)).set("authorization", &authorization);
         let answer = match call.body {
             Body::Empty => request.call(),
@@ -336,9 +398,30 @@ fn read_text(response: ureq::Response) -> Result<String> {
     String::from_utf8(bytes).context(UNREADABLE)
 }
 
+/// Whether S3 keeps the header `name` with an object: how it is served,
+/// and the metadata its uploader gave.
+pub(super) fn kept(name: &str) -> bool {
+    matches!(name, "content-type" | "content-disposition" | "content-encoding" | "content-language" | "cache-control" | "expires") || name.starts_with("x-amz-meta-")
+}
+
 /// The type a key's name says, which a provider serves the object with.
 fn content_type(key: &str) -> String {
     crate::local::mime::from_name(std::path::Path::new(key)).unwrap_or_else(|| "application/octet-stream".into())
+}
+
+/// A download that stops once its client is ended.
+struct UntilEnded {
+    reader: Box<dyn Read + Send>,
+    keys: Arc<RwLock<Option<Keys>>>,
+}
+
+impl Read for UntilEnded {
+    fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
+        if self.keys.read().unwrap_or_else(PoisonError::into_inner).is_none() {
+            return Err(std::io::Error::other(Problem::Removed));
+        }
+        self.reader.read(buffer)
+    }
 }
 
 /// A body that counts what goes out and stops when the transfer is cancelled.

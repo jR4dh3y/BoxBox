@@ -30,17 +30,19 @@ pub(crate) struct Seen {
     pub target: String,
 }
 
-/// A multipart upload's key, and each part's bytes and ETag by number.
+/// A multipart upload's key, the headers it was started with, and each
+/// part's bytes and ETag by number.
 pub(crate) struct Upload {
     key: String,
+    stored: Vec<(String, String)>,
     parts: BTreeMap<u32, (Vec<u8>, String)>,
 }
 
 #[derive(Default)]
 pub(crate) struct State {
     pub objects: BTreeMap<String, Vec<u8>>,
-    /// The `Content-Type` each object was put with.
-    pub types: HashMap<String, String>,
+    /// The headers S3 keeps that each object was put with, such as `content-type`.
+    pub stored: HashMap<String, Vec<(String, String)>>,
     /// Unfinished multipart uploads by ID.
     pub uploads: HashMap<String, Upload>,
     pub requests: Vec<Seen>,
@@ -48,10 +50,18 @@ pub(crate) struct State {
     pub page_size: usize,
     /// Listing is refused, as for keys that may only read and write.
     pub deny_list: bool,
+    /// HeadObject and GetObject are refused, as for keys that may list and write but not read.
+    pub deny_read: bool,
+    /// CopyObject and CompleteMultipartUpload answer 200 with this body, as
+    /// a broken server or proxy might; with `true` the write still happens.
+    pub odd_answer: Option<(String, bool)>,
     /// This part number fails, as a dropped connection would.
     pub fail_part: Option<u32>,
     /// Called with each part's number once it is kept.
     pub on_part: Option<Box<dyn FnMut(u32) + Send>>,
+    /// Keys every listing adds whatever its prefix, as a lying server's
+    /// would; one ending in `/` as a folder.
+    pub strays: Vec<String>,
     next_upload: u64,
 }
 
@@ -132,13 +142,13 @@ impl Request {
 
 struct Reply {
     status: u16,
-    headers: Vec<(&'static str, String)>,
+    headers: Vec<(String, String)>,
     body: Vec<u8>,
 }
 
 impl Reply {
     fn xml(body: String) -> Self {
-        Self { status: 200, headers: vec![("Content-Type", "application/xml".into())], body: body.into_bytes() }
+        Self { status: 200, headers: vec![("Content-Type".into(), "application/xml".into())], body: body.into_bytes() }
     }
 
     fn empty(status: u16) -> Self {
@@ -298,39 +308,47 @@ fn answer(state: &mut State, request: &Request) -> Reply {
     };
     let upload = request.query("uploadId").map(str::to_string);
     match (request.method.as_str(), upload) {
+        ("HEAD" | "GET", None) if state.deny_read => Reply::empty(403),
         ("HEAD", None) => match state.objects.get(&key) {
-            Some(bytes) => Reply { status: 200, headers: vec![("Last-Modified", "Fri, 02 Jan 2026 03:04:05 GMT".into())], body: bytes.clone() },
+            Some(bytes) => {
+                let mut headers = vec![("Last-Modified".to_string(), "Fri, 02 Jan 2026 03:04:05 GMT".to_string())];
+                headers.extend(state.stored.get(&key).cloned().unwrap_or_default());
+                Reply { status: 200, headers, body: bytes.clone() }
+            }
             None => Reply::empty(404),
         },
         ("GET", None) => match state.objects.get(&key) {
-            Some(bytes) => Reply { status: 200, headers: vec![("Content-Type", "application/octet-stream".into())], body: bytes.clone() },
+            Some(bytes) => Reply { status: 200, headers: vec![("Content-Type".into(), "application/octet-stream".into())], body: bytes.clone() },
             None => Reply::error(404, "NoSuchKey", ""),
         },
         ("PUT", None) => match request.header("x-amz-copy-source") {
             Some(source) => match source_object(state, source) {
-                Some(bytes) => {
-                    state.objects.insert(key, bytes);
-                    Reply::xml("<CopyObjectResult><ETag>\"copied\"</ETag></CopyObjectResult>".into())
+                Some((from, bytes)) => {
+                    let (answer, lands) = state.odd_answer.clone().unwrap_or_else(|| ("<CopyObjectResult><ETag>\"copied\"</ETag></CopyObjectResult>".into(), true));
+                    if lands {
+                        let stored = state.stored.get(&from).cloned().unwrap_or_default();
+                        state.stored.insert(key.clone(), stored);
+                        state.objects.insert(key, bytes);
+                    }
+                    Reply::xml(answer)
                 }
                 None => Reply::error(404, "NoSuchKey", ""),
             },
             None => {
-                if let Some(kind) = request.header("content-type") {
-                    state.types.insert(key.clone(), kind.to_string());
-                }
+                state.stored.insert(key.clone(), stored(request));
                 state.objects.insert(key, request.body.clone());
-                Reply { status: 200, headers: vec![("ETag", "\"whole\"".into())], body: Vec::new() }
+                Reply { status: 200, headers: vec![("ETag".into(), "\"whole\"".into())], body: Vec::new() }
             }
         },
         ("PUT", Some(id)) => part(state, request, &id),
         ("POST", None) if request.query("uploads").is_some() => {
             state.next_upload += 1;
             let id = format!("upload-{}", state.next_upload);
-            state.uploads.insert(id.clone(), Upload { key, parts: BTreeMap::new() });
+            state.uploads.insert(id.clone(), Upload { key, stored: stored(request), parts: BTreeMap::new() });
             Reply::xml(format!("<InitiateMultipartUploadResult><Bucket>{BUCKET}</Bucket><Key>k</Key><UploadId>{id}</UploadId></InitiateMultipartUploadResult>"))
         }
         ("POST", Some(id)) => {
-            let Some(Upload { key: upload_key, parts }) = state.uploads.remove(&id) else { return Reply::error(404, "NoSuchUpload", "") };
+            let Some(Upload { key: upload_key, stored, parts }) = state.uploads.remove(&id) else { return Reply::error(404, "NoSuchUpload", "") };
             let body = std::str::from_utf8(&request.body).unwrap_or_default();
             let listed: Vec<(u32, String)> = roxmltree::Document::parse(body)
                 .map(|document| {
@@ -343,8 +361,12 @@ fn answer(state: &mut State, request: &Request) -> Reply {
             if upload_key != key || listed.is_empty() || listed != kept {
                 return Reply::xml("<Error><Code>InvalidPart</Code><Message>One or more of the specified parts could not be found.</Message></Error>".into());
             }
-            state.objects.insert(key, parts.into_values().flat_map(|(bytes, _)| bytes).collect());
-            Reply::xml("<CompleteMultipartUploadResult><ETag>\"whole\"</ETag></CompleteMultipartUploadResult>".into())
+            let (answer, lands) = state.odd_answer.clone().unwrap_or_else(|| ("<CompleteMultipartUploadResult><ETag>\"whole\"</ETag></CompleteMultipartUploadResult>".into(), true));
+            if lands {
+                state.stored.insert(key.clone(), stored);
+                state.objects.insert(key, parts.into_values().flat_map(|(bytes, _)| bytes).collect());
+            }
+            Reply::xml(answer)
         }
         ("DELETE", Some(id)) => {
             state.uploads.remove(&id);
@@ -370,7 +392,7 @@ fn part(state: &mut State, request: &Request, id: &str) -> Reply {
             let range = request.header("x-amz-copy-source-range").and_then(|range| range.strip_prefix("bytes=")).and_then(|range| range.split_once('-'));
             let bounds = range.and_then(|(start, end)| Some((start.parse::<usize>().ok()?, end.parse::<usize>().ok()?)));
             match (source_object(state, source), bounds) {
-                (Some(whole), Some((start, end))) if start <= end && end < whole.len() => whole[start..=end].to_vec(),
+                (Some((_, whole)), Some((start, end))) if start <= end && end < whole.len() => whole[start..=end].to_vec(),
                 _ => return Reply::error(400, "InvalidArgument", ""),
             }
         }
@@ -384,15 +406,20 @@ fn part(state: &mut State, request: &Request, id: &str) -> Reply {
     }
     match copied {
         true => Reply::xml(format!("<CopyPartResult><ETag>{}</ETag></CopyPartResult>", tag.replace('"', "&quot;"))),
-        false => Reply { status: 200, headers: vec![("ETag", tag)], body: Vec::new() },
+        false => Reply { status: 200, headers: vec![("ETag".into(), tag)], body: Vec::new() },
     }
 }
 
-/// The bytes `x-amz-copy-source` names: `bucket/key`, encoded.
-fn source_object(state: &State, source: &str) -> Option<Vec<u8>> {
+/// The key and bytes `x-amz-copy-source` names: `bucket/key`, encoded.
+fn source_object(state: &State, source: &str) -> Option<(String, Vec<u8>)> {
     let decoded = decode(source.trim_start_matches('/'));
     let (bucket, key) = decoded.split_once('/')?;
-    (bucket == BUCKET).then(|| state.objects.get(key).cloned()).flatten()
+    (bucket == BUCKET).then(|| state.objects.get(key).map(|bytes| (key.to_string(), bytes.clone()))).flatten()
+}
+
+/// The request's headers that S3 keeps with the object it makes.
+fn stored(request: &Request) -> Vec<(String, String)> {
+    request.headers.iter().filter(|(name, _)| super::client::kept(name)).cloned().collect()
 }
 
 /// ListObjectsV2 over the kept keys.
@@ -416,6 +443,8 @@ fn list(state: &State, request: &Request) -> Reply {
             None => entries.push((key.clone(), Some(bytes.len()))),
         }
     }
+    entries.extend(state.strays.iter().map(|key| (key.clone(), (!key.ends_with('/')).then_some(1))));
+    entries.sort();
     let start = after.map_or(0, |after| entries.iter().position(|(key, _)| *key > after).unwrap_or(entries.len()));
     let page = &entries[start..(start + limit).min(entries.len())];
     let truncated = start + page.len() < entries.len();

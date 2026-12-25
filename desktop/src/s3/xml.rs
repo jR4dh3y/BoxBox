@@ -75,6 +75,14 @@ pub(crate) fn failure(xml: &str) -> Option<Failure> {
     Some(Failure { code: owned("Code")?, message: owned("Message").unwrap_or_default(), region: owned("Region"), server_time: owned("ServerTime") })
 }
 
+/// Whether `xml` is the result `root` names, as a write that worked
+/// answers; with `etag`, one that names the new object's ETag.
+pub(crate) fn result(xml: &str, root: &str, etag: bool) -> bool {
+    let Ok(document) = parse(xml) else { return false };
+    let element = document.root_element();
+    element.tag_name().name() == root && (!etag || text(element, "ETag").is_some_and(|tag| !tag.trim().is_empty()))
+}
+
 /// The ID CreateMultipartUpload gives.
 pub(crate) fn upload_id(xml: &str) -> Result<String> {
     let document = parse(xml)?;
@@ -186,6 +194,15 @@ mod tests {
         assert_eq!(failure(region).unwrap().region.as_deref(), Some("eu-west-1"));
         assert_eq!(failure("<CopyObjectResult><ETag>x</ETag></CopyObjectResult>"), None);
         assert_eq!(failure(""), None);
+    }
+
+    #[test]
+    fn only_the_result_a_write_expects_counts_as_done() {
+        assert!(result(r#"<CopyObjectResult xmlns="http://s3.amazonaws.com/doc/2006-03-01/"><ETag>"x"</ETag></CopyObjectResult>"#, "CopyObjectResult", true));
+        assert!(result("<CompleteMultipartUploadResult><Key>k</Key></CompleteMultipartUploadResult>", "CompleteMultipartUploadResult", false));
+        for xml in ["", "not xml", "<CopyObjectResult/>", "<CopyObjectResult><ETag> </ETag></CopyObjectResult>", "<CompleteMultipartUploadResult><ETag>x</ETag></CompleteMultipartUploadResult>", "<html>ok</html>"] {
+            assert!(!result(xml, "CopyObjectResult", true), "{xml:?}");
+        }
     }
 
     #[test]
