@@ -49,6 +49,44 @@ fn main() {
     icons(Path::new(&out_dir));
     emblems(Path::new(&out_dir));
     version();
+    discard_eh_frame(Path::new(&out_dir));
+}
+
+/// Release builds use `panic = "abort"`, so `.eh_frame` (~1.9 MiB) and
+/// `.gcc_except_table` are unused. On `x86_64-unknown-linux-gnu` with rustc >= 1.90
+/// (`rust-lld` default), also enable identical code folding (`--icf=all`).
+/// Scoped to the `boxbox-gpui` release binary so test binaries keep unwinding.
+fn discard_eh_frame(out_dir: &Path) {
+    let target_os = env::var("CARGO_CFG_TARGET_OS").unwrap_or_default();
+    let target_arch = env::var("CARGO_CFG_TARGET_ARCH").unwrap_or_default();
+    let profile = env::var("PROFILE").unwrap_or_default();
+    if target_os == "linux" && profile == "release" {
+        let script = out_dir.join("discard-eh-frame.ld");
+        fs::write(
+            &script,
+            "SECTIONS { /DISCARD/ : { *(.eh_frame) *(.eh_frame.*) *(.eh_frame_hdr) *(.gcc_except_table) *(.gcc_except_table.*) } }\nINSERT AFTER .rodata;\n",
+        )
+        .expect("write discard-eh-frame.ld");
+        println!("cargo:rustc-link-arg-bin=boxbox-gpui=-Wl,--no-eh-frame-hdr");
+        println!("cargo:rustc-link-arg-bin=boxbox-gpui=-Wl,-T,{}", script.display());
+        if target_arch == "x86_64" && rustc_uses_lld() {
+            println!("cargo:rustc-link-arg-bin=boxbox-gpui=-Wl,--icf=all");
+        }
+    }
+}
+
+fn rustc_uses_lld() -> bool {
+    let rustc = env::var("RUSTC").unwrap_or_else(|_| "rustc".into());
+    let Ok(out) = std::process::Command::new(rustc).arg("--version").output() else {
+        return false;
+    };
+    let text = String::from_utf8_lossy(&out.stdout);
+    // "rustc 1.99.0 (...)" -> rust-lld became default on x86_64-unknown-linux-gnu in 1.90.
+    text.split_whitespace()
+        .nth(1)
+        .and_then(|ver| ver.split('.').nth(1))
+        .and_then(|minor| minor.parse::<u32>().ok())
+        .is_some_and(|minor| minor >= 90)
 }
 
 /// `BOXBOX_VERSION` for About: `git describe` (`v0.3.2-169-g094620b`), or `VERSION` without tags.

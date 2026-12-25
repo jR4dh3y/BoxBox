@@ -72,16 +72,19 @@ impl Startup {
         let (listing_sender, listing) = async_channel::bounded(1);
         let (drives_sender, drives) = async_channel::bounded(1);
         let api = start.api.clone();
+        let drives_api = start.api.clone();
         let path = start.path.clone();
         let view = View {
             sort: Some(start.folder_views.sort(&api, &path, &start.preferences)),
             show_hidden_files: start.preferences.show_hidden_files,
         };
+        // Read drives on a separate thread so a slow mount's `statvfs` never holds back the launch folder.
+        let _ = std::thread::Builder::new().name("first drives".into()).spawn(move || {
+            let _ = drives_sender.try_send(read_drives(&drives_api));
+        });
         let reader = std::thread::Builder::new().name("first listing".into()).spawn(move || {
             // A small file, which lays out the servers' drives before they answer.
             let _ = remembered_sender.try_send(super::servers::load_remembered());
-            // The drives come first: a large folder would hold them back.
-            let _ = drives_sender.try_send(read_drives(&api));
             if !path.is_empty() {
                 let _ = listing_sender.try_send(read_listing(&api, &path, view));
             }
