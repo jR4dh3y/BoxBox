@@ -365,6 +365,14 @@ impl Workspace {
                 }
                 "Google".into()
             }
+            Storage::RcloneDrive { .. } | Storage::RcloneLocation { .. } => {
+                details.push(("Through", "rclone on this computer".into()));
+                details.push(("Route", crate::workspace::google_drive::DIRECT_ROUTE.into()));
+                if let Storage::RcloneLocation { reason: Some(reason), .. } = storage {
+                    details.push(("Reason", reason.clone()));
+                }
+                "Google".into()
+            }
         };
         // A whole server's device is its address.
         let device_label = if matches!(storage, Storage::Server { .. }) { "Address" } else { "Device" };
@@ -538,7 +546,10 @@ impl Workspace {
     fn provider_name(&self, api: &Api) -> SharedString {
         let url = match api.identity() {
             crate::api::ProviderId::Local => return "This computer".into(),
-            crate::api::ProviderId::GoogleDrive { .. } => return crate::workspace::google_drive::DIRECT_LABEL.into(),
+            crate::api::ProviderId::GoogleDrive { connection } => {
+                let rclone = self.desktop_settings.rclone_drives.iter().find(|location| location.id == connection);
+                return rclone.map_or_else(|| crate::workspace::google_drive::DIRECT_LABEL.into(), |location| crate::workspace::rclone_drives::label(&location.remote).into());
+            }
             crate::api::ProviderId::Server { url } => url,
         };
         let saved = self.desktop_settings.connections.iter().find(|connection| connection.url.trim_end_matches('/') == url.trim_end_matches('/'));

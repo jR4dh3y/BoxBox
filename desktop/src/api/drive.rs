@@ -1,6 +1,7 @@
 //! Google Drive as a read-only provider, by ID: `my-drive/<folderId>/…/<fileId>`,
 //! so two files with one name are two paths. An engine does the talking
-//! (`DriveEngine`; Drive's own API in `google::drive`). This side keeps the
+//! (`DriveEngine`: Drive's own API in `google::drive`, or a remote rclone on
+//! this computer has, in `rclone::drive`). This side keeps the
 //! paths, the names listings bring for this account, and what BoxBox shows:
 //! shortcuts stand for their targets, Google's own documents are converted
 //! (`formats`), and items that share a name are told apart (`twins`). Drive's
@@ -22,7 +23,7 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use anyhow::{Context as _, Result};
 
-use formats::FOLDER;
+pub(crate) use formats::{FOLDER, SHORTCUT};
 use search::{Filters, Results, Scope};
 pub(crate) use twins::Twin;
 
@@ -66,12 +67,39 @@ pub(crate) trait DriveEngine: Send + Sync {
     /// One item. One that is gone, or not shared with this account, fails with `Gone`.
     fn get(&self, id: &str) -> Result<DriveFile>;
     fn quota(&self) -> Result<Quota>;
-    /// The item's bytes as they stream in: its own, or converted to the
-    /// `export` type. A refusal that a retry does not change is an
+    /// The item's bytes: its own, or converted to the `export` type, for a
+    /// file in `dir`. A refusal that a retry does not change is an
     /// `Unavailable`; an item Drive no longer has fails with `Gone`.
-    fn open(&self, id: &str, export: Option<&str>) -> Result<Box<dyn Read + Send>>;
+    fn open(&self, id: &str, export: Option<&str>, dir: &Path) -> Result<Bytes>;
     /// The picture Drive keeps of an item at its thumbnail link, about `edge` pixels across.
     fn thumbnail(&self, link: &str, edge: u32) -> Result<Vec<u8>>;
+    /// What it can do beyond listing and fetching bytes, so the window offers only that.
+    fn offers(&self) -> Offers;
+}
+
+/// How an engine gives an item's bytes.
+pub(crate) enum Bytes {
+    /// As they stream in, for BoxBox to write.
+    Stream(Box<dyn Read + Send>),
+    /// In a file the engine writes itself, in the folder they are for, so
+    /// the finished file is moved into place instead of copied.
+    File(Box<dyn Filling>),
+}
+
+/// A file an engine is writing.
+pub(crate) trait Filling: Send {
+    /// Waits until the file has grown, and says by how many bytes: 0 once it is complete.
+    fn grow(&mut self) -> Result<u64>;
+    /// Moves the complete file to `target`, in place of what is there.
+    fn keep(self: Box<Self>, target: &Path) -> Result<()>;
+}
+
+/// What an engine can do beyond listing and fetching bytes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Offers {
+    pub thumbnails: bool,
+    /// Pages of results for words and filters, bounded and scoped as asked.
+    pub search: bool,
 }
 
 /// Drive has no such item for this account: deleted, or no longer shared.
@@ -87,6 +115,7 @@ impl std::fmt::Display for Gone {
 impl std::error::Error for Gone {}
 
 /// An item as an engine reports it, before BoxBox checks it.
+#[derive(Clone)]
 pub(crate) struct DriveFile {
     pub id: String,
     pub name: String,
@@ -176,6 +205,8 @@ enum Place {
 pub(super) struct DriveApi {
     connection: String,
     account: String,
+    /// What the top of the drive is called: My Drive, or an rclone remote's name.
+    top: String,
     engine: Box<dyn DriveEngine>,
     known: Mutex<HashMap<String, Known>>,
     /// My Drive's own ID, which parents name in place of `root`.
@@ -184,7 +215,16 @@ pub(super) struct DriveApi {
 
 impl DriveApi {
     pub(super) fn new(connection: String, account: String, engine: Box<dyn DriveEngine>) -> Self {
-        Self { connection, account, engine, known: Mutex::default(), root: Mutex::default() }
+        Self { connection, account, top: MY_DRIVE_LABEL.into(), engine, known: Mutex::default(), root: Mutex::default() }
+    }
+
+    /// The drive with its top called `top`.
+    pub(super) fn with_top(self, top: String) -> Self {
+        Self { top, ..self }
+    }
+
+    pub(super) fn offers(&self) -> Offers {
+        self.engine.offers()
     }
 
     pub(super) fn connection(&self) -> &str {
@@ -196,7 +236,7 @@ impl DriveApi {
     }
 
     pub(super) fn roots(&self) -> Vec<MountPoint> {
-        vec![MountPoint { name: MY_DRIVE.into(), label: Some(MY_DRIVE_LABEL.into()), kind: RootKind::Drive }]
+        vec![MountPoint { name: MY_DRIVE.into(), label: Some(self.top.clone()), kind: RootKind::Drive }]
     }
 
     pub(super) fn drives(&self) -> Result<Vec<DriveStats>> {
@@ -205,7 +245,7 @@ impl DriveApi {
         let used_pct = if total > 0 { quota.usage as f64 * 100. / total as f64 } else { 0. };
         Ok(vec![DriveStats {
             name: MY_DRIVE.into(),
-            label: Some(MY_DRIVE_LABEL.into()),
+            label: Some(self.top.clone()),
             device: None,
             fs_type: None,
             total_bytes: total,
@@ -535,7 +575,7 @@ impl DriveApi {
     /// The name of the item `path` ends in, as the last listing or lookup gave it.
     pub(super) fn label(&self, path: &str) -> Option<String> {
         match path {
-            MY_DRIVE => Some(MY_DRIVE_LABEL.into()),
+            MY_DRIVE => Some(self.top.clone()),
             SHARED_WITH_ME => Some(SHARED_WITH_ME_LABEL.into()),
             UNKNOWN_FOLDER => Some(UNKNOWN_FOLDER_LABEL.into()),
             _ => self.known().get(last_id(path)?).map(|known| known.name.clone()),
@@ -612,9 +652,10 @@ impl DriveApi {
         };
         let Some(shortcut) = &known.shortcut else { return formats::represent(&known.facts(), purpose) };
         match self.known().get(&shortcut.target_id) {
-            // Under its own name, with its target's extension for files, so its app opens it.
+            // Under its own name, with its target's extension for files, so its app opens it: from the
+            // target's name, or from its type where its name has none or is not known.
             Some(target) => {
-                let extension = (target.mime_type != FOLDER).then(|| formats::extension_of(&target.name)).flatten();
+                let extension = (target.mime_type != FOLDER).then(|| formats::extension_of(&target.name).or_else(|| formats::type_extension(&target.mime_type))).flatten();
                 let facts = formats::Facts { name: &known.name, extension, ..target.facts() };
                 // Using it reads the target again (`source`), which then decides.
                 let facts = if target.unchecked { formats::Facts { can_download: true, too_large: &[], ..facts } } else { facts };
@@ -622,7 +663,7 @@ impl DriveApi {
             }
             None => {
                 let mime_type = shortcut.target_mime_type.as_deref().unwrap_or("application/octet-stream");
-                formats::represent(&formats::Facts { name: &known.name, extension: None, mime_type, can_download: true, too_large: &[] }, purpose)
+                formats::represent(&formats::Facts { name: &known.name, extension: formats::type_extension(mime_type), mime_type, can_download: true, too_large: &[] }, purpose)
             }
         }
     }
@@ -675,8 +716,8 @@ impl DriveApi {
         if export.is_some() {
             crate::progress::arriving();
         }
-        let mut reader = match self.engine.open(&id, export) {
-            Ok(reader) => reader,
+        let mut bytes = match self.engine.open(&id, export, dir) {
+            Ok(bytes) => bytes,
             Err(error) => {
                 if super::unavailable(&error) == Some(Unavailable::WebOnly(super::WebOnly::TooLargeToExport)) {
                     if let (Some(known), Some(refused)) = (self.known().get_mut(&id), export) {
@@ -701,27 +742,41 @@ impl DriveApi {
         let mut file = options.open(&target).with_context(|| format!("cannot create {} without overwriting an existing file", target.display()))?;
         let converted = export.is_some();
         let copied = crate::progress::attempt(|| -> Result<()> {
-            let mut buffer = vec![0u8; CHUNK];
+            let mut buffer = match bytes {
+                Bytes::Stream(_) => vec![0u8; CHUNK],
+                Bytes::File(_) => Vec::new(),
+            };
             let mut written = 0u64;
             loop {
                 crate::progress::check()?;
-                let read = reader.read(&mut buffer).context("the download from Google Drive stopped")?;
+                let read = match &mut bytes {
+                    Bytes::Stream(reader) => reader.read(&mut buffer).map(|read| read as u64).map_err(anyhow::Error::from),
+                    Bytes::File(filling) => filling.grow(),
+                }
+                .context("the download from Google Drive stopped")?;
                 if read == 0 {
                     return Ok(());
                 }
-                written += read as u64;
+                written += read;
                 if let Some(limit) = limit.filter(|limit| written > *limit) {
                     anyhow::bail!("the file is larger than {}", crate::format::file_size(limit));
                 }
-                file.write_all(&buffer[..read])?;
+                if let Bytes::Stream(_) = bytes {
+                    file.write_all(&buffer[..read as usize])?;
+                }
                 match converted {
-                    true => crate::progress::arrived(read as u64),
-                    false => crate::progress::advance(read as u64),
+                    true => crate::progress::arrived(read),
+                    false => crate::progress::advance(read),
                 }
             }
         });
-        if let Err(error) = copied {
-            drop(file);
+        drop(file);
+        // The engine's own file takes the place kept for it.
+        let placed = copied.and_then(|()| match bytes {
+            Bytes::Stream(_) => Ok(()),
+            Bytes::File(filling) => filling.keep(&target),
+        });
+        if let Err(error) = placed {
             let _ = fs::remove_file(&target);
             return Err(error).with_context(|| format!("cannot download {}", item.name));
         }
@@ -909,8 +964,8 @@ fn locate<'a>(known: &'a HashMap<String, Known>, placed: &HashSet<String>, root:
 }
 
 /// Drive IDs are letters, digits, `-` and `_`, so one is safe in a path, a
-/// URL and a Drive query.
-fn valid_id(id: &str) -> bool {
+/// URL, a Drive query and an rclone connection string.
+pub(crate) fn valid_id(id: &str) -> bool {
     (1..=256).contains(&id.len()) && id.bytes().all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
 }
 
