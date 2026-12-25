@@ -305,7 +305,16 @@ mod tests {
         let (scoop, shim) = (dir.0.join("scoop/apps/rclone/current/rclone.exe"), dir.0.join("scoop/shims/rclone.exe"));
         program_at(&scoop);
         program_at(&shim);
-        std::fs::write(dir.0.join("scoop/shims/rclone.shim"), format!("path = \"{}\"\r\n", scoop.display())).unwrap();
+        let shim_file = dir.0.join("scoop/shims/rclone.shim");
+        std::fs::write(&shim_file, format!("path = \"{}\"\r\n", scoop.display())).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            for folder in [dir.0.as_path(), &dir.0.join("scoop"), &dir.0.join("scoop/shims"), &dir.0.join("scoop/apps"), &dir.0.join("scoop/apps/rclone"), &dir.0.join("scoop/apps/rclone/current")] {
+                std::fs::set_permissions(folder, std::fs::Permissions::from_mode(0o755)).unwrap();
+            }
+            std::fs::set_permissions(&shim_file, std::fs::Permissions::from_mode(0o644)).unwrap();
+        }
         assert_eq!(unshimmed(shim.clone()), Some(scoop.clone()));
         // Chocolatey: bin\rclone.exe, and the zip unpacked under its package's tools folder.
         let (chocolatey, launcher) = (dir.0.join("chocolatey/lib/rclone.portable/tools/rclone-v1.76.1-windows-amd64/rclone.exe"), dir.0.join("chocolatey/bin/rclone.exe"));
