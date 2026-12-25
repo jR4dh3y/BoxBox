@@ -66,42 +66,56 @@ impl Workspace {
             }
             row = row.child(group);
         }
-        if let More::Failed { error, .. } = &pane.more {
-            row = row.child(
-                div()
-                    .ml_auto()
-                    .flex()
-                    .items_center()
-                    .gap(px(8.))
-                    .text_xs_tw()
-                    .text_color(c(TEXT_SECONDARY))
-                    .child(format!("More results did not load: {error}"))
-                    .child(self.retry_button("search-more-retry", target, cx)),
-            );
+        let note = |text: String| div().ml_auto().flex().items_center().gap(px(8.)).text_xs_tw().text_color(c(TEXT_SECONDARY)).child(text);
+        match &pane.more {
+            More::Failed { error, .. } => row = row.child(note(format!("More results did not load: {error}")).child(self.retry_button("search-more-retry", target, cx))),
+            // With no results to show, the list says it instead.
+            paused @ More::Paused { hidden, .. } if !pane.items.is_empty() => {
+                row = row.child(note(paused.paused_note().unwrap_or_default().to_string()).children(self.load_more_buttons(target, *hidden, cx)));
+            }
+            More::None | More::Ready { .. } | More::Paused { .. } | More::Loading { .. } => {}
         }
         Some(row.into_any_element())
     }
 
-    /// Where the results of a Google Drive search that failed would be: Retry,
-    /// or Sign in with Google once Google stopped accepting the account.
-    pub(crate) fn search_action(&self, target: PaneTarget, cx: &mut Context<Self>) -> Option<Button> {
+    /// The buttons under the message of a Google Drive search with nothing to
+    /// show: Retry, Sign in with Google once Google stopped accepting the
+    /// account, or Load more results once the search stopped asking on its own.
+    pub(crate) fn search_actions(&self, target: PaneTarget, cx: &mut Context<Self>) -> Option<AnyElement> {
         let pane = self.pane_by_id(target.0)?;
         if !pane.api.capabilities().filters {
             return None;
         }
-        match &pane.search {
-            Search::Failed(_) => Some(self.retry_button("search-retry", target, cx)),
-            Search::SignedOut(reason) => {
+        let buttons = match (&pane.search, &pane.more) {
+            (Search::Failed(_), _) => vec![self.retry_button("search-retry", target, cx)],
+            (Search::SignedOut(reason), _) => {
                 let reason = reason.clone();
-                Some(
-                    Button::new("search-sign-in")
-                        .label("Sign in with Google")
-                        .size(ButtonSize::Sm)
-                        .on_click(cx.listener(move |this, _, _, cx| this.open_google_sign_in(Some(reason.clone()), cx))),
-                )
+                vec![Button::new("search-sign-in")
+                    .label("Sign in with Google")
+                    .size(ButtonSize::Sm)
+                    .on_click(cx.listener(move |this, _, _, cx| this.open_google_sign_in(Some(reason.clone()), cx)))]
             }
-            Search::Off | Search::Loading | Search::Done => None,
-        }
+            (Search::Done, More::Paused { hidden, .. }) => self.load_more_buttons(target, *hidden, cx),
+            (Search::Off | Search::Loading | Search::Done, _) => return None,
+        };
+        Some(div().flex().items_center().gap(px(8.)).children(buttons).into_any_element())
+    }
+
+    /// Load more results, and Show hidden files when the search kept results out of sight.
+    fn load_more_buttons(&self, target: PaneTarget, hidden: bool, cx: &mut Context<Self>) -> Vec<Button> {
+        let show_hidden = hidden.then(|| {
+            Button::new("search-show-hidden").label("Show hidden files").size(ButtonSize::Sm).variant(ButtonVariant::Secondary).on_click(cx.listener(|this, _, _, cx| {
+                // Every search runs again, with what hidden folders hold.
+                this.preferences.show_hidden_files = true;
+                this.commit_preferences(cx);
+            }))
+        });
+        let load_more = Button::new("search-load-more")
+            .label("Load more results")
+            .size(ButtonSize::Sm)
+            .variant(ButtonVariant::Secondary)
+            .on_click(cx.listener(move |this, _, _, cx| this.load_more_results(target, cx)));
+        show_hidden.into_iter().chain([load_more]).collect()
     }
 
     fn retry_button(&self, id: &'static str, target: PaneTarget, cx: &mut Context<Self>) -> Button {

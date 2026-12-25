@@ -957,7 +957,8 @@ fn item_menus_link_compress_open_tabs_and_send(cx: &mut TestAppContext) {
     let send = cx.debug_bounds("send-to").unwrap().center();
     cx.simulate_mouse_move(send, None, Modifiers::default());
     click(cx, "send-to-0");
-    cx.run_until_parked();
+    // The copy runs on its own thread.
+    wait_for_transfers(&view, cx);
     assert!(fixture.root.join("Desktop/y.txt").is_file() && fixture.root.join("y.txt").is_file());
 }
 
@@ -1280,7 +1281,7 @@ fn a_paste_asks_about_a_taken_name(cx: &mut TestAppContext) {
     let asked = |view: &Entity<Workspace>, cx: &mut VisualTestContext| {
         for _ in 0..300 {
             cx.run_until_parked();
-            if view.read_with(cx, |workspace, _| workspace.transfer_question.is_some()) {
+            if view.read_with(cx, |workspace, _| !workspace.transfer_questions.is_empty()) {
                 return;
             }
             std::thread::sleep(std::time::Duration::from_millis(10));
@@ -1289,7 +1290,7 @@ fn a_paste_asks_about_a_taken_name(cx: &mut TestAppContext) {
     };
     asked(&view, cx);
     view.read_with(cx, |workspace, _| {
-        let pending = workspace.transfer_question.as_ref().unwrap();
+        let pending = workspace.transfer_questions.front().unwrap();
         assert!(matches!(&pending.question, crate::transfer::Question::Conflict { name, .. } if name == "a.txt"));
         assert!(pending.more, "a second item follows, so Apply to all is offered");
     });
