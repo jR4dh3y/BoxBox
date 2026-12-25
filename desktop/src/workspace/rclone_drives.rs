@@ -184,7 +184,7 @@ impl Workspace {
             cx.background_executor().timer(AFTER_LAUNCH).await;
             this.update(cx, |this, cx| {
                 // Not the ones opened meanwhile.
-                let waiting = this.desktop_settings.rclone_drives.iter().filter(|location| this.rclone.states.get(&location.id).is_none()).cloned().collect();
+                let waiting = this.desktop_settings.rclone_drives.iter().filter(|location| !this.rclone.states.contains_key(&location.id)).cloned().collect();
                 this.connect_rclone(waiting, cx);
             })
             .ok();
