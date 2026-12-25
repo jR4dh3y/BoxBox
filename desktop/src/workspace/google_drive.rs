@@ -588,9 +588,7 @@ impl Workspace {
                     None => self.desktop_settings.google_drives.push(connection.clone()),
                 }
                 self.save_desktop_settings(cx);
-                if let Some(previous) = self.google_drives.connecting.remove(&connection.id) {
-                    previous.end();
-                }
+                self.google_drives.connecting.remove(&connection.id);
                 // Every `Api` made for the account before sends with this sign-in too.
                 let session = self.google_drives.session(&connection.id);
                 session.sign_in(credentials);
