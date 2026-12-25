@@ -16,7 +16,7 @@ use serde::Deserialize;
 use super::session::Session;
 use super::{query, read_json, Rejected, Scope};
 use crate::api::drive::search::{Page, Query};
-use crate::api::drive::{DriveEngine, DriveFile, Gone, Offers, Quota, Shortcut, UploadTo};
+use crate::api::drive::{Bytes, DriveEngine, DriveFile, Gone, Offers, Quota, Shortcut, UploadTo};
 use crate::api::{Unavailable, Upload, WebOnly};
 
 /// Only what BoxBox uses of each item.
@@ -201,7 +201,7 @@ impl DriveEngine for DriveV3 {
         Ok(file.into())
     }
 
-    fn open(&self, id: &str, export: Option<&str>) -> Result<Box<dyn Read + Send>> {
+    fn open(&self, id: &str, export: Option<&str>, _: &std::path::Path) -> Result<Bytes> {
         let response = self
             .session
             .send(|| {
@@ -215,7 +215,7 @@ impl DriveEngine for DriveV3 {
                 Some(rejected) if rejected.status == 404 => Gone(rejected.to_string()).into(),
                 _ => unavailable(error),
             })?;
-        Ok(Box::new(Watched { inner: response.into_reader(), session: self.session.clone() }))
+        Ok(Bytes::Stream(Box::new(Watched { inner: response.into_reader(), session: self.session.clone() })))
     }
 
     fn thumbnail(&self, link: &str, edge: u32) -> Result<Vec<u8>> {

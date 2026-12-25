@@ -14,14 +14,35 @@ const ELLIPSIS: &str = "…";
 
 /// The lines of `name` in `width` pixels of `font` at `size`.
 pub fn lines(name: &str, width: f32, font: &Font, size: f32, window: &Window) -> (SharedString, Option<SharedString>) {
-    let measure = |text: &str| {
+    let (first, second) = split(name, width, &measurer(font, size, window));
+    (first.into(), second.map(Into::into))
+}
+
+/// One line of `text` in `width` pixels of `font` at `size`: whole if it
+/// fits, else its start up to "…", so what leads it stays readable.
+pub fn fit_start(text: &str, width: f32, font: &Font, size: f32, window: &Window) -> SharedString {
+    cut_end(text, width, &measurer(font, size, window)).into()
+}
+
+fn measurer<'a>(font: &'a Font, size: f32, window: &'a Window) -> impl Fn(&str) -> (Vec<(usize, f32)>, f32) + 'a {
+    move |text: &str| {
         let run = TextRun { len: text.len(), font: font.clone(), color: gpui::black(), background_color: None, underline: None, strikethrough: None };
         let line = window.text_system().shape_line(SharedString::from(text.to_string()), px(size), &[run], None);
         let starts = line.runs.iter().flat_map(|run| run.glyphs.iter().map(|glyph| (glyph.index, f32::from(glyph.position.x)))).collect();
         (starts, f32::from(line.width))
-    };
-    let (first, second) = split(name, width, &measure);
-    (first.into(), second.map(Into::into))
+    }
+}
+
+/// `text` whole if it fits, else the start that fits before "…".
+fn cut_end(text: &str, width: f32, measure: &Measure) -> String {
+    let (starts, total) = measure(text);
+    if total <= width {
+        return text.to_string();
+    }
+    let room = (width - measure(ELLIPSIS).1).max(0.);
+    let ends = starts.iter().skip(1).copied().chain(std::iter::once((text.len(), total)));
+    let head = ends.take_while(|&(_, x)| x <= room).last().map_or(0, |(index, _)| index);
+    format!("{}{ELLIPSIS}", text[..head].trim_end())
 }
 
 /// The first line, and the rest when it does not fit on one line.
@@ -106,6 +127,13 @@ mod tests {
         let (first, second) = split("abcdefghijklmnopqrstuvwxyz", 10., &mono);
         assert_eq!(first, "abcdefghij");
         assert_eq!(second.as_deref(), Some("klmn…wxyz"));
+    }
+
+    #[test]
+    fn a_long_line_keeps_its_start() {
+        assert_eq!(cut_end("ID …a1b2 · 2 Jan 2026", 21., &mono), "ID …a1b2 · 2 Jan 2026");
+        assert_eq!(cut_end("ID …a1b2 · 2 Jan 2026", 12., &mono), "ID …a1b2 ·…");
+        assert_eq!(cut_end("abc", 0., &mono), "…");
     }
 
     #[test]

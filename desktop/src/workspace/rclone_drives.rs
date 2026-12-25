@@ -7,7 +7,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use anyhow::Result;
 use gpui::Context;
@@ -19,7 +19,8 @@ use crate::rclone::drive::RcloneEngine;
 use crate::rclone::rcd::{Launch, Program, Rcd};
 use crate::rclone::NotInRclone;
 use crate::settings_state::RcloneLocation;
-use crate::workspace::{PaneTarget, Workspace};
+use crate::workspace::pending_open::PendingOpen;
+use crate::workspace::Workspace;
 
 pub(crate) enum RcloneState {
     Connecting,
@@ -39,17 +40,19 @@ pub(crate) const AFTER_LAUNCH: std::time::Duration = std::time::Duration::from_s
 /// How rclone is found: on this computer, or a test's fake.
 pub(crate) type Finder = Arc<dyn Fn() -> Option<Box<dyn Launch>> + Send + Sync>;
 
+/// rclone once looked for: one server that every location and look shares.
+/// Whichever needs it first looks, off the UI thread, and the others wait
+/// for that look, so two never start two servers.
+type Slot = Arc<OnceLock<Option<Arc<Rcd>>>>;
+
 pub(crate) struct RcloneDrives {
-    /// rclone once found: one server that every location and look shares.
-    rcd: Option<Arc<Rcd>>,
+    rcd: Slot,
     /// What the last look found; none before the first.
     found: Option<Found>,
     looking: bool,
     states: HashMap<String, RcloneState>,
     /// Each location's switch that stops its engine once it is removed.
     removed: HashMap<String, Arc<AtomicBool>>,
-    /// A location opened before rclone answered, and the pane it opens in.
-    wanted: Option<(String, PaneTarget)>,
     refreshing: HashSet<String>,
     pub(crate) finder: Finder,
 }
@@ -61,7 +64,7 @@ impl Default for RcloneDrives {
             true => Arc::new(|| None),
             false => Arc::new(|| detect::program().map(|program| Box::new(Program(program)) as Box<dyn Launch>)),
         };
-        Self { rcd: None, found: None, looking: false, states: HashMap::new(), removed: HashMap::new(), wanted: None, refreshing: HashSet::new(), finder }
+        Self { rcd: Slot::default(), found: None, looking: false, states: HashMap::new(), removed: HashMap::new(), refreshing: HashSet::new(), finder }
     }
 }
 
@@ -95,13 +98,9 @@ impl RcloneDrives {
         !self.refreshing.is_empty() || self.states.values().any(|state| matches!(state, RcloneState::Connecting))
     }
 
-    pub fn forget_wanted(&mut self) {
-        self.wanted = None;
-    }
-
     #[cfg(all(test, target_os = "linux"))]
-    pub fn rcd(&self) -> Option<&Arc<Rcd>> {
-        self.rcd.as_ref()
+    pub fn rcd(&self) -> Option<Arc<Rcd>> {
+        self.rcd.get().cloned().flatten()
     }
 
     #[cfg(all(test, target_os = "linux"))]
@@ -112,13 +111,21 @@ impl RcloneDrives {
     /// rclone, when nothing uses it.
     fn unused(&self) -> Option<Arc<Rcd>> {
         let used = self.looking || self.states.values().any(|state| matches!(state, RcloneState::Connecting | RcloneState::Ready { .. }));
-        self.rcd.clone().filter(|_| !used)
+        self.rcd.get().cloned().flatten().filter(|_| !used)
+    }
+
+    /// Looked for again next time when the last look found no rclone, in
+    /// case it is installed meanwhile.
+    fn forget_missing_rclone(&mut self) {
+        if matches!(self.rcd.get(), Some(None)) {
+            self.rcd = Slot::default();
+        }
     }
 }
 
-/// rclone, found now if it was not before.
-fn rclone(known: Option<Arc<Rcd>>, finder: &Finder) -> Option<Arc<Rcd>> {
-    known.or_else(|| finder().map(|launch| Arc::new(Rcd::new(launch))))
+/// rclone, found by this look or the one in progress. Blocks.
+fn rclone(slot: &Slot, finder: &Finder) -> Option<Arc<Rcd>> {
+    slot.get_or_init(|| finder().map(|launch| Arc::new(Rcd::new(launch)))).clone()
 }
 
 fn gone(remote: &str) -> String {
@@ -145,23 +152,29 @@ fn open(found: &Result<Found>, rcd: &Arc<Rcd>, location: &RcloneLocation, remove
     }
 }
 
-/// What connecting some locations came to.
-struct Connected {
-    rcd: Option<Arc<Rcd>>,
-    found: Option<Found>,
-    /// By location id.
-    states: Vec<(String, RcloneState)>,
-}
-
-/// Looks rclone up and opens each location's remote. Blocks.
-fn connect(rcd: Option<Arc<Rcd>>, finder: &Finder, locations: &[(RcloneLocation, Arc<AtomicBool>)]) -> Connected {
-    let Some(rcd) = rclone(rcd, finder) else {
-        let states = locations.iter().map(|(location, _)| (location.id.clone(), RcloneState::Missing("rclone is not on this computer any more.".into()))).collect();
-        return Connected { rcd: None, found: Some(Found::Nothing), states };
+/// Looks rclone up, then opens each location's remote on a thread of its
+/// own, so a slow or rate-limited account holds up no other. Each state is
+/// sent as it comes. What rclone has, when it said, is returned. Blocks.
+fn connect(slot: &Slot, finder: &Finder, locations: Vec<(RcloneLocation, Arc<AtomicBool>)>, opened: &async_channel::Sender<(String, RcloneState)>) -> Option<Found> {
+    let Some(rcd) = rclone(slot, finder) else {
+        for (location, _) in locations {
+            let _ = opened.send_blocking((location.id, RcloneState::Missing("rclone is not on this computer any more.".into())));
+        }
+        return Some(Found::Nothing);
     };
-    let found = detect::detect(&rcd);
-    let states = locations.iter().map(|(location, removed)| (location.id.clone(), open(&found, &rcd, location, removed))).collect();
-    Connected { rcd: Some(rcd), found: found.ok(), states }
+    let found = Arc::new(detect::detect(&rcd));
+    for (location, removed) in locations {
+        let (id, failed) = (location.id.clone(), opened.clone());
+        let (rcd, found, opened) = (rcd.clone(), found.clone(), opened.clone());
+        let spawned = std::thread::Builder::new().name("rclone location".into()).spawn(move || {
+            let state = open(&found, &rcd, &location, &removed);
+            let _ = opened.send_blocking((location.id, state));
+        });
+        if let Err(error) = spawned {
+            let _ = failed.send_blocking((id, RcloneState::Offline(format!("BoxBox could not start a thread: {error}"))));
+        }
+    }
+    found.as_ref().as_ref().ok().cloned()
 }
 
 impl Workspace {
@@ -201,25 +214,24 @@ impl Workspace {
             return;
         }
         self.rclone.looking = true;
-        let (known, finder) = (self.rclone.rcd.clone(), self.rclone.finder.clone());
+        let (slot, finder) = (self.rclone.rcd.clone(), self.rclone.finder.clone());
         cx.spawn(async move |this, cx| {
-            let looked = cx
+            let found = cx
                 .background_executor()
-                .spawn(async move {
-                    let rcd = rclone(known, &finder);
-                    let found = rcd.as_ref().map_or(Ok(Found::Nothing), |rcd| detect::detect(rcd));
-                    (rcd, found)
-                })
+                .spawn(async move { rclone(&slot, &finder).map_or(Ok(Found::Nothing), |rcd| detect::detect(&rcd)) })
                 .await;
             this.update(cx, |this, cx| {
-                let (rcd, found) = looked;
                 this.rclone.looking = false;
                 let found = found.unwrap_or_else(|error| {
                     log::info!("rclone did not say what it has: {error:#}");
                     Found::Nothing
                 });
-                // Found nothing: looked for again next time, in case rclone is installed meanwhile.
-                this.rclone.rcd = if found == Found::Nothing && this.rclone.states.is_empty() { None } else { rcd.or(this.rclone.rcd.take()) };
+                // Nothing BoxBox can use, and nothing uses it: looked for again next
+                // time, in case rclone is installed or updated meanwhile.
+                if found == Found::Nothing && this.rclone.states.is_empty() {
+                    this.rclone.rcd = Slot::default();
+                }
+                this.rclone.forget_missing_rclone();
                 this.rclone.found = Some(found);
                 this.stop_unused_rclone(cx);
                 cx.notify();
@@ -245,31 +257,40 @@ impl Workspace {
             self.rclone.states.insert(location.id.clone(), RcloneState::Connecting);
         }
         cx.notify();
-        let (known, finder) = (self.rclone.rcd.clone(), self.rclone.finder.clone());
+        let (slot, finder) = (self.rclone.rcd.clone(), self.rclone.finder.clone());
         cx.spawn(async move |this, cx| {
-            let connected = cx.background_executor().spawn(async move { connect(known, &finder, &locations) }).await;
-            this.update(cx, |this, cx| this.rclone_connected(connected, cx)).ok();
+            let (sender, opened) = async_channel::unbounded();
+            let found = cx.background_executor().spawn(async move { connect(&slot, &finder, locations, &sender) }).await;
+            this.update(cx, |this, cx| {
+                this.rclone.forget_missing_rclone();
+                if found.is_some() {
+                    this.rclone.found = found;
+                }
+                cx.notify();
+            })
+            .ok();
+            while let Ok((id, state)) = opened.recv().await {
+                if this.update(cx, |this, cx| this.rclone_opened(id, state, cx)).is_err() {
+                    return;
+                }
+            }
         })
         .detach();
     }
 
-    fn rclone_connected(&mut self, Connected { rcd, found, states }: Connected, cx: &mut Context<Self>) {
-        if rcd.is_some() {
-            self.rclone.rcd = rcd;
-        }
-        if found.is_some() {
-            self.rclone.found = found;
-        }
-        for (id, state) in states {
-            // Removed meanwhile.
-            let Some(location) = self.desktop_settings.rclone_drives.iter().find(|location| location.id == id).cloned() else { continue };
-            if !matches!(self.rclone.states.get(&id), Some(RcloneState::Connecting)) {
-                continue;
-            }
-            let wanted = self.rclone.wanted.take_if(|(wanted, _)| *wanted == id).map(|(_, pane)| pane);
-            match (&state, wanted) {
-                (RcloneState::Ready { api, .. }, Some(pane)) => self.navigate_to(pane, api.clone(), MY_DRIVE.to_string(), cx),
-                (RcloneState::Missing(reason) | RcloneState::Offline(reason), Some(_)) => {
+    /// One location's remote opened, or did not.
+    fn rclone_opened(&mut self, id: String, state: RcloneState, cx: &mut Context<Self>) {
+        // Not removed, or opened again, meanwhile.
+        let location = self.desktop_settings.rclone_drives.iter().find(|location| location.id == id).cloned();
+        if let Some(location) = location.filter(|_| matches!(self.rclone.states.get(&id), Some(RcloneState::Connecting))) {
+            let waiting = self.pending_opens.take_rclone(&id);
+            match &state {
+                RcloneState::Ready { api, .. } => {
+                    for pane in waiting {
+                        self.navigate_to(pane, api.clone(), MY_DRIVE.to_string(), cx);
+                    }
+                }
+                RcloneState::Missing(reason) | RcloneState::Offline(reason) if !waiting.is_empty() => {
                     self.report(Err(format!("Could not open {}: {reason}", label(&location.remote))), cx);
                 }
                 _ => {}
@@ -304,9 +325,9 @@ impl Workspace {
                 let api = api.clone();
                 self.navigate_to(self.active_pane, api, MY_DRIVE.to_string(), cx);
             }
-            Some(RcloneState::Connecting) => self.rclone.wanted = Some((location.id, self.active_pane)),
+            Some(RcloneState::Connecting) => self.pending_opens.wait(self.active_pane, PendingOpen::Rclone { id: location.id }),
             Some(RcloneState::Missing(_) | RcloneState::Offline(_)) | None => {
-                self.rclone.wanted = Some((location.id.clone(), self.active_pane));
+                self.pending_opens.wait(self.active_pane, PendingOpen::Rclone { id: location.id.clone() });
                 self.connect_rclone(vec![location], cx);
             }
         }
@@ -376,7 +397,7 @@ impl Workspace {
         }
         self.rclone.states.remove(id);
         self.rclone.refreshing.remove(id);
-        self.rclone.wanted.take_if(|(wanted, _)| wanted == id);
+        self.pending_opens.take_rclone(id);
         self.leave_provider(&ProviderId::GoogleDrive { connection: id.to_string() }, cx);
         self.stop_unused_rclone(cx);
         cx.notify();

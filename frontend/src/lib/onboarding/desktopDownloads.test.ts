@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { describe, test } from 'node:test';
+import { array, record, string } from '#lib/api/parse.js';
 import { desktopDownloads } from './desktopDownloads';
 
 const releases = 'https://github.com/jR4dh3y/BoxBox/releases';
@@ -47,14 +48,34 @@ describe('desktop downloads', () => {
 	});
 
 	test('the latest files are the copies the release workflows publish', () => {
-		const workflows = ['docker-publish.yml', 'appimages.yml']
-			.map((name) =>
-				readFileSync(new URL(`../../../../.github/workflows/${name}`, import.meta.url), 'utf8')
-			)
-			.join('\n');
+		const workflows = ['docker-publish.yml', 'appimages.yml'].map(workflow).join('\n');
 		for (const url of [latest.windows, latest.linux]) {
 			const name = url.slice(url.lastIndexOf('/') + 1);
 			assert.ok(workflows.includes(name), `${name} is published`);
 		}
 	});
+
+	test('a release is public with both files before its server image is tagged', () => {
+		const jobs = record(
+			record(Bun.YAML.parse(workflow('docker-publish.yml')), 'workflow').jobs,
+			'jobs'
+		);
+		const needs = (job: string): string[] => {
+			const value = record(jobs[job], job).needs;
+			return typeof value === 'string'
+				? [value]
+				: array(value ?? [], job).map((n) => string(n, job));
+		};
+		const after = (job: string, earlier: string): boolean =>
+			needs(job).some((need) => need === earlier || after(need, earlier));
+		// `publish` tags the image, `github-release` makes the release public.
+		assert.ok(after('publish', 'github-release'));
+		for (const files of ['package-windows', 'appimages']) {
+			assert.ok(after('github-release', files), files);
+		}
+	});
 });
+
+function workflow(name: string): string {
+	return readFileSync(new URL(`../../../../.github/workflows/${name}`, import.meta.url), 'utf8');
+}

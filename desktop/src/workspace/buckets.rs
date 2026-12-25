@@ -18,7 +18,8 @@ use crate::s3::{Client, Keys, Service};
 use crate::secrets::Owner;
 use crate::settings_state::{valid_access_key_id, validate_bucket_folder, BucketConnection, BucketDialog, BucketTest, SettingsDialog};
 use crate::ui::SettingsField;
-use crate::workspace::{PaneTarget, SettingsSection, Workspace};
+use crate::workspace::pending_open::PendingOpen;
+use crate::workspace::{SettingsSection, Workspace};
 
 /// A bucket's tooltip and route line.
 pub(crate) const ROUTE: &str = "This computer connects to your storage provider directly.";
@@ -76,8 +77,6 @@ pub(crate) struct Buckets {
     /// Held across each keyring write and deletion, so a removal's deletion
     /// comes after a save's write.
     keyring_turn: Arc<Mutex<()>>,
-    /// A bucket opened while it was being checked, and the pane it opens in.
-    wanted: Option<(String, PaneTarget)>,
     attempts: u64,
 }
 
@@ -90,7 +89,6 @@ impl Default for Buckets {
             keyring: Arc::new(SystemKeyring),
             saves: Arc::default(),
             keyring_turn: Arc::default(),
-            wanted: None,
             attempts: 0,
         }
     }
@@ -108,11 +106,6 @@ impl Buckets {
     /// Whether any bucket is being checked.
     pub(crate) fn busy(&self) -> bool {
         !self.refreshing.is_empty() || self.states.values().any(|state| matches!(state, BucketState::Checking(_)))
-    }
-
-    /// Drops a waiting open: the user went elsewhere.
-    pub(crate) fn forget_wanted(&mut self) {
-        self.wanted = None;
     }
 
     fn attempt(&mut self) -> Attempt {
@@ -142,7 +135,6 @@ impl Buckets {
     fn end(&mut self, id: &str) {
         self.states.remove(id);
         self.refreshing.remove(id);
-        self.wanted.take_if(|(wanted, _)| wanted == id);
         lock(&self.saves).remove(id);
         if let Some(client) = self.clients.remove(id) {
             client.end();
@@ -255,7 +247,7 @@ impl Workspace {
         if !matches!(self.buckets.states.get(&connection.id), Some(BucketState::Checking(current)) if *current == attempt) {
             return;
         }
-        let wanted = self.buckets.wanted.take_if(|(id, _)| *id == connection.id).map(|(_, pane)| pane);
+        let waiting = self.pending_opens.take_bucket(&connection.id);
         let state = match checked {
             Checked::Connected(client, api) => {
                 self.buckets.link(&connection.id, client);
@@ -266,14 +258,16 @@ impl Workspace {
                 BucketState::Unreachable { api: Arc::new(api), reason }
             }
             Checked::NoKey(reason) => {
-                if wanted.is_some() {
+                if !waiting.is_empty() {
                     self.open_bucket_dialog(Some(&connection), Some(reason.clone()), cx);
                 }
                 BucketState::NoKey(reason)
             }
         };
-        if let (Some(pane), BucketState::Connected(api) | BucketState::Unreachable { api, .. }) = (wanted, &state) {
-            self.navigate_to(pane, api.clone(), ROOT.to_string(), cx);
+        if let BucketState::Connected(api) | BucketState::Unreachable { api, .. } = &state {
+            for pane in waiting {
+                self.navigate_to(pane, api.clone(), ROOT.to_string(), cx);
+            }
         }
         self.buckets.states.insert(connection.id, state);
         cx.notify();
@@ -289,13 +283,13 @@ impl Workspace {
                 self.settings_panel.dialog = None;
                 self.navigate_to(self.active_pane, api, ROOT.to_string(), cx);
             }
-            Some(BucketState::Checking(_)) => self.buckets.wanted = Some((connection.id, self.active_pane)),
+            Some(BucketState::Checking(_)) => self.pending_opens.wait(self.active_pane, PendingOpen::Bucket { id: connection.id }),
             Some(BucketState::NoKey(reason)) => {
                 let reason = reason.clone();
                 self.open_bucket_dialog(Some(&connection), Some(reason), cx);
             }
             None => {
-                self.buckets.wanted = Some((connection.id.clone(), self.active_pane));
+                self.pending_opens.wait(self.active_pane, PendingOpen::Bucket { id: connection.id.clone() });
                 self.check_bucket(connection, cx);
             }
         }
@@ -481,6 +475,7 @@ impl Workspace {
         let connection = self.desktop_settings.buckets.remove(index);
         self.save_desktop_settings(cx);
         self.buckets.end(id);
+        self.pending_opens.take_bucket(id);
         self.leave_provider(&ProviderId::Bucket { connection: connection.id.clone() }, cx);
         let (keyring, turn) = (self.buckets.keyring.clone(), self.buckets.keyring_turn.clone());
         cx.spawn(async move |this, cx| {

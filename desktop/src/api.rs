@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context as _, Result};
 use serde::{Deserialize, Serialize};
 
-use crate::local::LocalFiles;
+use crate::local::{Identity, LocalFiles};
 
 pub(crate) mod bucket;
 pub(crate) mod drive;
@@ -311,6 +311,18 @@ pub fn stopped(error: &anyhow::Error) -> bool {
     error.chain().any(|cause| ended(cause) || cause.downcast_ref::<std::io::Error>().and_then(std::io::Error::get_ref).is_some_and(|inner| ended(inner)))
 }
 
+/// Tells the item a move copied from one that took its path since, so the
+/// move deletes only what it copied.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Fingerprint {
+    /// An entry on this computer.
+    Local(Identity),
+    /// An item on a server, by its size and modification time.
+    Listed { size: u64, modified: Option<i64> },
+    /// A bucket pins and checks its original by ETag through `version` and `delete_original`.
+    Bucket,
+}
+
 /// What a provider can do, so the window offers only that.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Capabilities {
@@ -568,6 +580,16 @@ impl Api {
         }
     }
 
+    /// Reads the labels of every folder on `path` again, as Refresh asks,
+    /// and says whether one changed. Blocks on the network, so call it off
+    /// the UI thread.
+    pub fn refresh_labels(&self, path: &str) -> Result<bool> {
+        match &self.provider {
+            Provider::Local(_) | Provider::Remote(_) | Provider::Bucket(_) => Ok(false),
+            Provider::Drive(drive) => drive.refresh_labels(path),
+        }
+    }
+
     /// The folder a search result is in, as its row shows it: below the
     /// searched folder, the way from there; elsewhere, the whole way.
     pub fn result_location(&self, searched: &str, result: &str) -> String {
@@ -751,6 +773,34 @@ impl Api {
             Provider::Local(local) => local.lexical_path(path),
             Provider::Remote(_) | Provider::Drive(_) | Provider::Bucket(_) => None,
         }
+    }
+
+    /// What a move checks its original against before deleting it: a local
+    /// entry as it is now, a server's item as its listing showed it.
+    pub fn fingerprint(&self, item: &FileInfo) -> Result<Fingerprint> {
+        match &self.provider {
+            Provider::Local(local) => local.identity(&item.path).map(Fingerprint::Local),
+            Provider::Remote(_) => Ok(Fingerprint::Listed { size: item.size, modified: item.mod_time }),
+            Provider::Bucket(_) => Ok(Fingerprint::Bucket),
+            // A move never deletes from Google Drive.
+            Provider::Drive(_) => anyhow::bail!(DRIVE_CANNOT),
+        }
+    }
+
+    /// Whether the item at `item.path` is still the one `before` was taken
+    /// of: the same file here, the same size and modification time in a
+    /// fresh listing on a server.
+    pub fn unchanged(&self, item: &FileInfo, before: &Fingerprint) -> Result<bool> {
+        let now = match &self.provider {
+            Provider::Local(local) => Fingerprint::Local(local.identity(&item.path)?),
+            Provider::Remote(_) => {
+                let fresh = self.stat(&item.path)?;
+                Fingerprint::Listed { size: fresh.size, modified: fresh.mod_time }
+            }
+            Provider::Bucket(_) => Fingerprint::Bucket,
+            Provider::Drive(_) => anyhow::bail!(DRIVE_CANNOT),
+        };
+        Ok(now == *before)
     }
 
     /// Like `local_path`, but a final symbolic link names the link, not its target.
@@ -1406,7 +1456,7 @@ mod tests {
         fn quota(&self) -> Result<drive::Quota> {
             anyhow::bail!("offline")
         }
-        fn open(&self, _: &str, _: Option<&str>) -> Result<Box<dyn std::io::Read + Send>> {
+        fn open(&self, _: &str, _: Option<&str>, _: &std::path::Path) -> Result<drive::Bytes> {
             anyhow::bail!("offline")
         }
         fn thumbnail(&self, _: &str, _: u32) -> Result<Vec<u8>> {
