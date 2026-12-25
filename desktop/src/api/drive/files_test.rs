@@ -624,9 +624,9 @@ fn folder_shortcut_keeps_its_name_and_extensionless_drive_items_offer_thumbnails
         match request.path() {
             "/drive/v3/files" => listing(&[
                 entry("archive", "Archive.2026", FOLDER, ""),
-                entry("s-folder", "Photos", SHORTCUT, r#","shortcutDetails":{"targetId":"archive","targetMimeType":"application/vnd.google-apps.folder"}"#),
+                entry("s-folder", "Photos", formats::SHORTCUT, r#","shortcutDetails":{"targetId":"archive","targetMimeType":"application/vnd.google-apps.folder"}"#),
                 entry("plan", "Plan", "application/vnd.google-apps.document", &thumb),
-                entry("paper", "Paper", SHORTCUT, r#","shortcutDetails":{"targetId":"t-paper","targetMimeType":"application/pdf"}"#),
+                entry("paper", "Paper", formats::SHORTCUT, r#","shortcutDetails":{"targetId":"t-paper","targetMimeType":"application/pdf"}"#),
             ]),
             "/drive/v3/files/t-paper" => Reply::json(format!(
                 r#"{{"id":"t-paper","name":"paper.pdf","mimeType":"application/pdf","size":"{size}","modifiedTime":"{modified}","owners":[{{"displayName":"Ann"}}]{thumb}}}"#
