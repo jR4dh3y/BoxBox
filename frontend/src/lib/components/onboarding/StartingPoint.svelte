@@ -3,6 +3,8 @@
 	import { untrack } from 'svelte';
 	import { Cloud, Download, HardDrive } from 'lucide-svelte';
 	import Button from '#lib/components/ui/Button.svelte';
+	import { fetchServerInfo } from '#lib/api/system.js';
+	import { desktopDownloads } from '#lib/onboarding/desktopDownloads.js';
 	import type { StartingPoint } from '#lib/onboarding/startingPoint.svelte.js';
 
 	let {
@@ -14,8 +16,14 @@
 		onDismissed: () => void;
 	} = $props();
 
-	// Each release lists the Windows ZIP and the Linux AppImage, .deb and .rpm files.
-	const RELEASES = 'https://github.com/jR4dh3y/BoxBox/releases/latest';
+	// Asked while the choices show, so the desktop screen links the server's own release. Until
+	// the server answers, or if it cannot, the links name the latest release.
+	let serverVersion = $state<string | null>(null);
+	void fetchServerInfo().then(
+		(info) => (serverVersion = info.version),
+		() => undefined
+	);
+	const downloads = $derived(desktopDownloads(serverVersion));
 
 	const view = $derived(startingPoint.view);
 	let heading = $state<HTMLHeadingElement>();
@@ -61,16 +69,28 @@
 			that computer, and your Drive files go between Google and it, not through this server.
 		</p>
 		<div class="mt-4 flex flex-wrap gap-2">
-			<a class={downloadClass} href={RELEASES} target="_blank" rel="noopener noreferrer">
+			<!-- A new tab, so a failed download leaves this screen in place. -->
+			<a class={downloadClass} href={downloads.windows} target="_blank" rel="noopener noreferrer">
 				<Download size={16} />Download BoxBox for Windows
 			</a>
-			<a class={downloadClass} href={RELEASES} target="_blank" rel="noopener noreferrer">
+			<a class={downloadClass} href={downloads.linux} target="_blank" rel="noopener noreferrer">
 				<Download size={16} />Download BoxBox for Linux
 			</a>
 		</div>
-		<p class="mt-2 mb-0 text-xs text-text-muted">
-			On the download page, pick the file ending in windows-amd64.zip for Windows, or an AppImage
-			for Linux.
+		<p class="mt-2 mb-0 max-w-prose text-xs text-text-muted">
+			On Windows, extract the ZIP and open boxbox.exe. On Linux, allow the file to run as a program
+			in its Properties, then open it.
+		</p>
+		<p class="mt-1 mb-0 text-xs text-text-muted">
+			Linux on ARM, or the download did not start?
+			<a
+				class="text-text-secondary underline hover:text-text-primary"
+				href={downloads.release}
+				target="_blank"
+				rel="noopener noreferrer"
+			>
+				See all downloads
+			</a>
 		</p>
 		<div class="mt-4 flex gap-2">
 			<!-- The toolbar's history button is already called Back. -->
