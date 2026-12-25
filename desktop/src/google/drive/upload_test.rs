@@ -46,8 +46,8 @@ fn ranges(drive: &FakeDrive) -> Vec<String> {
 #[test]
 fn only_a_sign_in_that_may_write_takes_uploads() {
     let drive = FakeDrive::start();
-    assert_eq!(engine(&drive, Scope::Read).uploads(), Upload::AfterConsent);
-    assert_eq!(engine(&drive, Scope::Write).uploads(), Upload::Yes);
+    assert_eq!(engine(&drive, Scope::Read).offers().upload, Upload::AfterConsent);
+    assert_eq!(engine(&drive, Scope::Write).offers().upload, Upload::Yes);
 }
 
 #[test]

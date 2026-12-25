@@ -212,7 +212,7 @@ impl Launch for FakeLaunch {
                 locked.alive = false;
                 return Reply::nothing();
             }
-            let input: Value = serde_json::from_str(&request.body).unwrap_or(Value::Null);
+            let input: Value = serde_json::from_slice(&request.body).unwrap_or(Value::Null);
             let authorized = request.header("authorization") == Some(expected.as_str());
             locked.calls.push(Call { path: path.clone(), input: input.clone(), authorized });
             if !authorized {
