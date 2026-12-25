@@ -25,7 +25,7 @@ impl Workspace {
                 .gap(px(8.))
                 .child(icon(glyph, 32., alpha(TEXT_MUTED, 0.5)))
                 .child(div().text_13().text_color(c(TEXT_MUTED)).child(message))
-                .children(self.search_action(target, cx))
+                .children(self.search_actions(target, cx))
                 .into_any_element();
         }
         let width = self.pane_width(target, window);

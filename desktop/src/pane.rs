@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 
 use gpui::{Modifiers, Pixels, Point, UniformListScrollHandle};
 
-use crate::api::drive::search::{Filters, Scope};
+use crate::api::drive::search::{Filters, Results, Scope};
 use crate::api::{Api, DriveStats, FileInfo, MountPoint};
 use crate::google::Refused;
 use crate::search;
@@ -145,10 +145,48 @@ pub enum Search {
 pub enum More {
     /// Every result is in, or the search does not page.
     None,
-    /// The provider has more after `next`.
+    /// The provider has more after `next`, asked for when the list shows its end.
     Ready { next: String },
+    /// The provider has more after `next`, but BoxBox stopped asking for
+    /// pages on its own; the person asks. `hidden` says whether the search
+    /// kept results out of sight in hidden folders.
+    Paused { next: String, hidden: bool },
     Loading { next: String, since: Instant },
     Failed { next: String, error: String },
+}
+
+impl More {
+    /// What the list says beside Load more results once it is `Paused`.
+    pub fn paused_note(&self) -> Option<&'static str> {
+        match self {
+            Self::Paused { hidden: true, .. } => Some("Some results are in hidden folders. Show hidden files to see them, or load more."),
+            Self::Paused { hidden: false, .. } => Some("Google Drive has more results."),
+            Self::None | Self::Ready { .. } | Self::Loading { .. } | Self::Failed { .. } => None,
+        }
+    }
+}
+
+/// How many rows before the end of the results the next page is asked for.
+pub(crate) const AHEAD: usize = 20;
+/// Pages in a row a provider's own search asks for while the end of the
+/// results stays in view, before the person is asked.
+const AUTO_PAGES: usize = 3;
+
+/// A page of a provider's own search as the pane takes it, `arrange`d off
+/// the UI thread: the results to show, how many hidden files kept out of
+/// sight, and where the next page starts.
+pub struct ArrangedPage {
+    pub items: Vec<FileInfo>,
+    pub hidden: usize,
+    pub next: Option<String>,
+}
+
+impl ArrangedPage {
+    pub fn new(results: Results, view: View) -> Self {
+        let found = results.items.len();
+        let items = arrange(results.items, view);
+        Self { hidden: found - items.len(), items, next: results.next }
+    }
 }
 
 pub struct Pane {
@@ -198,6 +236,11 @@ pub struct Pane {
     /// A provider's own search filters, kept until the pane opens another folder.
     pub(crate) filters: Filters,
     pub more: More,
+    /// Pages in a row that left the end of the results in view, whose next
+    /// page was asked for without the person scrolling to it.
+    pulled: usize,
+    /// Whether this search kept any result out of sight in a hidden folder.
+    hid_results: bool,
     /// When the search on its way was asked for.
     search_since: Instant,
     /// The moment a provider's own search counts dates back from, the same
@@ -273,6 +316,8 @@ impl Pane {
             search_generation: 0,
             filters: Filters::default(),
             more: More::None,
+            pulled: 0,
+            hid_results: false,
             search_since: Instant::now(),
             searched_at: chrono::Local::now(),
             list_scroll: UniformListScrollHandle::new(),
@@ -707,31 +752,52 @@ impl Pane {
     /// Like `finish_search`, for the first page of a provider's own search
     /// asked for as `generation`, with where the next page starts. None when a
     /// later search made it stale, else whether the view changed meanwhile.
-    pub fn finish_first_page(&mut self, generation: u64, result: anyhow::Result<(Vec<FileInfo>, Option<String>)>, view: View) -> Option<bool> {
+    pub fn finish_first_page(&mut self, generation: u64, result: anyhow::Result<ArrangedPage>, view: View) -> Option<bool> {
         if generation != self.search_generation {
             return None;
         }
-        let (result, next) = match result {
-            Ok((items, next)) => (Ok(items), next),
+        let (result, hidden, next) = match result {
+            Ok(page) => (Ok(page.items), page.hidden, page.next),
             Err(error) => match error.downcast::<Refused>() {
                 Ok(Refused(reason)) => {
                     self.signed_out(reason);
                     return Some(false);
                 }
-                Err(error) => (Err(error), None),
+                Err(error) => (Err(error), 0, None),
             },
         };
         let run = self.search_run.take();
         let changed = self.finish_search(result, view);
+        self.pulled = 0;
+        self.hid_results = false;
         self.more = match next {
             Some(next) => {
                 // Its next pages go on with it, and stop with it.
                 self.search_run = run;
-                More::Ready { next }
+                self.following(self.items.len(), hidden, next)
             }
             None => More::None,
         };
         Some(changed)
+    }
+
+    /// What comes after a page that brought `added` rows to show and kept
+    /// `hidden` out of sight, when the provider has more after `next`. A page
+    /// that leaves the end of the results in view has its next asked for
+    /// without the person scrolling, a few times in a row and while the
+    /// search's budget lasts; then the person is asked.
+    fn following(&mut self, added: usize, hidden: usize, next: String) -> More {
+        self.hid_results |= hidden > 0;
+        if added >= AHEAD {
+            self.pulled = 0;
+            return More::Ready { next };
+        }
+        self.pulled += 1;
+        if self.pulled <= AUTO_PAGES && self.search_run.as_ref().is_some_and(|run| run.spend(1) == 1) {
+            More::Ready { next }
+        } else {
+            More::Paused { next, hidden: self.hid_results }
+        }
     }
 
     /// The search, page and run to ask for next, when the provider has more.
@@ -745,19 +811,23 @@ impl Pane {
     /// Adds a page asked for as `generation` after the results, leaving out
     /// any already shown. None when a later search made it stale, else
     /// whether the results need sorting again.
-    pub fn finish_more(&mut self, generation: u64, result: anyhow::Result<(Vec<FileInfo>, Option<String>)>, view: View) -> Option<bool> {
+    pub fn finish_more(&mut self, generation: u64, result: anyhow::Result<ArrangedPage>, view: View) -> Option<bool> {
         let More::Loading { next, .. } = &self.more else { return None };
         let next = next.clone();
         if generation != self.search_generation {
             return None;
         }
         match result {
-            Ok((page, following)) => {
+            Ok(page) => {
                 let shown: HashSet<&str> = self.items.iter().map(|item| item.path.as_str()).collect();
-                let fresh: Vec<FileInfo> = page.into_iter().filter(|item| !shown.contains(item.path.as_str())).collect();
+                let fresh: Vec<FileInfo> = page.items.into_iter().filter(|item| !shown.contains(item.path.as_str())).collect();
+                let added = fresh.len();
                 let items = self.items.iter().cloned().chain(fresh).collect();
                 self.replace_items(items);
-                self.more = following.map_or(More::None, |next| More::Ready { next });
+                self.more = match page.next {
+                    Some(next) => self.following(added, page.hidden, next),
+                    None => More::None,
+                };
                 // A page arrives in the provider's order, after rows a column click sorted.
                 Some(view != self.search_view() || self.search_sort.is_some())
             }
@@ -785,6 +855,15 @@ impl Pane {
     pub fn retry_more(&mut self) -> bool {
         let More::Failed { next, .. } = &self.more else { return false };
         self.more = More::Ready { next: next.clone() };
+        true
+    }
+
+    /// Lets the next page be asked for once the search stopped asking on
+    /// its own, as the person asked for it.
+    pub fn resume_more(&mut self) -> bool {
+        let More::Paused { next, .. } = &self.more else { return false };
+        self.more = More::Ready { next: next.clone() };
+        self.pulled = 0;
         true
     }
 
@@ -834,6 +913,7 @@ impl Pane {
             (Search::Loading, _) => searching(),
             // Every result so far is hidden; the next page may have one to show.
             (Search::Done, More::Ready { .. } | More::Loading { .. }) => searching(),
+            (Search::Done, paused @ More::Paused { .. }) => paused.paused_note().map(|note| ("search", note.to_string())),
             (Search::Done, More::Failed { error, .. }) | (Search::Failed(error), _) => Some(("search", format!("Could not search Google Drive: {error}"))),
             (Search::Done, More::None) => Some(("search", match self.filters.scope {
                 Scope::Everywhere => format!("Nothing in Google Drive matches “{query}”"),
@@ -1483,8 +1563,8 @@ mod tests {
         pane
     }
 
-    fn page(paths: &[&str], next: Option<&str>) -> anyhow::Result<(Vec<FileInfo>, Option<String>)> {
-        Ok((paths.iter().map(|path| hit(path)).collect(), next.map(str::to_string)))
+    fn page(paths: &[&str], next: Option<&str>) -> anyhow::Result<ArrangedPage> {
+        Ok(ArrangedPage { items: paths.iter().map(|path| hit(path)).collect(), hidden: 0, next: next.map(str::to_string) })
     }
 
     #[test]
@@ -1616,7 +1696,7 @@ mod tests {
         let view = pane.search_view();
         // What the workspace does: the hidden result is arranged away before the page applies.
         let hidden = FileInfo { hidden: crate::api::Hidden::Inside, ..hit("my-drive/secret/ab") };
-        pane.finish_first_page(generation, Ok((arrange(vec![hidden], view), Some("p2".into()))), view);
+        pane.finish_first_page(generation, Ok(ArrangedPage::new(Results { items: vec![hidden], next: Some("p2".into()) }, view)), view);
         assert!(pane.items.is_empty() && pane.placeholder().is_none(), "no message before the spinner's moment");
         std::thread::sleep(SPINNER_DELAY);
         pane.begin_more().unwrap();
@@ -1629,5 +1709,62 @@ mod tests {
         assert_eq!(pane.placeholder().unwrap().1, "Searching Google Drive…");
         pane.finish_more(generation, page(&[], None), view);
         assert_eq!(pane.placeholder().unwrap().1, "Nothing in Google Drive matches “ab”", "once there are no more pages");
+    }
+
+    /// A page of `count` results inside .secret, which hidden files keep out of sight, and one shown.
+    fn hidden_page(page: usize, count: usize, shown: bool, next: Option<&str>, view: View) -> anyhow::Result<ArrangedPage> {
+        let mut items: Vec<FileInfo> = (0..count).map(|index| FileInfo { hidden: crate::api::Hidden::Inside, ..hit(&format!("my-drive/secret/r{page}-{index}")) }).collect();
+        if shown {
+            items.push(hit(&format!("my-drive/docs/r{page}")));
+        }
+        Ok(ArrangedPage::new(Results { items, next: next.map(str::to_string) }, view))
+    }
+
+    #[test]
+    fn pages_that_leave_the_end_in_view_follow_a_few_at_a_time_then_the_person_is_asked() {
+        let mut pane = drive_pane();
+        pane.set_search_input("ab".into());
+        let (generation, _, run) = pane.begin_search().unwrap();
+        let view = pane.search_view();
+        pane.finish_first_page(generation, hidden_page(0, 5, false, Some("p1"), view), view);
+        // The first page and three more are asked for without anyone scrolling.
+        for page in 1..=AUTO_PAGES {
+            assert_eq!(pane.more, More::Ready { next: format!("p{page}") }, "page {page}");
+            pane.begin_more().unwrap();
+            pane.finish_more(generation, hidden_page(page, 5, false, Some(&format!("p{}", page + 1)), view), view);
+        }
+        assert_eq!(pane.more, More::Paused { next: "p4".into(), hidden: true });
+        assert!(pane.begin_more().is_none(), "nothing more on its own");
+        assert!(pane.items.is_empty() && !pane.search_spinner(Instant::now() + SPINNER_DELAY));
+        assert_eq!(pane.placeholder().unwrap().1, "Some results are in hidden folders. Show hidden files to see them, or load more.");
+        assert_eq!(run.spend(search::BUDGET), search::BUDGET - AUTO_PAGES, "each page it asked for on its own came from the search's budget");
+
+        // Load more results: the page asked for, and a few more on their own again.
+        assert!(pane.resume_more());
+        let (_, next, _) = pane.begin_more().unwrap();
+        assert_eq!(next, "p4");
+        pane.finish_more(generation, hidden_page(4, 5, true, Some("p5"), view), view);
+        assert_eq!(pane.items.iter().map(|item| item.path.as_str()).collect::<Vec<_>>(), ["my-drive/docs/r4"]);
+        // Its budget is spent, so the next is the person's to ask for, shown beside the results.
+        assert_eq!(pane.more, More::Paused { next: "p5".into(), hidden: true });
+        assert!(pane.placeholder().is_none());
+    }
+
+    #[test]
+    fn a_page_with_rows_to_scroll_through_waits_for_the_person() {
+        let mut pane = drive_pane();
+        pane.set_search_input("ab".into());
+        let (generation, _, run) = pane.begin_search().unwrap();
+        let view = pane.search_view();
+        // A spent budget stops only what the search would ask for on its own.
+        assert_eq!(run.spend(search::BUDGET), search::BUDGET);
+        let full: Vec<String> = (0..AHEAD).map(|index| format!("my-drive/r{index}")).collect();
+        let full: Vec<&str> = full.iter().map(String::as_str).collect();
+        pane.finish_first_page(generation, page(&full, Some("p2")), view);
+        assert_eq!(pane.more, More::Ready { next: "p2".into() }, "it comes when the list is scrolled to its end");
+        pane.begin_more().unwrap();
+        pane.finish_more(generation, page(&["my-drive/last"], Some("p3")), view);
+        assert_eq!(pane.more, More::Paused { next: "p3".into(), hidden: false });
+        assert_eq!(pane.more.paused_note(), Some("Google Drive has more results."));
     }
 }
