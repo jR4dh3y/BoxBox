@@ -77,7 +77,7 @@ use favorites::{Favorite, FavoriteProvider, Favorites};
 use operations::{
     ContextMenuState, FileClipboard, LocationEditor, OperationDialog, OperationStatus, PaneTarget,
 };
-use thumbnails::{has_inline_thumbnail, ThumbnailCache};
+use thumbnails::ThumbnailCache;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum SettingsSection {
