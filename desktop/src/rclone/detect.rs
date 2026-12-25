@@ -38,17 +38,29 @@ pub(crate) struct Remote {
 
 /// Where rclone is: on `PATH`, or on Windows where its installers put it.
 /// A package manager's launcher is followed to the program it starts, so
-/// BoxBox starts, watches and stops rclone itself.
+/// BoxBox starts, watches and stops rclone itself. Only an rclone that no
+/// other user can change is used (`trust`).
 pub(crate) fn program() -> Option<PathBuf> {
-    let found = find(std::env::var_os("PATH"), &installed())?;
-    #[cfg(windows)]
-    let found = unshimmed(found);
-    Some(found)
+    find(std::env::var_os("PATH"), &installed())
 }
 
 fn find(path: Option<OsString>, installed: &[PathBuf]) -> Option<PathBuf> {
     let name = if cfg!(windows) { "rclone.exe" } else { "rclone" };
-    path.iter().flat_map(std::env::split_paths).filter(|dir| dir.is_absolute()).map(|dir| dir.join(name)).chain(installed.iter().cloned()).find(|candidate| runnable(candidate))
+    let candidates = path.iter().flat_map(std::env::split_paths).filter(|dir| dir.is_absolute()).map(|dir| dir.join(name)).chain(installed.iter().cloned());
+    candidates.filter(|candidate| runnable(candidate)).find_map(usable)
+}
+
+/// The program to start for what was found, when it is safe to.
+fn usable(found: PathBuf) -> Option<PathBuf> {
+    #[cfg(windows)]
+    let found = unshimmed(found)?;
+    match super::trust::refusal(&found) {
+        None => Some(found),
+        Some(why) => {
+            log::info!("not starting {}: {why}", found.display());
+            None
+        }
+    }
 }
 
 fn runnable(path: &std::path::Path) -> bool {
@@ -60,15 +72,18 @@ fn runnable(path: &std::path::Path) -> bool {
     metadata.is_file() && runnable
 }
 
-/// winget's, Scoop's and Chocolatey's links, and the folder the zip is usually unpacked to.
+/// winget's and Scoop's links in this user's folders, the folder the zip
+/// is usually unpacked to, then Chocolatey's. Anyone may create folders in
+/// `C:\ProgramData`, so Chocolatey's is used only when it passes `trust`,
+/// as a real install, which only administrators may change, does.
 #[cfg(windows)]
 fn installed() -> Vec<PathBuf> {
     let under = |variable: &str, rest: &str| std::env::var_os(variable).map(|dir| PathBuf::from(dir).join(rest));
     [
         under("LOCALAPPDATA", r"Microsoft\WinGet\Links\rclone.exe"),
         under("USERPROFILE", r"scoop\shims\rclone.exe"),
-        under("ProgramData", r"chocolatey\bin\rclone.exe"),
         under("ProgramFiles", r"rclone\rclone.exe"),
+        under("ProgramData", r"chocolatey\bin\rclone.exe"),
     ]
     .into_iter()
     .flatten()
@@ -83,11 +98,19 @@ fn installed() -> Vec<PathBuf> {
 /// The program behind a package manager's launcher: Scoop's shim has a
 /// `.shim` file beside it that names it, and Chocolatey's `bin` launcher
 /// starts what its `rclone.portable` package unpacked. Anything else is
-/// rclone itself.
+/// rclone itself. A shim file another user could change names nothing.
 #[cfg(any(windows, test))]
-fn unshimmed(found: PathBuf) -> PathBuf {
-    let scoop = std::fs::read_to_string(found.with_extension("shim")).ok().and_then(|text| shim_target(&text));
-    scoop.or_else(|| chocolatey_target(&found)).filter(|path| path.is_absolute() && runnable(path)).unwrap_or(found)
+fn unshimmed(found: PathBuf) -> Option<PathBuf> {
+    let shim = found.with_extension("shim");
+    if shim.exists() {
+        if let Some(why) = super::trust::refusal(&shim) {
+            log::info!("not following {}: {why}", shim.display());
+            return None;
+        }
+    }
+    let scoop = std::fs::read_to_string(&shim).ok().and_then(|text| shim_target(&text));
+    let real = scoop.or_else(|| chocolatey_target(&found)).filter(|path| path.is_absolute() && runnable(path));
+    Some(real.unwrap_or(found))
 }
 
 /// The `path = …` line of a Scoop shim file, quoted or not.
@@ -247,7 +270,12 @@ mod tests {
             std::fs::write(&program, "#!/bin/sh\n").unwrap();
             assert_eq!(find(Some(empty.clone().into_os_string()), &[]), None, "a file that cannot run is not rclone");
             std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
-            assert_eq!(find(Some(std::env::join_paths([PathBuf::from("/nonexistent"), empty.clone()]).unwrap()), &[]), Some(program));
+            std::fs::set_permissions(&empty, std::fs::Permissions::from_mode(0o755)).unwrap();
+            let path = std::env::join_paths([PathBuf::from("/nonexistent"), empty.clone()]).unwrap();
+            assert_eq!(find(Some(path.clone()), &[]), Some(program));
+            // One in a folder anyone may write to is never started.
+            std::fs::set_permissions(&empty, std::fs::Permissions::from_mode(0o777)).unwrap();
+            assert_eq!(find(Some(path), &[]), None);
         }
         std::fs::remove_dir_all(&empty).unwrap();
     }
@@ -278,19 +306,26 @@ mod tests {
         program_at(&scoop);
         program_at(&shim);
         std::fs::write(dir.0.join("scoop/shims/rclone.shim"), format!("path = \"{}\"\r\n", scoop.display())).unwrap();
-        assert_eq!(unshimmed(shim.clone()), scoop);
+        assert_eq!(unshimmed(shim.clone()), Some(scoop.clone()));
         // Chocolatey: bin\rclone.exe, and the zip unpacked under its package's tools folder.
         let (chocolatey, launcher) = (dir.0.join("chocolatey/lib/rclone.portable/tools/rclone-v1.76.1-windows-amd64/rclone.exe"), dir.0.join("chocolatey/bin/rclone.exe"));
         program_at(&chocolatey);
         program_at(&launcher);
         std::fs::write(dir.0.join("chocolatey/lib/rclone.portable/tools/README.txt"), "").unwrap();
-        assert_eq!(unshimmed(launcher), chocolatey);
+        assert_eq!(unshimmed(launcher), Some(chocolatey));
         // rclone itself, or a shim whose program went, is used as it is.
         let plain = dir.0.join("rclone/rclone.exe");
         program_at(&plain);
-        assert_eq!(unshimmed(plain.clone()), plain);
+        assert_eq!(unshimmed(plain.clone()), Some(plain));
         std::fs::remove_file(&scoop).unwrap();
-        assert_eq!(unshimmed(shim.clone()), shim);
+        assert_eq!(unshimmed(shim.clone()), Some(shim.clone()));
+        // A shim file another user could change names nothing.
+        #[cfg(unix)]
+        {
+            program_at(&scoop);
+            std::fs::set_permissions(dir.0.join("scoop/shims/rclone.shim"), std::os::unix::fs::PermissionsExt::from_mode(0o666)).unwrap();
+            assert_eq!(unshimmed(shim), None);
+        }
     }
 
     #[test]

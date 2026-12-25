@@ -8,6 +8,7 @@
 pub(crate) mod detect;
 pub(crate) mod drive;
 pub(crate) mod rcd;
+mod trust;
 #[cfg(test)]
 pub(crate) mod fake;
 #[cfg(all(test, target_os = "linux"))]

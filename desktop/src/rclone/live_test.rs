@@ -58,7 +58,9 @@ fn a_real_rclone_lists_downloads_and_converts_google_drive_by_id() {
     let lab = lab();
     let config = std::fs::read(lab.join("lab.conf")).unwrap();
     let start = requests(&lab, 0).len();
-    let rcd = Arc::new(Rcd::new(Box::new(Program(detect::program().expect("rclone on PATH")))));
+    let program = detect::program().expect("rclone on PATH, in a folder no other user can change");
+    eprintln!("the live test runs {}", program.display());
+    let rcd = Arc::new(Rcd::new(Box::new(Program(program))));
 
     // Detection: the two Google Drive remotes, not the S3 one.
     let personal = Remote { name: "Personal Drive".into(), top: "root".into() };
