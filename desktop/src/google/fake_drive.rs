@@ -39,6 +39,8 @@ pub(crate) struct Faults {
     pub lost_answers: usize,
     /// Keeps a byte more than every upload sent, so its MD5 differs.
     pub corrupt: bool,
+    /// Cuts the answer to the chunk that finishes an upload short.
+    pub cut_last_answer: bool,
     /// Told the end of each chunk taken.
     pub on_chunk: Option<Box<dyn Fn(u64) + Send>>,
 }
@@ -392,5 +394,8 @@ fn chunk(state: &mut State, request: &Request) -> Reply {
     let open = state.sessions.remove(&session).unwrap();
     let made = state.keep(open.into, open.received);
     state.finished.insert(session, made.id.clone());
-    json(wire(&made))
+    match std::mem::take(&mut state.faults.cut_last_answer) {
+        true => json(wire(&made)).delivered(Delivery::Cut(10)),
+        false => json(wire(&made)),
+    }
 }

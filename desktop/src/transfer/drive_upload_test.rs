@@ -1,6 +1,7 @@
 //! Copies and moves into Google Drive through the normal transfer: a folder
-//! made by ID with what it holds, each answer to a taken name, and a move
-//! that removes its original only once Drive confirmed what arrived.
+//! made by ID with what it holds, each answer to a taken name, a failed file
+//! retried alone, and a move that removes its original only once Drive
+//! confirmed what arrived.
 
 use std::cell::RefCell;
 use std::fs;
@@ -73,7 +74,7 @@ fn a_folder_arrives_with_everything_in_it() {
     let (_scratch, local) = home(&["album/cover.jpg", "album/song.flac", "album/extras/notes.txt", "album/empty/"]);
     let (asked, outcome) = copied(&job(&local, Mode::Copy, &["album"], &api, "my-drive"), |question| panic!("nothing to ask: {question:?}"));
     assert!(asked.is_empty());
-    assert_eq!(outcome, Outcome { done: 1, skipped: 0 });
+    assert_eq!(outcome.skipped, 0);
     let albums = drive.named("root", "album");
     let [album] = &albums[..] else { panic!("one album folder: {albums:?}") };
     assert_eq!(album.mime_type, FOLDER);
@@ -141,7 +142,7 @@ fn merge_puts_a_folder_inside_the_one_there_and_keep_both_adds_another() {
     assert_eq!(drive.named("root", "docs").len(), 1);
 
     let (_, outcome) = copied(&job(&local, Mode::Copy, &["docs"], &api, "my-drive"), |_| (Answer::Rename, false));
-    assert_eq!(outcome.done, 1);
+    assert_eq!(outcome.skipped, 0);
     let folders = drive.named("root", "docs");
     assert_eq!(folders.len(), 2, "a second docs folder");
     let second = folders.iter().find(|folder| folder.id != docs).unwrap();
@@ -200,10 +201,30 @@ fn a_folder_moved_in_leaves_only_once_everything_in_it_arrived() {
     let (scratch, local) = home(&["docs/a.txt", "docs/b.txt"]);
     drive.faults(|faults| faults.corrupt = true);
     let (_, outcome) = copied(&job(&local, Mode::Move, &["docs"], &api, "my-drive"), |_| (Answer::Skip, false));
-    assert_eq!(outcome.done, 0);
+    assert_eq!(outcome.skipped, 2);
     assert!(scratch.0.join("docs/a.txt").is_file() && scratch.0.join("docs/b.txt").is_file());
     drive.faults(|faults| faults.corrupt = false);
     let (_, outcome) = copied(&job(&local, Mode::Move, &["docs"], &api, "my-drive"), |_| (Answer::Rename, false));
-    assert_eq!(outcome.done, 1);
+    assert_eq!(outcome.skipped, 0);
     assert!(!scratch.0.join("docs").exists());
+}
+
+#[test]
+fn a_failed_file_in_a_folder_is_tried_again_alone() {
+    let (drive, api) = google();
+    let (scratch, local) = home(&["album/big.bin", "album/b.txt"]);
+    fs::write(scratch.0.join("album/big.bin"), vec![7; 6 * 1024 * 1024]).unwrap();
+    // Google answers every try at big.bin's first chunk with 503 until the tries run out.
+    drive.faults(|faults| faults.failing_chunks = 8);
+    let (asked, outcome) = copied(&job(&local, Mode::Copy, &["album"], &api, "my-drive"), |question| {
+        assert!(matches!(question, Question::Failed { name, .. } if name == "big.bin"), "{question:?}");
+        (Answer::Retry, false)
+    });
+    assert_eq!((asked.len(), outcome.skipped), (1, 0));
+    let albums = drive.named("root", "album");
+    assert_eq!(albums.len(), 1, "the folder is made once");
+    let mut inside: Vec<String> = drive.files().into_iter().filter(|file| file.parent == albums[0].id).map(|file| file.name).collect();
+    inside.sort();
+    assert_eq!(inside, ["b.txt", "big.bin"]);
+    assert_eq!(drive.named(&albums[0].id, "big.bin")[0].bytes.as_ref().map(Vec::len), Some(6 * 1024 * 1024));
 }

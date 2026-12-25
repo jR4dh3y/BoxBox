@@ -6,7 +6,8 @@
 //! address lives only in this upload's memory. A new item carries an ID
 //! Google gave beforehand, so a retry of a create that did land finds it
 //! instead of making a second one. A file counts as uploaded only once
-//! Drive's size and MD5 match what was sent.
+//! Drive's size and MD5 match what was sent. Once the account's sign-in
+//! ends, nothing more is sent.
 
 use std::fs::File;
 use std::io::{Read, Seek as _, SeekFrom, Write as _};
@@ -20,6 +21,7 @@ use serde::Deserialize;
 
 use super::{DriveV3, WireFile, FILE_FIELDS};
 use crate::api::drive::{DriveFile, UploadTo};
+use crate::google::session::Session;
 use crate::google::{failure, read_json, Rejected, Unreachable};
 
 /// A multiple of the 256 KiB Google takes chunks in.
@@ -123,7 +125,7 @@ impl DriveV3 {
         let (metadata, id) = self.metadata(to)?;
         let mut backoff = Backoff::new();
         loop {
-            crate::progress::check()?;
+            go_on(&self.session)?;
             let opened = self.session.send_bytes(|| self.upload_request(to, "resumable").set("Content-Type", JSON).set("X-Upload-Content-Length", &size.to_string()), metadata.as_bytes());
             let session = match opened.and_then(|response| self.session_url(response.header("location"))) {
                 Ok(session) => session,
@@ -142,7 +144,10 @@ impl DriveV3 {
                 Ok(made) => return Ok((made, read.finish()?)),
                 Err(Stop::Expired) => backoff.wait(anyhow::anyhow!("Google Drive forgot the upload"))?,
                 Err(Stop::Failed(error)) => {
-                    self.abandon(&session);
+                    // A sign-in that ended sends nothing more, not even this.
+                    if !crate::api::stopped(&error) {
+                        self.abandon(&session);
+                    }
                     return Err(error);
                 }
             }
@@ -154,7 +159,7 @@ impl DriveV3 {
         let mut buffer = vec![0; CHUNK];
         let mut held = 0;
         loop {
-            crate::progress::check().map_err(Stop::Failed)?;
+            go_on(&self.session).map_err(Stop::Failed)?;
             let whole = held == read.size;
             let sent = match whole {
                 // Every byte is there and only the answer was lost.
@@ -187,7 +192,7 @@ impl DriveV3 {
     /// until it says or the tries run out.
     fn recover(&self, session: &str, size: u64, mut error: anyhow::Error, backoff: &mut Backoff) -> Result<Answer, Stop> {
         loop {
-            crate::progress::check().map_err(Stop::Failed)?;
+            go_on(&self.session).map_err(Stop::Failed)?;
             if expired(&error) {
                 return Err(Stop::Expired);
             }
@@ -195,6 +200,7 @@ impl DriveV3 {
                 return Err(Stop::Failed(error));
             }
             backoff.wait(error).map_err(Stop::Failed)?;
+            go_on(&self.session).map_err(Stop::Failed)?;
             match self.ask(session, size) {
                 Ok(answer) => return Ok(answer),
                 Err(next) => error = next,
@@ -210,7 +216,7 @@ impl DriveV3 {
             .put(session)
             .set("Content-Length", &chunk.len().to_string())
             .set("Content-Range", &format!("bytes {offset}-{end}/{size}"))
-            .send(Cancellable(chunk))
+            .send(Cancellable { bytes: chunk, session: &self.session })
             .map_err(failure)?;
         answer(response, size)
     }
@@ -224,8 +230,12 @@ impl DriveV3 {
     /// Tells Google a session will not be finished. It would hold nothing in
     /// Drive either way, and expire within a week.
     fn abandon(&self, session: &str) {
-        if let Err(error) = self.agent.delete(session).timeout(Duration::from_secs(5)).call() {
-            log::info!("Google Drive did not end an abandoned upload: {error}");
+        // Not the error itself: it names the session's address, which is its credential.
+        match self.agent.delete(session).timeout(Duration::from_secs(5)).call() {
+            // 499: the session is cancelled.
+            Ok(_) | Err(ureq::Error::Status(499, _)) => {}
+            Err(ureq::Error::Status(status, _)) => log::info!("Google Drive answered an abandoned upload with HTTP {status}"),
+            Err(ureq::Error::Transport(_)) => log::info!("Google Drive could not be told an upload was abandoned"),
         }
     }
 
@@ -281,7 +291,8 @@ impl DriveV3 {
 /// Google's answer to a chunk or a question about a session.
 fn answer(response: ureq::Response, size: u64) -> Result<Answer> {
     match response.status() {
-        200 | 201 => Ok(Answer::Done(Box::new(read_json(response)?))),
+        // An answer cut short is asked for again, as no answer is.
+        200 | 201 => Ok(Answer::Done(Box::new(read_json(response).map_err(|error| error.context(Unreachable))?))),
         // Resume Incomplete: `Range: bytes=0-<last>` once Google holds any of it.
         308 => {
             let holds = match response.header("range") {
@@ -315,6 +326,16 @@ fn expired(error: &anyhow::Error) -> bool {
 /// The ID a create carried is in use: the create landed before.
 fn taken(error: &anyhow::Error) -> bool {
     error.downcast_ref::<Rejected>().is_some_and(|rejected| rejected.status == 409)
+}
+
+/// Fails once the transfer is cancelled, or the account's sign-in ended:
+/// Google refused it, or it was disconnected here.
+fn go_on(session: &Session) -> Result<()> {
+    crate::progress::check()?;
+    match session.stopped() {
+        Some(stopped) => Err(std::io::Error::other(stopped).into()),
+        None => Ok(()),
+    }
 }
 
 /// Runs `step` until it works, waiting longer between tries that may work next time.
@@ -410,12 +431,15 @@ impl Hashed {
     }
 }
 
-/// A chunk's bytes, which stop coming once the transfer is cancelled.
-struct Cancellable<'a>(&'a [u8]);
+/// A chunk's bytes, which stop coming once the transfer is cancelled or the sign-in ends.
+struct Cancellable<'a> {
+    bytes: &'a [u8],
+    session: &'a Session,
+}
 
 impl Read for Cancellable<'_> {
     fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
-        crate::progress::check().map_err(|cancelled| std::io::Error::other(cancelled.to_string()))?;
-        self.0.read(buffer)
+        go_on(self.session).map_err(|stopped| std::io::Error::other(stopped.to_string()))?;
+        self.bytes.read(buffer)
     }
 }

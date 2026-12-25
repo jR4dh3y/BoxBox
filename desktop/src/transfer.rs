@@ -289,7 +289,14 @@ impl Run<'_> {
         }
         // FAT needs every name inside checked too, and a provider whose names
         // can meet needs each one asked about, so folders are walked there.
-        if item.is_dir && (self.fat || !source.capabilities().unique_names) {
+        // Into one, each item is also its own step: Retry repeats a file, and
+        // the folder is made once.
+        let names_meet = !job.destination.capabilities().unique_names;
+        if item.is_dir && (self.fat || !source.capabilities().unique_names || names_meet) {
+            // A walk would pass over a name its listing leaves out.
+            if names_meet && !self.attempt(&item.name, || whole_listing(source, item))? {
+                return Ok(());
+            }
             let Some(made) = self.attempt_value(&item.name, || job.destination.create_directory(parent, &name))? else { return Ok(()) };
             return self.merge_into(source, item, &made_path(&job.destination, parent, &name, made));
         }
@@ -534,9 +541,7 @@ impl Run<'_> {
             // A listing shows a link to a folder as the folder; walking it would
             // copy what it points at, or loop for ever on a link to a parent.
             require_real_folder(source, &item.path)?;
-            if let Some(unlisted) = unlisted_name(source, &item.path) {
-                bail!("{} holds {unlisted:?}, a name that is not UTF-8, which BoxBox cannot copy", item.name);
-            }
+            whole_listing(source, item)?;
             let made = dest.create_directory(parent, name).with_context(|| format!("cannot create folder {name}"))?;
             let inside = made_path(dest, parent, name, made);
             let children = source.list(&item.path).with_context(|| format!("cannot list {}", item.path))?;
@@ -597,8 +602,15 @@ impl Run<'_> {
     }
 }
 
-/// A name in a local folder that is not UTF-8. Listings leave such entries out,
-/// so a folder holding one is never wholly copied or emptied by a move.
+/// Fails for a local folder holding a name that is not UTF-8. Listings leave
+/// such entries out, so the folder would never be wholly copied or emptied by a move.
+fn whole_listing(api: &Api, folder: &FileInfo) -> Result<()> {
+    match unlisted_name(api, &folder.path) {
+        Some(unlisted) => bail!("{} holds {unlisted:?}, a name that is not UTF-8, which BoxBox cannot copy", folder.name),
+        None => Ok(()),
+    }
+}
+
 fn unlisted_name(api: &Api, path: &str) -> Option<std::ffi::OsString> {
     let real = api.local_path(path).ok().flatten()?;
     fs::read_dir(real).ok()?.flatten().map(|entry| entry.file_name()).find(|name| name.to_str().is_none())

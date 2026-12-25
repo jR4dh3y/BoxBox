@@ -146,6 +146,34 @@ fn cancelling_ends_the_session_and_makes_nothing() {
 }
 
 #[test]
+fn a_disconnect_mid_upload_sends_nothing_more() {
+    let (drive, scratch) = (FakeDrive::start(), Scratch::new());
+    let session = Arc::new(session::signed_in(Endpoints::fake(&drive.server.url), "refresh", Some(AccessToken::test("token", Scope::Write))));
+    let ending = session.clone();
+    drive.faults(|faults| {
+        faults.on_chunk = Some(Box::new(move |_| {
+            ending.end();
+        }))
+    });
+    let error = DriveV3::new(session).upload(&local(&scratch, "big.bin", &pattern(20 * MIB)), into_root("big.bin")).err().expect("stopped");
+    assert!(crate::api::stopped(&error), "the transfer ends without asking: {error:#}");
+    assert_eq!(ranges(&drive).len(), 1, "no chunk after the disconnect");
+    assert!(drive.abandoned().is_empty(), "nor anything else");
+    assert!(drive.named("root", "big.bin").is_empty());
+}
+
+#[test]
+fn an_answer_cut_short_after_the_last_chunk_is_asked_for_again() {
+    let (drive, scratch) = (FakeDrive::start(), Scratch::new());
+    drive.faults(|faults| faults.cut_last_answer = true);
+    let bytes = pattern(9 * MIB);
+    let made = engine(&drive, Scope::Write).upload(&local(&scratch, "big.bin", &bytes), into_root("big.bin")).unwrap();
+    let stored = drive.named("root", "big.bin");
+    assert_eq!((stored.len(), stored[0].id.as_str()), (1, made.id.as_str()), "one file, no second upload");
+    assert_eq!(ranges(&drive).last().map(String::as_str), Some(format!("bytes */{}", bytes.len()).as_str()));
+}
+
+#[test]
 fn a_create_whose_answer_was_lost_is_found_rather_than_made_twice() {
     let (drive, scratch) = (FakeDrive::start(), Scratch::new());
     let uploads = engine(&drive, Scope::Write);

@@ -755,8 +755,9 @@ impl Workspace {
         .detach();
     }
 
-    /// Files from another app, as items of this computer: each comes from a
-    /// local provider rooted at its folder, so the transfer copies or moves it.
+    /// Files from another app, as items of this computer's own provider, so
+    /// the transfer copies them, or moves them with the originals going to
+    /// the usual Trash.
     fn receive_from_this_computer(&mut self, target: PaneTarget, destination: Arc<Api>, parent: String, files: os_clipboard::Files, cx: &mut Context<Self>) {
         let mode = match files.op {
             os_clipboard::FileOp::Copy => ClipboardMode::Copy,
@@ -766,15 +767,13 @@ impl Workspace {
             let entries = cx
                 .background_executor()
                 .spawn(async move {
+                    let local = Arc::new(Api::local()?);
                     files
                         .paths
                         .iter()
                         .map(|path| {
-                            let folder = path.parent().with_context(|| format!("{} is not in a folder", path.display()))?;
-                            let name = path.file_name().and_then(|name| name.to_str()).with_context(|| format!("{} has no name BoxBox can copy", path.display()))?;
-                            let api = Arc::new(Api::local_with_root(folder.to_path_buf())?);
-                            let item = api.stat(&format!("home/{name}"))?;
-                            Ok(ClipboardEntry { api, item })
+                            let virtual_path = local.virtual_entry_path(path).with_context(|| format!("{} is not on this computer's drives", path.display()))?;
+                            Ok(ClipboardEntry { api: local.clone(), item: local.stat(&virtual_path)? })
                         })
                         .collect::<anyhow::Result<Vec<_>>>()
                 })
