@@ -339,6 +339,17 @@ fn a_folder_move_stops_at_a_file_another_app_changed() {
     // Retrying into the same destination now succeeds because the partial copy was cleaned up.
     api.copy("bucket/docs", "bucket/papers").unwrap();
     assert_eq!(fake.object("shared/papers/b.txt").as_deref(), Some(&b"new b"[..]));
+
+    // If another app replaces a newly copied destination file before a later key fails,
+    // cleanup leaves that replacement untouched instead of deleting another app's bytes.
+    fake.put("shared/raced_src/a.txt", b"aaa");
+    fake.put("shared/raced_src/b.bin", b"0123456789");
+    let raced = Api::bucket("raced".into(), fake.client(Style::Path).with_copy_parts(8, 4), "shared");
+    another_app(&fake, "PUT /photos/shared/raced/a.txt", "shared/raced/a.txt", b"other app");
+    fake.state().fail_part = Some(1);
+    assert!(raced.copy("bucket/raced_src", "bucket/raced").is_err());
+    fake.state().fail_part = None;
+    assert_eq!(fake.object("shared/raced/a.txt").as_deref(), Some(&b"other app"[..]), "cleanup kept the other app's replacement");
     let (copied, asked) = transfer(Mode::Copy, &api, &["bucket/docs"], &api, "bucket/elsewhere", Answer::Skip);
     assert_eq!((copied.unwrap().done, asked.len()), (1, 0), "a copy of what is there now works");
 

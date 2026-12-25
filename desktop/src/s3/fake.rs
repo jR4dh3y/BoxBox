@@ -367,7 +367,7 @@ fn answer(state: &mut State, request: &Request) -> Reply {
         ("PUT", None) => match request.header("x-amz-copy-source") {
             Some(_) => match copy_source(state, request) {
                 Ok((from, bytes)) => {
-                    let (answer, lands) = state.odd_answer.clone().unwrap_or_else(|| ("<CopyObjectResult><ETag>\"copied\"</ETag></CopyObjectResult>".into(), true));
+                    let (answer, lands) = state.odd_answer.clone().unwrap_or_else(|| (format!("<CopyObjectResult><ETag>{}</ETag></CopyObjectResult>", etag(&bytes)), true));
                     if lands {
                         let stored = state.stored.get(&from).cloned().unwrap_or_default();
                         state.stored.insert(key.clone(), stored);
@@ -404,10 +404,11 @@ fn answer(state: &mut State, request: &Request) -> Reply {
             if upload_key != key || listed.is_empty() || listed != kept {
                 return Reply::xml("<Error><Code>InvalidPart</Code><Message>One or more of the specified parts could not be found.</Message></Error>".into());
             }
-            let (answer, lands) = state.odd_answer.clone().unwrap_or_else(|| ("<CompleteMultipartUploadResult><ETag>\"whole\"</ETag></CompleteMultipartUploadResult>".into(), true));
+            let combined: Vec<u8> = parts.into_values().flat_map(|(bytes, _)| bytes).collect();
+            let (answer, lands) = state.odd_answer.clone().unwrap_or_else(|| (format!("<CompleteMultipartUploadResult><ETag>{}</ETag></CompleteMultipartUploadResult>", etag(&combined)), true));
             if lands {
                 state.stored.insert(key.clone(), stored);
-                state.objects.insert(key, parts.into_values().flat_map(|(bytes, _)| bytes).collect());
+                state.objects.insert(key, combined);
             }
             Reply::xml(answer)
         }
