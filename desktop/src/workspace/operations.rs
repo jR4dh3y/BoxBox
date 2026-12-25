@@ -969,7 +969,14 @@ impl Workspace {
             let _ = this.update(cx, |this, cx| match result {
                 Ok(Ok(Some(paths))) if !paths.is_empty() => {
                     this.operation_status = OperationStatus::Idle;
-                    this.run_download(api, items, paths[0].clone(), cx);
+                    let directory = paths[0].clone();
+                    // Where names can meet in a folder, as in Google Drive, a
+                    // folder has no download of its own: the items arrive as a
+                    // paste does, a Doc as `Plan.docx` and folders walked.
+                    match api.capabilities().unique_names {
+                        true => this.run_download(api, items, directory, cx),
+                        false => this.download_into(items.into_iter().map(|item| (api.clone(), item)).collect(), directory, cx),
+                    }
                 }
                 Ok(Ok(None)) => {
                     this.operation_status = OperationStatus::Idle;

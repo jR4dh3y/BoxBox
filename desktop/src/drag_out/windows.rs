@@ -7,7 +7,7 @@ use std::{
 };
 
 use anyhow::Result;
-use gpui::{point, px, App, Bounds, DragMoveEvent, Global, Window};
+use gpui::{point, px, App, Bounds, DragMoveEvent, Global, WeakEntity, Window};
 use windows::{
     core::PCWSTR,
     Win32::{
@@ -26,8 +26,9 @@ use windows::{
     },
 };
 
-use super::{stage, DraggedItem, Prepare};
+use super::{staging, DraggedItem, Prepare};
 use crate::api::{Api, FileInfo};
+use crate::workspace::Workspace;
 
 #[derive(Default)]
 struct Pending {
@@ -37,17 +38,18 @@ struct Pending {
 
 impl Global for Pending {}
 
-pub(super) fn prepare(files: Vec<FileInfo>, api: Arc<Api>, cx: &mut App) {
+pub(super) fn prepare(files: Vec<FileInfo>, api: Arc<Api>, workspace: WeakEntity<Workspace>, cx: &mut App) {
     if !cx.has_global::<Pending>() {
         cx.set_global(Pending::default());
     }
-    let pending = cx.global_mut::<Pending>();
-    pending.sequence = pending.sequence.wrapping_add(1);
-    pending.paths = (!files.is_empty()).then(|| {
+    let paths = (!files.is_empty()).then(|| {
         let local = api.is_local();
-        let prepare: Prepare = Box::new(move || stage(&api, &files));
+        let prepare: Prepare = staging(api, files, workspace, cx);
         (local, prepare)
     });
+    let pending = cx.global_mut::<Pending>();
+    pending.sequence = pending.sequence.wrapping_add(1);
+    pending.paths = paths;
 }
 
 pub(super) fn moved(event: &DragMoveEvent<DraggedItem>, window: &mut Window, cx: &mut App) {

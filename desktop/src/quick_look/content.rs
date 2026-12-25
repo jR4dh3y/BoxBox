@@ -11,7 +11,7 @@ use super::pdf::Document;
 use super::picture::{self, Picture};
 use super::player::Player;
 use super::text::{self, Text};
-use crate::api::{Api, FileInfo, Purpose};
+use crate::api::{Api, FileInfo, Purpose, Representation};
 use crate::format::Kind;
 use crate::progress::Progress;
 
@@ -105,13 +105,13 @@ fn read(subject: &Subject, room: Room) -> Load {
     }
     // Named as it is staged: a Google Doc is previewed as a PDF.
     let representation = subject.api.representation(item, Purpose::Preview);
-    let name = representation.name.as_str();
+    let name = Path::new(&representation.name);
     // One that gives no bytes says why; its page opens in Google Drive.
     if let Some(unavailable) = representation.unavailable() {
         return Load { loaded: Loaded::Other { poster: poster(subject), note: Some(unavailable.to_string()) }, _staged: None };
     }
     // A provider's file is copied only when its type can be previewed; an archive shows its poster.
-    if !subject.api.is_local() && !previewable(kind(name, Path::new(name)), Path::new(name)) {
+    if !subject.api.is_local() && !previewable(kind(&representation, name), name) {
         return Load { loaded: Loaded::Other { poster: poster(subject), note: None }, _staged: None };
     }
     let found = file(&subject.api, item);
@@ -130,7 +130,7 @@ fn read(subject: &Subject, room: Room) -> Load {
     if !std::fs::metadata(&path).is_ok_and(|metadata| metadata.is_file()) {
         return Load { loaded: Loaded::Other { poster: None, note: Some("This is not a regular file.".into()) }, _staged: staged };
     }
-    let loaded = match kind(name, &path) {
+    let loaded = match kind(&representation, &path) {
         Kind::Image => match picture::decode(&path, room.picture_edge) {
             Ok(picture) => Loaded::Picture(Shown::new(picture)),
             Err(error) => {
@@ -158,12 +158,29 @@ fn read(subject: &Subject, room: Room) -> Load {
     Load { loaded, _staged: staged }
 }
 
-/// What the file is: by its name, and for a name the app does not know, by
-/// its MIME type, so HEIF and camera RAW reach the system's thumbnailer.
-fn kind(name: &str, path: &Path) -> Kind {
-    match Kind::of(name, false) {
+/// What the file is: by the type its provider gives, so a shortcut named
+/// `Paper` to a PDF opens as one; else by its name, and for a name the app
+/// does not know, by the MIME type the name implies, so HEIF and camera RAW
+/// reach the system's thumbnailer.
+fn kind(representation: &Representation, path: &Path) -> Kind {
+    if let Some(kind) = representation.mime_type.as_deref().and_then(drawn_as) {
+        return kind;
+    }
+    match Kind::of(&representation.name, false) {
         Kind::Other if crate::local::mime::from_name(path).is_some_and(|mime| mime.starts_with("image/")) => Kind::Image,
         kind => kind,
+    }
+}
+
+/// The kind of file a MIME type is, where it is one Quick Look draws.
+pub(crate) fn drawn_as(mime_type: &str) -> Option<Kind> {
+    match mime_type.split_once('/')? {
+        ("application", "pdf") => Some(Kind::Pdf),
+        ("image", _) => Some(Kind::Image),
+        ("video", _) => Some(Kind::Video),
+        ("audio", _) => Some(Kind::Audio),
+        ("text", _) => Some(Kind::Text),
+        _ => None,
     }
 }
 
@@ -253,6 +270,20 @@ fn system_picture(_: &Path) -> Option<Picture> {
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_type_a_provider_gives_picks_the_preview_before_the_name() {
+        let given = |name: &str, mime_type: Option<&str>, form| Representation { name: name.into(), mime_type: mime_type.map(str::to_string), form };
+        let own = crate::api::Form::Own;
+        // A shortcut named `Paper` to a PDF, and a Doc converted to one.
+        assert_eq!(kind(&given("Paper", Some("application/pdf"), own), Path::new("Paper")), Kind::Pdf);
+        assert_eq!(kind(&given("Plan.pdf", Some("application/pdf"), crate::api::Form::Export), Path::new("Plan.pdf")), Kind::Pdf);
+        assert_eq!(kind(&given("IMG_0001", Some("image/jpeg"), own), Path::new("IMG_0001")), Kind::Image);
+        // A type the app does not draw leaves it to the name.
+        assert_eq!(kind(&given("notes.md", Some("application/octet-stream"), own), Path::new("notes.md")), Kind::of("notes.md", false));
+        // This computer's files have no given type and go by their names.
+        assert_eq!(kind(&given("app.ts", None, own), Path::new("app.ts")), Kind::Code);
+    }
 
     #[test]
     fn a_pipe_is_refused_without_waiting_for_a_writer() {

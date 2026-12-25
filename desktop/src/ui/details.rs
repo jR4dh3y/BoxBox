@@ -225,14 +225,21 @@ impl Workspace {
         details.push(row("Location", self.selectable("details-location", self.location_label(&parent(&item.path)), cx)));
         details.push(row("Modified", self.selectable("details-modified", full_date(item.mod_time), cx)));
         details.extend(facts.into_iter().map(|(label, value)| row(label, value)));
-        // One that gives no bytes opens on its provider's website.
-        let web = (!item.is_dir && representation.unavailable().is_some() && api.web_link(&item.path).is_some()).then(|| {
+        // One that gives no bytes says why, as Quick Look does, and opens on its provider's website.
+        let web = representation.unavailable().filter(|_| !item.is_dir && api.web_link(&item.path).is_some()).map(|reason| {
             let (api, item) = (api.clone(), item.clone());
-            div().mt(px(12.)).child(
-                crate::components::Button::new("details-open-web")
-                    .label("Open in Google Drive")
-                    .on_click(cx.listener(move |this, _, _, cx| this.open_on_web(&api, &item, cx))),
-            )
+            div()
+                .mt(px(12.))
+                .flex()
+                .flex_col()
+                .items_start()
+                .gap(px(8.))
+                .child(div().text_color(c(TEXT_SECONDARY)).child(self.selectable("details-web-reason", reason.to_string(), cx)))
+                .child(
+                    crate::components::Button::new("details-open-web")
+                        .label("Open in Google Drive")
+                        .on_click(cx.listener(move |this, _, _, cx| this.open_on_web(&api, &item, cx))),
+                )
         });
         let name = self.selectable("details-name", item.name.clone(), cx);
         let preview = if item.is_dir {
