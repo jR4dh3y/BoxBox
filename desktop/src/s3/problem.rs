@@ -70,7 +70,7 @@ impl Problem {
     /// The problem an answer with `status` and an error `code` (absent for
     /// a body-less HEAD) describes.
     pub(crate) fn of(status: u16, failure: Option<super::xml::Failure>, context: Context<'_>) -> Self {
-        // Only a copy's `x-amz-copy-source-if-match` is a precondition BoxBox sends.
+        // Only the ETag a copy or a move's download names is a precondition BoxBox sends.
         if status == 412 {
             return Self::Changed;
         }

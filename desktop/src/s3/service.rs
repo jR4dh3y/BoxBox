@@ -216,13 +216,9 @@ impl Bucket {
         Address { url: format!("{}://{host}{path}", self.scheme), host, path }
     }
 
-    /// `x-amz-copy-source` for `key` in this bucket, or for one version of it.
-    pub(crate) fn copy_source(&self, key: &str, version: Option<&str>) -> String {
-        let source = format!("{}/{}", encode(&self.name, false), encode(key, true));
-        match version {
-            Some(id) => format!("{source}?versionId={}", encode(id, false)),
-            None => source,
-        }
+    /// `x-amz-copy-source` for `key` in this bucket.
+    pub(crate) fn copy_source(&self, key: &str) -> String {
+        format!("{}/{}", encode(&self.name, false), encode(key, true))
     }
 }
 
@@ -272,8 +268,7 @@ mod tests {
         // A default port is not named, and a path the endpoint has is kept.
         let proxied = Service::Other { endpoint: "https://files.example.com:443/s3/".into(), region: "home".into() };
         assert_eq!(url(&proxied, "photos", Some("a")), "https://files.example.com/s3/photos/a");
-        assert_eq!(proxied.bucket("photos").unwrap().copy_source("a b", None), "photos/a%20b");
-        assert_eq!(proxied.bucket("photos").unwrap().copy_source("a b", Some("3/L4kq+tJl")), "photos/a%20b?versionId=3%2FL4kq%2BtJl");
+        assert_eq!(proxied.bucket("photos").unwrap().copy_source("a b"), "photos/a%20b");
     }
 
     #[test]

@@ -2,8 +2,8 @@
 //! against what arrived: listings across pages, both address styles and
 //! each AWS partition's host, a download's exact bytes, uploads in one
 //! request and in parts, aborts on cancel, failure and removal, copies on
-//! the provider that read one version of their source, and refusals in
-//! plain words.
+//! the provider and downloads that read one version of their source, by
+//! its ETag alone, and refusals in plain words.
 
 use std::io::Read as _;
 
@@ -71,7 +71,7 @@ fn path_style_and_virtual_hosted_requests_are_signed_as_sent() {
         let client = fake.client(style);
         client.put("notes/a b+c.txt", b"hello").unwrap();
         let mut bytes = Vec::new();
-        client.get("notes/a b+c.txt").unwrap().read_to_end(&mut bytes).unwrap();
+        client.get("notes/a b+c.txt", &Version::default()).unwrap().read_to_end(&mut bytes).unwrap();
         assert_eq!(bytes, b"hello");
         assert_eq!(client.head("notes/a b+c.txt").unwrap().map(|head| head.size), Some(5));
         assert_eq!(client.head("notes/missing").unwrap(), None);
@@ -90,10 +90,30 @@ fn a_download_streams_its_exact_bytes() {
     let bytes: Vec<u8> = (0..3 * 1024 * 1024 + 17).map(|index: u32| (index * 31 % 251) as u8).collect();
     fake.put("big.bin", &bytes);
     let mut got = Vec::new();
-    fake.client(Style::Path).get("big.bin").unwrap().read_to_end(&mut got).unwrap();
+    fake.client(Style::Path).get("big.bin", &Version::default()).unwrap().read_to_end(&mut got).unwrap();
     assert!(got == bytes, "the bytes arrive as they were kept");
-    let missing = fake.client(Style::Path).get("gone.bin").err().unwrap();
+    let missing = fake.client(Style::Path).get("gone.bin", &Version::default()).err().unwrap();
     assert_eq!(missing.downcast_ref::<Problem>(), Some(&Problem::Gone));
+}
+
+#[test]
+fn a_download_of_one_version_is_refused_once_the_object_changed() {
+    let fake = FakeS3::start();
+    fake.put("a.txt", b"before");
+    let client = fake.client(Style::Path);
+    let seen = client.head("a.txt").unwrap().unwrap().version;
+    let read = |version: &Version| -> anyhow::Result<Vec<u8>> {
+        let mut bytes = Vec::new();
+        client.get("a.txt", version)?.read_to_end(&mut bytes)?;
+        Ok(bytes)
+    };
+    assert_eq!(read(&seen).unwrap(), b"before");
+    fake.put("a.txt", b"after");
+    assert_eq!(read(&seen).unwrap_err().downcast_ref::<Problem>(), Some(&Problem::Changed), "If-Match refuses another version");
+    assert_eq!(read(&Version::default()).unwrap(), b"after", "with no ETag, whatever is there");
+    // A server that ignores If-Match sends what is there now.
+    fake.state().ignore_conditions = true;
+    assert_eq!(read(&seen).unwrap(), b"after");
 }
 
 #[test]
@@ -238,16 +258,23 @@ fn a_source_that_changes_while_it_is_copied_is_refused_and_leaves_no_parts() {
 }
 
 #[test]
-fn where_a_bucket_keeps_versions_every_part_reads_the_version_the_copy_began_with() {
+fn where_a_bucket_keeps_versions_keys_that_may_not_read_a_chosen_one_still_copy() {
+    // HeadObject names a version ID, and the fake refuses any request that
+    // names one, as AWS refuses keys without s3:GetObjectVersion.
     let fake = FakeS3::start();
     fake.state().versioned = true;
     fake.put("a.txt", b"0123456789");
     let client = fake.client(Style::Path).with_copy_parts(8, 4);
-    let first = client.head("a.txt").unwrap().unwrap().version;
-    assert!(first.id.is_some() && first.etag.is_some(), "{first:?}");
-    meanwhile(&fake, "PUT /photos/copy.txt?partNumber=1&uploadId=upload-1", "a.txt", b"ABCDEFGHIJ");
-    assert_eq!(copy_found(&client, "a.txt", "copy.txt", 10).unwrap(), first);
-    assert_eq!(fake.object("copy.txt").as_deref(), Some(&b"0123456789"[..]), "one version, not a mix of two");
+    let first = copy_found(&client, "a.txt", "small.txt", 8).unwrap();
+    copy_found(&client, "a.txt", "large.txt", 10).unwrap();
+    let mut bytes = Vec::new();
+    client.get("a.txt", &first).unwrap().read_to_end(&mut bytes).unwrap();
+    assert_eq!((bytes.as_slice(), fake.object("large.txt").as_deref()), (&b"0123456789"[..], Some(&b"0123456789"[..])));
+    assert!(fake.lines().iter().all(|line| !line.contains("versionId")), "{:?}", fake.lines());
+    // The ETag alone keeps a copy in parts to one version: a replacement between parts is refused.
+    meanwhile(&fake, "PUT /photos/copy.txt?partNumber=1&uploadId=upload-2", "a.txt", b"ABCDEFGHIJ");
+    assert_eq!(copy_found(&client, "a.txt", "copy.txt", 10).unwrap_err().downcast_ref::<Problem>(), Some(&Problem::Changed));
+    assert!(fake.state().uploads.is_empty() && fake.object("copy.txt").is_none(), "no parts are left");
     // A move then keeps the original, which is not the version copied.
     assert_eq!(client.delete_original("a.txt", &first).unwrap_err().downcast_ref::<Problem>(), Some(&Problem::Changed));
     assert_eq!(fake.object("a.txt").as_deref(), Some(&b"ABCDEFGHIJ"[..]));
@@ -314,7 +341,7 @@ fn an_ended_client_sends_nothing_and_stops_its_downloads() {
     fake.put("big.bin", &vec![1u8; 2 * 1024 * 1024]);
     let client = fake.client(Style::Path);
     let copy = client.clone();
-    let mut download = copy.get("big.bin").unwrap();
+    let mut download = copy.get("big.bin", &Version::default()).unwrap();
     let mut first = [0u8; 16];
     download.read_exact(&mut first).unwrap();
     let before = fake.lines().len();
@@ -375,7 +402,7 @@ fn amazon_s3_names_each_partitions_host() {
         // Virtual-hosted, signed for the region and the host it went to.
         client(BUCKET).put("a.txt", b"hello").unwrap();
         let mut bytes = Vec::new();
-        client(BUCKET).get("a.txt").unwrap().read_to_end(&mut bytes).unwrap();
+        client(BUCKET).get("a.txt", &Version::default()).unwrap().read_to_end(&mut bytes).unwrap();
         assert_eq!(bytes, b"hello", "{region}");
         // A dotted name goes path-style to the same endpoint; the fake knows no such bucket, after checking the signature.
         let dotted = client("my.photos").put("a.txt", b"hello").unwrap_err();

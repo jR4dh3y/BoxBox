@@ -5,9 +5,10 @@
 //! without doubt (one with an empty, `.` or `..` step) is left out, and a
 //! folder hides a file of its own name. Buckets cannot rename or move, so
 //! both copy on the provider and then delete the original, unless another
-//! app changed it meanwhile; they have no Trash, so a deletion is final. No
-//! write replaces what is there: a taken name, or one the keys may not look
-//! at, is refused.
+//! app changed it meanwhile; a move to another place downloads one version
+//! and deletes it on the same terms. Buckets have no Trash, so a deletion is
+//! final. No write replaces what is there: a taken name, or one the keys may
+//! not look at, is refused.
 
 use std::collections::HashSet;
 use std::fs::{self, OpenOptions};
@@ -111,6 +112,11 @@ impl BucketApi {
 
     /// What is directly inside the folder `path`, across every page.
     pub(super) fn list(&self, path: &str) -> Result<Vec<FileInfo>> {
+        Ok(self.list_versions(path)?.into_iter().map(|(item, _)| item).collect())
+    }
+
+    /// As `list`, with the version each file was listed at.
+    pub(super) fn list_versions(&self, path: &str) -> Result<Vec<(FileInfo, Option<Version>)>> {
         let folder = self.folder(path)?;
         let listed = self.client.list(&folder, true)?;
         let mut folders = HashSet::new();
@@ -118,12 +124,13 @@ impl BucketApi {
         for prefix in &listed.prefixes {
             let Some(name) = prefix.strip_prefix(&folder).and_then(|rest| rest.strip_suffix('/')).filter(|name| valid_step(name)) else { continue };
             folders.insert(name.to_string());
-            items.push(FileInfo { name: display_name(name), path: format!("{path}/{name}"), size: 0, is_dir: true, hidden: Hidden::No, mod_time: None });
+            items.push((FileInfo { name: display_name(name), path: format!("{path}/{name}"), size: 0, is_dir: true, hidden: Hidden::No, mod_time: None }, None));
         }
         for object in &listed.objects {
             // The folder's own marker has no name left, and a folder hides a file of its name.
             let Some(name) = object.key.strip_prefix(&folder).filter(|name| valid_step(name) && !folders.contains(*name)) else { continue };
-            items.push(FileInfo { name: display_name(name), path: format!("{path}/{name}"), size: object.size, is_dir: false, hidden: Hidden::No, mod_time: object.modified });
+            let item = FileInfo { name: display_name(name), path: format!("{path}/{name}"), size: object.size, is_dir: false, hidden: Hidden::No, mod_time: object.modified };
+            items.push((item, Some(Version { etag: object.etag.clone() })));
         }
         Ok(items)
     }
@@ -133,6 +140,12 @@ impl BucketApi {
         anyhow::ensure!(path != ROOT, "{path} is a drive, not an entry");
         let name = display_name(path.rsplit('/').next().unwrap_or_default());
         self.at(path)?.with_context(|| format!("“{name}” is not in the bucket"))
+    }
+
+    /// The version of the file at `path` there now, which a move to another
+    /// place downloads.
+    pub(super) fn version(&self, path: &str) -> Result<Version> {
+        Ok(self.client.head(&self.key(path)?)?.ok_or(Problem::Gone)?.version)
     }
 
     /// What a copy named `name` would meet in the folder `parent`. A lookup
@@ -160,11 +173,13 @@ impl BucketApi {
     /// Writes the object's bytes into `dir` under `item.name`, which the
     /// caller has made its representation's name. At most `limit` bytes are
     /// taken, in chunks, stopping when the transfer is cancelled; a file not
-    /// wholly written is removed.
-    pub(super) fn download(&self, item: &FileInfo, dir: &Path, limit: Option<u64>) -> Result<PathBuf> {
+    /// wholly written is removed. A move names the `version` it reads, and
+    /// one that changed since fails before any byte arrives.
+    pub(super) fn download(&self, item: &FileInfo, version: Option<&Version>, dir: &Path, limit: Option<u64>) -> Result<PathBuf> {
         anyhow::ensure!(!item.is_dir, "a bucket's folder is copied item by item");
         anyhow::ensure!(!matches!(item.name.as_str(), "" | "." | "..") && !item.name.contains(['/', '\\', '\0']), "{:?} is not a safe file name", item.name);
-        let mut reader = self.client.get(&self.key(&item.path)?)?;
+        let key = self.key(&item.path)?;
+        let mut reader = self.client.get(&key, version.unwrap_or(&Version::default())).map_err(|error| copy_failed(error, &key, true))?;
         let target = dir.join(&item.name);
         let mut options = OpenOptions::new();
         options.write(true).create_new(true);
@@ -236,12 +251,19 @@ impl BucketApi {
         for (key, version) in &copied.originals {
             crate::progress::check()?;
             self.client.delete_original(key, version).map_err(|error| match changed(&error) {
-                true => anyhow::anyhow!("“{}” changed while BoxBox was moving it, so the original was kept. The copy may be out of date.", key_name(key)),
+                true => original_kept(key),
                 false => error.context("the copy under the new name is made, but the original could not be deleted"),
             })?;
         }
         let name = display_name(to.rsplit('/').next().unwrap_or_default());
         Ok(FileInfo { name, path: to.into(), size: copied.size, is_dir: copied.folder, hidden: Hidden::No, mod_time: copied.modified })
+    }
+
+    /// Deletes the file at `path` that a move to another place read as
+    /// `version`, only while it is still that one.
+    pub(super) fn delete_original(&self, path: &str, version: &Version) -> Result<()> {
+        let key = self.key(path)?;
+        self.client.delete_original(&key, version).map_err(|error| if changed(&error) { original_kept(&key) } else { error })
     }
 
     /// Deletes the object, or everything in the folder, for good.
@@ -286,7 +308,7 @@ impl BucketApi {
             crate::progress::check()?;
             // `Client::page` keeps only keys under `folder`; a slice would abort the app if one slipped by.
             let rest = object.key.strip_prefix(&folder).with_context(|| format!("the storage provider listed {:?} inside {folder:?}", object.key))?;
-            let listed = Version { etag: object.etag, id: None };
+            let listed = Version { etag: object.etag };
             let version = self.client.copy(&object.key, &listed, &format!("{target}/{rest}"), object.size).map_err(|error| copy_failed(error, &object.key, moving))?;
             originals.push((object.key, version));
         }
@@ -344,6 +366,12 @@ fn copy_failed(error: anyhow::Error, key: &str, moving: bool) -> anyhow::Error {
         (true, true) => anyhow::anyhow!("“{}” changed while BoxBox was copying it. Nothing was moved.", key_name(key)),
         (true, false) => anyhow::anyhow!("“{}” changed while BoxBox was copying it, so it was not copied.", key_name(key)),
     }
+}
+
+/// A move's original at `key` that another app changed after its copy read
+/// it, so its deletion kept it.
+fn original_kept(key: &str) -> anyhow::Error {
+    anyhow::anyhow!("“{}” changed while BoxBox was moving it, so the original was kept. The copy may be out of date.", key_name(key))
 }
 
 /// A key's last step, as it is shown.

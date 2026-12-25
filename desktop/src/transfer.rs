@@ -17,7 +17,7 @@ use std::sync::Arc;
 
 use anyhow::{bail, Context as _, Result};
 
-use crate::api::{Api, FileInfo, Form, Purpose, Replace};
+use crate::api::{Api, FileInfo, Form, Purpose, Replace, Version};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Mode {
@@ -127,7 +127,7 @@ pub fn run(job: &Job, ask: &Ask) -> Result<Outcome> {
     let count = job.items.len();
     for (index, (source, item)) in job.items.iter().enumerate() {
         crate::progress::check()?;
-        run.put(source, item, &job.parent, index + 1 < count)?;
+        run.put(source, item, None, &job.parent, index + 1 < count)?;
     }
     Ok(run.outcome)
 }
@@ -230,8 +230,9 @@ impl Run<'_> {
     }
 
     /// Puts `item` into `parent` on the destination, asking about a taken name.
+    /// `listed` is the version its folder's listing saw, where the source names one.
     /// `more` is whether items of this kind may follow, so "Apply to all" helps.
-    fn put(&mut self, source: &Arc<Api>, item: &FileInfo, parent: &str, more: bool) -> Result<()> {
+    fn put(&mut self, source: &Arc<Api>, item: &FileInfo, listed: Option<Version>, parent: &str, more: bool) -> Result<()> {
         let Some(item) = self.through_shortcut(source, item, more)? else { return Ok(()) };
         let item = &item;
         let representation = source.representation(item, Purpose::Copy);
@@ -315,7 +316,9 @@ impl Run<'_> {
             Some(existing) => Landing::Over(existing),
             None => Landing::In(parent),
         };
-        match self.attempt_value(&item.name, || Self::transfer_one(job, fat, source, item, &name, landing))? {
+        // A retry reads the file as it is then, not as it was listed.
+        let listed = std::cell::Cell::new(listed);
+        match self.attempt_value(&item.name, || Self::transfer_one(job, fat, source, item, &name, landing, listed.take()))? {
             Some(Moved::Whole) => self.outcome.done += 1,
             Some(Moved::Walk) => return self.walk_into(source, item, parent, &name),
             None => {}
@@ -412,18 +415,18 @@ impl Run<'_> {
             require_real_folder(source, &item.path)?;
             require_real_folder(&destination, target)?;
             whole_listing(source, item)?;
-            source.list(&item.path)
+            source.list_versions(&item.path)
         })? else { return Ok(()) };
         // Bytes are counted only when they cross to another provider.
         if !source.is_local() && !same_provider(source, &destination) {
-            crate::progress::add_total(children.iter().filter(|child| !child.is_dir).map(|child| child.size).sum());
+            crate::progress::add_total(children.iter().filter(|(child, _)| !child.is_dir).map(|(child, _)| child.size).sum());
         }
         let identity = source.folder_identity(&item.path);
         let depth = self.walking.len();
         self.walking.extend(identity);
-        for child in &children {
+        for (child, listed) in &children {
             crate::progress::check()?;
-            self.put(source, child, target, true)?;
+            self.put(source, child, listed.clone(), target, true)?;
         }
         self.walking.truncate(depth);
         // A moved folder is gone once everything left it, and only then: a
@@ -441,7 +444,7 @@ impl Run<'_> {
                 }
                 Ok(left)
             })? else { return Ok(()) };
-            if left.iter().any(|name| !children.iter().any(|child| child.name == *name)) {
+            if left.iter().any(|name| !children.iter().any(|(child, _)| child.name == *name)) {
                 self.outcome.kept.push(item.name.clone());
             }
         }
@@ -526,8 +529,10 @@ impl Run<'_> {
         }
     }
 
-    /// One item, as `name`, where `landing` says.
-    fn transfer_one(job: &Job, fat: bool, source: &Arc<Api>, item: &FileInfo, name: &str, landing: Landing<'_>) -> Result<Moved> {
+    /// One item, as `name`, where `landing` says. A file moved from a
+    /// provider that tells versions apart reads the version `listed`, or
+    /// the one there now.
+    fn transfer_one(job: &Job, fat: bool, source: &Arc<Api>, item: &FileInfo, name: &str, landing: Landing<'_>, listed: Option<Version>) -> Result<Moved> {
         let dest = &job.destination;
         if same_provider(source, dest) {
             let Landing::In(parent) = landing else { bail!("a new version comes only from another provider") };
@@ -549,22 +554,29 @@ impl Run<'_> {
         }
         // A folder moved to another provider is walked (`put`), so only a file gets here to be removed.
         anyhow::ensure!(job.mode == Mode::Copy || !item.is_dir, "{} is a folder, which a move walks", item.name);
-        Self::between_providers(job, fat, source, item, name, landing)?;
+        let read = match (job.mode, listed) {
+            (Mode::Copy, _) => None,
+            (Mode::Move, Some(version)) => Some(version),
+            (Mode::Move, None) => source.version(&item.path).with_context(|| format!("cannot download {}", item.name))?,
+        };
+        Self::between_providers(job, fat, source, item, name, landing, read.as_ref())?;
         // Across providers a move is a copy, then the original goes: to Trash
-        // where there is one, else for good. A copy into Google Drive is done
-        // only once Drive confirmed its size and MD5.
+        // where there is one, else for good, and only while it is still the
+        // version read. A copy into Google Drive is done only once Drive
+        // confirmed its size and MD5.
         if job.mode == Mode::Move {
             crate::progress::check()?;
             match source.capabilities().trash {
                 true => source.move_to_trash(&item.path).map(|_| ()).with_context(|| format!("cannot move {} to Trash", item.name))?,
-                false => source.delete(&item.path, true).with_context(|| format!("cannot delete {}", item.name))?,
+                false => source.delete_original(&item.path, read.as_ref()).with_context(|| format!("cannot delete {}", item.name))?,
             }
         }
         Ok(Moved::Whole)
     }
 
-    /// Copies `item` to another provider, as `name`, where `landing` says.
-    fn between_providers(job: &Job, fat: bool, source: &Arc<Api>, item: &FileInfo, name: &str, landing: Landing<'_>) -> Result<()> {
+    /// Copies `item` to another provider, as `name`, where `landing` says:
+    /// a file of the `version` a move read, where it names one.
+    fn between_providers(job: &Job, fat: bool, source: &Arc<Api>, item: &FileInfo, name: &str, landing: Landing<'_>, version: Option<&Version>) -> Result<()> {
         crate::progress::check()?;
         let dest = &job.destination;
         if item.is_dir {
@@ -582,7 +594,7 @@ impl Run<'_> {
             }
             for child in children {
                 let child_name = if fat { fat_safe(&child.name) } else { child.name.clone() };
-                Self::between_providers(job, fat, source, &child, &child_name, Landing::In(&inside))?;
+                Self::between_providers(job, fat, source, &child, &child_name, Landing::In(&inside), None)?;
             }
             return Ok(());
         }
@@ -599,7 +611,7 @@ impl Run<'_> {
             None => {
                 // Under the name it gets, which is safe and has its type's extension.
                 let named = FileInfo { name: name.to_string(), ..item.clone() };
-                let download = || source.download(&named, &stage);
+                let download = || source.download_version(&named, version, &stage);
                 let downloaded = match dest.is_local() {
                     true => download(),
                     false => crate::progress::uncounted(download),
@@ -1021,7 +1033,7 @@ mod tests {
         let ask = |question, _| panic!("unexpected question: {question:?}");
         let mut run = Run { job: &job, ask: &ask, policy: Policy::default(), outcome: Outcome::default(), fat: true, walking: Vec::new() };
         let (source, item) = &job.items[0];
-        run.put(source, item, &job.parent, false).unwrap();
+        run.put(source, item, None, &job.parent, false).unwrap();
         assert!(root.0.join("dst/docs/sub/notes.txt").is_file());
         assert!(!root.0.join("src/docs").exists());
     }

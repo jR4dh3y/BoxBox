@@ -1,7 +1,8 @@
 //! The bucket provider against the fake S3 server: prefixes as folders
 //! inside the connection's folder, hostile keys left out or shown safely,
 //! uploads and downloads byte for byte, folders, renames and deletions
-//! made of keys, and moves that keep an original another app changed.
+//! made of keys, and moves, inside the bucket or out of it, that keep an
+//! original another app changed.
 
 use std::path::Path;
 use std::sync::Arc;
@@ -183,7 +184,13 @@ fn a_lying_bucket_cannot_steer_a_folder_copy_outside_its_keys() {
 
 /// Runs a transfer of `paths` in `api` into `parent` on `destination`, answering each question with `answer`.
 fn transfer(mode: Mode, api: &Arc<Api>, paths: &[&str], destination: &Arc<Api>, parent: &str, answer: Answer) -> (anyhow::Result<crate::transfer::Outcome>, Vec<Question>) {
-    let items = paths.iter().map(|path| (api.clone(), api.stat(path).unwrap())).collect();
+    let items = paths.iter().map(|path| api.stat(path).unwrap()).collect();
+    transfer_items(mode, api, items, destination, parent, answer)
+}
+
+/// As `transfer`, of items already looked at.
+fn transfer_items(mode: Mode, api: &Arc<Api>, items: Vec<FileInfo>, destination: &Arc<Api>, parent: &str, answer: Answer) -> (anyhow::Result<crate::transfer::Outcome>, Vec<Question>) {
+    let items = items.into_iter().map(|item| (api.clone(), item)).collect();
     let job = Job { mode, items, destination: destination.clone(), parent: parent.into() };
     let asked = std::cell::RefCell::new(Vec::new());
     let ran = crate::transfer::run(&job, &|question, _| {
@@ -336,6 +343,116 @@ fn a_folder_move_stops_at_a_file_another_app_changed() {
     assert_eq!(api.rename("bucket/docs", "bucket/notes").unwrap_err().to_string(), "“a.txt” changed while BoxBox was moving it, so the original was kept. The copy may be out of date.");
     assert_eq!((fake.object("shared/docs/a.txt").as_deref(), fake.object("shared/docs/b.txt").as_deref()), (Some(&b"new a"[..]), Some(&b"new b"[..])));
     assert!(fake.lines().iter().all(|line| !line.starts_with("DELETE /photos/shared/docs/")), "no original was deleted");
+}
+
+/// A folder on this computer, as a provider whose top is `home`.
+fn this_computer() -> (Scratch, Arc<Api>) {
+    let scratch = Scratch::new();
+    let home = Arc::new(Api::local_with_root(scratch.0.clone()).unwrap());
+    (scratch, home)
+}
+
+#[test]
+fn a_move_out_of_the_bucket_never_deletes_an_original_another_app_changed() {
+    let fake = FakeS3::start();
+    let api = bucket(&fake);
+    let kept = "cannot delete a.txt: “a.txt” changed while BoxBox was moving it, so the original was kept. The copy may be out of date.";
+    let refused = "cannot download a.txt: “a.txt” changed while BoxBox was copying it. Nothing was moved.";
+    // When another app writes, whether the server ignores If-Match, what reaches this computer, and what BoxBox says.
+    let cases: [(&str, bool, Option<&[u8]>, &str); 3] = [
+        // During the download: what arrives is the version before, and the check before the delete keeps the original.
+        ("GET /photos/shared/a.txt", false, Some(b"before"), kept),
+        // After BoxBox looked at it and before the download: If-Match refuses the new version, and nothing moves.
+        ("HEAD /photos/shared/a.txt", false, None, refused),
+        // The same on a server that ignores If-Match: the new bytes arrive, and the check before the delete keeps the original.
+        ("HEAD /photos/shared/a.txt", true, Some(b"after"), kept),
+    ];
+    for (after, ignores, arrived, said) in cases {
+        fake.put("shared/a.txt", b"before");
+        fake.state().ignore_conditions = ignores;
+        let (scratch, home) = this_computer();
+        let item = api.stat("bucket/a.txt").unwrap();
+        another_app(&fake, after, "shared/a.txt", b"after");
+        let (moved, asked) = transfer_items(Mode::Move, &api, vec![item], &home, "home", Answer::Skip);
+        assert_eq!(moved.unwrap().skipped, 1, "{after}, ignoring If-Match: {ignores}");
+        assert!(matches!(asked.as_slice(), [Question::Failed { error, .. }] if error == said), "{after}: {asked:?}");
+        assert_eq!(fake.object("shared/a.txt").as_deref(), Some(&b"after"[..]), "{after}: the other app's bytes stay");
+        assert_eq!(std::fs::read(scratch.0.join("a.txt")).ok().as_deref(), arrived, "{after}");
+    }
+    assert!(fake.lines().iter().all(|line| !line.starts_with("DELETE")), "no original was deleted");
+
+    // Into another saved bucket, replaced once its copy is there and before the delete: the original stays.
+    fake.state().ignore_conditions = false;
+    fake.put("shared/a.txt", b"before");
+    let other = Arc::new(Api::bucket("b2".into(), fake.client(Style::Path), "other"));
+    another_app(&fake, "PUT /photos/other/a.txt", "shared/a.txt", b"after");
+    let (moved, asked) = transfer(Mode::Move, &api, &["bucket/a.txt"], &other, ROOT, Answer::Skip);
+    assert_eq!(moved.unwrap().skipped, 1);
+    assert!(matches!(asked.as_slice(), [Question::Failed { error, .. }] if error == kept), "{asked:?}");
+    assert_eq!((fake.object("shared/a.txt").as_deref(), fake.object("other/a.txt").as_deref()), (Some(&b"after"[..]), Some(&b"before"[..])));
+    assert!(fake.lines().iter().all(|line| !line.starts_with("DELETE")), "no original was deleted");
+
+    // Unchanged, it moves.
+    let (scratch, home) = this_computer();
+    let (moved, asked) = transfer(Mode::Move, &api, &["bucket/a.txt"], &home, "home", Answer::Cancel);
+    assert_eq!((moved.unwrap().done, asked.len()), (1, 0));
+    assert_eq!(std::fs::read(scratch.0.join("a.txt")).unwrap(), b"after");
+    assert_eq!(fake.object("shared/a.txt"), None);
+}
+
+#[test]
+fn a_folder_moved_out_of_the_bucket_reads_each_file_as_its_listing_saw_it() {
+    for answer in [Answer::Skip, Answer::Retry] {
+        let fake = FakeS3::start();
+        for key in ["shared/docs/a.txt", "shared/docs/b.txt"] {
+            fake.put(key, b"before");
+        }
+        let api = bucket(&fake);
+        let (scratch, home) = this_computer();
+        // Replaced after the listing, while the file before it downloads: If-Match refuses the version listed.
+        another_app(&fake, "GET /photos/shared/docs/a.txt", "shared/docs/b.txt", b"after");
+        let (moved, asked) = transfer(Mode::Move, &api, &["bucket/docs"], &home, "home", answer);
+        let said = "cannot download b.txt: “b.txt” changed while BoxBox was copying it. Nothing was moved.";
+        assert!(matches!(asked.as_slice(), [Question::Failed { error, .. }] if error == said), "{answer:?}: {asked:?}");
+        assert_eq!(std::fs::read(scratch.0.join("docs/a.txt")).unwrap(), b"before");
+        assert_eq!(fake.object("shared/docs/a.txt"), None, "a.txt was unchanged, so it moved");
+        match answer {
+            // Skipped, b.txt keeps the other app's bytes, and its folder stays.
+            Answer::Skip => {
+                assert_eq!(moved.unwrap().skipped, 1);
+                assert_eq!(fake.keys(), ["shared/docs/b.txt"]);
+                assert_eq!(fake.object("shared/docs/b.txt").as_deref(), Some(&b"after"[..]));
+                assert!(!scratch.0.join("docs/b.txt").exists());
+                assert!(fake.lines().iter().all(|line| line != "HEAD /photos/shared/docs/b.txt"), "its listing named the version it read");
+            }
+            // Retried, b.txt is read as it is then, and moves.
+            _ => {
+                assert_eq!(moved.unwrap().skipped, 0);
+                assert_eq!(std::fs::read(scratch.0.join("docs/b.txt")).unwrap(), b"after");
+                assert!(fake.keys().is_empty());
+            }
+        }
+    }
+}
+
+#[test]
+fn keys_that_may_not_read_a_chosen_version_still_move_in_a_bucket_that_keeps_versions() {
+    // HeadObject names a version ID, and the fake refuses any request that
+    // names one, as AWS refuses keys without s3:GetObjectVersion.
+    let fake = FakeS3::start();
+    fake.state().versioned = true;
+    fake.put("shared/a.txt", b"0123456789");
+    fake.put("shared/c.txt", b"abc");
+    let api = Arc::new(Api::bucket("b1".into(), fake.client(Style::Path).with_copy_parts(8, 4), "shared"));
+    api.rename("bucket/a.txt", "bucket/b.txt").unwrap();
+    api.rename("bucket/c.txt", "bucket/d.txt").unwrap();
+    assert_eq!(fake.keys(), ["shared/b.txt", "shared/d.txt"], "in parts and in one request");
+    let (scratch, home) = this_computer();
+    let (moved, asked) = transfer(Mode::Move, &api, &["bucket/b.txt", "bucket/d.txt"], &home, "home", Answer::Cancel);
+    assert_eq!((moved.unwrap().done, asked.len()), (2, 0));
+    assert_eq!((std::fs::read(scratch.0.join("b.txt")).unwrap(), std::fs::read(scratch.0.join("d.txt")).unwrap()), (b"0123456789".to_vec(), b"abc".to_vec()));
+    assert!(fake.keys().is_empty());
+    assert!(fake.lines().iter().all(|line| !line.contains("versionId")), "{:?}", fake.lines());
 }
 
 #[test]

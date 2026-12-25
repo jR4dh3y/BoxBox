@@ -2,8 +2,9 @@
 //! up to a limit, downloads stream, and uploads go up in parts of a fixed
 //! size, so memory stays flat whatever the file. A multipart upload or copy
 //! that fails or is cancelled is aborted, even when its bucket is removed
-//! meanwhile, so it leaves no parts behind. A copy reads one version of its
-//! source, and a write counts as done only when the provider's answer says so.
+//! meanwhile, so it leaves no parts behind. A copy or a move's download reads
+//! one version of its source, by its ETag, and a write counts as done only
+//! when the provider's answer says so.
 
 use std::io::Read;
 use std::sync::{Arc, PoisonError, RwLock};
@@ -58,15 +59,15 @@ pub(crate) struct Head {
     pub stored: Vec<(String, String)>,
 }
 
-/// Which version of an object a listing or HeadObject saw. A copy reads
-/// only that version, and a move deletes its original only while it is
-/// still that one.
+/// Which version of an object a listing or HeadObject saw, by its ETag. A
+/// copy or a move's download reads only that version, and a move deletes
+/// its original only while it is still that one. A version ID is never
+/// sent: AWS then wants `s3:GetObjectVersion`, which keys that may read
+/// often lack, and the ETag condition already keeps the read to one version.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Version {
     /// Without its quotes (`xml::etag`); none from a server that sends none.
     pub etag: Option<String>,
-    /// Where the bucket keeps versions.
-    pub id: Option<String>,
 }
 
 /// What a write's answer must be to count as done.
@@ -226,7 +227,7 @@ impl Client {
             Ok(response) => Ok(Some(Head {
                 size: response.header("content-length").and_then(|length| length.parse().ok()).context(UNREADABLE)?,
                 modified: response.header("last-modified").and_then(|time| DateTime::parse_from_rfc2822(time).ok()).map(|time| time.timestamp_millis()),
-                version: Version { etag: response.header("etag").and_then(xml::etag), id: response.header("x-amz-version-id").filter(|id| !id.is_empty()).map(str::to_string) },
+                version: Version { etag: response.header("etag").and_then(xml::etag) },
                 stored: response.headers_names().into_iter().filter(|name| kept(name)).filter_map(|name| Some((name.clone(), response.header(&name)?.to_string()))).collect(),
             })),
             Err(error) if matches!(error.downcast_ref::<Problem>(), Some(Problem::Gone)) => Ok(None),
@@ -234,10 +235,13 @@ impl Client {
         }
     }
 
-    /// The object's bytes as they stream in. A body cut short fails its
-    /// read, and so does one whose bucket is removed meanwhile.
-    pub(crate) fn get(&self, key: &str) -> Result<Box<dyn Read + Send>> {
-        let reader = self.send(Call::new("GET", Some(key), Action::Read))?.into_reader();
+    /// The object's bytes as they stream in, only while it is still `seen`
+    /// where that names an ETag: the provider answers 412 for one that
+    /// changed. A body cut short fails its read, and so does one whose
+    /// bucket is removed meanwhile.
+    pub(crate) fn get(&self, key: &str, seen: &Version) -> Result<Box<dyn Read + Send>> {
+        let call = Call::new("GET", Some(key), Action::Read).headers(if_match("if-match", seen));
+        let reader = self.send(call)?.into_reader();
         Ok(Box::new(UntilEnded { reader, keys: self.keys.clone() }))
     }
 
@@ -312,8 +316,8 @@ impl Client {
     /// provider, without the bytes passing through this computer:
     /// CopyObject up to 5 GiB, in parts beyond. In parts the copy is a new
     /// upload, so it is given the headers the original keeps, as CopyObject
-    /// does, and every part reads the version its HeadObject found. Returns
-    /// the version copied, which a move checks before it deletes `from`.
+    /// does, and every part reads the ETag its HeadObject found. Returns the
+    /// version copied, which a move checks before it deletes `from`.
     pub(crate) fn copy(&self, from: &str, seen: &Version, to: &str, size: u64) -> Result<Version> {
         if size <= self.copy_limit {
             let call = Call::new("PUT", Some(to), Action::Write).headers(self.copy_source(from, seen)).body(Body::Bytes(&[]));
@@ -330,13 +334,12 @@ impl Client {
         copied.map(|()| original.version)
     }
 
-    /// `x-amz-copy-source` for `version` of `key`, by its ID where the
-    /// bucket keeps versions, read only while its ETag still matches: the
-    /// provider answers 412 for a source that changed. A provider that
-    /// ignores both copies the key as it is now.
+    /// `x-amz-copy-source` for `key`, read only while its ETag is still
+    /// `version`'s: the provider answers 412 for a source that changed. A
+    /// provider that ignores the condition copies the key as it is now.
     fn copy_source(&self, key: &str, version: &Version) -> Vec<(String, String)> {
-        let mut headers = vec![("x-amz-copy-source".to_string(), self.bucket.copy_source(key, version.id.as_deref()))];
-        headers.extend(version.etag.iter().map(|etag| ("x-amz-copy-source-if-match".to_string(), format!("\"{etag}\""))));
+        let mut headers = vec![("x-amz-copy-source".to_string(), self.bucket.copy_source(key))];
+        headers.extend(if_match("x-amz-copy-source-if-match", version));
         headers
     }
 
@@ -363,7 +366,8 @@ impl Client {
     }
 
     /// Deletes a move's original at `key` only while it is still `version`,
-    /// the one its copy read: what another app put there since stays. An
+    /// the one its copy or download read: what another app put there since
+    /// stays. An
     /// original already gone is left so. Without an ETag to compare, from a
     /// server that sends none, it is deleted as before.
     pub(crate) fn delete_original(&self, key: &str, version: &Version) -> Result<()> {
@@ -459,6 +463,11 @@ fn read_text(response: ureq::Response) -> Result<String> {
     response.into_reader().take(MAX_ANSWER_BYTES + 1).read_to_end(&mut bytes).context("the storage provider’s answer stopped part way")?;
     anyhow::ensure!(bytes.len() as u64 <= MAX_ANSWER_BYTES, "the storage provider’s answer is larger than 8 MB");
     String::from_utf8(bytes).context(UNREADABLE)
+}
+
+/// The header `name` asking for `version`'s ETag, when it names one.
+fn if_match(name: &str, version: &Version) -> Vec<(String, String)> {
+    version.etag.iter().map(|etag| (name.to_string(), format!("\"{etag}\""))).collect()
 }
 
 /// Whether S3 keeps the header `name` with an object: how it is served,

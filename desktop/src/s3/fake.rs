@@ -1,8 +1,9 @@
 //! A loopback S3 server for tests. It checks every request's signature as
-//! S3 does, from what arrived on the wire; keeps objects, their versions
-//! when asked to, and multipart uploads in memory; lists with a prefix, a
-//! delimiter and continuation tokens; copies only the version and ETag a
-//! copy names; and records each request.
+//! S3 does, from what arrived on the wire; keeps objects and multipart
+//! uploads in memory; lists with a prefix, a delimiter and continuation
+//! tokens; copies and downloads only the ETag a request names; refuses any
+//! request that names a version ID, as AWS refuses keys without
+//! `s3:GetObjectVersion`; and records each request.
 
 use std::collections::{BTreeMap, HashMap};
 use std::io::{BufRead as _, BufReader, Read as _, Write as _};
@@ -73,25 +74,13 @@ pub(crate) struct State {
     pub strays: Vec<String>,
     /// The region requests must be signed for, as the bucket's own.
     pub region: String,
-    /// The bucket keeps every version written from now on, and HeadObject names each.
+    /// The bucket keeps versions, so HeadObject names the current one's ID.
     pub versioned: bool,
-    /// Copies read the key as it is now, whatever version or ETag they
-    /// name, as a server without conditional copies would.
+    /// Copies and downloads read the key as it is now, whatever ETag they
+    /// name, as a server without conditional requests would.
     pub ignore_conditions: bool,
     pub meanwhile: Option<Meanwhile>,
-    /// Each kept version's key and bytes, by its ID.
-    versions: HashMap<String, (String, Vec<u8>)>,
     next_upload: u64,
-}
-
-impl State {
-    /// Writes `bytes` at `key`, keeping the version when the bucket keeps versions.
-    pub(crate) fn keep(&mut self, key: String, bytes: Vec<u8>) {
-        if self.versioned {
-            self.versions.insert(version_id(&key, &bytes), (key.clone(), bytes.clone()));
-        }
-        self.objects.insert(key, bytes);
-    }
 }
 
 /// An object's ETag, quoted as S3 sends it: its bytes' hash, as S3's MD5 is.
@@ -129,7 +118,7 @@ impl FakeS3 {
     }
 
     pub(crate) fn put(&self, key: &str, bytes: &[u8]) {
-        self.state().keep(key.into(), bytes.to_vec());
+        self.state().objects.insert(key.into(), bytes.to_vec());
     }
 
     pub(crate) fn object(&self, key: &str) -> Option<Vec<u8>> {
@@ -211,7 +200,9 @@ fn serve(mut stream: TcpStream, state: &Mutex<State>) {
             Ok(()) => answer(&mut state, &request),
         };
         match state.meanwhile.take() {
-            Some(write) if write.after == format!("{} {}", request.method, request.target) => state.keep(write.key, write.bytes),
+            Some(write) if write.after == format!("{} {}", request.method, request.target) => {
+                state.objects.insert(write.key, write.bytes);
+            }
             other => state.meanwhile = other,
         }
         reply
@@ -350,6 +341,10 @@ fn answer(state: &mut State, request: &Request) -> Reply {
             _ => Reply::error(400, "InvalidRequest", ""),
         };
     };
+    // The keys may read an object, not a version they name (`s3:GetObjectVersion`), as a common policy allows.
+    if request.query("versionId").is_some() || request.header("x-amz-copy-source").is_some_and(|source| source.contains("?versionId=")) {
+        return Reply::error(403, "AccessDenied", "");
+    }
     let upload = request.query("uploadId").map(str::to_string);
     match (request.method.as_str(), upload) {
         ("HEAD" | "GET", None) if state.deny_read => Reply::empty(403),
@@ -365,6 +360,7 @@ fn answer(state: &mut State, request: &Request) -> Reply {
             None => Reply::empty(404),
         },
         ("GET", None) => match state.objects.get(&key) {
+            Some(bytes) if !meets(state, request.header("if-match"), bytes) => Reply::error(412, "PreconditionFailed", ""),
             Some(bytes) => Reply { status: 200, headers: vec![("Content-Type".into(), "application/octet-stream".into())], body: bytes.clone() },
             None => Reply::error(404, "NoSuchKey", ""),
         },
@@ -375,7 +371,7 @@ fn answer(state: &mut State, request: &Request) -> Reply {
                     if lands {
                         let stored = state.stored.get(&from).cloned().unwrap_or_default();
                         state.stored.insert(key.clone(), stored);
-                        state.keep(key, bytes);
+                        state.objects.insert(key, bytes);
                     }
                     Reply::xml(answer)
                 }
@@ -383,7 +379,7 @@ fn answer(state: &mut State, request: &Request) -> Reply {
             },
             None => {
                 state.stored.insert(key.clone(), stored(request));
-                state.keep(key, request.body.clone());
+                state.objects.insert(key, request.body.clone());
                 Reply { status: 200, headers: vec![("ETag".into(), "\"whole\"".into())], body: Vec::new() }
             }
         },
@@ -411,7 +407,7 @@ fn answer(state: &mut State, request: &Request) -> Reply {
             let (answer, lands) = state.odd_answer.clone().unwrap_or_else(|| ("<CompleteMultipartUploadResult><ETag>\"whole\"</ETag></CompleteMultipartUploadResult>".into(), true));
             if lands {
                 state.stored.insert(key.clone(), stored);
-                state.keep(key, parts.into_values().flat_map(|(bytes, _)| bytes).collect());
+                state.objects.insert(key, parts.into_values().flat_map(|(bytes, _)| bytes).collect());
             }
             Reply::xml(answer)
         }
@@ -462,22 +458,22 @@ fn part(state: &mut State, request: &Request, id: &str) -> Reply {
 }
 
 /// The key and bytes a copy reads: what `x-amz-copy-source` names
-/// (`bucket/key`, encoded, then `?versionId=` for one version), refused
-/// with 412 unless its ETag is the one `x-amz-copy-source-if-match` asks for.
+/// (`bucket/key`, encoded), refused with 412 unless its ETag is the one
+/// `x-amz-copy-source-if-match` asks for.
 fn copy_source(state: &State, request: &Request) -> Result<(String, Vec<u8>), Reply> {
-    let source = request.header("x-amz-copy-source").unwrap_or_default();
-    let (path, version) = source.split_once("?versionId=").map_or((source, None), |(path, id)| (path, Some(decode(id))));
-    let decoded = decode(path.trim_start_matches('/'));
+    let decoded = decode(request.header("x-amz-copy-source").unwrap_or_default().trim_start_matches('/'));
     let Some(key) = decoded.split_once('/').filter(|(bucket, _)| *bucket == BUCKET).map(|(_, key)| key) else { return Err(Reply::error(404, "NoSuchKey", "")) };
-    let bytes = match version.filter(|_| !state.ignore_conditions) {
-        Some(id) => state.versions.get(&id).filter(|(kept, _)| kept == key).map(|(_, bytes)| bytes.clone()).ok_or_else(|| Reply::error(404, "NoSuchVersion", ""))?,
-        None => state.objects.get(key).cloned().ok_or_else(|| Reply::error(404, "NoSuchKey", ""))?,
-    };
-    let wanted = request.header("x-amz-copy-source-if-match").filter(|_| !state.ignore_conditions);
-    if wanted.is_some_and(|tag| tag.trim_matches('"') != etag(&bytes).trim_matches('"')) {
+    let bytes = state.objects.get(key).cloned().ok_or_else(|| Reply::error(404, "NoSuchKey", ""))?;
+    if !meets(state, request.header("x-amz-copy-source-if-match"), &bytes) {
         return Err(Reply::error(412, "PreconditionFailed", ""));
     }
     Ok((key.to_string(), bytes))
+}
+
+/// Whether `bytes` meet the ETag a request asks for, if it asks: always on
+/// a server that ignores conditions.
+fn meets(state: &State, wanted: Option<&str>, bytes: &[u8]) -> bool {
+    state.ignore_conditions || wanted.is_none_or(|tag| tag.trim_matches('"') == etag(bytes).trim_matches('"'))
 }
 
 /// The request's headers that S3 keeps with the object it makes.

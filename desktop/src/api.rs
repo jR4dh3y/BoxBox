@@ -17,6 +17,7 @@ use bucket::BucketApi;
 use drive::{DriveApi, DriveEngine};
 use http::RemoteApi;
 pub(crate) use drive::Twin;
+pub(crate) use crate::s3::client::Version;
 pub use representation::{unavailable, Form, Purpose, Representation, ShortcutTo, Unavailable, WebOnly};
 
 #[derive(Clone, Debug, Deserialize)]
@@ -871,6 +872,24 @@ impl Api {
         }
     }
 
+    /// As `list`, with the version each file was listed at where its
+    /// provider tells versions apart, for a move that walks the folder.
+    pub fn list_versions(&self, path: &str) -> Result<Vec<(FileInfo, Option<Version>)>> {
+        match &self.provider {
+            Provider::Local(_) | Provider::Remote(_) | Provider::Drive(_) => Ok(self.list(path)?.into_iter().map(|item| (item, None)).collect()),
+            Provider::Bucket(bucket) => bucket.list_versions(path),
+        }
+    }
+
+    /// The version of the file at `path` there now, where its provider
+    /// tells versions apart, for a move to another provider. Blocks on the network.
+    pub fn version(&self, path: &str) -> Result<Option<Version>> {
+        match &self.provider {
+            Provider::Local(_) | Provider::Remote(_) | Provider::Drive(_) => Ok(None),
+            Provider::Bucket(bucket) => bucket.version(path).map(Some),
+        }
+    }
+
     /// The best name matches below a folder, best first. A local search reports
     /// its matches so far through `progress`; a server answers once.
     pub fn search(&self, request: &crate::search::Request, progress: &mut dyn FnMut(Vec<FileInfo>)) -> Result<Vec<FileInfo>> {
@@ -970,6 +989,16 @@ impl Api {
         }
     }
 
+    /// Deletes the original of a file moved to another provider, only while
+    /// it is still the `version` the move read, where it names one; else as
+    /// `delete`.
+    pub fn delete_original(&self, path: &str, version: Option<&Version>) -> Result<()> {
+        match (&self.provider, version) {
+            (Provider::Bucket(bucket), Some(version)) => bucket.delete_original(path, version),
+            _ => self.delete(path, true),
+        }
+    }
+
     pub fn remove_empty_directory(&self, path: &str) -> Result<()> {
         match &self.provider {
             Provider::Local(local) => local.remove_empty_directory(path),
@@ -984,6 +1013,18 @@ impl Api {
         self.download_at_most(item, Purpose::Copy, dir, None)
     }
 
+    /// As `download`, of the `version` a move reads, where it names one: a
+    /// file that is no longer that version fails.
+    pub fn download_version(&self, item: &FileInfo, version: Option<&Version>, dir: &Path) -> Result<PathBuf> {
+        match (&self.provider, version) {
+            (Provider::Bucket(bucket), Some(_)) => {
+                let _span = crate::profile::span("api.download").with(|| item.path.to_string());
+                bucket.download(item, version, dir, None)
+            }
+            _ => self.download(item, dir),
+        }
+    }
+
     /// As `download`, for `purpose`, stopping a provider's file at `limit` bytes.
     pub fn download_at_most(&self, item: &FileInfo, purpose: Purpose, dir: &Path, limit: Option<u64>) -> Result<PathBuf> {
         let _span = crate::profile::span("api.download").with(|| item.path.to_string());
@@ -991,7 +1032,7 @@ impl Api {
             Provider::Local(local) => local.download(item, dir),
             Provider::Remote(remote) => remote.download(item, dir, limit),
             Provider::Drive(drive) => drive.download(item, purpose, dir, limit),
-            Provider::Bucket(bucket) => bucket.download(item, dir, limit),
+            Provider::Bucket(bucket) => bucket.download(item, None, dir, limit),
         }
     }
 
