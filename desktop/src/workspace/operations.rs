@@ -1509,7 +1509,7 @@ impl Workspace {
         let Some(pane) = self.pane_by_id(target.0) else {
             return;
         };
-        if !has_inline_thumbnail(&item.name) || !pane.api.capabilities().thumbnails {
+        if !pane.api.has_thumbnail(&item) {
             return;
         }
         let api = pane.api.clone();

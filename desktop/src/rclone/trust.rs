@@ -91,8 +91,29 @@ fn launchable(real: PathBuf) -> PathBuf {
     real
 }
 
+/// Whether `path` has an extended POSIX access list. When it does, the
+/// mode's group bits reflect the ACL mask rather than only the owning
+/// group, so another user may be granted write access under a private group.
+#[cfg(target_os = "linux")]
+fn has_acl(path: &Path) -> bool {
+    use std::os::unix::ffi::OsStrExt as _;
+    let Ok(c_path) = std::ffi::CString::new(path.as_os_str().as_bytes()) else { return true };
+    let attr = c"system.posix_acl_access";
+    // SAFETY: both pointers are NUL-terminated; size 0 queries presence without writing.
+    let size = unsafe { libc::getxattr(c_path.as_ptr(), attr.as_ptr(), std::ptr::null_mut(), 0) };
+    if size >= 0 {
+        return true;
+    }
+    !matches!(std::io::Error::last_os_error().raw_os_error(), Some(libc::ENODATA | libc::ENOTSUP))
+}
+
+#[cfg(all(unix, not(target_os = "linux")))]
+fn has_acl(_: &Path) -> bool {
+    false
+}
+
 /// Who may change `path`, from its owner and mode. Group write counts
-/// unless the group is this user's private one.
+/// unless the group is this user's private one and there is no POSIX ACL.
 #[cfg(unix)]
 fn guard(path: &Path) -> Option<Guard> {
     use std::os::unix::fs::MetadataExt as _;
@@ -100,7 +121,7 @@ fn guard(path: &Path) -> Option<Guard> {
     // SAFETY: geteuid cannot fail and has no side effects.
     let me = unsafe { libc::geteuid() };
     let mode = metadata.mode();
-    let writes = mode & 0o002 != 0 || (mode & 0o020 != 0 && !accounts::private_group(metadata.gid()));
+    let writes = mode & 0o002 != 0 || (mode & 0o020 != 0 && (has_acl(path) || !accounts::private_group(metadata.gid())));
     let folder = metadata.is_dir();
     // In a sticky folder, such as /tmp, only an entry's owner may remove it.
     let sticky = mode & 0o1000 != 0;

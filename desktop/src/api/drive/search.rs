@@ -2,7 +2,7 @@
 //! words) and as an engine runs it (`Query`, a page at a time). Drive
 //! answers from what it already knows: names, contents and metadata.
 
-use chrono::{DateTime, Duration, Local, TimeZone as _, Utc};
+use chrono::{DateTime, Duration, Local, NaiveDate, TimeZone, Utc};
 
 use super::DriveFile;
 use crate::api::FileInfo;
@@ -95,11 +95,8 @@ impl Modified {
     fn bounds(self, now: DateTime<Local>) -> (Option<DateTime<Utc>>, Option<DateTime<Utc>>) {
         let ago = |days| Some((now - Duration::days(days)).with_timezone(&Utc));
         match self {
-            // Local midnight; a day without one (a DST jump) starts at the jump.
-            Self::Today => {
-                let midnight = now.date_naive().and_hms_opt(0, 0, 0).and_then(|start| Local.from_local_datetime(&start).earliest());
-                (Some(midnight.unwrap_or(now).with_timezone(&Utc)), None)
-            }
+            // Local midnight; a day without one (a DST jump) starts at the first valid local instant.
+            Self::Today => (Some(start_of_day(now.date_naive(), &Local).unwrap_or(now).with_timezone(&Utc)), None),
             Self::Week => (ago(7), None),
             Self::Month => (ago(30), None),
             Self::Year => (ago(365), None),
@@ -202,9 +199,52 @@ pub(crate) struct Results {
     pub next: Option<String>,
 }
 
+/// The first valid instant of `date` in `tz`: local midnight, or the start of
+/// a forward DST jump when midnight is skipped (as in Chile or Cuba).
+fn start_of_day<Tz: TimeZone>(date: NaiveDate, tz: &Tz) -> Option<DateTime<Tz>> {
+    let start = date.and_hms_opt(0, 0, 0)?;
+    (0..24 * 60).find_map(|minutes| tz.from_local_datetime(&(start + Duration::minutes(minutes))).earliest())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use chrono::{FixedOffset, MappedLocalTime, NaiveDateTime};
+
+    /// A time zone whose clock springs forward from 00:00 to 01:00 on one date.
+    #[derive(Clone, Copy)]
+    struct SkippedMidnight;
+
+    impl TimeZone for SkippedMidnight {
+        type Offset = FixedOffset;
+        fn from_offset(offset: &Self::Offset) -> Self {
+            let _ = offset;
+            Self
+        }
+        fn offset_from_local_date(&self, _: &NaiveDate) -> MappedLocalTime<Self::Offset> {
+            MappedLocalTime::Single(FixedOffset::west_opt(3 * 3600).unwrap())
+        }
+        fn offset_from_local_datetime(&self, local: &NaiveDateTime) -> MappedLocalTime<Self::Offset> {
+            if local.time() < chrono::NaiveTime::from_hms_opt(1, 0, 0).unwrap() {
+                MappedLocalTime::None
+            } else {
+                MappedLocalTime::Single(FixedOffset::west_opt(3 * 3600).unwrap())
+            }
+        }
+        fn offset_from_utc_date(&self, _: &NaiveDate) -> Self::Offset {
+            FixedOffset::west_opt(3 * 3600).unwrap()
+        }
+        fn offset_from_utc_datetime(&self, _: &NaiveDateTime) -> Self::Offset {
+            FixedOffset::west_opt(3 * 3600).unwrap()
+        }
+    }
+
+    #[test]
+    fn skipped_midnight_starts_at_the_clock_jump() {
+        let date = NaiveDate::from_ymd_opt(2026, 9, 6).unwrap();
+        let started = start_of_day(date, &SkippedMidnight).unwrap();
+        assert_eq!(started.naive_local(), date.and_hms_opt(1, 0, 0).unwrap());
+    }
 
     #[test]
     fn filters_become_a_query_counted_from_now() {

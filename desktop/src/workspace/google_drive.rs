@@ -122,6 +122,9 @@ pub(crate) struct GoogleDrives {
     states: HashMap<String, DriveState>,
     /// Each account's one sign-in, which every `Api` made for it shares.
     sessions: HashMap<String, Arc<Session>>,
+    /// Sessions currently checking a saved sign-in from the keyring, so
+    /// Disconnect can end one before its next request.
+    connecting: HashMap<String, Arc<Session>>,
     /// The accounts Google stopped accepting, by id, from whichever thread heard it.
     refused: (async_channel::Sender<String>, async_channel::Receiver<String>),
     pub(crate) config: OAuthConfig,
@@ -142,6 +145,7 @@ impl Default for GoogleDrives {
         Self {
             states: HashMap::new(),
             sessions: HashMap::new(),
+            connecting: HashMap::new(),
             refused: async_channel::unbounded(),
             config: OAuthConfig::default(),
             refreshing: HashSet::new(),
@@ -189,7 +193,9 @@ impl GoogleDrives {
         self.refreshing.remove(id);
         // Sign-ins still in line for its keyring entry end without it.
         self.keeping.remove(id);
-        self.sessions.remove(id).and_then(|session| session.end()).map(|credentials| credentials.refresh_token)
+        let pending = self.connecting.remove(id).and_then(|session| session.end()).map(|credentials| credentials.refresh_token);
+        let active = self.sessions.remove(id).and_then(|session| session.end()).map(|credentials| credentials.refresh_token);
+        active.or(pending)
     }
 
     fn attempt(&mut self) -> Attempt {
@@ -279,12 +285,11 @@ fn my_drive(api: &Api) -> Result<DriveStats> {
 /// Reads the sign-in the keyring holds and asks for My Drive with it, on a
 /// session of its own: the account's session takes it only if nothing
 /// newer came while this waited on the keyring and Google.
-fn connect(connection: &DriveConnection, endpoints: &Endpoints, keyring: &dyn Keyring) -> Result<Connected> {
+fn connect(connection: &DriveConnection, trying: Arc<Session>, keyring: &dyn Keyring) -> Result<Connected> {
     let Some(saved) = keyring.lookup(&connection.id)? else {
         return Ok(Connected::SignedOut(format!("This computer is not signed in to {} any more.", connection.account_email)));
     };
     let saved: Saved = serde_json::from_str(&saved).context("the keyring holds a Google sign-in BoxBox cannot read")?;
-    let trying = Arc::new(Session::new(endpoints.clone(), || {}));
     trying.sign_in(Credentials { client: Client { id: connection.client_id.clone(), secret: saved.client_secret }, refresh_token: saved.refresh_token, access: None });
     match my_drive(&drive_api(connection, trying.clone())) {
         Ok(drive) => Ok(Connected::Ready(Box::new(trying.end().context("Google accepted a sign-in BoxBox then lost")?), drive)),
@@ -397,15 +402,19 @@ impl Workspace {
             return;
         }
         let attempt = self.google_drives.attempt();
+        let (endpoints, keyring) = (self.google_drives.config.endpoints.clone(), self.google_drives.config.keyring.clone());
+        let trying = Arc::new(Session::new(endpoints, || {}));
+        if let Some(previous) = self.google_drives.connecting.insert(connection.id.clone(), trying.clone()) {
+            previous.end();
+        }
         self.google_drives.states.insert(connection.id.clone(), DriveState::Connecting(attempt));
         cx.notify();
-        let (endpoints, keyring) = (self.google_drives.config.endpoints.clone(), self.google_drives.config.keyring.clone());
         // Its own thread: a keyring unlock prompt waits as long as the person
         // takes, which must not hold one of the executor's few threads.
         let (sender, answer) = async_channel::bounded(1);
         let connecting = connection.clone();
         let started = std::thread::Builder::new().name("google connect".into()).spawn(move || {
-            let _ = sender.send_blocking(connect(&connecting, &endpoints, keyring.as_ref()));
+            let _ = sender.send_blocking(connect(&connecting, trying, keyring.as_ref()));
         });
         if let Err(error) = started {
             self.google_drive_connected(connection, attempt, Err(error.into()), cx);
@@ -424,9 +433,13 @@ impl Workspace {
         if !matches!(self.google_drives.states.get(&connection.id), Some(DriveState::Connecting(current)) if *current == attempt) {
             return;
         }
+        self.google_drives.connecting.remove(&connection.id);
         let waiting = self.pending_opens.take_google_drive(&connection.id);
         let state = match result {
             Ok(Connected::Ready(credentials, drive)) => {
+                if let Some(previous) = self.google_drives.connecting.remove(&connection.id) {
+                    previous.end();
+                }
                 // Every `Api` made for the account before sends with this sign-in too.
                 let session = self.google_drives.session(&connection.id);
                 session.sign_in(*credentials);
@@ -582,6 +595,9 @@ impl Workspace {
                     None => self.desktop_settings.google_drives.push(connection.clone()),
                 }
                 self.save_desktop_settings(cx);
+                if let Some(previous) = self.google_drives.connecting.remove(&connection.id) {
+                    previous.end();
+                }
                 // Every `Api` made for the account before sends with this sign-in too.
                 let session = self.google_drives.session(&connection.id);
                 session.sign_in(credentials);
@@ -889,5 +905,39 @@ pub(crate) mod tests {
         browser.join().unwrap();
         assert!(keyring.log.lock().unwrap().is_empty(), "the keyring was not touched");
         assert_eq!(server.lines(), ["POST /token", "POST /revoke"]);
+    }
+
+    #[test]
+    fn ending_a_pending_connect_stops_it_before_drive_about() {
+        let (entered, waiting) = std::sync::mpsc::channel();
+        let (release, released) = std::sync::mpsc::channel();
+        let released = std::sync::Mutex::new(released);
+        let server = FakeServer::start(move |request| match request.path() {
+            "/token" => {
+                let _ = entered.send(());
+                let _ = released.lock().unwrap().recv();
+                Reply::json(r#"{"access_token":"access-new","expires_in":3600}"#)
+            }
+            "/drive/v3/about" => Reply::json(r#"{"storageQuota":{"limit":"1000","usage":"100"}}"#),
+            _ => Reply::status(404, "{}"),
+        });
+        let connection = DriveConnection { id: "drive-1".into(), account_email: "ann@example.com".into(), client_id: "own".into() };
+        let keyring = Arc::new(FakeKeyring::default());
+        let saved = serde_json::to_string(&Saved { refresh_token: "refresh-1".into(), client_secret: "own-secret".into() }).unwrap();
+        keyring.store(&connection, &saved).unwrap();
+        let trying = Arc::new(Session::new(endpoints(&server), || {}));
+        let mut drives = GoogleDrives::default();
+        drives.connecting.insert(connection.id.clone(), trying.clone());
+        let handle = {
+            let connection = connection.clone();
+            let keyring = keyring.clone();
+            std::thread::spawn(move || connect(&connection, trying, keyring.as_ref()))
+        };
+        waiting.recv().unwrap();
+        // Disconnect while `/token` is renewing: `trying` ends before `/drive/v3/about` can send.
+        assert_eq!(drives.end(&connection.id).as_deref(), Some("refresh-1"));
+        release.send(()).unwrap();
+        assert!(handle.join().unwrap().is_err());
+        assert_eq!(server.lines(), ["POST /token"], "no /drive/v3/about after Disconnect");
     }
 }
