@@ -4,8 +4,9 @@
 //! copied in (a large one in parts) and out byte for byte; a taken name
 //! asked about; a folder made; a deletion that says it is final; and the
 //! bucket removed from BoxBox. A bucket whose key is gone asks for it again.
-//! A bucket keeps one `Api` through Refresh, which stops everywhere once it
-//! is removed, and a Save that ends after Remove keeps nothing.
+//! Files from another app come in through the transfer, which asks about a
+//! taken name. A bucket keeps one `Api` through Refresh, which stops
+//! everywhere once it is removed, and a Save that ends after Remove keeps nothing.
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -19,11 +20,12 @@ use super::jobs::JobState;
 use super::parity_test::click;
 use super::servers::ServerState;
 use super::{overview, PaneTarget, Workspace};
-use crate::api::ProviderId;
+use crate::api::{ProviderId, Replace};
 use crate::s3::fake::{FakeS3, KEY_ID, SECRET};
 use crate::s3::Service;
 use crate::settings_state::{BucketConnection, BucketTest, ServerConnection, SettingsDialog};
 use crate::transfer::server_moves_test::{Behaviour, FakeServer as BoxBoxServer};
+use crate::transfer::{KeepBoth, Question};
 use crate::ui::SettingsField;
 
 /// Settles until `done`, while threads outside the app (the fake, a transfer) work.
@@ -309,6 +311,36 @@ fn a_bucket_whose_secret_is_gone_asks_for_it_again(cx: &mut TestAppContext) {
         assert_eq!(workspace.active_pane, PaneTarget(workspace.pane().id));
     });
     assert_eq!(keyring.items.lock().unwrap().get("b1").map(String::as_str), Some(SECRET));
+    forget_settings(&view, cx);
+}
+
+#[gpui::test]
+fn files_from_another_app_go_through_the_transfer_and_a_taken_name_asks(cx: &mut TestAppContext) {
+    let (view, cx, fixture) = open(cx, &["a.txt"]);
+    let s3 = FakeS3::start();
+    s3.put("a.txt", b"already there");
+    let keyring = Arc::new(FakeKeyring::default());
+    keyring.items.lock().unwrap().insert("b1".into(), SECRET.into());
+    view.update(cx, |workspace, cx| {
+        workspace.buckets.keyring = keyring.clone();
+        workspace.desktop_settings.buckets.push(saved(&s3));
+        workspace.connect_buckets(cx);
+    });
+    wait_for(&view, cx, "the check", |workspace| matches!(workspace.buckets.state("b1"), Some(BucketState::Connected(_))));
+    go(&view, cx, Some("b1"), "bucket");
+    let api = view.read_with(cx, |workspace, _| workspace.pane().api.clone());
+    let files = crate::os_clipboard::Files { op: crate::os_clipboard::FileOp::Copy, paths: vec![fixture.root.join("a.txt")] };
+    view.update(cx, |workspace, cx| workspace.receive_files(workspace.active_pane, api.clone(), "bucket".into(), files, cx));
+    wait_for(&view, cx, "the question", |workspace| !workspace.transfer_questions.is_empty());
+    // A key is unique, so Keep both renames, as on this computer, and Replace deletes first.
+    view.read_with(cx, |workspace, _| {
+        let question = &workspace.transfer_questions.front().unwrap().question;
+        assert!(matches!(question, Question::Conflict { keep_both: KeepBoth::Rename(name), replace: Some(Replace::Delete), .. } if name == "a (copy 1).txt"), "{question:?}");
+    });
+    click(cx, "transfer-rename");
+    wait_for_transfers(&view, cx);
+    assert_eq!(s3.object("a (copy 1).txt").as_deref(), Some(&b"a.txt"[..]));
+    assert_eq!(s3.object("a.txt").as_deref(), Some(&b"already there"[..]), "nothing was overwritten");
     forget_settings(&view, cx);
 }
 
