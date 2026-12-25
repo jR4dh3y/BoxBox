@@ -37,8 +37,13 @@ pub(crate) struct Remote {
 }
 
 /// Where rclone is: on `PATH`, or on Windows where its installers put it.
+/// A package manager's launcher is followed to the program it starts, so
+/// BoxBox starts, watches and stops rclone itself.
 pub(crate) fn program() -> Option<PathBuf> {
-    find(std::env::var_os("PATH"), &installed())
+    let found = find(std::env::var_os("PATH"), &installed())?;
+    #[cfg(windows)]
+    let found = unshimmed(found);
+    Some(found)
 }
 
 fn find(path: Option<OsString>, installed: &[PathBuf]) -> Option<PathBuf> {
@@ -73,6 +78,41 @@ fn installed() -> Vec<PathBuf> {
 #[cfg(not(windows))]
 fn installed() -> Vec<PathBuf> {
     Vec::new()
+}
+
+/// The program behind a package manager's launcher: Scoop's shim has a
+/// `.shim` file beside it that names it, and Chocolatey's `bin` launcher
+/// starts what its `rclone.portable` package unpacked. Anything else is
+/// rclone itself.
+#[cfg(any(windows, test))]
+fn unshimmed(found: PathBuf) -> PathBuf {
+    let scoop = std::fs::read_to_string(found.with_extension("shim")).ok().and_then(|text| shim_target(&text));
+    scoop.or_else(|| chocolatey_target(&found)).filter(|path| path.is_absolute() && runnable(path)).unwrap_or(found)
+}
+
+/// The `path = …` line of a Scoop shim file, quoted or not.
+#[cfg(any(windows, test))]
+fn shim_target(text: &str) -> Option<PathBuf> {
+    text.lines().find_map(|line| {
+        let (key, value) = line.trim_start_matches('\u{feff}').split_once('=')?;
+        (key.trim() == "path").then(|| PathBuf::from(value.trim().trim_matches('"')))
+    })
+}
+
+/// rclone as Chocolatey unpacks it, for its launcher `<root>\bin\rclone.exe`:
+/// `<root>\lib\rclone.portable\tools\rclone-v<version>-windows-<arch>\rclone.exe`.
+/// An upgrade removes the older folders.
+#[cfg(any(windows, test))]
+fn chocolatey_target(found: &std::path::Path) -> Option<PathBuf> {
+    let bin = found.parent()?;
+    if !bin.file_name()?.to_str()?.eq_ignore_ascii_case("bin") {
+        return None;
+    }
+    let tools = bin.parent()?.join("lib").join("rclone.portable").join("tools");
+    let name = found.file_name()?;
+    let mut unpacked: Vec<PathBuf> = std::fs::read_dir(tools).ok()?.filter_map(Result::ok).map(|entry| entry.path().join(name)).filter(|path| runnable(path)).collect();
+    unpacked.sort();
+    unpacked.pop()
 }
 
 /// Whether rclone refused because its config is encrypted.
@@ -205,6 +245,47 @@ mod tests {
             assert_eq!(find(Some(std::env::join_paths([PathBuf::from("/nonexistent"), empty.clone()]).unwrap()), &[]), Some(program));
         }
         std::fs::remove_dir_all(&empty).unwrap();
+    }
+
+    /// A file at `path` that `runnable` accepts.
+    fn program_at(path: &std::path::Path) {
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, "#!/bin/sh\n").unwrap();
+        #[cfg(unix)]
+        std::fs::set_permissions(path, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    }
+
+    #[test]
+    fn scoop_shim_files_name_their_program() {
+        let quoted = "path = \"C:\\Users\\ann\\scoop\\apps\\rclone\\current\\rclone.exe\"\r\n";
+        assert_eq!(shim_target(quoted), Some(PathBuf::from(r"C:\Users\ann\scoop\apps\rclone\current\rclone.exe")));
+        // Older Scoop wrote it unquoted, and a file may start with a byte order mark.
+        assert_eq!(shim_target("\u{feff}path = C:\\scoop\\apps\\rclone\\1.76.1\\rclone.exe\nargs = -v\n"), Some(PathBuf::from(r"C:\scoop\apps\rclone\1.76.1\rclone.exe")));
+        assert_eq!(shim_target("args = path = elsewhere\n"), None);
+        assert_eq!(shim_target(""), None);
+    }
+
+    #[test]
+    fn a_package_managers_launcher_leads_to_rclone_itself() {
+        let dir = crate::api::drive::files_test::Scratch::new();
+        // Scoop: shims\rclone.exe, and rclone.shim beside it.
+        let (scoop, shim) = (dir.0.join("scoop/apps/rclone/current/rclone.exe"), dir.0.join("scoop/shims/rclone.exe"));
+        program_at(&scoop);
+        program_at(&shim);
+        std::fs::write(dir.0.join("scoop/shims/rclone.shim"), format!("path = \"{}\"\r\n", scoop.display())).unwrap();
+        assert_eq!(unshimmed(shim.clone()), scoop);
+        // Chocolatey: bin\rclone.exe, and the zip unpacked under its package's tools folder.
+        let (chocolatey, launcher) = (dir.0.join("chocolatey/lib/rclone.portable/tools/rclone-v1.76.1-windows-amd64/rclone.exe"), dir.0.join("chocolatey/bin/rclone.exe"));
+        program_at(&chocolatey);
+        program_at(&launcher);
+        std::fs::write(dir.0.join("chocolatey/lib/rclone.portable/tools/README.txt"), "").unwrap();
+        assert_eq!(unshimmed(launcher), chocolatey);
+        // rclone itself, or a shim whose program went, is used as it is.
+        let plain = dir.0.join("rclone/rclone.exe");
+        program_at(&plain);
+        assert_eq!(unshimmed(plain.clone()), plain);
+        std::fs::remove_file(&scoop).unwrap();
+        assert_eq!(unshimmed(shim.clone()), shim);
     }
 
     #[test]
