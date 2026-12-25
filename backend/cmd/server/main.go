@@ -163,7 +163,7 @@ func main() {
 	defer cancel()
 
 	// Initialize components
-	app, err := initializeServer(cfg, localIdentity, *desktopMode, workers)
+	app, err := initializeServerWithResult(loadResult, localIdentity, *desktopMode, workers)
 	if err != nil {
 		log.Fatal().Err(err).Msg("Failed to initialize server")
 	}
@@ -192,7 +192,9 @@ func main() {
 	// Accounts change only with the configuration, so removed ones show at start.
 	// The local identity of dev and desktop mode is not an account.
 	if !localIdentity && !cfg.NeedsSetup() {
-		if err := app.recent.Prune(func(username string) bool { return !configuredName(cfg, username) }); err != nil {
+		if err := app.recent.Prune(func(username string) bool {
+			return !configuredName(cfg, username) && (app.people == nil || !app.people.AccountExists(username))
+		}); err != nil {
 			log.Warn().Err(err).Msg("Could not remove recent files of removed accounts")
 		}
 	}
@@ -248,6 +250,9 @@ type app struct {
 	auth   service.AuthService
 	shares service.ShareService
 	recent *service.RecentStore
+	mounts *service.MountRegistry
+	people *service.PeopleService
+	trash  *service.TrashService
 	stacks fileStacks
 }
 
@@ -257,6 +262,9 @@ func (a *app) start(ctx context.Context) {
 		stack.start(ctx)
 	}
 	a.auth.StartCleanup(ctx)
+	if a.trash != nil {
+		a.trash.StartCleanup(ctx)
+	}
 }
 
 // stopJobs stops the job workers, which must end before the HTTP server.
@@ -268,6 +276,9 @@ func (a *app) stopJobs() {
 
 func (a *app) stopCleanups() {
 	a.auth.StopCleanup()
+	if a.trash != nil {
+		a.trash.StopCleanup()
+	}
 	for _, stack := range a.stacks.all() {
 		stack.streams.StopCleanup()
 	}
@@ -276,6 +287,11 @@ func (a *app) stopCleanups() {
 // initializeServer creates and configures all server components. With
 // workers, each mapped account reaches user files only through its worker.
 func initializeServer(cfg *model.ServerConfig, devMode, desktopMode bool, workers *nas.Workers) (*app, error) {
+	return initializeServerWithResult(&config.LoadResult{Config: cfg}, devMode, desktopMode, workers)
+}
+
+func initializeServerWithResult(loadResult *config.LoadResult, devMode, desktopMode bool, workers *nas.Workers) (*app, error) {
+	cfg := loadResult.Config
 	// Create filesystem abstraction (using real OS filesystem)
 	fs := filesystem.NewOsFS()
 
@@ -293,11 +309,22 @@ func initializeServer(cfg *model.ServerConfig, devMode, desktopMode bool, worker
 		}
 	}
 
-	configuredMountPoints := cfg.MountPoints
-	mountPoints := service.DiscoverMountPoints(fs, configuredMountPoints)
-
 	// Create WebSocket hub
 	hub := websocket.NewHub()
+
+	mountRegistry, err := service.NewMountRegistry(fs, service.MountRegistryConfig{
+		DataDir:           cfg.DataDir,
+		ConfigFile:        loadResult.ConfigFile,
+		AllowRootMount:    cfg.AllowRootMount,
+		NASEnabled:        cfg.NAS.Enabled(),
+		DeclarativeMounts: cfg.MountPoints,
+		MountSources:      loadResult.MountSources,
+		BaseConflicts:     loadResult.Conflicts,
+		Hub:               hub,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("initialize mount registry: %w", err)
+	}
 
 	// Create services
 	authService, err := service.NewAuthService(fs, service.AuthServiceConfig{
@@ -333,15 +360,48 @@ func initializeServer(cfg *model.ServerConfig, devMode, desktopMode bool, worker
 			return nil, err
 		}
 	}
+
+	// The lists live in the data directory, which only the server's own identity writes.
+	recent := service.NewRecentStore(fs, cfg.DataDir)
+
+	peopleService, err := service.NewPeopleService(fs, service.PeopleServiceConfig{
+		DataDir:          cfg.DataDir,
+		ServerName:       cfg.ServerName,
+		ConfigFile:       loadResult.ConfigFile,
+		DeclarativeUsers: cfg.Users,
+		SSOUsers:         cfg.OIDC.Users,
+		DeclarativeSrc:   loadResult.UserSources,
+		DeclarativeOwner: cfg.Owners,
+		OwnerSource:      loadResult.OwnerSource,
+		NASIdentities:    cfg.NAS.Identities,
+		BaseConflicts:    loadResult.Conflicts,
+		Auth:             authService,
+		Connect:          connectService,
+		Mounts:           mountRegistry,
+		Recent:           recent,
+		Hub:              hub,
+		DevMode:          devMode,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("initialize people service: %w", err)
+	}
+
+	trashService, err := service.NewTrashService(fs, cfg.DataDir, mountRegistry, peopleService)
+	if err != nil {
+		return nil, fmt.Errorf("initialize trash service: %w", err)
+	}
+
 	var setup *service.Setup
 	if cfg.NeedsSetup() && !devMode {
 		token, generated, err := service.SetupTokenFromEnvironment()
 		if err != nil {
 			return nil, err
 		}
-		var onAccount func(string)
-		if connectService != nil {
-			onAccount = connectService.NoteAccount
+		onAccount := func(username string) {
+			if connectService != nil {
+				connectService.NoteAccount(username)
+			}
+			peopleService.NoteSetupOwner(username)
 		}
 		setup = service.NewSetup(fs, cfg.DataDir, authService, token, onAccount)
 		logSetup(token, generated)
@@ -349,13 +409,11 @@ func initializeServer(cfg *model.ServerConfig, devMode, desktopMode bool, worker
 
 	var stacks fileStacks
 	thumbnailLimit := service.NewThumbnailLimit()
-	// The lists live in the data directory, which only the server's own identity writes.
-	recent := service.NewRecentStore(fs, cfg.DataDir)
 	// Shares read as any account, so every stack records its jobs' archives in one set.
 	archiveTemps := service.NewArchiveTemps()
 	var userFiles func(account string) (filesystem.FS, error)
 	if workers == nil {
-		stacks.shared, err = newFileStack(fs, nil, archiveTemps, mountPoints, hub, cfg, desktopMode, thumbnailLimit, recent)
+		stacks.shared, err = newFileStack(fs, nil, archiveTemps, mountRegistry.EffectiveMounts, peopleService, hub, cfg, desktopMode, thumbnailLimit, recent)
 		if err != nil {
 			return nil, err
 		}
@@ -366,7 +424,7 @@ func initializeServer(cfg *model.ServerConfig, devMode, desktopMode bool, worker
 			// The supervisor starts the worker with exactly these ids.
 			ids := cfg.NAS.Identities[account]
 			identity := service.Identity{UID: ids.UID, GID: ids.GID, Groups: ids.Groups}
-			stacks.byAccount[account], err = newFileStack(accountFS, &identity, archiveTemps, mountPoints, hub, cfg, desktopMode, thumbnailLimit, recent)
+			stacks.byAccount[account], err = newFileStack(accountFS, &identity, archiveTemps, mountRegistry.EffectiveMounts, peopleService, hub, cfg, desktopMode, thumbnailLimit, recent)
 			if err != nil {
 				return nil, err
 			}
@@ -385,17 +443,13 @@ func initializeServer(cfg *model.ServerConfig, devMode, desktopMode bool, worker
 		DataDir: cfg.DataDir,
 	})
 
-	// Keep configured names for existing shares and discovered names for shares
-	// created from the drives shown in the browser.
-	shareMountPoints := make([]model.MountPoint, 0, len(configuredMountPoints)+len(mountPoints))
-	shareMountPoints = append(shareMountPoints, configuredMountPoints...)
-	shareMountPoints = append(shareMountPoints, mountPoints...)
 	shareService := service.NewShareService(fs, service.ShareServiceConfig{
 		DataDir:        cfg.DataDir,
 		MaxUploadBytes: int64(cfg.MaxUploadMB) * 1024 * 1024,
-		Mounts:         func() []model.MountPoint { return shareMountPoints },
+		Mounts:         mountRegistry.ShareMounts,
 		Files:          userFiles,
 		ArchiveTemps:   archiveTemps,
+		Authorizer:     peopleService,
 	})
 
 	// Create handlers
@@ -406,9 +460,12 @@ func initializeServer(cfg *model.ServerConfig, devMode, desktopMode bool, worker
 	systemHandler := handler.NewSystemHandler(systemService, cfg.ChunkSizeMB)
 	settingsHandler := handler.NewSettingsHandler(settingsService)
 	shareHandler := handler.NewShareHandler(shareService, settingsService, cfg.MaxUploadMB)
+	peopleHandler := handler.NewPeopleHandler(peopleService, authService, connectService, hub, cfg.OIDC.RedirectURL, devMode)
+	storageHandler := handler.NewStorageHandler(mountRegistry, peopleService, trashService)
+	trashHandler := handler.NewTrashHandler(trashService)
 
 	// Create router
-	router := createRouter(cfg, devMode, authService, authHandler, stacks, wsHandler, systemHandler, settingsHandler, shareHandler, shareService, desktopMode, connectService, oidcHandler, setup)
+	router := createRouter(cfg, devMode, authService, authHandler, stacks, wsHandler, systemHandler, settingsHandler, shareHandler, shareService, desktopMode, connectService, oidcHandler, setup, peopleHandler, storageHandler, trashHandler)
 
 	// Create HTTP server
 	server := &http.Server{
@@ -419,7 +476,17 @@ func initializeServer(cfg *model.ServerConfig, devMode, desktopMode bool, worker
 		IdleTimeout:  config.HTTPIdleTimeout,
 	}
 
-	return &app{server: server, hub: hub, auth: authService, shares: shareService, recent: recent, stacks: stacks}, nil
+	return &app{
+		server: server,
+		hub:    hub,
+		auth:   authService,
+		shares: shareService,
+		recent: recent,
+		mounts: mountRegistry,
+		people: peopleService,
+		trash:  trashService,
+		stacks: stacks,
+	}, nil
 }
 
 // configuredName reports whether the configuration names the account, as a
@@ -471,6 +538,9 @@ func createRouter(
 	connectService *service.ConnectService,
 	oidcHandler *handler.OIDCHandler,
 	setup *service.Setup,
+	peopleHandler *handler.PeopleHandler,
+	storageHandler *handler.StorageHandler,
+	trashHandler *handler.TrashHandler,
 ) chi.Router {
 	r := chi.NewRouter()
 
@@ -505,21 +575,33 @@ func createRouter(
 			w.WriteHeader(http.StatusOK)
 			w.Write([]byte(`{"status":"ok"}`))
 		})
-		// Public routes (no auth required)
-		// Auth routes are rate-limited to prevent brute force attacks
+		// Auth routes: public login/refresh/setup plus protected identity and sessions
 		r.Route("/auth", func(r chi.Router) {
-			r.Use(middleware.RejectClientCredentials)
-			// Constant and public: loading the login page must not spend the sign-in budget.
-			r.Get("/config", handler.AuthConfig(func() handler.AuthConfigResponse {
-				return authConfigResponse(cfg, setup)
-			}))
 			r.Group(func(r chi.Router) {
-				r.Use(middleware.RateLimit(cfg.RateLimitRPS, cfg.TrustedProxies...))
-				authHandler.RegisterRoutes(r)
-				if oidcHandler != nil {
-					oidcHandler.RegisterRoutes(r)
-				}
+				r.Use(middleware.RejectClientCredentials)
+				// Constant and public: loading the login page must not spend the sign-in budget.
+				r.Get("/config", handler.AuthConfig(func() handler.AuthConfigResponse {
+					return authConfigResponse(cfg, setup)
+				}))
+				r.Group(func(r chi.Router) {
+					r.Use(middleware.RateLimit(cfg.RateLimitRPS, cfg.TrustedProxies...))
+					authHandler.RegisterRoutes(r)
+					if oidcHandler != nil {
+						oidcHandler.RegisterRoutes(r)
+					}
+				})
 			})
+			if peopleHandler != nil {
+				r.Group(func(r chi.Router) {
+					if devMode {
+						r.Use(middleware.RejectClientCredentials)
+						r.Use(middleware.DevelopmentAuth)
+					} else {
+						r.Use(middleware.JWTAuth(authService, connectService))
+					}
+					peopleHandler.RegisterSessionRoutes(r)
+				})
+			}
 		})
 		if connectService != nil {
 			connectHandler := handler.NewConnectHandler(connectService)
@@ -530,6 +612,15 @@ func createRouter(
 					r.Use(middleware.RateLimit(cfg.RateLimitRPS, cfg.TrustedProxies...))
 					connectHandler.RegisterRoutes(r)
 				})
+			})
+		}
+
+		// Public single-use invitation preview and redemption
+		if peopleHandler != nil {
+			r.Route("/invites", func(r chi.Router) {
+				r.Use(middleware.RejectClientCredentials)
+				r.Use(middleware.RateLimit(cfg.RateLimitRPS, cfg.TrustedProxies...))
+				peopleHandler.RegisterPublicInviteRoutes(r)
 			})
 		}
 
@@ -569,10 +660,34 @@ func createRouter(
 				settingsHandler.RegisterRoutes(r)
 			})
 
-			// Share link management
+			// Share link management and direct people sharing
 			r.Route("/shares", func(r chi.Router) {
 				shareHandler.RegisterRoutes(r)
+				if peopleHandler != nil {
+					peopleHandler.RegisterDirectShareRoutes(r)
+				}
 			})
+
+			// People, grants, and invitations
+			if peopleHandler != nil {
+				r.Route("/people", func(r chi.Router) {
+					peopleHandler.RegisterRoutes(r)
+				})
+			}
+
+			// Owner server storage, rescan, diagnostics, and Trash policies
+			if storageHandler != nil {
+				r.Route("/storage", func(r chi.Router) {
+					storageHandler.RegisterRoutes(r)
+				})
+			}
+
+			// Bounded per-server Trash
+			if trashHandler != nil {
+				r.Route("/trash", func(r chi.Router) {
+					trashHandler.RegisterRoutes(r)
+				})
+			}
 		})
 
 		// WebSocket endpoint (auth handled in handler)

@@ -58,6 +58,9 @@ func fixedMounts(list []model.MountPoint) func() []model.MountPoint {
 // A path outside every mount returns an error that matches both
 // ErrMountPointNotFound and the validator's cause.
 func (m *mounts) resolve(path string, access pathAccess) (*model.MountPoint, string, error) {
+	if IsTrashReservedPath(path) {
+		return nil, "", ErrPathNotFound
+	}
 	mount, fsPath, err := validator.ValidatePathAgainstMounts(path, m.list())
 	if err != nil {
 		if errors.Is(err, validator.ErrOutsideMountPoint) || errors.Is(err, validator.ErrMountPointNotFound) {
@@ -83,6 +86,9 @@ func (m *mounts) resolve(path string, access pathAccess) (*model.MountPoint, str
 	}
 	if err != nil {
 		return nil, "", err
+	}
+	if IsTrashReservedPath(fsPath) {
+		return nil, "", ErrPathNotFound
 	}
 	if access.writes() {
 		if err := m.requireWritablePath(fsPath, false); err != nil {

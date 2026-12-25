@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/jR4dh3y/BoxBox/backend/internal/model"
+	"github.com/jR4dh3y/BoxBox/backend/internal/pkg/authcontext"
 	"github.com/jR4dh3y/BoxBox/backend/internal/pkg/filesystem"
 	"github.com/jR4dh3y/BoxBox/backend/internal/pkg/fileutil"
 )
@@ -26,19 +27,27 @@ type SearchService interface {
 type searchService struct {
 	fs     filesystem.FS
 	mounts *mounts
+	authz  Authorizer
 	walker Walker
 }
 
 // SearchServiceConfig holds configuration for the search service
 type SearchServiceConfig struct {
 	MountPoints []model.MountPoint
+	Mounts      func() []model.MountPoint
+	Authorizer  Authorizer
 }
 
 // NewSearchService creates a new search service
 func NewSearchService(fsys filesystem.FS, cfg SearchServiceConfig) SearchService {
+	mountList := cfg.Mounts
+	if mountList == nil {
+		mountList = fixedMounts(cfg.MountPoints)
+	}
 	return &searchService{
 		fs:     fsys,
-		mounts: newMounts(fsys, fixedMounts(cfg.MountPoints)),
+		mounts: newMounts(fsys, mountList),
+		authz:  cfg.Authorizer,
 		walker: NewWalker(fsys),
 	}
 }
@@ -55,6 +64,12 @@ func (s *searchService) Search(ctx context.Context, path, query string) ([]model
 	_, fsPath, err := s.mounts.resolve(path, readExisting)
 	if err != nil {
 		return nil, err
+	}
+	username := authcontext.Username(ctx)
+	if s.authz != nil {
+		if err := s.authz.CheckPath(ctx, username, path, fsPath, ActionView); err != nil {
+			return nil, err
+		}
 	}
 
 	// Check if path exists and is a directory
@@ -101,6 +116,9 @@ func (s *searchService) Search(ctx context.Context, path, query string) ([]model
 			break
 		}
 		name := entry.DirEntry.Name()
+		if IsTrashReservedPath(entry.RelativePath) || name == model.TrashStorageDirName {
+			continue
+		}
 		folder := filepath.Dir(entry.Path)
 		_, inside := hiddenFolders[folder]
 		if entry.DirEntry.IsDir() && (inside || strings.HasPrefix(name, ".") || isListed(listedIn(folder), name)) {
@@ -112,11 +130,14 @@ func (s *searchService) Search(ctx context.Context, path, query string) ([]model
 		if !containsFold(name, queryLower) {
 			continue
 		}
+		virtualPath := filepath.ToSlash(filepath.Join(path, entry.RelativePath))
+		if s.authz != nil && !s.authz.CanSeePath(username, virtualPath) {
+			continue
+		}
 		info, err := entry.DirEntry.Info()
 		if err != nil {
 			continue
 		}
-		virtualPath := filepath.ToSlash(filepath.Join(path, entry.RelativePath))
 		item := fileutil.ToFileInfo(info.Name(), virtualPath, info)
 		item.Hidden = isListed(listedIn(folder), item.Name)
 		item.InsideHidden = inside

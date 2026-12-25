@@ -32,6 +32,12 @@ func SecurityHeaders(next http.Handler) http.Handler {
 // MountPointGuard creates a middleware that validates paths against configured mount points
 // and enforces read-only restrictions
 func MountPointGuard(mounts []model.MountPoint) func(next http.Handler) http.Handler {
+	return MountPointGuardFunc(func() []model.MountPoint { return mounts })
+}
+
+// MountPointGuardFunc validates paths against a live mount list provider so atomic rescans
+// immediately take effect across file and stream routes.
+func MountPointGuardFunc(list func() []model.MountPoint) func(next http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			// Get the path from the URL parameter
@@ -43,6 +49,7 @@ func MountPointGuard(mounts []model.MountPoint) func(next http.Handler) http.Han
 				return
 			}
 
+			mounts := list()
 			// Check if path is within any configured mount point
 			allowed := false
 			var matchedMount *model.MountPoint

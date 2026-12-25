@@ -19,23 +19,34 @@ type Client struct {
 	send chan []byte
 
 	// User identity from JWT claims (if authenticated)
-	userID   string
-	username string
+	userID    string
+	username  string
+	sessionID string
 }
 
 // NewClient creates a new Client instance
 func NewClient(hub *Hub, conn *websocket.Conn, userID, username string) *Client {
+	return NewClientWithSession(hub, conn, userID, username, "")
+}
+
+// NewClientWithSession creates a new Client bound to a specific auth session ID.
+func NewClientWithSession(hub *Hub, conn *websocket.Conn, userID, username, sessionID string) *Client {
 	return &Client{
-		hub:      hub,
-		conn:     conn,
-		send:     make(chan []byte, config.WSSendBufferSize),
-		userID:   userID,
-		username: username,
+		hub:       hub,
+		conn:      conn,
+		send:      make(chan []byte, config.WSSendBufferSize),
+		userID:    userID,
+		username:  username,
+		sessionID: sessionID,
 	}
 }
 
 func (c *Client) Username() string {
 	return c.username
+}
+
+func (c *Client) SessionID() string {
+	return c.sessionID
 }
 
 // ReadPump pumps messages from the websocket connection to the hub

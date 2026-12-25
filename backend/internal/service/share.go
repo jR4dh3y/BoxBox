@@ -105,6 +105,8 @@ type ShareServiceConfig struct {
 	Files func(account string) (filesystem.FS, error)
 	// ArchiveTemps are the compress jobs' unfinished archives, which folder downloads leave out.
 	ArchiveTemps *ArchiveTemps
+	// Authorizer enforces per-user folder grants on share link creation and recipient access.
+	Authorizer Authorizer
 }
 
 type shareService struct {
@@ -112,6 +114,7 @@ type shareService struct {
 	store          filesystem.FS
 	files          func(account string) (filesystem.FS, error)
 	archiveTemps   *ArchiveTemps
+	authz          Authorizer
 	mountList      func() []model.MountPoint
 	filePath       string
 	maxUploadBytes int64
@@ -179,6 +182,7 @@ func NewShareService(fsys filesystem.FS, cfg ShareServiceConfig) ShareService {
 		store:          fsys,
 		files:          files,
 		archiveTemps:   cfg.ArchiveTemps,
+		authz:          cfg.Authorizer,
 		mountList:      mountList,
 		filePath:       filepath.Join(dataDir, config.SharesFileName),
 		maxUploadBytes: maxUploadBytes,
@@ -210,6 +214,26 @@ func (s *shareService) Create(ctx context.Context, username string, path string,
 	mount, fsPath, err := creator.mounts.resolve(path, readExisting)
 	if err != nil {
 		return nil, err
+	}
+	if s.authz != nil {
+		if err := s.authz.CheckPath(ctx, username, path, fsPath, ActionView); err != nil {
+			return nil, err
+		}
+		if settings.Permissions.Upload {
+			if err := s.authz.CheckPath(ctx, username, path, fsPath, ActionUpload); err != nil {
+				return nil, err
+			}
+		}
+		if settings.Permissions.Delete {
+			if err := s.authz.CheckPath(ctx, username, path, fsPath, ActionDelete); err != nil {
+				return nil, err
+			}
+		}
+		if settings.Permissions.Manage {
+			if err := s.authz.CheckPath(ctx, username, path, fsPath, ActionManage); err != nil {
+				return nil, err
+			}
+		}
 	}
 	info, err := creator.statTarget(fsPath)
 	if err != nil {
@@ -572,6 +596,9 @@ func (s *shareService) ListForRecipient(ctx context.Context, token string, relat
 	}
 	items := make([]model.ShareItem, 0, len(entries))
 	for _, entry := range entries {
+		if entry.Name() == model.TrashStorageDirName {
+			continue
+		}
 		itemPath := filepath.ToSlash(filepath.Join(cleanPath, entry.Name()))
 		_, resolvedEntry, _, resolveErr := creator.resolveFolderPath(share, itemPath, false)
 		if resolveErr != nil {
@@ -973,6 +1000,9 @@ func cleanShareRelativePath(relativePath string) (string, error) {
 	if cleaned == ".." || strings.HasPrefix(cleaned, "../") {
 		return "", validator.ErrPathTraversal
 	}
+	if IsTrashReservedPath(cleaned) {
+		return "", ErrPathNotFound
+	}
 	return cleaned, nil
 }
 
@@ -980,6 +1010,7 @@ func cleanShareRelativePath(relativePath string) (string, error) {
 type shareFiles struct {
 	fs     filesystem.FS
 	mounts *mounts
+	authz  Authorizer
 }
 
 // creatorFiles is file access as the share's creator. A creator who lost file
@@ -992,19 +1023,28 @@ func (s *shareService) creatorFiles(share *model.Share) (*shareFiles, error) {
 		}
 		return nil, err
 	}
-	return &shareFiles{fs: files, mounts: newMounts(files, s.mountList)}, nil
+	return &shareFiles{fs: files, mounts: newMounts(files, s.mountList), authz: s.authz}, nil
 }
 
 // resolveShareTarget re-resolves a share's mount-relative path against the live
 // mount list. A mount that no longer exists makes the share unresolvable, which
 // is reported as ErrShareNotFound so recipients see a uniform failure.
 func (f *shareFiles) resolveShareTarget(share *model.Share) (*model.MountPoint, string, error) {
-	mount, fsPath, err := f.mounts.resolve(share.MountName+"/"+share.RelPath, readExisting)
+	virtual := share.MountName
+	if share.RelPath != "" && share.RelPath != "." {
+		virtual = share.MountName + "/" + share.RelPath
+	}
+	mount, fsPath, err := f.mounts.resolve(virtual, readExisting)
 	if err != nil {
 		if errors.Is(err, ErrMountPointNotFound) || errors.Is(err, ErrPathNotFound) || errors.Is(err, ErrPermissionDenied) {
 			return nil, "", ErrShareNotFound
 		}
 		return nil, "", err
+	}
+	if f.authz != nil {
+		if err := f.authz.CheckPath(context.Background(), share.CreatedBy, virtual, fsPath, ActionView); err != nil {
+			return nil, "", ErrShareNotFound
+		}
 	}
 	info, err := f.statTarget(fsPath)
 	if err != nil {

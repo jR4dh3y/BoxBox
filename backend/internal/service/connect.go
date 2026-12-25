@@ -48,11 +48,12 @@ type ConnectServiceConfig struct {
 }
 
 type ConnectClient struct {
-	ClientID   string    `json:"clientId"`
-	ClientName string    `json:"clientName"`
-	Username   string    `json:"username"`
-	CreatedAt  time.Time `json:"createdAt"`
-	ExpiresAt  time.Time `json:"expiresAt"`
+	ClientID       string    `json:"clientId"`
+	ClientName     string    `json:"clientName"`
+	Username       string    `json:"username"`
+	CreatedAt      time.Time `json:"createdAt"`
+	LastActivityAt time.Time `json:"lastActivityAt,omitempty"`
+	ExpiresAt      time.Time `json:"expiresAt"`
 }
 
 type ConnectRedemption struct {
@@ -255,8 +256,13 @@ func (s *ConnectService) ValidateClientCredential(credential string) (*ConnectCl
 		return nil, ErrConnectStorage
 	}
 	hash := connectCredentialHash(credential)
-	for _, record := range s.clients {
+	for id, record := range s.clients {
 		if subtle.ConstantTimeCompare([]byte(hash), []byte(record.CredentialHash)) == 1 && s.accountExists(record.Username) && s.now().Before(record.ExpiresAt) {
+			now := s.now()
+			if now.Sub(record.LastActivityAt) > time.Minute {
+				record.LastActivityAt = now
+				s.clients[id] = record
+			}
 			client := record.ConnectClient
 			return &client, nil
 		}
@@ -292,6 +298,31 @@ func (s *ConnectService) RevokeClient(username, id string) error {
 	}
 	previous := maps.Clone(s.clients)
 	delete(s.clients, id)
+	return s.saveClients(previous)
+}
+
+// RevokeAllForUser revokes every paired device credential belonging to username and drops the account.
+func (s *ConnectService) RevokeAllForUser(username string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	delete(s.users, username)
+	if s.window != nil && s.window.username == username {
+		s.window = nil
+	}
+	if s.storeFailed {
+		return ErrConnectStorage
+	}
+	previous := maps.Clone(s.clients)
+	changed := false
+	for id, record := range s.clients {
+		if record.Username == username {
+			delete(s.clients, id)
+			changed = true
+		}
+	}
+	if !changed {
+		return nil
+	}
 	return s.saveClients(previous)
 }
 

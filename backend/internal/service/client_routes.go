@@ -69,7 +69,24 @@ func ClientRouteAllowed(method, route string) bool {
 		}
 		return len(p) == 1 && (method == "GET" || method == "POST") || len(p) == 2 && (method == "GET" || method == "DELETE")
 	case "shares":
+		if len(p) == 2 && p[1] == "with-me" && method == http.MethodGet {
+			return true
+		}
 		return len(p) == 1 && (method == "GET" || method == "POST") || len(p) == 2 && (method == "PATCH" || method == "DELETE")
+	case "auth":
+		return len(p) == 2 && p[1] == "me" && method == http.MethodGet
+	case "people":
+		return len(p) == 2 && p[1] == "my-access" && method == http.MethodGet
+	case "trash":
+		if len(p) == 1 {
+			return method == http.MethodGet || method == http.MethodPost
+		}
+		if len(p) == 2 {
+			return (p[1] == "restore" || p[1] == "empty") && method == http.MethodPost || method == http.MethodDelete
+		}
+		return false
+	case "storage":
+		return len(p) == 2 && p[1] == "rescan" && method == http.MethodPost
 	case "system":
 		return len(p) == 2 && (p[1] == "upload" || p[1] == "info") && method == "GET"
 	}

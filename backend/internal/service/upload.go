@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/jR4dh3y/BoxBox/backend/internal/config"
+	"github.com/jR4dh3y/BoxBox/backend/internal/model"
 )
 
 var (
@@ -156,6 +157,17 @@ func (s *uploadService) StopCleanup() {
 	}
 }
 
+type contextWriteResolver interface {
+	ResolveForWriteContext(ctx context.Context, path string) (*model.MountPoint, string, error)
+}
+
+func resolveForWriteWithCtx(ctx context.Context, files FileStreamer, path string) (*model.MountPoint, string, error) {
+	if resolver, ok := files.(contextWriteResolver); ok {
+		return resolver.ResolveForWriteContext(ctx, path)
+	}
+	return files.ResolveForWrite(path)
+}
+
 func (s *uploadService) AcceptChunk(
 	ctx context.Context,
 	owner string,
@@ -173,7 +185,7 @@ func (s *uploadService) AcceptChunk(
 	if int64(chunk.TotalChunks) != expectedChunks {
 		return nil, ErrChunkSizeMismatch
 	}
-	_, destination, err := s.files.ResolveForWrite(path)
+	_, destination, err := resolveForWriteWithCtx(ctx, s.files, path)
 	if err != nil {
 		return nil, err
 	}
@@ -314,7 +326,7 @@ func (s *uploadService) assemble(
 	expectedChecksum string,
 ) error {
 	// Chunk receipt may span minutes; the original resolved parent can change.
-	_, currentDestination, err := s.files.ResolveForWrite(session.path)
+	_, currentDestination, err := resolveForWriteWithCtx(ctx, s.files, session.path)
 	if err != nil {
 		return err
 	}
@@ -369,7 +381,7 @@ func (s *uploadService) assemble(
 		return closeErr
 	}
 	// Revalidate confinement at publication after assembling potentially many chunks.
-	_, confined, err := s.files.ResolveForWrite(session.path)
+	_, confined, err := resolveForWriteWithCtx(ctx, s.files, session.path)
 	if err != nil {
 		return err
 	}

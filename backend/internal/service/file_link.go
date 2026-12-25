@@ -104,7 +104,7 @@ func (s *fileService) CreateLink(ctx context.Context, folder, name, target strin
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	folderMount, folderPath, err := s.mounts.resolve(folder, writeExisting)
+	folderMount, folderPath, err := s.resolveAuth(ctx, folder, writeExisting, ActionEdit)
 	if err != nil {
 		return nil, err
 	}
@@ -113,7 +113,7 @@ func (s *fileService) CreateLink(ctx context.Context, folder, name, target strin
 	} else if !info.IsDir() {
 		return nil, ErrNotDirectory
 	}
-	targetMount, targetPath, err := s.mounts.resolve(target, readEntry)
+	targetMount, targetPath, err := s.resolveAuth(ctx, target, readEntry, ActionView)
 	if err != nil {
 		return nil, err
 	}

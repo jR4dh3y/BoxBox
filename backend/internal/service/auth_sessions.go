@@ -19,9 +19,13 @@ import (
 const authSessionsVersion = 1
 
 type sessionRecord struct {
-	Username    string    `json:"username"`
-	RefreshHash string    `json:"refreshHash"`
-	ExpiresAt   time.Time `json:"expiresAt"`
+	Username       string    `json:"username"`
+	RefreshHash    string    `json:"refreshHash"`
+	ExpiresAt      time.Time `json:"expiresAt"`
+	DeviceLabel    string    `json:"deviceLabel,omitempty"`
+	AuthMethod     string    `json:"authMethod,omitempty"`
+	CreatedAt      time.Time `json:"createdAt,omitempty"`
+	LastActivityAt time.Time `json:"lastActivityAt,omitempty"`
 }
 
 type authSessionsSnapshot struct {

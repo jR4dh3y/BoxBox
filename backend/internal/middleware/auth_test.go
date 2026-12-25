@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/golang-jwt/jwt/v5"
+	"github.com/jR4dh3y/BoxBox/backend/internal/model"
 	"github.com/jR4dh3y/BoxBox/backend/internal/service"
 )
 
@@ -30,6 +31,10 @@ func (s *testAuthService) Login(ctx context.Context, username, password string) 
 	return nil, nil
 }
 
+func (s *testAuthService) LoginWithDevice(ctx context.Context, username, password, deviceLabel string) (*service.TokenPair, error) {
+	return nil, nil
+}
+
 func (s *testAuthService) Refresh(ctx context.Context, refreshToken string) (*service.TokenPair, error) {
 	return nil, nil
 }
@@ -44,6 +49,18 @@ func (s *testAuthService) LoginSSO(ctx context.Context, username string) (*servi
 
 func (s *testAuthService) AdoptPasswordUser(username, passwordHash string) error {
 	return service.ErrSetupComplete
+}
+
+func (s *testAuthService) RemoveUser(username string) error {
+	return nil
+}
+
+func (s *testAuthService) ListSessions(username, currentSessionID string) []model.SessionInfo {
+	return nil
+}
+
+func (s *testAuthService) RevokeSession(username, sessionID string) error {
+	return nil
 }
 
 func (s *testAuthService) ValidateToken(tokenString string) (*service.Claims, error) {

@@ -10,10 +10,13 @@ const (
 	MessageTypePing        MessageType = "ping"
 
 	// Server -> Client message types
-	MessageTypeJobUpdate   MessageType = "job_update"
-	MessageTypeJobComplete MessageType = "job_complete"
-	MessageTypeError       MessageType = "error"
-	MessageTypePong        MessageType = "pong"
+	MessageTypeJobUpdate      MessageType = "job_update"
+	MessageTypeJobComplete    MessageType = "job_complete"
+	MessageTypeStorageChanged MessageType = "storage_changed"
+	MessageTypeAccessChanged  MessageType = "access_changed"
+	MessageTypeSessionRevoked MessageType = "session_revoked"
+	MessageTypeError          MessageType = "error"
+	MessageTypePong           MessageType = "pong"
 )
 
 // ClientMessage represents a message from client to server

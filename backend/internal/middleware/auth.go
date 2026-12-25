@@ -93,6 +93,7 @@ func JWTAuth(authService service.AuthService, clients ...ClientCredentialValidat
 			// Add claims to context
 			ctx := context.WithValue(r.Context(), UserClaimsKey, claims)
 			ctx = authcontext.WithUsername(ctx, claims.Username)
+			ctx = authcontext.WithSessionID(ctx, claims.SessionID)
 			ctx = authcontext.WithAccountSession(ctx)
 			if r.URL.Path == "/api/v1/jobs/events" {
 				ctx = authcontext.WithAuthorization(ctx, func() bool {
