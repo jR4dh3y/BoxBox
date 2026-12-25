@@ -88,9 +88,18 @@ impl DriveEngine for RcloneEngine {
         let mut files = Vec::with_capacity(listing.list.len());
         for listed in listing.list {
             let (file, target) = listed.into_files(folder);
-            // What a target's own folder said of it wins over what a shortcut to it says.
-            if let Some(target) = target {
-                seen.entry(target.id.clone()).or_insert(target);
+            // What a target's own folder said of its name wins over what a shortcut says,
+            // while later listings refresh its size, timestamp and type.
+            if let Some(mut target) = target {
+                match seen.get_mut(&target.id) {
+                    Some(held) => {
+                        target.name = held.name.clone();
+                        *held = target;
+                    }
+                    None => {
+                        seen.insert(target.id.clone(), target);
+                    }
+                }
             }
             seen.insert(file.id.clone(), file.clone());
             files.push(file);

@@ -186,10 +186,11 @@ fn connect(slot: &Slot, finder: &Finder, locations: Vec<(RcloneLocation, Arc<Ato
 }
 
 impl Workspace {
-    /// Stops rclone while nothing uses it, off the UI thread, which a start
-    /// in progress would hold up; it starts again when asked.
+    /// Detaches and stops rclone while nothing uses it, off the UI thread,
+    /// which a start in progress would hold up; the next look or Use creates
+    /// a fresh instance so cleanup cannot interrupt it and upgrades are picked up.
     fn stop_unused_rclone(&mut self, cx: &mut Context<Self>) {
-        if let Some(rcd) = self.rclone.unused() {
+        if let Some(rcd) = self.rclone.forget_unused_rclone() {
             cx.background_executor().spawn(async move { rcd.stop() }).detach();
         }
     }
@@ -230,18 +231,10 @@ impl Workspace {
                 .await;
             this.update(cx, |this, cx| {
                 this.rclone.looking = false;
-                let failed = found.is_err();
                 let found = found.unwrap_or_else(|error| {
                     log::info!("rclone did not say what it has: {error:#}");
                     Found::Nothing
                 });
-                // Nothing BoxBox can use, or the cached executable failed (e.g. upgraded
-                // and old version folder removed): re-discover next time when unused.
-                if failed || found == Found::Nothing {
-                    if let Some(old) = this.rclone.forget_unused_rclone() {
-                        cx.background_executor().spawn(async move { old.stop() }).detach();
-                    }
-                }
                 this.rclone.forget_missing_rclone();
                 this.rclone.found = Some(found);
                 this.stop_unused_rclone(cx);
@@ -306,15 +299,7 @@ impl Workspace {
                 }
                 _ => {}
             }
-            let failed = matches!(state, RcloneState::Missing(_) | RcloneState::Offline(_));
             self.rclone.states.insert(id, state);
-            // If the cached rclone binary failed (e.g. removed by an upgrade) and
-            // nothing else uses it, drop the cached path so the next attempt re-discovers it.
-            if failed {
-                if let Some(old) = self.rclone.forget_unused_rclone() {
-                    cx.background_executor().spawn(async move { old.stop() }).detach();
-                }
-            }
         }
         self.stop_unused_rclone(cx);
         cx.notify();
