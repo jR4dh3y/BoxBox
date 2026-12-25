@@ -726,8 +726,13 @@ fn next_stage() -> u64 {
 
 /// A new folder only this user can open, in the system's temporary folder.
 pub(crate) fn temp_dir() -> Result<TempDir> {
+    temp_dir_in(&std::env::temp_dir(), "boxbox-transfer")
+}
+
+/// A new folder only this user can open, in `parent`, named `<prefix>-<pid>-<n>`.
+pub(crate) fn temp_dir_in(parent: &Path, prefix: &str) -> Result<TempDir> {
     for _ in 0..100 {
-        let path = std::env::temp_dir().join(format!("boxbox-transfer-{}-{}", std::process::id(), next_stage()));
+        let path = parent.join(format!("{prefix}-{}-{}", std::process::id(), next_stage()));
         let mut builder = fs::DirBuilder::new();
         #[cfg(unix)]
         std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);

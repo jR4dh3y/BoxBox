@@ -13,7 +13,7 @@ use std::time::Duration;
 use anyhow::Result;
 use serde_json::{json, Value};
 
-use super::rcd::{Launch, Launched, Process, Rcd};
+use super::rcd::{Endpoint, Launch, Launched, Process, Rcd};
 use crate::google::fake::{FakeServer, Reply};
 
 /// One rc call as the fake heard it.
@@ -37,7 +37,6 @@ struct State {
     current: u64,
     alive: bool,
     die_on_next_call: bool,
-    other_pid: bool,
     calls: Vec<Call>,
     version: [u64; 3],
     query: bool,
@@ -48,9 +47,15 @@ struct State {
     folders: HashMap<String, Value>,
     /// Bytes by Drive ID, and `<id>.<extension>` for a conversion.
     files: HashMap<String, Vec<u8>>,
+    /// The running start's jobs: a new start knows nothing of the last one's.
     jobs: HashMap<u64, Arc<Mutex<Job>>>,
     /// How long the copy of each chunk takes, so a test can catch it running.
     chunk_pause: Duration,
+    /// The inode of each file copyid wrote.
+    #[cfg(unix)]
+    written: Vec<u64>,
+    /// The thread each process was stopped on.
+    stopped_on: Vec<String>,
 }
 
 #[derive(Clone)]
@@ -101,7 +106,6 @@ impl FakeRclone {
             current: 0,
             alive: false,
             die_on_next_call: false,
-            other_pid: false,
             calls: Vec::new(),
             version: [1, 76, 1],
             query: true,
@@ -111,6 +115,9 @@ impl FakeRclone {
             files,
             jobs: HashMap::new(),
             chunk_pause: Duration::from_millis(10),
+            #[cfg(unix)]
+            written: Vec::new(),
+            stopped_on: Vec::new(),
         };
         Self { state: Arc::new(Mutex::new(state)) }
     }
@@ -145,6 +152,26 @@ impl FakeRclone {
         self.state().alive
     }
 
+    /// Waits until the process has been stopped, which happens on a thread of its own.
+    pub(crate) fn wait_stopped(&self) {
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        while self.alive() {
+            assert!(std::time::Instant::now() < deadline, "rclone was stopped");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    /// The name of the thread each process was stopped on.
+    pub(crate) fn stopped_on(&self) -> Vec<String> {
+        self.state().stopped_on.clone()
+    }
+
+    /// The inode of each file copyid wrote, so a test can tell it moved rather than copied.
+    #[cfg(unix)]
+    pub(crate) fn written(&self) -> Vec<u64> {
+        self.state().written.clone()
+    }
+
     /// The process dies, as `kill -9` ends it.
     pub(crate) fn kill(&self) {
         self.state().alive = false;
@@ -153,10 +180,6 @@ impl FakeRclone {
     /// The process dies as the next call reaches it.
     pub(crate) fn die_on_next_call(&self) {
         self.state().die_on_next_call = true;
-    }
-
-    pub(crate) fn answer_with_another_pid(&self) {
-        self.state().other_pid = true;
     }
 
     pub(crate) fn set_version(&self, version: [u64; 3]) {
@@ -196,12 +219,13 @@ impl Launch for FakeLaunch {
             state.launches += 1;
             state.current = state.launches;
             state.alive = true;
+            state.jobs.clear();
             state.current
         };
         let (user, password) = (format!("user-{generation}"), format!("password-{generation}"));
         let expected = super::rcd::basic(&user, &password);
         let state = self.0.clone();
-        let server = FakeServer::start(move |request| {
+        let handler = move |request: &crate::google::fake::Request| {
             let mut locked = state.lock().unwrap();
             let path = request.path().trim_start_matches('/').to_string();
             if locked.current != generation || !locked.alive {
@@ -219,8 +243,27 @@ impl Launch for FakeLaunch {
                 return Reply::status(401, r#"{"error":"Unauthorized"}"#);
             }
             answer(&mut locked, &state, generation, &path, &input)
-        });
-        Ok(Launched { url: server.url.clone(), user, password, process: Box::new(FakeProcess { state: self.0.clone(), generation, _server: server }) })
+        };
+        // Where rclone itself would answer: a socket in a private folder, or a loopback port.
+        #[cfg(unix)]
+        let (endpoint, server, folder) = {
+            let folder = super::rcd::socket_folder()?;
+            let socket = folder.path().join("rc.sock");
+            (Endpoint::Socket(socket.clone()), FakeServer::start_unix(&socket, handler), folder)
+        };
+        #[cfg(not(unix))]
+        let (endpoint, server) = {
+            let server = FakeServer::start(handler);
+            (Endpoint::Port(server.url.rsplit(':').next().and_then(|port| port.parse().ok()).expect("a port")), server)
+        };
+        let process = FakeProcess {
+            state: self.0.clone(),
+            generation,
+            _server: server,
+            #[cfg(unix)]
+            _folder: folder,
+        };
+        Ok(Launched { endpoint, user, password, process: Box::new(process) })
     }
 }
 
@@ -228,13 +271,11 @@ struct FakeProcess {
     state: Arc<Mutex<State>>,
     generation: u64,
     _server: FakeServer,
+    #[cfg(unix)]
+    _folder: crate::transfer::TempDir,
 }
 
 impl Process for FakeProcess {
-    fn id(&self) -> u32 {
-        4000 + self.generation as u32
-    }
-
     fn ended(&mut self) -> Option<String> {
         let state = self.state.lock().unwrap();
         (state.current != self.generation || !state.alive).then(|| "killed".to_string())
@@ -244,6 +285,7 @@ impl Process for FakeProcess {
 impl Drop for FakeProcess {
     fn drop(&mut self) {
         let mut state = self.state.lock().unwrap();
+        state.stopped_on.push(std::thread::current().name().unwrap_or_default().to_string());
         if state.current == self.generation {
             state.alive = false;
         }
@@ -268,7 +310,7 @@ fn parse_fs(fs: &str) -> (String, HashMap<String, String>) {
 
 fn answer(state: &mut State, shared: &Arc<Mutex<State>>, generation: u64, path: &str, input: &Value) -> Reply {
     match path {
-        "core/pid" => Reply::json(json!({"pid": if state.other_pid { 1 } else { 4000 + generation }}).to_string()),
+        "core/pid" => Reply::json(json!({"pid": 4000 + generation}).to_string()),
         "core/version" => Reply::json(json!({"version": format!("v{}.{}.{}", state.version[0], state.version[1], state.version[2]), "decomposed": state.version}).to_string()),
         "config/providers" => {
             let mut commands = vec![json!({"Name": "get"}), json!({"Name": "copyid"})];
@@ -298,7 +340,7 @@ fn answer(state: &mut State, shared: &Arc<Mutex<State>>, generation: u64, path: 
                     Reply::json(json!({"list": state.folders.get(folder).cloned().unwrap_or_else(|| json!([]))}).to_string())
                 }
                 "operations/about" => Reply::json(r#"{"free":14997500000,"other":500000,"total":15000000000,"trashed":1000,"used":2000000}"#),
-                _ => command(state, shared, &options, input),
+                _ => command(state, shared, generation, &options, input),
             }
         }
         "job/status" => match state.jobs.get(&input["jobid"].as_u64().unwrap_or_default()) {
@@ -320,8 +362,9 @@ fn answer(state: &mut State, shared: &Arc<Mutex<State>>, generation: u64, path: 
 }
 
 /// `backend/command`: copyid, which writes the file where it is told, a
-/// chunk at a time, as rclone does with `Inplace`.
-fn command(state: &mut State, shared: &Arc<Mutex<State>>, options: &HashMap<String, String>, input: &Value) -> Reply {
+/// chunk at a time, as rclone does with `Inplace`. It stops when told to,
+/// and when the process that runs it ends.
+fn command(state: &mut State, shared: &Arc<Mutex<State>>, generation: u64, options: &HashMap<String, String>, input: &Value) -> Reply {
     if input["command"] != "copyid" {
         return refuse(404, "command not found");
     }
@@ -333,22 +376,35 @@ fn command(state: &mut State, shared: &Arc<Mutex<State>>, options: &HashMap<Stri
     let Some(bytes) = state.files.get(&key).cloned() else {
         return refuse(404, &format!("command \"copyid\" failed: failed copyid \"{id}\" to \"{destination}\": couldn't find id: googleapi: Error 404: File not found: {id}., notFound"));
     };
+    let destination = std::path::PathBuf::from(destination);
+    let mut file = match std::fs::File::create(&destination) {
+        Ok(file) => file,
+        Err(error) => return refuse(500, &format!("command \"copyid\" failed: {error}")),
+    };
+    #[cfg(unix)]
+    state.written.push(std::os::unix::fs::MetadataExt::ino(&file.metadata().unwrap()));
     static JOBS: AtomicU64 = AtomicU64::new(1);
     let jobid = JOBS.fetch_add(1, Ordering::Relaxed);
     let job = Arc::new(Mutex::new(Job { finished: false, error: String::new(), stopped: false }));
     state.jobs.insert(jobid, job.clone());
-    let (destination, pause, shared) = (std::path::PathBuf::from(destination), state.chunk_pause, shared.clone());
+    let (pause, shared) = (state.chunk_pause, shared.clone());
     std::thread::spawn(move || {
         use std::io::Write as _;
-        let mut file = std::fs::File::create(&destination).unwrap();
         for chunk in bytes.chunks(bytes.len().div_ceil(3).max(1)) {
             std::thread::sleep(pause);
-            let gone = job.lock().unwrap().stopped || !shared.lock().unwrap().alive;
-            if gone {
+            if job.lock().unwrap().stopped {
                 drop(file);
                 let _ = std::fs::remove_file(&destination);
                 let mut job = job.lock().unwrap();
                 (job.finished, job.error) = (true, "copyid failed: context canceled".into());
+                return;
+            }
+            // The process died, and its copy with it.
+            let ended = {
+                let state = shared.lock().unwrap();
+                state.current != generation || !state.alive
+            };
+            if ended {
                 return;
             }
             file.write_all(chunk).unwrap();
@@ -357,4 +413,28 @@ fn command(state: &mut State, shared: &Arc<Mutex<State>>, options: &HashMap<Stri
         job.lock().unwrap().finished = true;
     });
     Reply::json(json!({"jobid": jobid}).to_string())
+}
+
+mod tests {
+    use super::*;
+    use crate::api::drive::files_test::Scratch;
+
+    #[test]
+    fn a_new_start_knows_nothing_of_the_copies_of_one_that_died() {
+        let rclone = FakeRclone::new();
+        rclone.set_chunk_pause(Duration::from_millis(200));
+        let rcd = rclone.rcd();
+        let dir = Scratch::new();
+        let destination = dir.0.join("copy");
+        let copy = json!({"command": "copyid", "fs": "Personal Drive,root_folder_id=root:", "arg": ["dupB", destination.to_str().unwrap()], "_async": true});
+        let started: Value = rcd.call("backend/command", &copy).unwrap();
+        rclone.kill();
+        rcd.call::<Value>("core/version", &json!({})).unwrap();
+        assert_eq!(rclone.launches(), 2);
+        let error = rcd.call::<Value>("job/status", &json!({"jobid": started["jobid"]})).unwrap_err();
+        assert!(format!("{error:#}").contains("job not found"), "{error:#}");
+        // The copy wrote nothing more once its process had died.
+        std::thread::sleep(Duration::from_millis(800));
+        assert!(std::fs::metadata(&destination).unwrap().len() < SECOND_REPORT.len() as u64);
+    }
 }

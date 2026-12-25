@@ -1137,7 +1137,7 @@ mod tests {
         fn quota(&self) -> Result<drive::Quota> {
             anyhow::bail!("offline")
         }
-        fn open(&self, _: &str, _: Option<&str>) -> Result<Box<dyn std::io::Read + Send>> {
+        fn open(&self, _: &str, _: Option<&str>, _: &std::path::Path) -> Result<drive::Bytes> {
             anyhow::bail!("offline")
         }
         fn thumbnail(&self, _: &str, _: u32) -> Result<Vec<u8>> {

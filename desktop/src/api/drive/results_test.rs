@@ -220,7 +220,7 @@ impl DriveEngine for Held {
     fn quota(&self) -> Result<Quota> {
         anyhow::bail!("no quota here")
     }
-    fn open(&self, _: &str, _: Option<&str>) -> Result<Box<dyn Read + Send>> {
+    fn open(&self, _: &str, _: Option<&str>, _: &std::path::Path) -> Result<super::Bytes> {
         anyhow::bail!("no bytes here")
     }
     fn thumbnail(&self, _: &str, _: u32) -> Result<Vec<u8>> {

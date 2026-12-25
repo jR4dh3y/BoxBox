@@ -42,9 +42,14 @@ fn fetch(api: &Api, item: &FileInfo, purpose: Purpose, dir: &Path) -> anyhow::Re
     api.download_at_most(&named, purpose, dir, None)
 }
 
-fn staging_folders() -> Vec<PathBuf> {
-    let mine = format!("boxbox-transfer-{}-", std::process::id());
-    std::fs::read_dir(std::env::temp_dir()).unwrap().filter_map(Result::ok).map(|entry| entry.path()).filter(|path| path.file_name().unwrap().to_string_lossy().starts_with(&mine)).collect()
+/// The private folders rclone copies into, beside the copies in `dir`.
+fn staging_folders(dir: &Path) -> Vec<PathBuf> {
+    let mine = format!(".boxbox-rclone-{}-", std::process::id());
+    std::fs::read_dir(dir).unwrap().filter_map(Result::ok).map(|entry| entry.path()).filter(|path| path.file_name().unwrap().to_string_lossy().starts_with(&mine)).collect()
+}
+
+fn pid(rcd: &Rcd) -> u32 {
+    rcd.call::<Value>("core/pid", &json!({})).unwrap()["pid"].as_u64().unwrap() as u32
 }
 
 #[test]
@@ -112,11 +117,14 @@ fn a_real_rclone_lists_downloads_and_converts_google_drive_by_id() {
     for (index, block) in bytes.chunks(MIB).enumerate() {
         assert!(block.chunks(8).all(|word| word == (index as u64).to_le_bytes()), "MiB {index} is the fake's");
     }
+    // The file rclone wrote, moved into place: it carries Drive's modified time, which a second copy would not.
+    let modified = std::fs::metadata(&big).unwrap().modified().unwrap();
+    assert_eq!(chrono::DateTime::<chrono::Utc>::from(modified).to_rfc3339(), "2026-01-02T03:04:05+00:00");
     std::fs::remove_file(&big).unwrap();
     let media: Vec<Value> = requests(&lab, start).into_iter().filter(|request| request["path"] == "/drive/v3/files/bigF" && request["query"]["alt"] == "media").collect();
     assert_eq!(media.len(), 1);
     assert!(media[0]["range"].is_null(), "{media:?}");
-    assert!(staging_folders().is_empty(), "every staging folder went: {:?}", staging_folders());
+    assert!(staging_folders(&dir.0).is_empty(), "every staging folder went: {:?}", staging_folders(&dir.0));
 
     // A cancelled download stops rclone's copy and leaves nothing.
     std::fs::write(lab.join("big-delay"), "0.01").unwrap();
@@ -135,14 +143,14 @@ fn a_real_rclone_lists_downloads_and_converts_google_drive_by_id() {
         std::thread::sleep(Duration::from_millis(50));
     }
     std::fs::remove_file(lab.join("big-delay")).unwrap();
-    assert!(!dir.0.join("big.bin").exists() && staging_folders().is_empty());
+    assert!(!dir.0.join("big.bin").exists() && staging_folders(&dir.0).is_empty());
 
     // rclone killed: the next listing starts it again.
-    let pid = rcd.pid().expect("rclone runs");
+    let killed = pid(&rcd);
     // SAFETY: a signal to the rclone this test started.
-    unsafe { libc::kill(pid as i32, libc::SIGKILL) };
+    unsafe { libc::kill(killed as i32, libc::SIGKILL) };
     assert_eq!(api.list("my-drive").unwrap().len(), 8);
-    assert_ne!(rcd.pid(), Some(pid));
+    assert_ne!(pid(&rcd), killed);
 
     // query reads every page before it answers, and ignores the remote's root: not offered.
     let before = requests(&lab, 0).len();

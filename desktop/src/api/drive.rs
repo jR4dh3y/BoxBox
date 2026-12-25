@@ -59,14 +59,31 @@ pub(crate) trait DriveEngine: Send + Sync {
     /// One item. One that is gone, or not shared with this account, fails with `Gone`.
     fn get(&self, id: &str) -> Result<DriveFile>;
     fn quota(&self) -> Result<Quota>;
-    /// The item's bytes as they stream in: its own, or converted to the
-    /// `export` type. A refusal that a retry does not change is an
+    /// The item's bytes: its own, or converted to the `export` type, for a
+    /// file in `dir`. A refusal that a retry does not change is an
     /// `Unavailable`; an item Drive no longer has fails with `Gone`.
-    fn open(&self, id: &str, export: Option<&str>) -> Result<Box<dyn Read + Send>>;
+    fn open(&self, id: &str, export: Option<&str>, dir: &Path) -> Result<Bytes>;
     /// The picture Drive keeps of an item at its thumbnail link, about `edge` pixels across.
     fn thumbnail(&self, link: &str, edge: u32) -> Result<Vec<u8>>;
     /// What it can do beyond listing and fetching bytes, so the window offers only that.
     fn offers(&self) -> Offers;
+}
+
+/// How an engine gives an item's bytes.
+pub(crate) enum Bytes {
+    /// As they stream in, for BoxBox to write.
+    Stream(Box<dyn Read + Send>),
+    /// In a file the engine writes itself, in the folder they are for, so
+    /// the finished file is moved into place instead of copied.
+    File(Box<dyn Filling>),
+}
+
+/// A file an engine is writing.
+pub(crate) trait Filling: Send {
+    /// Waits until the file has grown, and says by how many bytes: 0 once it is complete.
+    fn grow(&mut self) -> Result<u64>;
+    /// Moves the complete file to `target`, in place of what is there.
+    fn keep(self: Box<Self>, target: &Path) -> Result<()>;
 }
 
 /// What an engine can do beyond listing and fetching bytes.
@@ -526,8 +543,8 @@ impl DriveApi {
             Form::Export => representation.mime_type.as_deref(),
             Form::WebOnly(reason) => return Err(Unavailable::WebOnly(reason).into()),
         };
-        let mut reader = match self.engine.open(&id, export) {
-            Ok(reader) => reader,
+        let mut bytes = match self.engine.open(&id, export, dir) {
+            Ok(bytes) => bytes,
             Err(error) => {
                 if super::unavailable(&error) == Some(Unavailable::WebOnly(super::WebOnly::TooLargeToExport)) {
                     if let (Some(known), Some(refused)) = (self.known().get_mut(&id), export) {
@@ -553,27 +570,41 @@ impl DriveApi {
         // A conversion's size is known only as it arrives, so it is counted as it comes.
         let converted = export.is_some();
         let copied = crate::progress::attempt(|| -> Result<()> {
-            let mut buffer = vec![0u8; CHUNK];
+            let mut buffer = match bytes {
+                Bytes::Stream(_) => vec![0u8; CHUNK],
+                Bytes::File(_) => Vec::new(),
+            };
             let mut written = 0u64;
             loop {
                 crate::progress::check()?;
-                let read = reader.read(&mut buffer).context("the download from Google Drive stopped")?;
+                let read = match &mut bytes {
+                    Bytes::Stream(reader) => reader.read(&mut buffer).map(|read| read as u64).map_err(anyhow::Error::from),
+                    Bytes::File(filling) => filling.grow(),
+                }
+                .context("the download from Google Drive stopped")?;
                 if read == 0 {
                     return Ok(());
                 }
-                written += read as u64;
+                written += read;
                 if let Some(limit) = limit.filter(|limit| written > *limit) {
                     anyhow::bail!("the file is larger than {}", crate::format::file_size(limit));
                 }
-                file.write_all(&buffer[..read])?;
-                if converted {
-                    crate::progress::add_total(read as u64);
+                if let Bytes::Stream(_) = bytes {
+                    file.write_all(&buffer[..read as usize])?;
                 }
-                crate::progress::advance(read as u64);
+                if converted {
+                    crate::progress::add_total(read);
+                }
+                crate::progress::advance(read);
             }
         });
-        if let Err(error) = copied {
-            drop(file);
+        drop(file);
+        // The engine's own file takes the place kept for it.
+        let placed = copied.and_then(|()| match bytes {
+            Bytes::Stream(_) => Ok(()),
+            Bytes::File(filling) => filling.keep(&target),
+        });
+        if let Err(error) = placed {
             let _ = fs::remove_file(&target);
             return Err(error).with_context(|| format!("cannot download {}", item.name));
         }

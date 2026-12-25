@@ -93,7 +93,8 @@ fn a_remote_rclone_has_opens_as_a_location_without_asking_the_server(cx: &mut Te
     google_drive_screen(&view, cx);
     assert!(cx.debug_bounds("rclone-remotes").is_some(), "Already connected on this computer");
     assert!(cx.debug_bounds("rclone-use-0").is_some() && cx.debug_bounds("rclone-use-1").is_some() && cx.debug_bounds("rclone-use-2").is_none());
-    assert!(!rclone.alive(), "rclone stops once it has said what it has");
+    rclone.wait_stopped();
+    assert_eq!(rclone.stopped_on(), ["rclone stop"], "rclone stops once it has said what it has, off the UI thread");
 
     // Use Personal Drive: it is saved by name and opens here.
     click(cx, "rclone-use-0");
@@ -161,13 +162,15 @@ fn without_rclone_the_google_drive_screen_shows_nothing_of_it(cx: &mut TestAppCo
     assert!(cx.debug_bounds("google-advanced").is_some(), "the screen is open");
     assert!(cx.debug_bounds("rclone-remotes").is_none());
 
-    // An rclone too old shows nothing either.
+    // An rclone too old shows nothing either, and is stopped off the UI thread.
     let old = FakeRclone::new();
     old.set_version([1, 66, 0]);
     find(&view, cx, &old);
     google_drive_screen(&view, cx);
     assert_eq!(view.read_with(cx, |workspace, _| workspace.rclone.found().cloned()), Some(Found::Nothing));
     assert!(cx.debug_bounds("rclone-remotes").is_none());
+    old.wait_stopped();
+    assert_eq!(old.stopped_on(), ["rclone stop"]);
 }
 
 #[gpui::test]
@@ -218,4 +221,57 @@ fn a_saved_location_connects_in_the_background_and_survives_rclone_dying(cx: &mu
         Storage::RcloneLocation { status, reason, .. } => assert_eq!((status, reason.as_deref()), ("Unavailable", Some("rclone on this computer no longer has “work” as a Google Drive."))),
         _ => unreachable!(),
     }
+}
+
+#[gpui::test]
+fn a_location_connecting_while_the_screen_looks_shares_one_rclone(cx: &mut TestAppContext) {
+    let (view, cx, _fixture) = open(cx, &["a.txt"]);
+    let rclone = FakeRclone::new();
+    find(&view, cx, &rclone);
+    let saved = RcloneLocation { id: "rclone-1".into(), remote: "work".into() };
+    // Both ask for rclone before either has it.
+    view.update(cx, |workspace, cx| {
+        workspace.desktop_settings.rclone_drives.push(saved.clone());
+        workspace.open_rclone_drive(saved.clone(), cx);
+        workspace.open_google_sign_in(None, cx);
+    });
+    wait_for(&view, cx, "the look and the location", |workspace| !workspace.rclone.looking() && matches!(workspace.rclone.state("rclone-1"), Some(RcloneState::Ready { .. })));
+    assert_eq!(rclone.launches(), 1, "one rclone for both");
+    assert!(view.read_with(cx, |workspace, _| workspace.rclone.rcd().is_some_and(|rcd| rcd.running())));
+    assert!(rclone.alive());
+}
+
+#[gpui::test]
+fn removing_the_last_location_during_a_copy_leaves_rclone_stopped(cx: &mut TestAppContext) {
+    let (view, cx, fixture) = open(cx, &["a.txt"]);
+    let rclone = FakeRclone::new();
+    find(&view, cx, &rclone);
+    let saved = RcloneLocation { id: "rclone-1".into(), remote: "Personal Drive".into() };
+    view.update(cx, |workspace, cx| {
+        workspace.desktop_settings.rclone_drives.push(saved.clone());
+        workspace.open_rclone_drive(saved.clone(), cx);
+    });
+    wait_for(&view, cx, "the location to open", |workspace| workspace.pane().path == "my-drive" && !workspace.pane().items.is_empty());
+    let launched = rclone.launches();
+
+    // A slow copy of the second report.txt is under way.
+    rclone.set_chunk_pause(Duration::from_millis(300));
+    select(&view, cx, "my-drive/dupB");
+    cx.simulate_keystrokes("ctrl-c");
+    view.update(cx, |workspace, cx| workspace.navigate_to(workspace.active_pane, workspace.home.api.clone(), "home".into(), cx));
+    settle(cx);
+    cx.simulate_keystrokes("ctrl-v");
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !rclone.paths().iter().any(|path| path == "job/status") {
+        assert!(Instant::now() < deadline, "the copy started");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+
+    // Remove from BoxBox: nothing uses rclone now, so it stops, and the copy ends without starting it again.
+    view.update(cx, |workspace, cx| workspace.remove_rclone_drive(&saved.id, cx));
+    wait_for_transfers(&view, cx);
+    rclone.wait_stopped();
+    assert_eq!(rclone.launches(), launched, "nothing started rclone again");
+    assert!(!fixture.root.join("report.txt").exists());
+    assert!(view.read_with(cx, |workspace, _| workspace.rclone.rcd().is_some_and(|rcd| !rcd.running())));
 }

@@ -7,7 +7,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use anyhow::Result;
 use gpui::Context;
@@ -38,9 +38,13 @@ const AFTER_LAUNCH: std::time::Duration = std::time::Duration::from_secs(1);
 /// How rclone is found: on this computer, or a test's fake.
 pub(crate) type Finder = Arc<dyn Fn() -> Option<Box<dyn Launch>> + Send + Sync>;
 
+/// rclone once looked for: one server that every location and look shares.
+/// Whichever needs it first looks, off the UI thread, and the others wait
+/// for that look, so two never start two servers.
+type Slot = Arc<OnceLock<Option<Arc<Rcd>>>>;
+
 pub(crate) struct RcloneDrives {
-    /// rclone once found: one server that every location and look shares.
-    rcd: Option<Arc<Rcd>>,
+    rcd: Slot,
     /// What the last look found; none before the first.
     found: Option<Found>,
     looking: bool,
@@ -60,7 +64,7 @@ impl Default for RcloneDrives {
             true => Arc::new(|| None),
             false => Arc::new(|| detect::program().map(|program| Box::new(Program(program)) as Box<dyn Launch>)),
         };
-        Self { rcd: None, found: None, looking: false, states: HashMap::new(), removed: HashMap::new(), wanted: None, refreshing: HashSet::new(), finder }
+        Self { rcd: Slot::default(), found: None, looking: false, states: HashMap::new(), removed: HashMap::new(), wanted: None, refreshing: HashSet::new(), finder }
     }
 }
 
@@ -99,8 +103,8 @@ impl RcloneDrives {
     }
 
     #[cfg(all(test, target_os = "linux"))]
-    pub fn rcd(&self) -> Option<&Arc<Rcd>> {
-        self.rcd.as_ref()
+    pub fn rcd(&self) -> Option<Arc<Rcd>> {
+        self.rcd.get().cloned().flatten()
     }
 
     #[cfg(all(test, target_os = "linux"))]
@@ -111,13 +115,21 @@ impl RcloneDrives {
     /// rclone, when nothing uses it.
     fn unused(&self) -> Option<Arc<Rcd>> {
         let used = self.looking || self.states.values().any(|state| matches!(state, RcloneState::Connecting | RcloneState::Ready { .. }));
-        self.rcd.clone().filter(|_| !used)
+        self.rcd.get().cloned().flatten().filter(|_| !used)
+    }
+
+    /// Looked for again next time when the last look found no rclone, in
+    /// case it is installed meanwhile.
+    fn forget_missing_rclone(&mut self) {
+        if matches!(self.rcd.get(), Some(None)) {
+            self.rcd = Slot::default();
+        }
     }
 }
 
-/// rclone, found now if it was not before.
-fn rclone(known: Option<Arc<Rcd>>, finder: &Finder) -> Option<Arc<Rcd>> {
-    known.or_else(|| finder().map(|launch| Arc::new(Rcd::new(launch))))
+/// rclone, found by this look or the one in progress. Blocks.
+fn rclone(slot: &Slot, finder: &Finder) -> Option<Arc<Rcd>> {
+    slot.get_or_init(|| finder().map(|launch| Arc::new(Rcd::new(launch)))).clone()
 }
 
 fn gone(remote: &str) -> String {
@@ -146,21 +158,20 @@ fn open(found: &Result<Found>, rcd: &Arc<Rcd>, location: &RcloneLocation, remove
 
 /// What connecting some locations came to.
 struct Connected {
-    rcd: Option<Arc<Rcd>>,
     found: Option<Found>,
     /// By location id.
     states: Vec<(String, RcloneState)>,
 }
 
 /// Looks rclone up and opens each location's remote. Blocks.
-fn connect(rcd: Option<Arc<Rcd>>, finder: &Finder, locations: &[(RcloneLocation, Arc<AtomicBool>)]) -> Connected {
-    let Some(rcd) = rclone(rcd, finder) else {
+fn connect(slot: &Slot, finder: &Finder, locations: &[(RcloneLocation, Arc<AtomicBool>)]) -> Connected {
+    let Some(rcd) = rclone(slot, finder) else {
         let states = locations.iter().map(|(location, _)| (location.id.clone(), RcloneState::Missing("rclone is not on this computer any more.".into()))).collect();
-        return Connected { rcd: None, found: Some(Found::Nothing), states };
+        return Connected { found: Some(Found::Nothing), states };
     };
     let found = detect::detect(&rcd);
     let states = locations.iter().map(|(location, removed)| (location.id.clone(), open(&found, &rcd, location, removed))).collect();
-    Connected { rcd: Some(rcd), found: found.ok(), states }
+    Connected { found: found.ok(), states }
 }
 
 impl Workspace {
@@ -200,25 +211,24 @@ impl Workspace {
             return;
         }
         self.rclone.looking = true;
-        let (known, finder) = (self.rclone.rcd.clone(), self.rclone.finder.clone());
+        let (slot, finder) = (self.rclone.rcd.clone(), self.rclone.finder.clone());
         cx.spawn(async move |this, cx| {
-            let looked = cx
+            let found = cx
                 .background_executor()
-                .spawn(async move {
-                    let rcd = rclone(known, &finder);
-                    let found = rcd.as_ref().map_or(Ok(Found::Nothing), |rcd| detect::detect(rcd));
-                    (rcd, found)
-                })
+                .spawn(async move { rclone(&slot, &finder).map_or(Ok(Found::Nothing), |rcd| detect::detect(&rcd)) })
                 .await;
             this.update(cx, |this, cx| {
-                let (rcd, found) = looked;
                 this.rclone.looking = false;
                 let found = found.unwrap_or_else(|error| {
                     log::info!("rclone did not say what it has: {error:#}");
                     Found::Nothing
                 });
-                // Found nothing: looked for again next time, in case rclone is installed meanwhile.
-                this.rclone.rcd = if found == Found::Nothing && this.rclone.states.is_empty() { None } else { rcd.or(this.rclone.rcd.take()) };
+                // Nothing BoxBox can use, and nothing uses it: looked for again next
+                // time, in case rclone is installed or updated meanwhile.
+                if found == Found::Nothing && this.rclone.states.is_empty() {
+                    this.rclone.rcd = Slot::default();
+                }
+                this.rclone.forget_missing_rclone();
                 this.rclone.found = Some(found);
                 this.stop_unused_rclone(cx);
                 cx.notify();
@@ -244,18 +254,16 @@ impl Workspace {
             self.rclone.states.insert(location.id.clone(), RcloneState::Connecting);
         }
         cx.notify();
-        let (known, finder) = (self.rclone.rcd.clone(), self.rclone.finder.clone());
+        let (slot, finder) = (self.rclone.rcd.clone(), self.rclone.finder.clone());
         cx.spawn(async move |this, cx| {
-            let connected = cx.background_executor().spawn(async move { connect(known, &finder, &locations) }).await;
+            let connected = cx.background_executor().spawn(async move { connect(&slot, &finder, &locations) }).await;
             this.update(cx, |this, cx| this.rclone_connected(connected, cx)).ok();
         })
         .detach();
     }
 
-    fn rclone_connected(&mut self, Connected { rcd, found, states }: Connected, cx: &mut Context<Self>) {
-        if rcd.is_some() {
-            self.rclone.rcd = rcd;
-        }
+    fn rclone_connected(&mut self, Connected { found, states }: Connected, cx: &mut Context<Self>) {
+        self.rclone.forget_missing_rclone();
         if found.is_some() {
             self.rclone.found = found;
         }

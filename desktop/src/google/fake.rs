@@ -1,7 +1,7 @@
 //! A loopback HTTP server for tests that stands in for Google: it records
 //! every request and answers each with the handler's reply.
 
-use std::io::{BufRead as _, BufReader, Read as _, Write as _};
+use std::io::{BufRead as _, BufReader, Read, Write};
 use std::net::TcpListener;
 use std::sync::{Arc, Mutex};
 
@@ -85,36 +85,45 @@ impl FakeServer {
     pub fn start(handler: impl Fn(&Request) -> Reply + Send + 'static) -> Self {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let url = format!("http://{}", listener.local_addr().unwrap());
+        Self::serve(url, move || listener.accept().map(|(stream, _)| stream), handler)
+    }
+
+    /// The same, answering on a Unix socket at `socket`.
+    #[cfg(unix)]
+    pub fn start_unix(socket: &std::path::Path, handler: impl Fn(&Request) -> Reply + Send + 'static) -> Self {
+        let listener = std::os::unix::net::UnixListener::bind(socket).unwrap();
+        Self::serve(format!("unix://{}", socket.display()), move || listener.accept().map(|(stream, _)| stream), handler)
+    }
+
+    fn serve<S: Read + Write>(url: String, mut accept: impl FnMut() -> std::io::Result<S> + Send + 'static, handler: impl Fn(&Request) -> Reply + Send + 'static) -> Self {
         let requests = Arc::new(Mutex::new(Vec::new()));
         let log = requests.clone();
-        std::thread::spawn(move || {
-            for stream in listener.incoming() {
-                let Ok(mut stream) = stream else { return };
-                let Some(request) = read(&stream) else { continue };
-                let reply = handler(&request);
-                log.lock().unwrap().push(request);
-                if matches!(reply.delivery, Delivery::Nothing) {
-                    continue;
-                }
-                let head = format!(
-                    "HTTP/1.1 {} Fake\r\nContent-Type: {}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
-                    reply.status,
-                    reply.content_type,
-                    reply.body.len()
-                );
-                if stream.write_all(head.as_bytes()).is_err() {
-                    continue;
-                }
-                let _ = match reply.delivery {
-                    Delivery::Whole => stream.write_all(&reply.body),
-                    Delivery::Cut(sent) => stream.write_all(&reply.body[..sent.min(reply.body.len())]),
-                    Delivery::Trickle => reply.body.chunks(64 << 10).try_for_each(|chunk| {
-                        std::thread::sleep(std::time::Duration::from_millis(5));
-                        stream.write_all(chunk)
-                    }),
-                    Delivery::Nothing => Ok(()),
-                };
+        std::thread::spawn(move || loop {
+            let Ok(mut stream) = accept() else { return };
+            let Some(request) = read(&mut stream) else { continue };
+            let reply = handler(&request);
+            log.lock().unwrap().push(request);
+            if matches!(reply.delivery, Delivery::Nothing) {
+                continue;
             }
+            let head = format!(
+                "HTTP/1.1 {} Fake\r\nContent-Type: {}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                reply.status,
+                reply.content_type,
+                reply.body.len()
+            );
+            if stream.write_all(head.as_bytes()).is_err() {
+                continue;
+            }
+            let _ = match reply.delivery {
+                Delivery::Whole => stream.write_all(&reply.body),
+                Delivery::Cut(sent) => stream.write_all(&reply.body[..sent.min(reply.body.len())]),
+                Delivery::Trickle => reply.body.chunks(64 << 10).try_for_each(|chunk| {
+                    std::thread::sleep(std::time::Duration::from_millis(5));
+                    stream.write_all(chunk)
+                }),
+                Delivery::Nothing => Ok(()),
+            };
         });
         Self { url, requests }
     }
@@ -130,8 +139,8 @@ impl FakeServer {
     }
 }
 
-fn read(stream: &std::net::TcpStream) -> Option<Request> {
-    let mut reader = BufReader::new(stream.try_clone().ok()?);
+fn read(stream: impl Read) -> Option<Request> {
+    let mut reader = BufReader::new(stream);
     let mut line = String::new();
     reader.read_line(&mut line).ok()?;
     let mut parts = line.split_whitespace();
