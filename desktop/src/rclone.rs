@@ -10,6 +10,8 @@ pub(crate) mod drive;
 pub(crate) mod rcd;
 #[cfg(test)]
 pub(crate) mod fake;
+#[cfg(all(test, target_os = "linux"))]
+mod live_test;
 
 /// rclone keeps its settings encrypted, and BoxBox does not ask for the password.
 #[derive(Debug)]

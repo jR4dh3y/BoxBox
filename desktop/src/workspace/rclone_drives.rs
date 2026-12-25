@@ -105,12 +105,10 @@ impl RcloneDrives {
         self.looking
     }
 
-    /// Stops rclone while nothing uses it; it starts again when asked.
-    fn idle(&self) {
+    /// rclone, when nothing uses it.
+    fn unused(&self) -> Option<Arc<Rcd>> {
         let used = self.looking || self.states.values().any(|state| matches!(state, RcloneState::Connecting | RcloneState::Ready { .. }));
-        if let (false, Some(rcd)) = (used, &self.rcd) {
-            rcd.stop();
-        }
+        self.rcd.clone().filter(|_| !used)
     }
 }
 
@@ -163,6 +161,14 @@ fn connect(rcd: Option<Arc<Rcd>>, finder: &Finder, locations: &[(RcloneLocation,
 }
 
 impl Workspace {
+    /// Stops rclone while nothing uses it, off the UI thread, which a start
+    /// in progress would hold up; it starts again when asked.
+    fn stop_unused_rclone(&mut self, cx: &mut Context<Self>) {
+        if let Some(rcd) = self.rclone.unused() {
+            cx.background_executor().spawn(async move { rcd.stop() }).detach();
+        }
+    }
+
     /// Opens each saved location in the background. Without one, nothing
     /// looks for rclone at launch.
     pub(crate) fn connect_rclone_drives(&mut self, cx: &mut Context<Self>) {
@@ -200,7 +206,7 @@ impl Workspace {
                 // Found nothing: looked for again next time, in case rclone is installed meanwhile.
                 this.rclone.rcd = if found == Found::Nothing && this.rclone.states.is_empty() { None } else { rcd.or(this.rclone.rcd.take()) };
                 this.rclone.found = Some(found);
-                this.rclone.idle();
+                this.stop_unused_rclone(cx);
                 cx.notify();
             })
             .ok();
@@ -255,7 +261,7 @@ impl Workspace {
             }
             self.rclone.states.insert(id, state);
         }
-        self.rclone.idle();
+        self.stop_unused_rclone(cx);
         cx.notify();
     }
 
@@ -357,7 +363,7 @@ impl Workspace {
         self.rclone.refreshing.remove(id);
         self.rclone.wanted.take_if(|(wanted, _)| wanted == id);
         self.leave_provider(&ProviderId::GoogleDrive { connection: id.to_string() }, cx);
-        self.rclone.idle();
+        self.stop_unused_rclone(cx);
         cx.notify();
     }
 }

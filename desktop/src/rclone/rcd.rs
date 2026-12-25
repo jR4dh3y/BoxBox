@@ -132,6 +132,14 @@ impl Rcd {
         self.lock().as_mut().is_some_and(|running| running.process.ended().is_none())
     }
 
+    /// The running rclone's process ID.
+    #[cfg(all(test, target_os = "linux"))]
+    pub(crate) fn pid(&self) -> Option<u32> {
+        let mut running = self.lock();
+        let running = running.as_mut()?;
+        running.process.ended().is_none().then(|| running.process.id())
+    }
+
     fn lock(&self) -> MutexGuard<'_, Option<Running>> {
         self.running.lock().unwrap_or_else(PoisonError::into_inner)
     }

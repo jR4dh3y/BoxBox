@@ -5,7 +5,7 @@
 //! `export_formats`. rclone has no call that reads one item by ID, so an
 //! item is known from the listing it came in. It gives no thumbnails and no
 //! web links, and its `query` reads every page of results before it answers
-//! and searches past the remote's root, so neither is offered.
+//! and searches past the remote's root, so none of these is offered.
 
 use std::collections::HashMap;
 use std::fs::File;
