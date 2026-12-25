@@ -23,6 +23,7 @@ pub(crate) mod devices;
 pub(crate) mod servers;
 pub(crate) mod google_drive;
 pub(crate) mod drive_search;
+pub(crate) mod pending_open;
 pub(crate) mod overview;
 pub(crate) mod drag_drop;
 pub(crate) mod jobs;
@@ -380,6 +381,8 @@ pub struct Workspace {
     pub(crate) home: overview::Home,
     pub(crate) servers: servers::Servers,
     pub(crate) google_drives: google_drive::GoogleDrives,
+    /// What each pane opens once a server or Google answers.
+    pub(crate) pending_opens: pending_open::PendingOpens,
     /// The toolbar Refresh that was pressed last, while its icon turns.
     pub(crate) refreshing: Option<refreshing::Refreshing>,
     /// The active pane's place as last written for "Start location: Last location".
@@ -586,6 +589,7 @@ impl Workspace {
             home: overview::Home::new(api.clone()),
             servers: Default::default(),
             google_drives: Default::default(),
+            pending_opens: Default::default(),
             refreshing: None,
             last_location,
             last_pattern: "*".into(),
@@ -1160,9 +1164,8 @@ impl Workspace {
 
     /// Opens `path` on `api` in a pane, moving it to that provider if it is another.
     pub(crate) fn navigate_to(&mut self, target: PaneTarget, api: Arc<Api>, path: String, cx: &mut Context<Self>) {
-        // Going somewhere drops a drive still waiting for its server or Google to answer.
-        self.servers.forget_wanted();
-        self.google_drives.forget_wanted();
+        // Going somewhere drops what the pane still waited for a server or Google to open.
+        self.pending_opens.forget(target);
         self.trash_open = false;
         self.trash_error = None;
         if let Some(pane) = self.pane_mut_by_id(target.0) {
@@ -1182,6 +1185,7 @@ impl Workspace {
         journey: Option<crate::profile::Journey>,
         cx: &mut Context<Self>,
     ) {
+        self.pending_opens.forget(target);
         self.trash_open = false;
         self.trash_error = None;
         let Some(pane) = self.pane_mut_by_id(target.0) else { return };
@@ -1229,6 +1233,7 @@ impl Workspace {
                 self.refresh_google_drives(cx);
             } else {
                 self.load_pane(target, cx);
+                self.refresh_labels(target, cx);
                 // Now rather than on the next tick, so Refresh's icon sees it start.
                 if self.pane_by_id(target.0).is_some_and(|pane| search::active_query(&pane.search_input).is_some()) {
                     self.run_search(target.0, cx);
@@ -1236,6 +1241,29 @@ impl Workspace {
             }
         }
         cx.notify();
+    }
+
+    /// Reads the names of the folders on a pane's path again, off the UI
+    /// thread. Navigating keeps the names listings brought; a Drive folder
+    /// renamed since shows its new name in the path bar and tab after this.
+    fn refresh_labels(&mut self, target: PaneTarget, cx: &mut Context<Self>) {
+        let Some(pane) = self.pane_by_id(target.0) else { return };
+        let (api, path) = (pane.api.clone(), pane.path.clone());
+        cx.spawn(async move |this, cx| {
+            let reading = path.clone();
+            let changed = match cx.background_executor().spawn(async move { api.refresh_labels(&reading) }).await {
+                Ok(changed) => changed,
+                // A lookup that failed may follow one that changed a name.
+                Err(error) => {
+                    log::debug!("no new names for {path}: {error:#}");
+                    true
+                }
+            };
+            if changed {
+                this.update(cx, |_, cx| cx.notify()).ok();
+            }
+        })
+        .detach();
     }
 
     /// A new tab at the active pane's place, as Nautilus and Dolphin open one. It
@@ -1303,7 +1331,7 @@ impl Workspace {
             return;
         }
         if crate::components::motion::enabled(cx) {
-            let title = self.breadcrumbs(PaneTarget(self.tabs[index].id)).pop().map_or_else(|| "Overview".to_string(), |crumb| crumb.label);
+            let title = self.tab_title(PaneTarget(self.tabs[index].id));
             let at = std::time::Instant::now();
             self.closing_tabs.push((index, title, at));
             cx.spawn(async move |this, cx| {
@@ -1317,7 +1345,10 @@ impl Workspace {
             .detach();
         }
         let removed = self.tabs.remove(index);
-        self.split_panes.remove(&removed.id);
+        self.pending_opens.forget(PaneTarget(removed.id));
+        if let Some(split) = self.split_panes.remove(&removed.id) {
+            self.pending_opens.forget(PaneTarget(split.id));
+        }
         if self.active_tab > index || self.active_tab >= self.tabs.len() {
             self.active_tab = self.active_tab.saturating_sub(1);
         }
@@ -1577,7 +1608,8 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         let primary_id = self.tabs[self.active_tab].id;
-        if self.split_panes.remove(&primary_id).is_some() {
+        if let Some(split) = self.split_panes.remove(&primary_id) {
+            self.pending_opens.forget(PaneTarget(split.id));
             self.active_pane = PaneTarget(primary_id);
         } else {
             let (path, api, show_hidden_files, sort, view_mode) = {

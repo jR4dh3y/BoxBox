@@ -50,6 +50,10 @@ const MAX_DEPTH: usize = 100;
 const LOOKUPS: usize = 8;
 /// Bytes are read in chunks this large, so memory stays flat and a cancel lands between chunks.
 const CHUNK: usize = 1024 * 1024;
+/// The most shortcut targets one listing reads again. The listing waits for
+/// each, and twenty `files.get` cost Google's quota what one `files.list`
+/// page does; a target past them is read again when its shortcut is used.
+const TARGET_REFRESHES: usize = 20;
 
 /// What BoxBox asks of a Drive engine, by Drive ID.
 pub(crate) trait DriveEngine: Send + Sync {
@@ -132,6 +136,9 @@ struct Known {
     too_large: Vec<String>,
     /// Set when another item in its folder has its name.
     twin: Option<Twin>,
+    /// Set from when a listing finds a shortcut to it until it is read
+    /// again: a refusal it holds may be out of date.
+    unchecked: bool,
 }
 
 impl Known {
@@ -224,11 +231,13 @@ impl DriveApi {
         }
         let entries: Vec<twins::Entry<'_>> = known.iter().map(|(id, entry)| entry.twin_entry(id)).collect();
         let mut twins = twins::twins(&entries);
-        let listed: Vec<&str> = known.iter().map(|(id, _)| id.as_str()).collect();
-        let targets: Vec<String> = known
+        let listed: HashSet<&str> = known.iter().map(|(id, _)| id.as_str()).collect();
+        let mut seen = HashSet::new();
+        let mut targets: Vec<String> = known
             .iter()
             .filter_map(|(_, entry)| entry.shortcut.as_ref())
-            .filter(|shortcut| shortcut.target_mime_type.as_deref() != Some(FOLDER) && !listed.contains(&shortcut.target_id.as_str()))
+            .filter(|shortcut| shortcut.target_mime_type.as_deref() != Some(FOLDER) && !listed.contains(shortcut.target_id.as_str()))
+            .filter(|shortcut| seen.insert(shortcut.target_id.as_str()))
             .map(|shortcut| shortcut.target_id.clone())
             .collect();
         {
@@ -237,6 +246,14 @@ impl DriveApi {
                 entry.twin = twins.remove(&id);
                 remember(&mut cache, id, entry);
             }
+            // Only targets BoxBox holds are read again; each stays unchecked until it is.
+            targets.retain(|id| match cache.get_mut(id) {
+                Some(held) => {
+                    held.unchecked = true;
+                    true
+                }
+                None => false,
+            });
         }
         self.refresh_targets(targets);
         Ok(items)
@@ -245,22 +262,38 @@ impl DriveApi {
     /// Reads again the file shortcuts' targets BoxBox already holds, so a
     /// refresh sees an owner turn downloading back on. A remembered export
     /// refusal lasts while the target is unchanged. One that is gone is
-    /// forgotten, so using its shortcut explains it.
+    /// forgotten, so using its shortcut explains it. At most
+    /// `TARGET_REFRESHES` are read, and none after a cancel or a failure.
     fn refresh_targets(&self, targets: Vec<String>) {
-        for id in targets {
-            let Some(twin) = self.known().get(&id).map(|held| held.twin.clone()) else { continue };
-            match self.engine.get(&id).and_then(|file| check("", file)) {
-                Ok((fresh, _, mut entry)) if fresh == id => {
-                    entry.twin = twin;
-                    remember(&mut self.known(), fresh, entry);
+        for id in targets.into_iter().take(TARGET_REFRESHES) {
+            if crate::progress::check().is_err() {
+                return;
+            }
+            match self.reread(&id) {
+                Ok(_) => {}
+                Err(error) if error.downcast_ref::<Gone>().is_some() => {}
+                Err(error) => {
+                    log::debug!("cannot refresh the shortcut target {id}: {error:#}");
+                    return;
                 }
-                Err(error) if error.downcast_ref::<Gone>().is_some() => {
-                    self.known().remove(&id);
-                }
-                Ok(_) => log::debug!("Google Drive answered for {id} with another item"),
-                Err(error) => log::debug!("cannot refresh the shortcut target {id}: {error:#}"),
             }
         }
+    }
+
+    /// Fetches an item BoxBox holds again, keeping its duplicate-name hint,
+    /// which only its own folder's listing knows. One that is gone is forgotten.
+    fn reread(&self, id: &str) -> Result<Known> {
+        let twin = self.known().get(id).and_then(|held| held.twin.clone());
+        let file = self.engine.get(id).inspect_err(|error| {
+            if error.downcast_ref::<Gone>().is_some() {
+                self.known().remove(id);
+            }
+        })?;
+        let (fresh, _, mut entry) = check("", file)?;
+        anyhow::ensure!(fresh == id, "Google Drive answered for {id} with another item");
+        entry.twin = twin;
+        remember(&mut self.known(), fresh, entry.clone());
+        Ok(entry)
     }
 
     pub(super) fn stat(&self, path: &str) -> Result<FileInfo> {
@@ -506,14 +539,33 @@ impl DriveApi {
     /// Looks up the folders on `path` whose names no listing brought, as when
     /// a typed path opens. Blocks on the network.
     pub(super) fn resolve_labels(&self, path: &str) -> Result<()> {
-        let Some(below) = below_top(path) else { return Ok(()) };
-        for id in below.split('/').filter(|id| valid_id(id)) {
-            if self.known().contains_key(id) {
-                continue;
+        self.look_up_labels(path, |id| !self.known().contains_key(id)).map(|_| ())
+    }
+
+    /// Looks up every folder on `path` again, as Refresh asks: a listing
+    /// brings only a folder's items, so one renamed since would keep its old
+    /// name. Returns whether a name changed. Blocks on the network.
+    pub(super) fn refresh_labels(&self, path: &str) -> Result<bool> {
+        self.look_up_labels(path, |_| true)
+    }
+
+    /// Looks up the folders on `path` that `wanted` picks, and returns whether a name changed.
+    fn look_up_labels(&self, path: &str, wanted: impl Fn(&str) -> bool) -> Result<bool> {
+        let Some(below) = below_top(path) else { return Ok(false) };
+        let mut changed = false;
+        for id in below.split('/').filter(|id| valid_id(id) && wanted(id)) {
+            let previous = self.known().get(id).map(|known| (known.name.clone(), known.twin.clone()));
+            let (id, _, mut entry) = check("", self.engine.get(id)?)?;
+            let name = entry.name.clone();
+            if let Some((old_name, twin)) = previous {
+                entry.twin = twin;
+                changed |= old_name != name;
+            } else {
+                changed = true;
             }
-            self.lookup(id)?;
+            remember(&mut self.known(), id, entry);
         }
-        Ok(())
+        Ok(changed)
     }
 
     /// Where the item opens in Google Drive.
@@ -555,7 +607,12 @@ impl DriveApi {
         let Some(shortcut) = &known.shortcut else { return formats::represent(&known.facts(), purpose) };
         match self.known().get(&shortcut.target_id) {
             // Under its own name, with its target's extension, so its app opens it.
-            Some(target) => formats::represent(&formats::Facts { name: &known.name, extension: formats::extension_of(&target.name), ..target.facts() }, purpose),
+            Some(target) => {
+                let facts = formats::Facts { name: &known.name, extension: formats::extension_of(&target.name), ..target.facts() };
+                // Using it reads the target again (`source`), which then decides.
+                let facts = if target.unchecked { formats::Facts { can_download: true, too_large: &[], ..facts } } else { facts };
+                formats::represent(&facts, purpose)
+            }
             None => {
                 let mime_type = shortcut.target_mime_type.as_deref().unwrap_or("application/octet-stream");
                 formats::represent(&formats::Facts { name: &known.name, extension: None, mime_type, can_download: true, too_large: &[] }, purpose)
@@ -606,6 +663,11 @@ impl DriveApi {
             Form::Export => representation.mime_type.as_deref(),
             Form::WebOnly(reason) => return Err(Unavailable::WebOnly(reason).into()),
         };
+        // A conversion's size is known only as it arrives, so the transfer
+        // shows its bytes so far, from the request on: Google may take a while.
+        if export.is_some() {
+            crate::progress::arriving();
+        }
         let mut reader = match self.engine.open(&id, export) {
             Ok(reader) => reader,
             Err(error) => {
@@ -630,7 +692,6 @@ impl DriveApi {
         #[cfg(unix)]
         std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
         let mut file = options.open(&target).with_context(|| format!("cannot create {} without overwriting an existing file", target.display()))?;
-        // A conversion's size is known only as it arrives, so it is counted as it comes.
         let converted = export.is_some();
         let copied = crate::progress::attempt(|| -> Result<()> {
             let mut buffer = vec![0u8; CHUNK];
@@ -646,10 +707,10 @@ impl DriveApi {
                     anyhow::bail!("the file is larger than {}", crate::format::file_size(limit));
                 }
                 file.write_all(&buffer[..read])?;
-                if converted {
-                    crate::progress::add_total(read as u64);
+                match converted {
+                    true => crate::progress::arrived(read as u64),
+                    false => crate::progress::advance(read as u64),
                 }
-                crate::progress::advance(read as u64);
             }
         });
         if let Err(error) = copied {
@@ -660,12 +721,22 @@ impl DriveApi {
         Ok(target)
     }
 
-    /// The thumbnail Drive made of the item, or of a shortcut's target.
+    /// The thumbnail Drive made of the item. A shortcut shows its own when
+    /// Drive has one, else its target's, which is looked up by ID when no
+    /// listing brought it: one request for a tile on screen, as the
+    /// thumbnail itself is.
     pub(super) fn thumbnail(&self, path: &str, edge: u32) -> Result<Vec<u8>> {
         let known = self.known_at(path).context("Google Drive has not listed this item")?;
-        let link = match &known.shortcut {
-            Some(shortcut) => self.known().get(&shortcut.target_id).and_then(|target| target.thumbnail_link.clone()),
-            None => known.thumbnail_link,
+        let link = match (&known.shortcut, known.thumbnail_link) {
+            (Some(shortcut), None) => {
+                // Not in the match: its lock would be held while the lookup takes it again.
+                let held = self.known().get(&shortcut.target_id).cloned();
+                match held {
+                    Some(target) => target.thumbnail_link,
+                    None => self.reread(&shortcut.target_id)?.thumbnail_link,
+                }
+            }
+            (_, link) => link,
         };
         self.engine.thumbnail(&link.context("Google Drive has no thumbnail of this item")?, edge)
     }
@@ -701,16 +772,11 @@ impl DriveApi {
             return Ok((id.to_string(), known));
         }
         let Some(shortcut) = known.shortcut else { return Err(Unavailable::BrokenShortcut.into()) };
-        if let Some(target) = self.known().get(&shortcut.target_id).cloned() {
+        if let Some(target) = self.known().get(&shortcut.target_id).filter(|target| !target.unchecked).cloned() {
             return Ok((shortcut.target_id, target));
         }
-        match self.engine.get(&shortcut.target_id) {
-            Ok(file) => {
-                let (target_id, _, target) = check("", file)?;
-                anyhow::ensure!(target_id == shortcut.target_id, "Google Drive answered with another item");
-                remember(&mut self.known(), target_id.clone(), target.clone());
-                Ok((target_id, target))
-            }
+        match self.reread(&shortcut.target_id) {
+            Ok(target) => Ok((shortcut.target_id, target)),
             Err(error) if error.downcast_ref::<Gone>().is_some() => Err(Unavailable::BrokenShortcut.into()),
             Err(error) => Err(error),
         }
@@ -832,6 +898,7 @@ fn check(parent: &str, file: DriveFile) -> Result<(String, FileInfo, Known)> {
         parent: file.parent.filter(|parent| valid_id(parent)),
         too_large: Vec::new(),
         twin: None,
+        unchecked: false,
         mime_type: file.mime_type,
     };
     Ok((file.id, item, known))
@@ -953,6 +1020,41 @@ mod tests {
         assert_eq!(google.lines().iter().filter(|line| line.starts_with("GET /drive/v3/files/d9?")).count(), 1, "looked up once");
         let error = drive.resolve_labels("my-drive/gone").unwrap_err();
         assert!(format!("{error:#}").contains("File not found"), "{error:#}");
+    }
+
+    #[test]
+    fn refresh_reads_every_folder_name_on_the_path_again() {
+        let renamed = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let name = renamed.clone();
+        let (google, drive) = drive(move |request| {
+            let docs = if name.load(std::sync::atomic::Ordering::SeqCst) { "Papers" } else { "Docs" };
+            match request.path() {
+                "/drive/v3/files" => match request.query("q").as_deref() {
+                    Some("'root' in parents and trashed = false") => Reply::json(format!(r#"{{"files":[{}]}}"#, file("d1", docs, true))),
+                    Some("'d1' in parents and trashed = false") => Reply::json(format!(r#"{{"files":[{}]}}"#, file("d2", "Inner", true))),
+                    _ => Reply::json(r#"{"files":[]}"#),
+                },
+                "/drive/v3/files/d1" => Reply::json(file("d1", docs, true)),
+                "/drive/v3/files/d2" => Reply::json(file("d2", "Inner", true)),
+                _ => Reply::status(404, r#"{"error":{"code":404,"message":"File not found: x."}}"#),
+            }
+        });
+        drive.list(MY_DRIVE).unwrap();
+        drive.list("my-drive/d1").unwrap();
+        renamed.store(true, std::sync::atomic::Ordering::SeqCst);
+        // Opening the folders again keeps the names listings brought.
+        drive.resolve_labels("my-drive/d1/d2").unwrap();
+        drive.list("my-drive/d1/d2").unwrap();
+        assert_eq!(drive.label("my-drive/d1").as_deref(), Some("Docs"));
+        let asked = google.lines().len();
+        assert!(drive.refresh_labels("my-drive/d1/d2").unwrap(), "a name changed");
+        assert_eq!(drive.label("my-drive/d1").as_deref(), Some("Papers"));
+        assert_eq!(drive.label("my-drive/d1/d2").as_deref(), Some("Inner"));
+        let lines: Vec<_> = google.lines()[asked..].iter().map(|line| line.split('?').next().unwrap().to_string()).collect();
+        assert_eq!(lines, ["GET /drive/v3/files/d1", "GET /drive/v3/files/d2"], "one lookup per folder");
+        assert!(!drive.refresh_labels("my-drive/d1/d2").unwrap(), "no name changed");
+        assert!(!drive.refresh_labels(MY_DRIVE).unwrap());
+        assert_eq!(google.lines().len(), asked + 4, "My Drive's own name is not asked for");
     }
 
     #[test]

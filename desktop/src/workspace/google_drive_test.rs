@@ -1,19 +1,23 @@
 //! Google Drive through the rendered window: My Drive opens from the sidebar
 //! and lists by ID while a paired BoxBox server hears nothing of it; a
-//! sign-in waiting on the browser can be cancelled, and one is kept even
-//! when Google cannot report the space; a sign-in Google stops accepting
-//! signs the account out; a connect that ends after a new sign-in changes
-//! nothing; Disconnect stops the account everywhere; and Refresh asks for
-//! the space again.
+//! folder completed in the path bar opens; Refresh shows a folder renamed in
+//! Google Drive; the latest location clicked opens when an earlier one
+//! answers first; a sign-in waiting on the browser can be cancelled, and one
+//! is kept even when Google cannot report the space; a sign-in Google stops
+//! accepting signs the account out; a connect that ends after a new sign-in
+//! changes nothing; a cancelled sign-in that Google finishes later does not
+//! bring a disconnected account back; signing in again while the keyring
+//! takes the first sign-in saves the account once; Disconnect stops the
+//! account everywhere; and Refresh asks for the space again.
 
-use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{mpsc, Arc};
 use std::time::{Duration, Instant};
 
 use gpui::{Entity, TestAppContext, VisualTestContext};
 
 use super::features_test::{names, notices, open, settle};
-use super::google_drive::tests::{consent, endpoints, FakeKeyring, ID_TOKEN};
+use super::google_drive::tests::{consent, endpoints, FakeKeyring, HeldStore, ID_TOKEN};
 use super::google_drive::{DriveState, OAuthConfig, DIRECT_LABEL};
 use super::parity_test::click;
 use super::servers::ServerState;
@@ -185,6 +189,130 @@ fn my_drive_opens_and_lists_by_id_without_asking_the_server(cx: &mut TestAppCont
 
     assert!(boxbox.requests().is_empty(), "the BoxBox server heard: {:?}", boxbox.requests());
     assert!(google.lines().iter().all(|line| line.starts_with("GET /drive/v3/")), "{:?}", google.lines());
+}
+
+#[gpui::test]
+fn a_completed_drive_folder_opens_from_the_path_bar(cx: &mut TestAppContext) {
+    let (view, cx, _fixture) = open(cx, &["a.txt"]);
+    let google = google();
+    fake_google(&view, cx, endpoints(&google), None);
+    let api = signed_in(&view, cx, &ann());
+    view.update(cx, |workspace, cx| workspace.navigate_to(workspace.active_pane, api, "my-drive/docs".into(), cx));
+    settle(cx);
+    let field = |view: &Entity<Workspace>, cx: &mut VisualTestContext| view.read_with(cx, |workspace, cx| workspace.location_field.read(cx).text().to_string());
+
+    // Tab completes My Drive with a separator after it, and Enter opens it.
+    cx.simulate_keystrokes("ctrl-l");
+    cx.simulate_input("my-d");
+    cx.simulate_keystrokes("tab");
+    settle(cx);
+    assert_eq!(field(&view, cx), "my-drive/");
+    cx.simulate_keystrokes("enter");
+    settle(cx);
+    view.read_with(cx, |workspace, _| assert_eq!(workspace.pane().path, MY_DRIVE));
+    assert_eq!(names(&view, cx), ["Docs", "report.txt", "report.txt"]);
+
+    // Its one folder completes by ID, and opens the same way.
+    cx.simulate_keystrokes("ctrl-l");
+    cx.simulate_input("my-drive/");
+    cx.simulate_keystrokes("tab");
+    settle(cx);
+    assert_eq!(field(&view, cx), "my-drive/docs/");
+    cx.simulate_keystrokes("enter");
+    settle(cx);
+    assert_eq!(paths(&view, cx), ["my-drive/docs/notes"]);
+    assert_eq!(crumbs(&view, cx), ["My Drive", "Docs"]);
+
+    // An empty segment inside a path is still refused.
+    cx.simulate_keystrokes("ctrl-l");
+    cx.simulate_input("my-drive//docs");
+    cx.simulate_keystrokes("enter");
+    settle(cx);
+    view.read_with(cx, |workspace, _| assert_eq!(workspace.pane().path, "my-drive/docs"));
+}
+
+#[gpui::test]
+fn refresh_shows_a_folder_renamed_in_google_drive(cx: &mut TestAppContext) {
+    let (view, cx, _fixture) = open(cx, &["a.txt"]);
+    let renamed = Arc::new(AtomicBool::new(false));
+    let name = renamed.clone();
+    let google = FakeServer::start(move |request| {
+        let docs = if name.load(Ordering::SeqCst) { "Papers" } else { "Docs" };
+        match (request.path(), request.query("q").as_deref()) {
+            ("/drive/v3/files", Some("'root' in parents and trashed = false")) => Reply::json(format!(r#"{{"files":[{}]}}"#, file("docs", docs, true))),
+            ("/drive/v3/files", Some("'docs' in parents and trashed = false")) => Reply::json(format!(r#"{{"files":[{}]}}"#, file("notes", "notes.txt", false))),
+            ("/drive/v3/files/docs", _) => Reply::json(file("docs", docs, true)),
+            _ => Reply::status(404, NOT_FOUND),
+        }
+    });
+    fake_google(&view, cx, endpoints(&google), None);
+    let api = signed_in(&view, cx, &ann());
+    view.update(cx, |workspace, cx| workspace.navigate_to(workspace.active_pane, api, MY_DRIVE.into(), cx));
+    settle(cx);
+    cx.simulate_keystrokes("down enter");
+    settle(cx);
+    let title = |view: &Entity<Workspace>, cx: &mut VisualTestContext| view.read_with(cx, |workspace, _| workspace.tab_title(workspace.active_pane));
+    assert_eq!((crumbs(&view, cx), title(&view, cx)), (vec!["My Drive".to_string(), "Docs".to_string()], "Docs".to_string()));
+
+    // Renamed in Google Drive, then Refresh inside it.
+    renamed.store(true, Ordering::SeqCst);
+    click(cx, "toolbar-refresh");
+    settle(cx);
+    assert_eq!((crumbs(&view, cx), title(&view, cx)), (vec!["My Drive".to_string(), "Papers".to_string()], "Papers".to_string()));
+    assert_eq!(names(&view, cx), ["notes.txt"]);
+    let lookups = google.lines().iter().filter(|line| line.starts_with("GET /drive/v3/files/docs?")).count();
+    assert_eq!(lookups, 1, "only Refresh looked the folder up: {:?}", google.lines());
+}
+
+/// Opens the Overview entry `pick` finds, as a click on it does, without
+/// letting what it starts run yet.
+fn open_entry(view: &Entity<Workspace>, cx: &mut VisualTestContext, pick: impl Fn(&overview::Storage) -> bool) {
+    let entry = view.read_with(cx, |workspace, _| workspace.storage().unwrap().into_iter().find(|entry| pick(entry))).expect("on the Overview");
+    cx.update(|window, app| view.update(app, |workspace, cx| workspace.open_storage(entry, window, cx)));
+}
+
+#[gpui::test]
+fn the_latest_location_clicked_opens_when_an_earlier_one_answers_first(cx: &mut TestAppContext) {
+    let (view, cx, _fixture) = open(cx, &["a.txt"]);
+    let google = FakeServer::start(|request| match request.path() {
+        "/token" if request.form("grant_type").as_deref() == Some("refresh_token") => Reply::json(r#"{"access_token":"access-1","expires_in":3600}"#),
+        "/drive/v3/about" => Reply::json(r#"{"storageQuota":{"limit":"1000","usage":"100"}}"#),
+        "/drive/v3/files" => listing(request.query("q").as_deref()).unwrap_or_else(|| Reply::status(404, NOT_FOUND)),
+        _ => Reply::status(404, NOT_FOUND),
+    });
+    let keyring = fake_google(&view, cx, endpoints(&google), None);
+    keyring.items.lock().unwrap().insert("drive-1".into(), r#"{"refresh_token":"refresh","client_secret":"secret"}"#.into());
+    let slow = ServerConnection { id: "slow".into(), name: "slow".into(), url: "http://127.0.0.1:9".into() };
+    view.update(cx, |workspace, cx| {
+        workspace.desktop_settings.connections.push(slow.clone());
+        workspace.servers.set("slow", ServerState::Connecting { since: Instant::now() });
+        workspace.desktop_settings.google_drives.push(ann());
+        workspace.navigate(String::new(), cx);
+    });
+    settle(cx);
+
+    // The server is clicked while it connects, then Ann's account.
+    open_entry(&view, cx, |entry| matches!(entry, overview::Storage::Server { server, .. } if server.id == "slow"));
+    open_entry(&view, cx, |entry| matches!(entry, overview::Storage::GoogleAccount { .. }));
+    // The server answers first, and leaves the pane to the account.
+    let media = crate::api::DriveStats { name: "media".into(), label: None, device: None, fs_type: None, total_bytes: 100, free_bytes: 60, used_bytes: 40, used_pct: 40., read_only: false };
+    let server = Arc::new(crate::api::Api::new(&slow.url, None));
+    view.update(cx, |workspace, cx| workspace.server_answered(slow.clone(), server, vec![media], cx));
+    view.read_with(cx, |workspace, _| assert!(workspace.pane().is_at_root(), "the earlier click did not open"));
+    wait_for(&view, cx, "Google to answer", |workspace| !workspace.pane().is_at_root());
+    settle(cx);
+    view.read_with(cx, |workspace, _| {
+        assert_eq!(workspace.pane().path, MY_DRIVE);
+        assert_eq!(workspace.pane().api.identity(), ProviderId::GoogleDrive { connection: "drive-1".into() });
+    });
+    assert_eq!(names(&view, cx), ["Docs", "report.txt", "report.txt"]);
+
+    // Leaves the settings file, which every test shares, as it was.
+    view.update(cx, |workspace, cx| {
+        workspace.desktop_settings.connections.clear();
+        workspace.disconnect_google_drive("drive-1", cx);
+    });
+    settle(cx);
 }
 
 #[gpui::test]
@@ -397,8 +525,8 @@ fn a_slow_connect_that_ends_after_a_new_sign_in_changes_nothing(cx: &mut TestApp
     let keyring = fake_google(&view, cx, endpoints(&google), Some(built_in()));
     // Saved with the person's own client, which the keyring is slow to hand over.
     keyring.items.lock().unwrap().insert("drive-1".into(), r#"{"refresh_token":"refresh-old","client_secret":"own-secret"}"#.into());
-    let (waiting, unlocking) = std::sync::mpsc::channel();
-    *keyring.stall.lock().unwrap() = Some(("drive-1".into(), waiting));
+    let (stalled, unlocking) = mpsc::channel();
+    *keyring.stall.lock().unwrap() = Some(("drive-1".into(), stalled));
     view.update(cx, |workspace, _| workspace.desktop_settings.google_drives.push(DriveConnection { client_id: "own-client".into(), ..ann() }));
 
     // Sign in with Google waits on the browser when the startup connect begins.
@@ -410,14 +538,17 @@ fn a_slow_connect_that_ends_after_a_new_sign_in_changes_nothing(cx: &mut TestApp
     settle(cx);
     let url = cx.opened_url().expect("Google's consent page opened in the browser");
     view.update(cx, |workspace, cx| workspace.connect_google_drives(cx));
-    // The browser answers while the connect waits on the keyring.
-    let browser = std::thread::spawn(move || {
-        unlocking.recv().unwrap();
-        consent(&url).join().unwrap();
-    });
+    // The connect has read the keyring and waits on it when the browser answers.
+    let unlock = unlocking.recv_timeout(Duration::from_secs(10)).expect("the connect reads the keyring");
+    consent(&url).join().unwrap();
     wait_for(&view, cx, "the sign-in", |workspace| workspace.settings_panel.dialog.is_none());
     settle(cx);
-    browser.join().unwrap();
+    // Then the connect goes on, with the sign-in it read before, and answers.
+    unlock.send(()).unwrap();
+    let answered = |google: &FakeServer| google.with_requests(|requests| requests.iter().any(|request| request.path() == "/drive/v3/about" && request.header("authorization") == Some("Bearer access-old")));
+    wait_for(&view, cx, "the connect to ask Google", |_| answered(&google));
+    std::thread::sleep(Duration::from_millis(200));
+    settle(cx);
     google.with_requests(|requests| {
         let grants: Vec<_> = requests.iter().filter(|request| request.path() == "/token").filter_map(|request| request.form("grant_type")).collect();
         assert_eq!(grants, ["authorization_code", "refresh_token"], "the connect asked Google after the new sign-in was kept");
@@ -442,6 +573,154 @@ fn a_slow_connect_that_ends_after_a_new_sign_in_changes_nothing(cx: &mut TestApp
 
     view.update(cx, |workspace, cx| workspace.disconnect_google_drive("drive-1", cx));
     settle(cx);
+}
+
+#[gpui::test]
+fn a_sign_in_cancelled_while_google_trades_the_code_does_not_bring_a_disconnected_account_back(cx: &mut TestAppContext) {
+    let (view, cx, _fixture) = open(cx, &["a.txt"]);
+    // Google's token endpoint answers only when the test lets it.
+    let (arrived, trading) = std::sync::mpsc::channel();
+    let (release, released) = std::sync::mpsc::channel::<()>();
+    let (arrived, released) = (std::sync::Mutex::new(arrived), std::sync::Mutex::new(released));
+    let oauth = FakeServer::start(move |request| match request.path() {
+        "/token" => {
+            arrived.lock().unwrap().send(()).unwrap();
+            released.lock().unwrap().recv_timeout(Duration::from_secs(10)).unwrap();
+            tokens()
+        }
+        _ => Reply::status(404, NOT_FOUND),
+    });
+    let google = FakeServer::start(|request| match request.path() {
+        "/revoke" => Reply::json("{}"),
+        _ => Reply::status(401, REFUSED),
+    });
+    let endpoints = Endpoints { revoke: format!("{}/revoke", google.url), drive: format!("{}/drive/v3", google.url), ..endpoints(&oauth) };
+    let keyring = fake_google(&view, cx, endpoints, Some(built_in()));
+    keyring.items.lock().unwrap().insert("drive-1".into(), r#"{"refresh_token":"refresh","client_secret":"boxbox-secret"}"#.into());
+    signed_in(&view, cx, &ann());
+
+    // Ann signs in again; the browser is done and Google is trading the code.
+    cx.simulate_keystrokes("ctrl-shift-o");
+    settle(cx);
+    click(cx, "google-add");
+    settle(cx);
+    click(cx, "google-sign-in");
+    settle(cx);
+    let browser = consent(&cx.opened_url().expect("Google's consent page opened in the browser"));
+    trading.recv_timeout(Duration::from_secs(10)).expect("Google is trading the code");
+    browser.join().unwrap();
+    // The person cancels, then disconnects Ann; then Google answers.
+    click(cx, "settings-dialog-cancel");
+    settle(cx);
+    view.update(cx, |workspace, cx| workspace.disconnect_google_drive("drive-1", cx));
+    settle(cx);
+    release.send(()).unwrap();
+    let revoked = |google: &FakeServer| google.with_requests(|requests| requests.iter().filter_map(|request| request.form("token")).collect::<Vec<_>>());
+    wait_for(&view, cx, "the new sign-in to be revoked", |_| revoked(&google).len() == 2);
+    settle(cx);
+
+    view.read_with(cx, |workspace, _| {
+        assert!(workspace.desktop_settings.google_drives.is_empty(), "Ann came back: {:?}", workspace.desktop_settings.google_drives);
+        assert!(workspace.google_drives.state("drive-1").is_none());
+        assert!(workspace.settings_panel.error.is_none(), "{:?}", workspace.settings_panel.error);
+    });
+    assert_eq!(*keyring.log.lock().unwrap(), ["delete drive-1"], "only Disconnect touched the keyring");
+    assert!(keyring.items.lock().unwrap().is_empty());
+    assert_eq!(revoked(&google), ["refresh", "refresh-1"], "Disconnect's sign-in, then the new one");
+    assert!(google.lines().iter().all(|line| line.starts_with("POST /revoke")), "nothing reached Google Drive: {:?}", google.lines());
+}
+
+/// Waits, while the window runs, for the faked keyring's next store.
+fn next_store(cx: &mut VisualTestContext, stores: &mpsc::Receiver<HeldStore>) -> HeldStore {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        settle(cx);
+        if let Ok(store) = stores.try_recv() {
+            return store;
+        }
+        assert!(Instant::now() < deadline, "waited for the keyring");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+#[gpui::test]
+fn signing_in_again_while_the_keyring_takes_the_first_sign_in_saves_the_account_once(cx: &mut TestAppContext) {
+    let (view, cx, _fixture) = open(cx, &["a.txt"]);
+    // Each trade of the browser's code gives new tokens: the first, then the second.
+    let trades = AtomicUsize::new(0);
+    let google = FakeServer::start(move |request| match request.path() {
+        "/token" if request.form("code").as_deref() == Some("the-code") => {
+            let trade = trades.fetch_add(1, Ordering::SeqCst) + 1;
+            Reply::json(format!(
+                r#"{{"access_token":"access-{trade}","expires_in":3600,"refresh_token":"refresh-{trade}","scope":"openid https://www.googleapis.com/auth/drive.readonly","id_token":"{ID_TOKEN}"}}"#
+            ))
+        }
+        "/revoke" => Reply::json("{}"),
+        "/drive/v3/about" => Reply::json(r#"{"storageQuota":{"limit":"1000","usage":"100"}}"#),
+        "/drive/v3/files" => listing(request.query("q").as_deref()).unwrap_or_else(|| Reply::status(404, NOT_FOUND)),
+        _ => Reply::status(404, NOT_FOUND),
+    });
+    let keyring = fake_google(&view, cx, endpoints(&google), Some(built_in()));
+    let (stores, storing) = mpsc::channel();
+    *keyring.held.lock().unwrap() = Some(stores);
+
+    // Ann signs in, and the keyring is slow to take it.
+    cx.simulate_keystrokes("ctrl-shift-o");
+    settle(cx);
+    click(cx, "google-add");
+    settle(cx);
+    click(cx, "google-sign-in");
+    settle(cx);
+    consent(&cx.opened_url().expect("Google's consent page opened in the browser")).join().unwrap();
+    let (first, keep_first) = next_store(cx, &storing);
+
+    // The person cancels, and signs in as Ann again before the keyring is done.
+    click(cx, "settings-dialog-cancel");
+    settle(cx);
+    click(cx, "google-add");
+    settle(cx);
+    click(cx, "google-sign-in");
+    settle(cx);
+    consent(&cx.opened_url().expect("Google's consent page opened again")).join().unwrap();
+    wait_for(&view, cx, "the second sign-in to be granted", |workspace| workspace.google_drives.keeping() == 2);
+    std::thread::sleep(Duration::from_millis(100));
+    settle(cx);
+    assert!(storing.try_recv().is_err(), "the second waits until the keyring has the first");
+    view.read_with(cx, |workspace, _| assert!(workspace.desktop_settings.google_drives.is_empty()));
+
+    // The first is kept and waits in the sidebar; then the second goes in, under the same connection.
+    keep_first.send(()).unwrap();
+    let (second, keep_second) = next_store(cx, &storing);
+    assert_eq!(second, first, "one connection for one account");
+    let first_api = view.read_with(cx, |workspace, _| {
+        assert_eq!(workspace.desktop_settings.google_drives.len(), 1);
+        match workspace.google_drives.state(&first) {
+            Some(DriveState::Ready { api, .. }) => api.clone(),
+            _ => panic!("the first sign-in is kept"),
+        }
+    });
+    keep_second.send(()).unwrap();
+    wait_for(&view, cx, "the second sign-in", |workspace| workspace.settings_panel.dialog.is_none());
+    settle(cx);
+    view.read_with(cx, |workspace, _| {
+        assert_eq!(workspace.desktop_settings.google_drives, [DriveConnection { id: first.clone(), account_email: "ann@example.com".into(), client_id: BUILT_IN.into() }]);
+        assert_eq!(workspace.pane().path, MY_DRIVE, "the sign-in the dialog showed opens My Drive");
+    });
+    assert_eq!(*keyring.log.lock().unwrap(), [format!("store {first}"), format!("store {first}")]);
+    assert_eq!(keyring.kept(&first), Some(("refresh-2".into(), "boxbox-secret".into())), "the keyring ends with the newest");
+    // The first sign-in's `Api` sends with the second: the account has one session.
+    first_api.list(MY_DRIVE).unwrap();
+    google.with_requests(|requests| assert_eq!(requests.last().unwrap().header("authorization"), Some("Bearer access-2")));
+
+    // Disconnect ends it for every `Api` made for Ann.
+    let api = view.read_with(cx, |workspace, _| workspace.pane().api.clone());
+    view.update(cx, |workspace, cx| workspace.disconnect_google_drive(&first, cx));
+    settle(cx);
+    view.read_with(cx, |workspace, _| assert!(workspace.desktop_settings.google_drives.is_empty() && workspace.google_drives.state(&first).is_none()));
+    let asked = google.lines().len();
+    assert!(first_api.list(MY_DRIVE).is_err() && api.list(MY_DRIVE).is_err());
+    assert_eq!(google.lines().len(), asked, "nothing reached Google after Disconnect: {:?}", &google.lines()[asked..]);
+    assert!(keyring.items.lock().unwrap().is_empty());
 }
 
 #[gpui::test]
