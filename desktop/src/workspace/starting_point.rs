@@ -111,9 +111,10 @@ impl Workspace {
         cx.notify();
     }
 
-    /// Enter or Space: the choice the keyboard is on.
+    /// Enter or Space: the choice the keyboard is on, while it is still offered.
     pub(crate) fn take_choice(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(choice) = self.starting_point.and_then(|open| open.highlighted) {
+        let Some(open) = self.starting_point else { return };
+        if let Some(choice) = open.highlighted.filter(|choice| self.starting_choices(open.card).contains(choice)) {
             self.choose_starting_point(choice, window, cx);
         }
     }
