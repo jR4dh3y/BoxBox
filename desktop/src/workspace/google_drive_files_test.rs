@@ -104,7 +104,7 @@ fn quick_look(view: &Entity<Workspace>, cx: &mut VisualTestContext, path: &str) 
 }
 
 /// The whole of the selectable text `id`, as a double-click selects it.
-fn selected_text(view: &Entity<Workspace>, cx: &mut VisualTestContext, id: &str) -> Option<String> {
+fn selected_text(view: &Entity<Workspace>, cx: &mut VisualTestContext, id: &'static str) -> Option<String> {
     let at = cx.debug_bounds(id)?.center();
     cx.simulate_event(gpui::MouseDownEvent { button: gpui::MouseButton::Left, position: at, modifiers: gpui::Modifiers::default(), click_count: 2, first_mouse: false });
     cx.simulate_event(gpui::MouseUpEvent { button: gpui::MouseButton::Left, position: at, modifiers: gpui::Modifiers::default(), click_count: 2 });

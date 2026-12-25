@@ -39,7 +39,8 @@ pub(crate) trait DriveEngine: Send + Sync {
     fn get(&self, id: &str) -> Result<DriveFile>;
     fn quota(&self) -> Result<Quota>;
     /// The item's bytes as they stream in: its own, or converted to the
-    /// `export` type. A refusal that a retry does not change is an `Unavailable`.
+    /// `export` type. A refusal that a retry does not change is an
+    /// `Unavailable`; an item Drive no longer has fails with `Gone`.
     fn open(&self, id: &str, export: Option<&str>) -> Result<Box<dyn Read + Send>>;
     /// The picture Drive keeps of an item at its thumbnail link, about `edge` pixels across.
     fn thumbnail(&self, link: &str, edge: u32) -> Result<Vec<u8>>;
@@ -289,7 +290,8 @@ impl DriveApi {
     pub(super) fn download(&self, item: &FileInfo, purpose: Purpose, dir: &Path, limit: Option<u64>) -> Result<PathBuf> {
         anyhow::ensure!(!item.is_dir, "a Google Drive folder is copied item by item");
         anyhow::ensure!(!matches!(item.name.as_str(), "" | "." | "..") && !item.name.contains(['/', '\\', '\0']), "{:?} is not a safe file name", item.name);
-        let (id, known) = self.source(item_id(&item.path)?)?;
+        let own_id = item_id(&item.path)?;
+        let (id, known) = self.source(own_id)?;
         let representation = formats::represent(&known.facts(), purpose);
         let export = match representation.form {
             Form::Own => None,
@@ -303,6 +305,11 @@ impl DriveApi {
                     if let Some(known) = self.known().get_mut(&id) {
                         known.too_large = true;
                     }
+                }
+                // A shortcut's target went since it was looked up: asked again next time.
+                if id != own_id && error.downcast_ref::<Gone>().is_some() {
+                    self.known().remove(&id);
+                    return Err(Unavailable::BrokenShortcut.into());
                 }
                 return Err(error);
             }

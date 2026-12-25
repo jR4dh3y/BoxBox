@@ -255,6 +255,36 @@ fn a_file_shortcut_adds_its_targets_size_to_the_progress() {
 }
 
 #[test]
+fn a_shortcut_whose_target_went_since_it_was_looked_up_is_explained() {
+    let deleted = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let gone = deleted.clone();
+    let server = FakeServer::start(move |request| match (request.path(), request.query("alt").as_deref()) {
+        ("/drive/v3/files", _) => listing(&[shortcut("s-paper", "Paper", "paper", "application/pdf")]),
+        _ if gone.load(std::sync::atomic::Ordering::Relaxed) => not_found(),
+        ("/drive/v3/files/paper", Some("media")) => Reply::bytes("application/pdf", &b"paper"[..]),
+        ("/drive/v3/files/paper", _) => Reply::json(entry("paper", "paper.pdf", "application/pdf", r#","size":"5""#)),
+        _ => not_found(),
+    });
+    let (_session, drive) = signed_in(&server);
+    let (scratch, local) = home();
+    let paper = item(&drive, "my-drive", "s-paper");
+    // Looked up while it was there, as a preview does; then its owner deleted it.
+    assert_eq!(drive.resolve(&paper).unwrap().size, 5);
+    deleted.store(true, std::sync::atomic::Ordering::Relaxed);
+    let job = Job { mode: Mode::Copy, items: vec![(drive.clone(), paper.clone())], destination: local, parent: "home".into() };
+    let (asked, outcome) = copied(&job, |question| match question {
+        Question::Unavailable { .. } => (Answer::Skip, false),
+        question => panic!("only Skip helps: {question:?}"),
+    });
+    assert!(matches!(&asked[..], [Question::Unavailable { name, reason }] if name == "Paper" && reason.contains("can no longer open")), "{asked:?}");
+    assert_eq!(outcome.skipped, 1);
+    assert!(!scratch.0.join("Paper").exists());
+    // What BoxBox knew of the target is gone too, so the next look asks Google.
+    let error = drive.resolve(&paper).unwrap_err();
+    assert_eq!(crate::api::unavailable(&error), Some(crate::api::Unavailable::BrokenShortcut), "{error:#}");
+}
+
+#[test]
 fn a_disconnected_account_ends_the_transfer_without_asking() {
     let (google, session, drive) = google_with_session();
     let (scratch, local) = home();
