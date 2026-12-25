@@ -84,10 +84,15 @@ fn a_real_rclone_lists_downloads_and_converts_google_drive_by_id() {
     let queries: Vec<String> = requests(&lab, start).iter().filter(|request| request["path"] == "/drive/v3/files").filter_map(|request| request["query"]["q"].as_str().map(str::to_string)).collect();
     assert_eq!(queries, ["trashed=false and ('root' in parents)"], "listed by the top's ID, not looked up by path");
 
-    // A folder and a folder shortcut list by their IDs; rclone drops the shortcut that leads back to Docs.
-    let mut inside: Vec<String> = api.list("my-drive/sFolder1").unwrap().into_iter().map(|item| item.name).collect();
+    // A folder and a folder shortcut list by their IDs. rclone 1.76 drops the shortcut that leads back
+    // to Docs; 1.67 lists it, as a folder shortcut to Docs, which layer 3's cycle check covers.
+    let listed = api.list("my-drive/sFolder1").unwrap();
+    let mut inside: Vec<String> = listed.iter().map(|item| item.name.clone()).filter(|name| name != "back to Docs").collect();
     inside.sort();
     assert_eq!(inside, ["deep", "inner.txt"]);
+    if let Some(back) = listed.iter().find(|item| item.name == "back to Docs") {
+        assert!(api.shortcut(&back.path).is_some_and(|shortcut| shortcut.folder), "{back:?}");
+    }
     let scoped_api = location(&rcd, scoped);
     assert_eq!(scoped_api.list("my-drive").unwrap().len(), 2, "a scoped remote opens at its own root");
 
