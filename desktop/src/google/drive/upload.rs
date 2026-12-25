@@ -75,8 +75,7 @@ impl DriveV3 {
             false => self.resumable(source, size, to)?,
         };
         // An empty file may come back without a checksum; its size says enough.
-        let arrived = made.size == Some(size) && made.md5_checksum.as_deref().map_or(size == 0, |sum| sum.eq_ignore_ascii_case(&md5));
-        anyhow::ensure!(arrived, "Google Drive holds a different copy than the one this computer sent");
+        anyhow::ensure!(matches_upload(&made, size, &md5), "Google Drive holds a different copy than the one this computer sent");
         Ok(made.into())
     }
 
@@ -113,10 +112,10 @@ impl DriveV3 {
         write!(body, "\r\n--{boundary}--\r\n")?;
         let content_type = format!("multipart/related; boundary={boundary}");
         let send = || self.session.send_bytes(|| self.upload_request(to, "multipart").set("Content-Type", &content_type), &body);
-        let made = match &id {
-            Some(id) => self.create(id, send)?,
-            // Sent again, a new version only makes the same version again.
-            None => again(|| send().and_then(read_json))?,
+        let made = match (&id, to) {
+            (Some(id), _) => self.create(id, send)?,
+            (None, UploadTo::Version { id }) => self.update_version(id, size, &md5, send)?,
+            (None, UploadTo::New { .. }) => unreachable!("new files always carry a generated ID"),
         };
         crate::progress::advance(size);
         Ok((made, md5))
@@ -270,6 +269,29 @@ impl DriveV3 {
         }
     }
 
+    /// Sends a small version update until it lands. If the reply is lost,
+    /// checks Drive before repeating the PATCH so an update that already
+    /// landed does not create a duplicate revision.
+    fn update_version(&self, id: &str, size: u64, md5: &str, send: impl Fn() -> Result<ureq::Response>) -> Result<WireFile> {
+        let mut backoff = Backoff::new();
+        loop {
+            crate::progress::check()?;
+            match send().and_then(|response| read_json(response).map_err(|error| error.context(Unreachable))) {
+                Ok(made) => return Ok(made),
+                Err(error) if error.downcast_ref::<Unreachable>().is_some() => {
+                    if let Ok(current) = self.landed(id) {
+                        if matches_upload(&current, size, md5) {
+                            return Ok(current);
+                        }
+                    }
+                    backoff.wait(error)?;
+                }
+                Err(error) if transient(&error) => backoff.wait(error)?,
+                Err(error) => return Err(error),
+            }
+        }
+    }
+
     /// The item `id`, made by an earlier try.
     fn landed(&self, id: &str) -> Result<WireFile> {
         again(|| self.session.send(|| self.agent.get(&self.url(&format!("/files/{id}"))).query("fields", &format!("{FILE_FIELDS},md5Checksum"))).and_then(read_json))
@@ -293,6 +315,11 @@ impl DriveV3 {
         self.fresh_ids.lock().unwrap_or_else(PoisonError::into_inner).extend(fresh);
         Ok(id)
     }
+}
+
+/// Whether Drive's record matches the bytes this computer sent.
+fn matches_upload(made: &WireFile, size: u64, md5: &str) -> bool {
+    made.size == Some(size) && made.md5_checksum.as_deref().map_or(size == 0, |sum| sum.eq_ignore_ascii_case(md5))
 }
 
 /// Google's answer to a chunk or a question about a session.

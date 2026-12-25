@@ -203,7 +203,7 @@ impl GoogleDrives {
         active.or(pending)
     }
 
-    fn attempt(&mut self) -> Attempt {
+    pub(super) fn attempt(&mut self) -> Attempt {
         self.attempts += 1;
         Attempt(self.attempts)
     }
@@ -218,7 +218,7 @@ impl GoogleDrives {
     /// Puts a sign-in Google granted for `email` in line for the keyring,
     /// under the account's connection: the saved one, or the one an earlier
     /// sign-in for it is being kept under. So one account is saved once.
-    fn queue_keep(&mut self, attempt: Attempt, email: String, go: async_channel::Sender<String>, saved: &[DriveConnection]) {
+    pub(super) fn queue_keep(&mut self, attempt: Attempt, email: String, go: async_channel::Sender<String>, saved: &[DriveConnection]) {
         let known = saved.iter().find(|saved| saved.account_email == email).map(|saved| saved.id.clone());
         let keeping = || self.keeping.iter().find(|(_, turns)| turns.iter().any(|turn| turn.email == email)).map(|(id, _)| id.clone());
         let id = known.or_else(keeping).unwrap_or_else(crate::settings_state::new_connection_id);
@@ -231,7 +231,7 @@ impl GoogleDrives {
     }
 
     /// A sign-in's turn at the keyring is over: the next for its account goes.
-    fn end_turn(&mut self, attempt: Attempt) {
+    pub(super) fn end_turn(&mut self, attempt: Attempt) {
         let Some(id) = self.keeping.iter().find(|(_, turns)| turns.front().is_some_and(|turn| turn.attempt == attempt)).map(|(id, _)| id.clone()) else { return };
         let Some(turns) = self.keeping.get_mut(&id) else { return };
         turns.pop_front();

@@ -73,7 +73,14 @@ impl Workspace {
 
     /// Continue in browser: Google's page for the same account, asking to add files too.
     pub(crate) fn allow_adding_files(&mut self, cx: &mut Context<Self>) {
-        let Some(AddFiles { account, stage: Stage::Asking, .. }) = self.adding_files() else { return };
+        let Some(AddFiles { account, stage: Stage::Asking, copy }) = self.adding_files() else { return };
+        if copy.destination.capabilities().upload == crate::api::Upload::Yes {
+            if let Some(Asked::AddFiles(adding)) = self.questions.pop_front() {
+                cx.notify();
+                self.run_paste(adding.copy.target, adding.copy.clipboard, adding.copy.destination, adding.copy.parent, cx);
+            }
+            return;
+        }
         let account = account.clone();
         // Signed out since the copy began: the account needs signing in first.
         let Some(client) = self.google_drives.client(&account.id) else {
@@ -137,11 +144,35 @@ impl Workspace {
         cx.notify();
         match (result, held) {
             (Ok(grant), Some(copy)) => {
+                // Serialize keyring writes with ordinary sign-ins for the same account
+                // so a consent save cannot overwrite credentials from a newer OAuth client.
+                let attempt = self.google_drives.attempt();
+                let (go_tx, go_rx) = async_channel::bounded(1);
+                self.google_drives.queue_keep(attempt, account.account_email.clone(), go_tx, &self.desktop_settings.google_drives);
                 let config = self.google_drives.config.clone();
                 cx.spawn(async move |this, cx| {
+                    let Ok(id) = go_rx.recv().await else {
+                        cx.background_executor().spawn(async move { revoke(&config, &grant.refresh_token) }).detach();
+                        return;
+                    };
+                    let still_matches = this
+                        .update(cx, |this, _| {
+                            id == account.id
+                                && this.desktop_settings.google_drives.iter().any(|saved| saved.id == account.id && saved.client_id == client.id)
+                        })
+                        .unwrap_or(false);
+                    if !still_matches {
+                        let _ = this.update(cx, |this, _| this.google_drives.end_turn(attempt));
+                        cx.background_executor().spawn(async move { revoke(&config, &grant.refresh_token) }).detach();
+                        return;
+                    }
                     let keeping = account.clone();
                     let kept = cx.background_executor().spawn(async move { keep(&config, &keeping, client, grant) }).await;
-                    this.update(cx, |this, cx| this.adding_files_kept(account, copy, kept, cx)).ok();
+                    this.update(cx, |this, cx| {
+                        this.google_drives.end_turn(attempt);
+                        this.adding_files_kept(account, copy, kept, cx);
+                    })
+                    .ok();
                 })
                 .detach();
             }
@@ -164,20 +195,50 @@ impl Workspace {
             Err(error) => return self.report(Err(format!("Nothing was copied to Google Drive: {error:#}")), cx),
         };
         // Disconnected while the keyring took it: the keyring must not keep it.
-        if !self.desktop_settings.google_drives.iter().any(|saved| saved.id == account.id) {
-            let (endpoints, keyring) = (self.google_drives.config.endpoints.clone(), self.google_drives.config.keyring.clone());
-            cx.background_executor()
-                .spawn(async move {
-                    if let Err(error) = forget(&account, &endpoints, keyring.as_ref(), Some(credentials.refresh_token)) {
-                        log::info!("could not forget a sign-in made while its account was disconnected: {error:#}");
-                    }
-                })
-                .detach();
-            return;
+        let saved = self.desktop_settings.google_drives.iter().find(|saved| saved.id == account.id);
+        match saved {
+            None => {
+                let (endpoints, keyring) = (self.google_drives.config.endpoints.clone(), self.google_drives.config.keyring.clone());
+                cx.background_executor()
+                    .spawn(async move {
+                        if let Err(error) = forget(&account, &endpoints, keyring.as_ref(), Some(credentials.refresh_token)) {
+                            log::info!("could not forget a sign-in made while its account was disconnected: {error:#}");
+                        }
+                    })
+                    .detach();
+                return;
+            }
+            // Replaced with a different OAuth client: revoke the stale grant without touching the newer keyring entry.
+            Some(saved) if saved.client_id != credentials.client.id => {
+                let config = self.google_drives.config.clone();
+                cx.background_executor().spawn(async move { revoke(&config, &credentials.refresh_token) }).detach();
+                return;
+            }
+            Some(_) => {}
         }
         self.google_drives.session(&account.id).sign_in(credentials);
+        // Any other queued consent prompts for this account can now proceed without asking Google again.
+        let mut ready = Vec::new();
+        let mut index = 0;
+        while index < self.questions.len() {
+            let matches = matches!(
+                &self.questions[index],
+                Asked::AddFiles(AddFiles { account: queued, stage: Stage::Asking, copy })
+                    if queued.id == account.id && copy.destination.capabilities().upload == crate::api::Upload::Yes
+            );
+            if matches {
+                if let Some(Asked::AddFiles(adding)) = self.questions.remove(index) {
+                    ready.push(adding.copy);
+                }
+            } else {
+                index += 1;
+            }
+        }
         cx.notify();
         self.run_paste(copy.target, copy.clipboard, copy.destination, copy.parent, cx);
+        for extra in ready {
+            self.run_paste(extra.target, extra.clipboard, extra.destination, extra.parent, cx);
+        }
     }
 }
 
