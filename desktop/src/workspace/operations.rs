@@ -952,7 +952,14 @@ impl Workspace {
             let _ = this.update(cx, |this, cx| match result {
                 Ok(Ok(Some(paths))) if !paths.is_empty() => {
                     this.operation_status = OperationStatus::Idle;
-                    this.run_download(api, items, paths[0].clone(), cx);
+                    let directory = paths[0].clone();
+                    // Where names can meet in a folder, as in Google Drive, a
+                    // folder has no download of its own: the items arrive as a
+                    // paste does, a Doc as `Plan.docx` and folders walked.
+                    match api.capabilities().unique_names {
+                        true => this.run_download(api, items, directory, cx),
+                        false => this.copy_into_folder(target, api, items, directory, cx),
+                    }
                 }
                 Ok(Ok(None)) => {
                     this.operation_status = OperationStatus::Idle;
@@ -968,6 +975,34 @@ impl Workspace {
                 ),
                 _ => this.set_operation_error("No download folder was selected.", cx),
             });
+        })
+        .detach();
+    }
+
+    /// Copies `items` into `directory` on this computer through the normal
+    /// transfer, which shows progress and asks where names meet.
+    fn copy_into_folder(&mut self, target: PaneTarget, source: Arc<Api>, items: Vec<FileInfo>, directory: PathBuf, cx: &mut Context<Self>) {
+        let home = self.home.api.clone();
+        cx.spawn(async move |this, cx| {
+            // Off the window thread: resolving a path can wait on a slow network share.
+            let destination = cx
+                .background_executor()
+                .spawn(async move {
+                    match home.virtual_path(&directory) {
+                        Some(parent) => Ok((home, parent)),
+                        // A folder no location here reaches is one of its own.
+                        None => Api::local_with_root(directory).map(|api| (Arc::new(api), "home".to_string())),
+                    }
+                })
+                .await;
+            this.update(cx, |this, cx| match destination {
+                Ok((destination, parent)) => {
+                    let entries = items.into_iter().map(|item| ClipboardEntry { api: source.clone(), item }).collect();
+                    this.start_transfer(target, FileClipboard { mode: ClipboardMode::Copy, entries }, destination, parent, cx);
+                }
+                Err(error) => this.set_operation_error(format!("Could not open the download folder: {error:#}"), cx),
+            })
+            .ok();
         })
         .detach();
     }

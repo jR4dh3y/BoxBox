@@ -192,7 +192,10 @@ impl DriveEngine for DriveV3 {
                 };
                 self.keyed(request, id)
             })
-            .map_err(unavailable)?;
+            .map_err(|error| match error.downcast_ref::<Rejected>() {
+                Some(rejected) if rejected.status == 404 => Gone(rejected.to_string()).into(),
+                _ => unavailable(error),
+            })?;
         Ok(Box::new(Watched { inner: response.into_reader(), session: self.session.clone() }))
     }
 

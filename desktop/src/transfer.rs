@@ -112,20 +112,48 @@ pub fn run(job: &Job, ask: &Ask) -> Result<Outcome> {
     Ok(run.outcome)
 }
 
+/// What `copy_out` put in its folder.
+#[derive(Debug)]
+pub struct CopiedOut {
+    /// What landed in the folder, if anything did.
+    pub path: Option<PathBuf>,
+    /// Shortcuts to folders and items that give no bytes, by name.
+    pub left_out: Vec<String>,
+}
+
 /// Copies `item` into `folder` on this computer for another app, as a drag
 /// out of the window does. Nobody is there to ask, so shortcuts to folders
-/// and items that give no bytes are left out, and names that meet inside a
-/// folder are both kept. What landed in `folder`, if anything did.
-pub fn copy_out(source: &Arc<Api>, item: &FileInfo, folder: &Path) -> Result<Option<PathBuf>> {
+/// and items that give no bytes are left out, names that meet inside a
+/// folder are both kept, and an item that fails fails the copy.
+pub fn copy_out(source: &Arc<Api>, item: &FileInfo, folder: &Path) -> Result<CopiedOut> {
     let destination = Arc::new(Api::local_with_root(folder.to_path_buf())?);
     let job = Job { mode: Mode::Copy, items: vec![(source.clone(), item.clone())], destination, parent: "home".into() };
+    let left_out = std::cell::RefCell::new(Vec::new());
+    let failure = std::cell::RefCell::new(None);
     let answer = |question: Question, _| match question {
         Question::Conflict { .. } => (Answer::Rename, true),
-        Question::NoSpace { .. } => (Answer::Cancel, false),
-        Question::Failed { .. } | Question::Shortcut { .. } | Question::Unavailable { .. } => (Answer::Skip, true),
+        // Each is asked about, so each is named.
+        Question::Shortcut { name, .. } | Question::Unavailable { name, .. } => {
+            left_out.borrow_mut().push(name);
+            (Answer::Skip, false)
+        }
+        // A folder that arrived without it would pass for a whole copy.
+        Question::Failed { name, error } => {
+            *failure.borrow_mut() = Some(anyhow::anyhow!("“{name}” could not be copied: {error}"));
+            (Answer::Cancel, false)
+        }
+        Question::NoSpace { needed, free } => {
+            let (needed, free) = (crate::format::file_size(needed), crate::format::file_size(free));
+            *failure.borrow_mut() = Some(anyhow::anyhow!("There is not enough free space: it needs {needed}, and {free} is free."));
+            (Answer::Cancel, false)
+        }
     };
-    run(&job, &answer)?;
-    Ok(fs::read_dir(folder)?.flatten().map(|entry| entry.path()).next())
+    let ran = run(&job, &answer);
+    if let Some(error) = failure.into_inner() {
+        return Err(error);
+    }
+    ran?;
+    Ok(CopiedOut { path: fs::read_dir(folder)?.flatten().map(|entry| entry.path()).next(), left_out: left_out.into_inner() })
 }
 
 /// What tells apart each folder that holds `path`, outermost first.
@@ -294,7 +322,12 @@ impl Run<'_> {
                 _ => bail!("Cancelled"),
             }
         }
-        self.attempt_value(&item.name, || source.resolve(item))
+        let resolved = self.attempt_value(&item.name, || source.resolve(item))?;
+        // The total counted the shortcut's own size; its target's bytes are what arrive.
+        if let Some(target) = resolved.as_ref().filter(|target| !target.is_dir && !same_provider(source, self.dest())) {
+            crate::progress::add_total(target.size.saturating_sub(item.size));
+        }
+        Ok(resolved)
     }
 
     /// Whether walking the folder `item` would enter one this walk is already in.
@@ -715,7 +748,7 @@ fn temp_dir() -> Result<TempDir> {
 #[cfg(test)]
 pub(crate) mod server_moves_test;
 #[cfg(test)]
-mod drive_copy_test;
+pub(crate) mod drive_copy_test;
 
 #[cfg(test)]
 mod tests {

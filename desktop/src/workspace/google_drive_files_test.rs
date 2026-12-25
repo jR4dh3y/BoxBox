@@ -1,7 +1,7 @@
 //! Google Drive files through the rendered window: two files with one name
 //! told apart and the right one copied out, Quick Look and the Details
-//! panel on a picture, a Doc and a form, a folder shortcut opened, and a
-//! Doc copied as `Plan.docx`. A paired BoxBox server records every request
+//! panel on a picture, a Doc, a shortcut and what opens only in Drive, a
+//! folder shortcut opened, and a Doc copied, and downloaded, as `Plan.docx`. A paired BoxBox server records every request
 //! and hears none of it; the journey runs again with the server unreachable.
 
 use std::sync::{Arc, OnceLock};
@@ -31,7 +31,8 @@ fn png() -> Vec<u8> {
 }
 
 /// My Drive: two report.txt files that match in time, size and owner, a
-/// picture, a Doc, a form, the folder Docs and a shortcut to it.
+/// picture, a Doc, a form, a PDF whose owner turned off downloading, the
+/// folder Docs and a shortcut to it, and a shortcut named Paper to a PDF.
 fn google() -> FakeServer {
     let url = Arc::new(OnceLock::<String>::new());
     let link = url.clone();
@@ -43,11 +44,16 @@ fn google() -> FakeServer {
             entry("photo", "photo.png", "image/png", &format!(r#","size":"70","thumbnailLink":"{}/thumb/photo=s220""#, link.get().unwrap())),
             entry("plan", "Plan", "application/vnd.google-apps.document", ""),
             entry("survey", "Survey", "application/vnd.google-apps.form", ""),
+            entry("locked", "locked.pdf", "application/pdf", r#","size":"4","capabilities":{"canDownload":false}"#),
             entry("docs", "Docs", FOLDER, ""),
             entry("s-docs", "Docs link", "application/vnd.google-apps.shortcut", &format!(r#","shortcutDetails":{{"targetId":"docs","targetMimeType":"{FOLDER}"}}"#)),
+            entry("s-paper", "Paper", "application/vnd.google-apps.shortcut", r#","shortcutDetails":{"targetId":"paper","targetMimeType":"application/pdf"}"#),
         ]),
         ("/drive/v3/files", Some("'docs' in parents and trashed = false")) => listing(&[entry("notes", "notes.txt", "text/plain", r#","size":"5""#)]),
         ("/drive/v3/files/docs", _) => Reply::json(entry("docs", "Docs", FOLDER, "")),
+        ("/drive/v3/files/notes", _) => Reply::bytes("text/plain", &b"notes"[..]),
+        ("/drive/v3/files/paper", _) if request.query("alt").as_deref() == Some("media") => Reply::bytes("application/pdf", crate::quick_look::pdf::tests::sample(1)),
+        ("/drive/v3/files/paper", _) => Reply::json(entry("paper", "paper.pdf", "application/pdf", r#","size":"900""#)),
         ("/drive/v3/files/report-a", _) => Reply::bytes("text/plain", &b"A bytes"[..]),
         ("/drive/v3/files/report-b", _) => Reply::bytes("text/plain", &b"B bytes"[..]),
         ("/drive/v3/files/photo", _) => Reply::bytes("image/png", png()),
@@ -95,6 +101,14 @@ pub(super) fn quick_look(view: &Entity<Workspace>, cx: &mut VisualTestContext, p
         std::thread::sleep(std::time::Duration::from_millis(10));
     }
     panic!("Quick Look did not load {path}");
+}
+
+/// The whole of the selectable text `id`, as a double-click selects it.
+fn selected_text(view: &Entity<Workspace>, cx: &mut VisualTestContext, id: &'static str) -> Option<String> {
+    let at = cx.debug_bounds(id)?.center();
+    cx.simulate_event(gpui::MouseDownEvent { button: gpui::MouseButton::Left, position: at, modifiers: gpui::Modifiers::default(), click_count: 2, first_mouse: false });
+    cx.simulate_event(gpui::MouseUpEvent { button: gpui::MouseButton::Left, position: at, modifiers: gpui::Modifiers::default(), click_count: 2 });
+    view.read_with(cx, |workspace, _| workspace.text_selection.as_ref().and_then(|selection| selection.selected()).map(str::to_owned))
 }
 
 /// The file the transfers left at `path`, or what the window said instead.
@@ -175,6 +189,9 @@ fn journey(cx: &mut TestAppContext, boxbox: Option<&BoxBoxServer>) {
     cx.simulate_keystrokes("escape");
     assert_eq!(quick_look(&view, cx, "my-drive/plan"), "pdf Plan: 1 pages");
     cx.simulate_keystrokes("escape");
+    // A shortcut named Paper keeps its name and shows its target's pages, by the target's type.
+    assert_eq!(quick_look(&view, cx, "my-drive/s-paper"), "pdf Paper: 1 pages");
+    cx.simulate_keystrokes("escape");
     // A form has no file: Quick Look says why, and Enter opens it in Google Drive.
     let survey = quick_look(&view, cx, "my-drive/survey");
     assert!(survey.starts_with("other Survey: Google Drive has no file version"), "{survey}");
@@ -197,10 +214,16 @@ fn journey(cx: &mut TestAppContext, boxbox: Option<&BoxBoxServer>) {
         std::thread::sleep(std::time::Duration::from_millis(10));
     }
     assert!(view.read_with(cx, |workspace, cx| workspace.details_preview.read(cx).claims()), "the Doc's first page shows");
-    assert!(cx.debug_bounds("details-open-web").is_none());
+    assert!(cx.debug_bounds("details-open-web").is_none() && cx.debug_bounds("details-web-reason").is_none());
+    // Beside the button, the panel says why, as Quick Look does.
+    select(&view, cx, "my-drive/locked");
+    assert_eq!(selected_text(&view, cx, "details-web-reason").as_deref(), Some("Its owner turned off downloading, so it opens only in Google Drive."));
     select(&view, cx, "my-drive/survey");
+    let reason = selected_text(&view, cx, "details-web-reason").unwrap_or_default();
+    assert!(reason.starts_with("Google Drive has no file version"), "{reason}");
     click(cx, "details-open-web");
     assert_eq!(cx.opened_url().as_deref(), Some("https://drive.google.com/file/d/survey/view"));
+    assert!(view.read_with(cx, |workspace, _| workspace.text_selection.is_none()));
     view.update(cx, |workspace, cx| {
         workspace.preferences.details_panel = false;
         cx.notify();
@@ -249,6 +272,19 @@ fn journey(cx: &mut TestAppContext, boxbox: Option<&BoxBoxServer>) {
     let staged = crate::media::prepare_file(&api, &plan).unwrap();
     assert_eq!(staged.file_name().unwrap(), "Plan.docx");
     std::fs::remove_dir_all(staged.parent().unwrap()).unwrap();
+
+    // Ctrl+D downloads through the same transfer: the Doc as Plan.docx, and a folder item by item.
+    let saved = fixture.root.join("saved");
+    std::fs::create_dir(&saved).unwrap();
+    open_drive(&view, cx, &api);
+    for path in ["my-drive/plan", "my-drive/docs"] {
+        select(&view, cx, path);
+        cx.simulate_keystrokes("ctrl-d");
+        cx.simulate_path_prompt_response(|_| Some(vec![saved.clone()]));
+        wait_for_transfers(&view, cx);
+    }
+    assert!(landed(&view, cx, &saved.join("Plan.docx")).starts_with("plan as application/vnd.openxmlformats"));
+    assert_eq!(landed(&view, cx, &saved.join("Docs").join("notes.txt")), "notes");
 
     if let Some(boxbox) = boxbox {
         assert!(boxbox.requests().is_empty(), "the BoxBox server heard: {:?}", boxbox.requests());

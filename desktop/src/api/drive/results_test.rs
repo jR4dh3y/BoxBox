@@ -43,7 +43,7 @@ fn a_result_converts_opens_and_copies_out_as_from_its_folder() {
 
     // A Doc is a PDF to look at and a DOCX to keep, and opens in Google Drive.
     let plan = &found[0];
-    assert_eq!(drive.representation(plan, Purpose::Preview).mime_type, "application/pdf");
+    assert_eq!(drive.representation(plan, Purpose::Preview).mime_type.as_deref(), Some("application/pdf"));
     let copy = drive.representation(plan, Purpose::Copy);
     assert_eq!((copy.name.as_str(), copy.form), ("Plan.docx", Form::Export));
     assert_eq!(drive.web_link(&plan.path).as_deref(), Some("https://drive.google.com/file/d/plan/view"));
