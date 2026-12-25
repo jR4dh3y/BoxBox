@@ -45,6 +45,9 @@ pub(crate) enum Behaviour {
     FailSecondUploadChunkOnce,
     /// Another client adds `new.jpg` to a folder while its first file downloads.
     AddsDuringMove,
+    /// Another client renames the file being downloaded to `old.txt`, and
+    /// `other.txt` to its name.
+    SwapsDuringMove,
 }
 
 /// A BoxBox server holding one drive, `media`, in memory, its folders kept
@@ -156,6 +159,15 @@ fn serve(
                     files.lock().unwrap().entry(format!("{folder}/new.jpg")).or_insert_with(|| b"new".to_vec());
                 }
             }
+            if behaviour == Behaviour::SwapsDuringMove {
+                let mut held = files.lock().unwrap();
+                if let Some(original) = held.remove(&name) {
+                    held.insert("old.txt".into(), original);
+                    if let Some(other) = held.remove("other.txt") {
+                        held.insert(name.clone(), other);
+                    }
+                }
+            }
             data
         }) {
             Some(data) if behaviour == Behaviour::CutsDownloads => {
@@ -249,6 +261,21 @@ fn moved(job: &Job) -> (Vec<Question>, Outcome, (u64, u64)) {
         run(job, &ask).unwrap()
     });
     (asked.into_inner(), outcome, (progress.done(), progress.total()))
+}
+
+#[test]
+fn a_move_from_a_server_keeps_the_file_that_took_the_name_of_the_one_it_downloaded() {
+    let (root, home) = local(&[]);
+    let server = FakeServer::start(&[("a.txt", "the original file"), ("other.txt", "never copied")], Behaviour::SwapsDuringMove);
+    let api = server.api();
+    let job = Job { mode: Mode::Move, items: vec![(api.clone(), api.stat("media/a.txt").unwrap())], destination: home, parent: "home".into() };
+    let (asked, outcome, _) = moved(&job);
+    assert_eq!(fs::read_to_string(root.0.join("a.txt")).unwrap(), "the original file");
+    assert_eq!((server.file("a.txt").as_deref(), server.file("old.txt").as_deref()), (Some(&b"never copied"[..]), Some(&b"the original file"[..])), "both stay on the server");
+    let [Question::Unavailable { name, reason }] = asked.as_slice() else { panic!("one note: {asked:?}") };
+    assert_eq!((name.as_str(), reason.as_str()), ("a.txt", "“a.txt” changed while BoxBox was moving it, so the original was kept. The copy may be out of date."));
+    assert_eq!(outcome, Outcome { done: 0, skipped: 1, kept: Vec::new() });
+    assert!(!server.requests().iter().any(|line| line.starts_with("DELETE")), "nothing was deleted: {:?}", server.requests());
 }
 
 #[test]

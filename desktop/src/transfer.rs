@@ -85,6 +85,19 @@ pub struct Outcome {
     pub kept: Vec<String>,
 }
 
+/// A move copied an item, then found its original changed, or another item
+/// at its path, so it kept the original.
+#[derive(Debug)]
+struct ChangedMeanwhile(String);
+
+impl std::fmt::Display for ChangedMeanwhile {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(formatter, "“{}” changed while BoxBox was moving it, so the original was kept. The copy may be out of date.", self.0)
+    }
+}
+
+impl std::error::Error for ChangedMeanwhile {}
+
 /// How `transfer_one` left an item.
 enum Moved {
     Whole,
@@ -486,6 +499,11 @@ impl Run<'_> {
                 self.leave_out(name, unavailable.to_string(), true)?;
                 return Ok(None);
             }
+            // The copy is made and the original stays; a retry cannot change that.
+            if let Some(changed) = error.chain().find_map(|cause| cause.downcast_ref::<ChangedMeanwhile>()) {
+                self.leave_out(name, changed.to_string(), true)?;
+                return Ok(None);
+            }
             let answer = match self.policy.failure {
                 Some(answer) => answer,
                 None => {
@@ -519,8 +537,8 @@ impl Run<'_> {
                     // Another filesystem on the same provider, such as a USB drive.
                     Err(error) if crosses_devices(&error) && item.is_dir && !is_link(source, &item.path) => Ok(Moved::Walk),
                     Err(error) if crosses_devices(&error) => {
-                        dest.copy(&item.path, &target).with_context(|| format!("cannot copy {}", item.name))?;
-                        dest.delete(&item.path, true).with_context(|| format!("cannot remove the original {}", item.name))?;
+                        let copy = || dest.copy(&item.path, &target).with_context(|| format!("cannot copy {}", item.name));
+                        move_by_copy(source, item, copy, || dest.delete(&item.path, true).with_context(|| format!("cannot remove the original {}", item.name)))?;
                         Ok(Moved::Whole)
                     }
                     Err(error) => Err(error).with_context(|| format!("cannot move {}", item.name)),
@@ -529,15 +547,15 @@ impl Run<'_> {
         }
         // A folder moved to another provider is walked (`put`), so only a file gets here to be removed.
         anyhow::ensure!(job.mode == Mode::Copy || !item.is_dir, "{} is a folder, which a move walks", item.name);
-        Self::between_providers(job, fat, source, item, parent, name)?;
-        // Across providers a move is a copy, then the original goes: to Trash
-        // where there is one, else for good.
-        if job.mode == Mode::Move {
-            crate::progress::check()?;
-            match source.capabilities().trash {
-                true => source.move_to_trash(&item.path).map(|_| ()).with_context(|| format!("cannot move {} to Trash", item.name))?,
-                false => source.delete(&item.path, true).with_context(|| format!("cannot delete {}", item.name))?,
-            }
+        let copy = || Self::between_providers(job, fat, source, item, parent, name);
+        match job.mode {
+            Mode::Copy => copy()?,
+            // Across providers a move is a copy, then the original goes: to
+            // Trash where there is one, else for good.
+            Mode::Move => move_by_copy(source, item, copy, || match source.capabilities().trash {
+                true => source.move_to_trash(&item.path).map(drop).with_context(|| format!("cannot move {} to Trash", item.name)),
+                false => source.delete(&item.path, true).with_context(|| format!("cannot delete {}", item.name)),
+            })?,
         }
         Ok(Moved::Whole)
     }
@@ -746,6 +764,19 @@ fn tree_size(path: &Path) -> u64 {
     bytes
 }
 
+/// A move as a copy, then the original's removal. The original goes only
+/// while it is still the item that was copied: one that changed, or another
+/// item renamed to its path meanwhile, was never copied and stays.
+fn move_by_copy(source: &Api, item: &FileInfo, copy: impl FnOnce() -> Result<()>, remove: impl FnOnce() -> Result<()>) -> Result<()> {
+    let before = source.fingerprint(item)?;
+    copy()?;
+    crate::progress::check()?;
+    if !source.unchanged(item, &before)? {
+        return Err(ChangedMeanwhile(item.name.clone()).into());
+    }
+    remove()
+}
+
 fn crosses_devices(error: &anyhow::Error) -> bool {
     error.chain().any(|cause| cause.downcast_ref::<std::io::Error>().is_some_and(|io| io.kind() == std::io::ErrorKind::CrossesDevices))
 }
@@ -940,6 +971,50 @@ mod tests {
         assert_eq!(run(&job(&api, Mode::Move, &["src/docs"], "dst"), &ask).unwrap().skipped, 0);
         assert!(root.0.join("dst/docs/sub/a.txt").is_file());
         assert!(!root.0.join("src/docs").exists());
+    }
+
+    /// Home with `files`, and a Desktop on another filesystem, as a USB drive
+    /// mounted there is; `None` where the temporary folders share one.
+    #[cfg(target_os = "linux")]
+    fn across_filesystems(files: &[&str]) -> Option<(Fixture, Fixture, Arc<Api>)> {
+        let other = Fixture(Path::new("/dev/shm").join(format!("boxbox-transfer-test-{}-{}", std::process::id(), next_stage())));
+        fs::create_dir_all(&other.0).ok()?;
+        let (root, _) = fixture(files);
+        if same_device(&root.0, &other.0) {
+            return None;
+        }
+        std::os::unix::fs::symlink(&other.0, root.0.join("Desktop")).unwrap();
+        let api = Arc::new(Api::local_with_root(root.0.clone()).unwrap());
+        Some((root, other, api))
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_move_across_filesystems_deletes_only_the_file_it_copied() {
+        let Some((root, other, api)) = across_filesystems(&["a.txt", "b.txt"]) else {
+            eprintln!("/dev/shm shares the temporary folder's filesystem; nothing to cross");
+            return;
+        };
+        let renamed = api.rename("home/a.txt", "desktop/a.txt").unwrap_err();
+        assert!(crosses_devices(&renamed), "the move copies: {renamed:#}");
+        let item = api.stat("home/a.txt").unwrap();
+        // While it is copied, a.txt is renamed away and b.txt takes its name.
+        let copy = || {
+            api.copy("home/a.txt", "desktop/a.txt")?;
+            fs::rename(root.0.join("a.txt"), root.0.join("old.txt"))?;
+            fs::rename(root.0.join("b.txt"), root.0.join("a.txt"))?;
+            Ok(())
+        };
+        let error = move_by_copy(&api, &item, copy, || api.delete("home/a.txt", true)).unwrap_err();
+        assert_eq!(error.to_string(), "“a.txt” changed while BoxBox was moving it, so the original was kept. The copy may be out of date.");
+        let read = |path: PathBuf| fs::read_to_string(path).unwrap();
+        assert_eq!((read(root.0.join("a.txt")), read(root.0.join("old.txt")), read(other.0.join("a.txt"))), ("b.txt".into(), "a.txt".into(), "a.txt".into()), "the file that took its name stays");
+
+        // Unchanged, the move removes what it copied.
+        let ask = |question, _| panic!("unexpected question: {question:?}");
+        let job = Job { mode: Mode::Move, items: vec![(api.clone(), api.stat("home/old.txt").unwrap())], destination: api.clone(), parent: "desktop".into() };
+        assert_eq!(run(&job, &ask).unwrap().done, 1);
+        assert!(!root.0.join("old.txt").exists() && other.0.join("old.txt").is_file());
     }
 
     #[test]
