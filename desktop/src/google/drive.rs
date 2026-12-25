@@ -1,18 +1,23 @@
 //! Google's Drive API v3 as a Drive engine: the requests, and Drive's JSON
-//! parsed into `DriveFile`s at the boundary.
+//! parsed into `DriveFile`s at the boundary. Uploads are in `upload`.
+
+mod upload;
+#[cfg(test)]
+mod upload_test;
 
 use std::collections::HashMap;
 use std::io::Read;
+use std::path::Path;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use anyhow::{Context as _, Result};
 use serde::Deserialize;
 
 use super::session::Session;
-use super::{query, read_json, Rejected};
+use super::{query, read_json, Rejected, Scope};
 use crate::api::drive::search::{Page, Query};
-use crate::api::drive::{Bytes, DriveEngine, DriveFile, Gone, Offers, Quota, Shortcut};
-use crate::api::{Unavailable, WebOnly};
+use crate::api::drive::{Bytes, DriveEngine, DriveFile, Gone, Offers, Quota, Shortcut, UploadTo};
+use crate::api::{Unavailable, Upload, WebOnly};
 
 /// Only what BoxBox uses of each item.
 const FILE_FIELDS: &str = "id,name,mimeType,size,modifiedTime,webViewLink,thumbnailLink,resourceKey,owners(displayName,emailAddress),capabilities(canDownload),shortcutDetails(targetId,targetMimeType,targetResourceKey),parents";
@@ -31,11 +36,13 @@ pub(crate) struct DriveV3 {
     /// The resource key of each item that has one, by ID, as listings gave
     /// them. An item shared by link may need its key to be reached.
     resource_keys: Mutex<HashMap<String, String>>,
+    /// IDs Google gave for items not made yet, so a create sent twice makes one.
+    fresh_ids: Mutex<Vec<String>>,
 }
 
 impl DriveV3 {
     pub(crate) fn new(session: Arc<Session>) -> Self {
-        Self { session, agent: super::agent(), resource_keys: Mutex::default() }
+        Self { session, agent: super::agent(), resource_keys: Mutex::default(), fresh_ids: Mutex::default() }
     }
 
     fn url(&self, path: &str) -> String {
@@ -167,12 +174,24 @@ impl DriveEngine for DriveV3 {
         self.all(&format!("'{folder}' in parents and trashed = false"), Some(folder))
     }
 
+    fn named(&self, folder: &str, name: &str) -> Result<Vec<DriveFile>> {
+        self.all(&format!("'{folder}' in parents and name = {} and trashed = false", query::literal(name)), Some(folder))
+    }
+
     fn shared_with_me(&self) -> Result<Vec<DriveFile>> {
         self.all(query::SHARED_WITH_ME, None)
     }
 
     fn search(&self, search: &Query, page: Option<&str>) -> Result<Page> {
         self.page(&query::build(search), search.parent.as_deref(), SEARCH_PAGE_SIZE, page)
+    }
+
+    fn create_folder(&self, parent: &str, name: &str) -> Result<DriveFile> {
+        self.make_folder(parent, name)
+    }
+
+    fn upload(&self, source: &Path, to: UploadTo<'_>) -> Result<DriveFile> {
+        self.upload_file(source, to)
     }
 
     fn get(&self, id: &str) -> Result<DriveFile> {
@@ -229,7 +248,11 @@ impl DriveEngine for DriveV3 {
     }
 
     fn offers(&self) -> Offers {
-        Offers { thumbnails: true, search: true }
+        let upload = match self.session.scope() {
+            Some(Scope::Write) => Upload::Yes,
+            Some(Scope::Read) | None => Upload::AfterConsent,
+        };
+        Offers { thumbnails: true, search: true, upload }
     }
 }
 
@@ -242,7 +265,7 @@ struct WireList {
     files: Vec<WireFile>,
 }
 
-#[derive(Deserialize)]
+#[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct WireFile {
     id: String,
@@ -268,9 +291,12 @@ struct WireFile {
     /// The folder it is in, when this account can see it.
     #[serde(default)]
     parents: Vec<String>,
+    /// Asked for only after an upload, to confirm what arrived.
+    #[serde(default)]
+    md5_checksum: Option<String>,
 }
 
-#[derive(Deserialize)]
+#[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct WireOwner {
     #[serde(default)]
@@ -279,13 +305,13 @@ struct WireOwner {
     email_address: Option<String>,
 }
 
-#[derive(Deserialize)]
+#[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct WireCapabilities {
     can_download: bool,
 }
 
-#[derive(Deserialize)]
+#[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct WireShortcut {
     target_id: String,

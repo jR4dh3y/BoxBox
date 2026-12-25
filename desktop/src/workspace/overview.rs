@@ -173,7 +173,8 @@ impl Storage {
                     Some(drive) if drive.total_bytes > 0 => usage(drive),
                     _ => DriveState::Status { status: "Connected".into(), size: None },
                 },
-                read_only: !api.capabilities().writable,
+                // Copies come in, once the person allows it.
+                read_only: !api.capabilities().takes_copies(),
                 origin: Some(account.account_email.clone().into()),
                 device: None,
                 fs_type: None,

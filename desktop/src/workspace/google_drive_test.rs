@@ -154,7 +154,7 @@ fn my_drive_opens_and_lists_by_id_without_asking_the_server(cx: &mut TestAppCont
     settle(cx);
     let info = entry(&view, cx).info();
     assert_eq!((info.name.to_string(), info.origin.map(|origin| origin.to_string())), (DIRECT_LABEL.to_string(), Some("ann@example.com".to_string())));
-    assert!(info.read_only);
+    assert!(!info.read_only, "copies come in once the person allows it");
 
     // The sidebar row after the server's drive opens My Drive in this pane.
     click(cx, "sidebar-server-1");
@@ -182,7 +182,7 @@ fn my_drive_opens_and_lists_by_id_without_asking_the_server(cx: &mut TestAppCont
     let back = view.read_with(cx, |workspace, _| workspace.pane().history().0.remove(0));
     assert_eq!(view.read_with(cx, |workspace, _| workspace.place_label(PaneTarget(workspace.pane().id), &back)), "My Drive");
 
-    // Read-only: nothing is created.
+    // Nothing is created in place.
     cx.simulate_keystrokes("ctrl-shift-n");
     view.read_with(cx, |workspace, _| assert!(workspace.operation_dialog.is_none()));
     assert!(notices(&view, cx).contains(&"This location is read-only or unavailable".to_string()));

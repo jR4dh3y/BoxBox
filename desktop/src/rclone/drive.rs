@@ -23,7 +23,7 @@ use super::rcd::{Rcd, Refusal, Start};
 use super::{Locked, NotInRclone, Removed};
 use crate::api::drive::search::{Page, Query};
 use crate::api::drive::{Bytes, DriveEngine, DriveFile, Filling, Gone, Offers, Quota, Shortcut, FOLDER, SHORTCUT};
-use crate::api::{Unavailable, WebOnly};
+use crate::api::{Unavailable, Upload, WebOnly};
 use crate::transfer::TempDir;
 
 /// The provider's name for the top of a drive, as Drive's own `root` is.
@@ -185,8 +185,10 @@ impl DriveEngine for RcloneEngine {
         anyhow::bail!("rclone gives no thumbnails")
     }
 
+    // Read-only: rclone's by-path writes would meet a same-named file
+    // rather than keep both, and nothing here checks what arrived.
     fn offers(&self) -> Offers {
-        Offers { thumbnails: false, search: false }
+        Offers { thumbnails: false, search: false, upload: Upload::No }
     }
 }
 
@@ -650,6 +652,8 @@ mod tests {
         assert_eq!((drive.total_bytes, drive.used_bytes, drive.display_name()), (15_000_000_000, 2_500_000, "Personal Drive"));
         let can = api.capabilities();
         assert!(can.download && !can.thumbnails && !can.search && !can.filters && !can.writable && !can.unique_names, "{can:?}");
+        assert!(can.upload == crate::api::Upload::No && !can.takes_copies(), "nothing is copied in through rclone");
+        assert!(drive.read_only);
         assert!(api.thumbnail("my-drive/dupB", 64, 64).is_err());
         assert_eq!(inputs(&rclone, "operations/about"), [json!({"fs": "Personal Drive,root_folder_id=root:"})]);
     }

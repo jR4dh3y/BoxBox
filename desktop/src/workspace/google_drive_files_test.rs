@@ -70,7 +70,7 @@ fn google() -> FakeServer {
 }
 
 fn endpoints(google: &FakeServer) -> Endpoints {
-    Endpoints { authorize: format!("{}/auth", google.url), token: format!("{}/token", google.url), revoke: format!("{}/revoke", google.url), drive: format!("{}/drive/v3", google.url) }
+    Endpoints::fake(&google.url)
 }
 
 fn index_of(view: &Entity<Workspace>, cx: &mut VisualTestContext, path: &str) -> usize {
@@ -274,13 +274,13 @@ fn journey(cx: &mut TestAppContext, boxbox: Option<&BoxBoxServer>) {
     copy_home(&view, cx, &api, "my-drive/report-a");
     for _ in 0..300 {
         cx.run_until_parked();
-        if view.read_with(cx, |workspace, _| !workspace.transfer_questions.is_empty()) {
+        if view.read_with(cx, |workspace, _| !workspace.questions.is_empty()) {
             break;
         }
         std::thread::sleep(std::time::Duration::from_millis(10));
     }
     view.read_with(cx, |workspace, _| {
-        let question = &workspace.transfer_questions.front().expect("the name is taken").question;
+        let question = &workspace.transfer_question().expect("the name is taken").question;
         assert!(matches!(question, crate::transfer::Question::Conflict { name, .. } if name == "report.txt"), "{question:?}");
     });
     settle(cx);
@@ -380,9 +380,12 @@ fn two_transfers_each_get_their_own_answers_while_the_window_opens_other_folders
         for _ in 0..500 {
             cx.run_until_parked();
             let questions = view.read_with(cx, |workspace, _| {
-                workspace.transfer_questions.iter().map(|pending| match &pending.question {
-                    crate::transfer::Question::Conflict { name, .. } => (pending.job, name.clone()),
-                    question => panic!("only names meet here: {question:?}"),
+                workspace.questions.iter().map(|asked| match asked {
+                    super::transfers::Asked::Transfer(pending) => match &pending.question {
+                        crate::transfer::Question::Conflict { name, .. } => (pending.job, name.clone()),
+                        question => panic!("only names meet here: {question:?}"),
+                    },
+                    super::transfers::Asked::AddFiles(_) => panic!("nothing goes into Google Drive here"),
                 }).collect::<Vec<_>>()
             });
             if questions.len() == count {
