@@ -151,7 +151,7 @@ impl Known {
     }
 
     fn facts(&self) -> formats::Facts<'_> {
-        formats::Facts { name: &self.name, mime_type: &self.mime_type, can_download: self.can_download, too_large: &self.too_large }
+        formats::Facts { name: &self.name, extension: None, mime_type: &self.mime_type, can_download: self.can_download, too_large: &self.too_large }
     }
 
     /// Whether it lists as a folder: one, or a shortcut to one.
@@ -246,12 +246,43 @@ impl DriveApi {
         }
         let entries: Vec<twins::Entry<'_>> = known.iter().map(|(id, entry)| entry.twin_entry(id)).collect();
         let mut twins = twins::twins(&entries);
-        let mut cache = self.known();
-        for (id, mut entry) in known {
-            entry.twin = twins.remove(&id);
-            remember(&mut cache, id, entry);
+        let listed: Vec<&str> = known.iter().map(|(id, _)| id.as_str()).collect();
+        let targets: Vec<String> = known
+            .iter()
+            .filter_map(|(_, entry)| entry.shortcut.as_ref())
+            .filter(|shortcut| shortcut.target_mime_type.as_deref() != Some(FOLDER) && !listed.contains(&shortcut.target_id.as_str()))
+            .map(|shortcut| shortcut.target_id.clone())
+            .collect();
+        {
+            let mut cache = self.known();
+            for (id, mut entry) in known {
+                entry.twin = twins.remove(&id);
+                remember(&mut cache, id, entry);
+            }
         }
+        self.refresh_targets(targets);
         Ok(items)
+    }
+
+    /// Reads again the file shortcuts' targets BoxBox already holds, so a
+    /// refresh sees an owner turn downloading back on. A remembered export
+    /// refusal lasts while the target is unchanged. One that is gone is
+    /// forgotten, so using its shortcut explains it.
+    fn refresh_targets(&self, targets: Vec<String>) {
+        for id in targets {
+            let Some(twin) = self.known().get(&id).map(|held| held.twin.clone()) else { continue };
+            match self.engine.get(&id).and_then(|file| check("", file)) {
+                Ok((fresh, _, mut entry)) if fresh == id => {
+                    entry.twin = twin;
+                    remember(&mut self.known(), fresh, entry);
+                }
+                Err(error) if error.downcast_ref::<Gone>().is_some() => {
+                    self.known().remove(&id);
+                }
+                Ok(_) => log::debug!("Google Drive answered for {id} with another item"),
+                Err(error) => log::debug!("cannot refresh the shortcut target {id}: {error:#}"),
+            }
+        }
     }
 
     pub(super) fn stat(&self, path: &str) -> Result<FileInfo> {
@@ -480,14 +511,15 @@ impl DriveApi {
     pub(super) fn representation(&self, item: &FileInfo, purpose: Purpose) -> Representation {
         let Some(known) = self.known_at(&item.path) else {
             let mime_type = if item.is_dir { FOLDER } else { "application/octet-stream" };
-            return formats::represent(&formats::Facts { name: &item.name, mime_type, can_download: true, too_large: &[] }, purpose);
+            return formats::represent(&formats::Facts { name: &item.name, extension: None, mime_type, can_download: true, too_large: &[] }, purpose);
         };
         let Some(shortcut) = &known.shortcut else { return formats::represent(&known.facts(), purpose) };
         match self.known().get(&shortcut.target_id) {
-            Some(target) => formats::represent(&formats::Facts { name: &known.name, ..target.facts() }, purpose),
+            // Under its own name, with its target's extension, so its app opens it.
+            Some(target) => formats::represent(&formats::Facts { name: &known.name, extension: formats::extension_of(&target.name), ..target.facts() }, purpose),
             None => {
                 let mime_type = shortcut.target_mime_type.as_deref().unwrap_or("application/octet-stream");
-                formats::represent(&formats::Facts { name: &known.name, mime_type, can_download: true, too_large: &[] }, purpose)
+                formats::represent(&formats::Facts { name: &known.name, extension: None, mime_type, can_download: true, too_large: &[] }, purpose)
             }
         }
     }
