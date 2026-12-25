@@ -270,7 +270,7 @@ fn a_file_shortcut_adds_its_targets_size_to_the_progress() {
     assert_eq!(measured, 5, "the shortcut lists without a size");
     let outcome = progress.scope(|| run(&job, &|question, _| panic!("nothing to ask: {question:?}"))).unwrap();
     assert_eq!(outcome.done, 2);
-    assert_eq!(std::fs::metadata(scratch.0.join("Big link")).unwrap().len(), 300_000);
+    assert_eq!(std::fs::metadata(scratch.0.join("Big link.bin")).unwrap().len(), 300_000);
     assert_eq!((progress.done(), progress.total()), (300_005, 300_005), "the bar ends full, not before");
 }
 
@@ -298,10 +298,31 @@ fn a_shortcut_whose_target_went_since_it_was_looked_up_is_explained() {
     });
     assert!(matches!(&asked[..], [Question::Unavailable { name, reason }] if name == "Paper" && reason.contains("can no longer open")), "{asked:?}");
     assert_eq!(outcome.skipped, 1);
-    assert!(!scratch.0.join("Paper").exists());
+    assert!(!scratch.0.join("Paper.pdf").exists());
     // What BoxBox knew of the target is gone too, so the next look asks Google.
     let error = drive.resolve(&paper).unwrap_err();
     assert_eq!(crate::api::unavailable(&error), Some(crate::api::Unavailable::BrokenShortcut), "{error:#}");
+}
+
+#[test]
+fn a_file_shortcut_is_staged_and_copied_with_its_targets_extension() {
+    let server = FakeServer::start(|request| match (request.path(), request.query("alt").as_deref()) {
+        ("/drive/v3/files", _) => listing(&[shortcut("s-paper", "Paper", "paper", "application/pdf")]),
+        ("/drive/v3/files/paper", Some("media")) => Reply::bytes("application/pdf", &b"paper"[..]),
+        ("/drive/v3/files/paper", _) => Reply::json(entry("paper", "paper.pdf", "application/pdf", r#","size":"5""#)),
+        _ => not_found(),
+    });
+    let (_session, drive) = signed_in(&server);
+    let paper = item(&drive, "my-drive", "s-paper");
+    // Its target not looked up yet, as when Open in App is the first thing done with it.
+    let staged = crate::media::prepare_file(&drive, &paper).unwrap();
+    assert_eq!((staged.file_name().unwrap().to_str().unwrap(), std::fs::read(&staged).unwrap()), ("Paper.pdf", b"paper".to_vec()));
+    std::fs::remove_dir_all(staged.parent().unwrap()).unwrap();
+    let (scratch, local) = home();
+    let job = Job { mode: Mode::Copy, items: vec![(drive.clone(), paper.clone())], destination: local, parent: "home".into() };
+    copied(&job, |question| panic!("nothing to ask: {question:?}"));
+    assert_eq!(read(&scratch, "Paper.pdf"), "paper");
+    assert_eq!(paper.name, "Paper", "the shortcut keeps its name in the window");
 }
 
 #[test]

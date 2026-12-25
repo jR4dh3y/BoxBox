@@ -29,6 +29,9 @@ pub fn prepare_file_at_most(api: &Api, item: &FileInfo, purpose: Purpose, limit:
     if let Some(path) = local_file(api, &item.path)? {
         return Ok(path);
     }
+    // A shortcut's target, looked up by ID, names the copy: `Paper.pdf`.
+    let item = &api.resolve(item)?;
+    ensure_file(item)?;
     let representation = api.representation(item, purpose);
     if let Some(unavailable) = representation.unavailable() {
         return Err(unavailable.into());
@@ -58,6 +61,12 @@ pub fn prepare_file_at_most(api: &Api, item: &FileInfo, purpose: Purpose, limit:
 
 /// Prepare a file and ask the platform's default application to open it.
 pub fn open_file(api: &Api, item: &FileInfo) -> Result<PathBuf> {
+    // As it is staged: a shortcut named `Tool` to `tool.exe` is a program.
+    #[cfg(windows)]
+    let item = &match api.is_local() {
+        true => item.clone(),
+        false => api.resolve(item)?,
+    };
     #[cfg(windows)]
     if !api.is_local() && crate::launch::program(Path::new(&safe_staged_name(&api.representation(item, Purpose::Copy).name))) {
         bail!("Download this program before running it");
