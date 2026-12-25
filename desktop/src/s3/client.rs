@@ -1,8 +1,9 @@
 //! The requests to one bucket, each signed for its region. Answers are read
 //! up to a limit, downloads stream, and uploads go up in parts of a fixed
 //! size, so memory stays flat whatever the file. A multipart upload or copy
-//! that fails or is cancelled is aborted, so it leaves no parts behind. A
-//! write counts as done only when the provider's answer says so.
+//! that fails or is cancelled is aborted, even when its bucket is removed
+//! meanwhile, so it leaves no parts behind. A write counts as done only
+//! when the provider's answer says so.
 
 use std::io::Read;
 use std::sync::{Arc, PoisonError, RwLock};
@@ -68,6 +69,14 @@ struct Expected<'a> {
     size: u64,
 }
 
+/// A multipart upload under way, by its upload ID. It keeps the keys it
+/// started with only to abort itself: Remove ends the client meanwhile,
+/// and its parts must still go. Nothing else is signed with them.
+struct Multipart {
+    id: String,
+    abort: Keys,
+}
+
 enum Body<'a> {
     Empty,
     Bytes(&'a [u8]),
@@ -119,7 +128,7 @@ impl Client {
 
     /// Drops the keys from this client and every copy of it: each request
     /// from now on, and each download under way, fails without reaching the
-    /// provider.
+    /// provider. Only a multipart upload under way still aborts itself.
     pub(crate) fn end(&self) {
         *self.keys.write().unwrap_or_else(PoisonError::into_inner) = None;
     }
@@ -234,10 +243,10 @@ impl Client {
             return self.put(key, &body);
         }
         let part_size = self.part_size.max(size.div_ceil(MAX_PARTS));
-        let id = self.start_multipart(key, vec![("content-type".into(), content_type(key))])?;
-        let sent = self.send_parts(key, &id, source, size, part_size).and_then(|parts| self.complete(key, &id, &parts, size));
+        let upload = self.start_multipart(key, vec![("content-type".into(), content_type(key))])?;
+        let sent = self.send_parts(key, &upload.id, source, size, part_size).and_then(|parts| self.complete(key, &upload.id, &parts, size));
         if sent.is_err() {
-            self.abort(key, &id);
+            self.abort(key, &upload);
         }
         sent
     }
@@ -261,9 +270,11 @@ impl Client {
     }
 
     /// Starts a multipart upload of an object that `headers` describe.
-    fn start_multipart(&self, key: &str, headers: Vec<(String, String)>) -> Result<String> {
+    fn start_multipart(&self, key: &str, headers: Vec<(String, String)>) -> Result<Multipart> {
+        let keys = self.keys()?;
         let call = Call::new("POST", Some(key), Action::Write).query("uploads", "").headers(headers).body(Body::Bytes(&[]));
-        xml::upload_id(&read_text(self.send(call)?)?)
+        let id = xml::upload_id(&read_text(self.signed(call, &keys)?)?)?;
+        Ok(Multipart { id, abort: keys })
     }
 
     /// Joins the parts into the object, unless the transfer was cancelled
@@ -275,10 +286,11 @@ impl Client {
         self.confirmed(call, Expected { root: "CompleteMultipartUploadResult", etag: false, key, size })
     }
 
-    /// Drops an unfinished upload's parts. It runs after a failure or a
-    /// cancel, so its own failure is only logged.
-    fn abort(&self, key: &str, id: &str) {
-        if let Err(error) = self.send(Call::new("DELETE", Some(key), Action::Delete).query("uploadId", id)) {
+    /// Drops an unfinished upload's parts, with the keys it started with,
+    /// so the parts go even when the bucket was removed meanwhile. It runs
+    /// after a failure or a cancel, so its own failure is only logged.
+    fn abort(&self, key: &str, upload: &Multipart) {
+        if let Err(error) = self.signed(Call::new("DELETE", Some(key), Action::Delete).query("uploadId", upload.id.as_str()), &upload.abort) {
             log::warn!("the storage provider did not abort an upload to {key}: {error:#}");
         }
     }
@@ -294,10 +306,10 @@ impl Client {
             return self.confirmed(call, Expected { root: "CopyObjectResult", etag: true, key: to, size });
         }
         let original = self.head(from)?.ok_or(Problem::Gone)?;
-        let id = self.start_multipart(to, original.stored)?;
-        let copied = self.copy_parts(&source, to, &id, original.size).and_then(|parts| self.complete(to, &id, &parts, original.size));
+        let upload = self.start_multipart(to, original.stored)?;
+        let copied = self.copy_parts(&source, to, &upload.id, original.size).and_then(|parts| self.complete(to, &upload.id, &parts, original.size));
         if copied.is_err() {
-            self.abort(to, &id);
+            self.abort(to, &upload);
         }
         copied
     }
@@ -346,8 +358,18 @@ impl Client {
         }
     }
 
+    /// The keys every request signs with, until `end` drops them.
+    fn keys(&self) -> Result<Keys> {
+        self.keys.read().unwrap_or_else(PoisonError::into_inner).clone().ok_or_else(|| Problem::Removed.into())
+    }
+
     fn send(&self, call: Call<'_>) -> Result<ureq::Response> {
-        let keys = self.keys.read().unwrap_or_else(PoisonError::into_inner).clone().ok_or(Problem::Removed)?;
+        let keys = self.keys()?;
+        self.signed(call, &keys)
+    }
+
+    /// Sends `call` signed with `keys`.
+    fn signed(&self, call: Call<'_>, keys: &Keys) -> Result<ureq::Response> {
         let address = self.bucket.address(call.key);
         let query = sigv4::query(&call.query);
         let url = if query.is_empty() { address.url.clone() } else { format!("{}?{query}", address.url) };
@@ -359,7 +381,7 @@ impl Client {
         let mut headers = vec![("host", address.host.clone()), ("x-amz-content-sha256", payload.clone()), ("x-amz-date", sigv4::amz_date(time))];
         headers.extend(call.headers.iter().map(|(name, value)| (name.as_str(), value.clone())));
         let signed = sigv4::Request { method: call.method, path: &address.path, query: &call.query, headers: &headers, payload: &payload };
-        let authorization = sigv4::authorization(&signed, &sigv4::Scope { region: self.bucket.region(), service: "s3", time }, &keys);
+        let authorization = sigv4::authorization(&signed, &sigv4::Scope { region: self.bucket.region(), service: "s3", time }, keys);
         let request = headers.iter().fold(self.agent.request(call.method, &url), |request, (name, value)| request.set(name, value)).set("authorization", &authorization);
         let answer = match call.body {
             Body::Empty => request.call(),

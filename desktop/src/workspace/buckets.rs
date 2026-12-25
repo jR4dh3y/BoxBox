@@ -333,13 +333,17 @@ impl Workspace {
         self.settings_panel.error = reason;
     }
 
-    /// The provider picked in the dialog; a test from before no longer holds.
+    /// The provider picked in the dialog; a test from before no longer
+    /// holds. A Save under way keeps the provider it tested, so its picker
+    /// is disabled, and picking the provider shown changes nothing.
     pub(crate) fn choose_bucket_service(&mut self, kind: Kind, cx: &mut Context<Self>) {
-        if let Some(SettingsDialog::Bucket(dialog)) = &mut self.settings_panel.dialog {
-            dialog.service = kind;
-            dialog.test = BucketTest::Idle;
-            self.pending_field_focus = Some(first_field(kind));
+        let Some(SettingsDialog::Bucket(dialog)) = &mut self.settings_panel.dialog else { return };
+        if dialog.service == kind || dialog.test.saving() {
+            return;
         }
+        dialog.service = kind;
+        dialog.test = BucketTest::Idle;
+        self.pending_field_focus = Some(first_field(kind));
         self.settings_panel.error = None;
         cx.notify();
     }

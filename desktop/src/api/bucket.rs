@@ -16,7 +16,7 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context as _, Result};
 
 use super::drive::{display_name, formats};
-use super::{DriveStats, FileInfo, Hidden, MountPoint, Representation, RootKind};
+use super::{DriveStats, FileInfo, Hidden, MountPoint, ObjectLocation, Representation, RootKind};
 use crate::s3::{Client, Problem};
 
 /// The one drive a bucket has here.
@@ -65,6 +65,16 @@ impl BucketApi {
 
     pub(super) fn host(&self) -> &str {
         self.client.bucket().host()
+    }
+
+    /// The object or folder `path` names, as any connection to this bucket would reach it.
+    pub(super) fn location(&self, path: &str) -> Option<ObjectLocation> {
+        let key = match path == ROOT {
+            true => self.prefix.trim_end_matches('/').to_string(),
+            false => self.key(path).ok()?,
+        };
+        let bucket = self.client.bucket();
+        Some(ObjectLocation { endpoint: bucket.endpoint(), bucket: bucket.name().to_string(), key })
     }
 
     pub(super) fn roots(&self) -> Vec<MountPoint> {

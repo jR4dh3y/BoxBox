@@ -259,8 +259,8 @@ impl Run<'_> {
         let Some(existing) = self.attempt_value(&item.name, || job.destination.existing(parent, &name, item.is_dir))? else { return Ok(()) };
         let mut over = None;
         if let Some(existing) = existing {
-            let itself = same && (existing.path == item.path || same_local_file(source, &item.path, &existing.path));
-            // Moved to where it already is, perhaps by another path: nothing to do.
+            let itself = (same && (existing.path == item.path || same_local_file(source, &item.path, &existing.path))) || same_object(source, &item.path, self.dest(), &existing.path);
+            // Moved to where it already is, perhaps by another path or another saved bucket: nothing to do.
             if itself && self.job.mode == Mode::Move {
                 return Ok(());
             }
@@ -281,7 +281,7 @@ impl Run<'_> {
                 Answer::Replace if self.dest().capabilities().replace == Replace::NewVersion => over = Some(existing),
                 Answer::Replace => {
                     // Replacing `A` with `A/A` would delete the item before it is copied.
-                    let holds = same && contains(source, &existing.path, &item.path);
+                    let holds = (same && contains(source, &existing.path, &item.path)) || object_within(source, &item.path, self.dest(), &existing.path);
                     let replace = || {
                         anyhow::ensure!(!holds, "“{name}” is inside the folder it would replace");
                         job.destination.delete(&existing.path, true)
@@ -396,7 +396,8 @@ impl Run<'_> {
     /// Whether `item` would go into `parent`, itself or inside it, which reports
     /// it as the item's failure.
     fn goes_into_itself(&mut self, source: &Arc<Api>, item: &FileInfo, parent: &str) -> Result<bool> {
-        if !same_provider(source, self.dest()) || !within(source, &item.path, parent) {
+        let inside = (same_provider(source, self.dest()) && within(source, &item.path, parent)) || object_within(self.dest(), parent, source, &item.path);
+        if !inside {
             return Ok(false);
         }
         let into_itself = || anyhow::bail!("“{}” cannot go inside itself", item.name);
@@ -686,6 +687,21 @@ fn within(api: &Api, folder: &str, path: &str) -> bool {
 fn same_local_file(api: &Api, left: &str, right: &str) -> bool {
     let identity = |path: &str| entry_identity(&api.entry_path(path).ok().flatten()?);
     identity(left).is_some_and(|left| identity(right) == Some(left))
+}
+
+/// Whether `path` on `source` and `other` on `destination` are one object,
+/// which two saved buckets can reach by two paths.
+fn same_object(source: &Api, path: &str, destination: &Api, other: &str) -> bool {
+    source.object_location(path).is_some_and(|here| destination.object_location(other) == Some(here))
+}
+
+/// Whether the object or folder `path` on `source` is the folder `folder`
+/// on `destination` or lies inside it, by where they really are.
+fn object_within(source: &Api, path: &str, destination: &Api, folder: &str) -> bool {
+    match (source.object_location(path), destination.object_location(folder)) {
+        (Some(item), Some(folder)) => item.within(&folder),
+        _ => false,
+    }
 }
 
 /// The device and file number of an entry, not following a final link.

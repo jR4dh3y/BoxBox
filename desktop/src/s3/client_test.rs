@@ -1,7 +1,8 @@
 //! The client against the fake S3 server, which checks every signature
-//! against what arrived: listings across pages, both address styles, a
-//! download's exact bytes, uploads in one request and in parts, aborts on
-//! cancel and failure, copies on the provider, and refusals in plain words.
+//! against what arrived: listings across pages, both address styles and
+//! each AWS partition's host, a download's exact bytes, uploads in one
+//! request and in parts, aborts on cancel, failure and removal, copies on
+//! the provider, and refusals in plain words.
 
 use std::io::Read as _;
 
@@ -240,6 +241,64 @@ fn an_ended_client_sends_nothing_and_stops_its_downloads() {
     assert_eq!(stopped.get_ref().and_then(|inner| inner.downcast_ref::<Problem>()), Some(&Problem::Removed));
     assert_eq!(fake.lines().len(), before, "nothing reached the provider");
     assert!(fake.object("big.bin").is_some());
+}
+
+#[test]
+fn a_bucket_removed_while_parts_go_still_aborts_them_and_sends_nothing_else() {
+    let fake = FakeS3::start();
+    fake.put("a.txt", b"0123456789");
+    for copy in [false, true] {
+        let client = fake.client(Style::Path).with_part_size(4).with_copy_parts(8, 4);
+        // Remove from BoxBox ends the client once the first part is kept.
+        let ended = client.clone();
+        fake.state().on_part = Some(Box::new(move |_| ended.end()));
+        let before = fake.lines().len();
+        let failed = match copy {
+            true => client.copy("a.txt", "copy.txt", 10),
+            false => client.upload("up.bin", &mut &b"0123456789"[..], 10),
+        };
+        assert_eq!(failed.unwrap_err().downcast_ref::<Problem>(), Some(&Problem::Removed));
+        let lines = fake.lines()[before..].to_vec();
+        let first = lines.iter().position(|line| line.contains("partNumber=1")).expect("the first part went");
+        assert!(matches!(&lines[first + 1..], [abort] if abort.starts_with("DELETE") && abort.contains("?uploadId=")), "only the abort after the removal: {lines:?}");
+        assert!(fake.state().uploads.is_empty(), "no parts are left");
+        // The keys the upload kept aborted it and nothing else.
+        assert!(client.list("", true).is_err() && client.delete("a.txt").is_err());
+        assert_eq!(fake.lines().len(), before + lines.len(), "nothing more reached the provider");
+    }
+    assert_eq!(fake.keys(), ["a.txt"]);
+}
+
+#[test]
+fn amazon_s3_names_each_partitions_host() {
+    let fake = FakeS3::start();
+    let partitions = [
+        ("us-east-1", "amazonaws.com"),
+        ("cn-north-1", "amazonaws.com.cn"),
+        ("cn-northwest-1", "amazonaws.com.cn"),
+        ("us-gov-west-1", "amazonaws.com"),
+        ("us-gov-east-1", "amazonaws.com"),
+        ("eusc-de-east-1", "amazonaws.eu"),
+        ("us-iso-east-1", "c2s.ic.gov"),
+        ("us-isob-east-1", "sc2s.sgov.gov"),
+        ("us-isof-south-1", "csp.hci.ic.gov"),
+        ("eu-isoe-west-1", "cloud.adc-e.uk"),
+    ];
+    for (region, domain) in partitions {
+        fake.state().region = region.into();
+        let client = |bucket: &str| Client::new(super::Service::Aws { region: region.into() }.bucket(bucket).unwrap().over_http(), keys()).resolving_to(fake.addr);
+        // Virtual-hosted, signed for the region and the host it went to.
+        client(BUCKET).put("a.txt", b"hello").unwrap();
+        let mut bytes = Vec::new();
+        client(BUCKET).get("a.txt").unwrap().read_to_end(&mut bytes).unwrap();
+        assert_eq!(bytes, b"hello", "{region}");
+        // A dotted name goes path-style to the same endpoint; the fake knows no such bucket, after checking the signature.
+        let dotted = client("my.photos").put("a.txt", b"hello").unwrap_err();
+        assert!(said(dotted).starts_with("There is no bucket named “my.photos” here"), "{region}");
+        let seen: Vec<(String, String)> = fake.state().requests.drain(..).map(|seen| (seen.host, seen.target)).collect();
+        let (hosted, path) = (format!("{BUCKET}.s3.{region}.{domain}"), format!("s3.{region}.{domain}"));
+        assert_eq!(seen, [(hosted.clone(), "/a.txt".into()), (hosted, "/a.txt".into()), (path, "/my.photos/a.txt".into())], "{region}");
+    }
 }
 
 #[test]

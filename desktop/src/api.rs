@@ -274,6 +274,27 @@ impl ProviderId {
     }
 }
 
+/// Where a bucket's item really is: its endpoint, bucket and full key.
+/// Providers are told apart by connection, but two saved buckets can reach
+/// one object by two paths, as when one shows all of a bucket and the
+/// other only its `shared` folder. A transfer compares these to know an
+/// item from its own source.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ObjectLocation {
+    endpoint: String,
+    bucket: String,
+    /// The key without a trailing `/`; a connection's top is its folder's, empty for all of the bucket.
+    key: String,
+}
+
+impl ObjectLocation {
+    /// Whether this is `folder` itself or lies inside it.
+    pub fn within(&self, folder: &Self) -> bool {
+        let below = folder.key.is_empty() || self.key.strip_prefix(&folder.key).is_some_and(|rest| rest.is_empty() || rest.starts_with('/'));
+        self.endpoint == folder.endpoint && self.bucket == folder.bucket && below
+    }
+}
+
 /// Whether `error` says the provider stopped serving this computer: Google
 /// refused its sign-in, the account was disconnected, the rclone location
 /// was removed, or the bucket was. Nothing after it can work, so a transfer
@@ -421,6 +442,14 @@ impl Api {
             Provider::Remote(remote) => ProviderId::Server { url: remote.server_url().unwrap_or_default().to_string() },
             Provider::Drive(drive) => ProviderId::GoogleDrive { connection: drive.connection().to_string() },
             Provider::Bucket(bucket) => ProviderId::Bucket { connection: bucket.connection().to_string() },
+        }
+    }
+
+    /// Where `path` really is, for a bucket; `None` elsewhere, where the provider and the path say it.
+    pub fn object_location(&self, path: &str) -> Option<ObjectLocation> {
+        match &self.provider {
+            Provider::Local(_) | Provider::Remote(_) | Provider::Drive(_) => None,
+            Provider::Bucket(bucket) => bucket.location(path),
         }
     }
 

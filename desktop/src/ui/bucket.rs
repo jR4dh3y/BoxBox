@@ -87,6 +87,11 @@ impl Workspace {
         let note = |text: &'static str| div().text_xs_tw().text_color(c(TEXT_MUTED)).child(text);
         let field = |id: &'static str, label: &'static str, field: SettingsField, cx: &mut Context<Self>| self.settings_text_field(id, label, field, window, cx);
         let running = matches!(dialog.test, BucketTest::Running { .. });
+        // A Save keeps the provider it tested, so it cannot change under it.
+        let provider = match dialog.test.saving() {
+            true => self.locked_select("bucket-service", dialog.service, &Kind::OPTIONS, 220.).into_any_element(),
+            false => self.select("bucket-service", dialog.service, &Kind::OPTIONS, 220., cx, |this, kind, cx| this.choose_bucket_service(kind, cx)).into_any_element(),
+        };
         // Only what this provider needs to find the bucket.
         let place = match dialog.service {
             Kind::Aws => div().child(field("settings-bucket-region", "Region", SettingsField::BucketRegion, cx)).child(note("Shown beside the bucket in the Amazon S3 console, such as us-east-1.")),
@@ -119,7 +124,7 @@ impl Workspace {
                     .flex_col()
                     .gap(px(4.))
                     .child(div().text_xs_tw().text_color(c(TEXT_SECONDARY)).child("Storage provider"))
-                    .child(self.select("bucket-service", dialog.service, &Kind::OPTIONS, 220., cx, |this, kind, cx| this.choose_bucket_service(kind, cx))),
+                    .child(provider),
             )
             .child(place)
             .child(field("settings-bucket-name", "Bucket", SettingsField::BucketName, cx))

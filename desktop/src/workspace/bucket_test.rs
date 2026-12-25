@@ -6,7 +6,9 @@
 //! bucket removed from BoxBox. A bucket whose key is gone asks for it again.
 //! Files from another app come in through the transfer, which asks about a
 //! taken name. A bucket keeps one `Api` through Refresh, which stops
-//! everywhere once it is removed, and a Save that ends after Remove keeps nothing.
+//! everywhere once it is removed, and a Save that ends after Remove keeps
+//! nothing. One Add bucket makes one bucket, whatever provider is picked
+//! while it runs.
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -22,6 +24,7 @@ use super::servers::ServerState;
 use super::{overview, PaneTarget, Workspace};
 use crate::api::{ProviderId, Replace};
 use crate::s3::fake::{FakeS3, KEY_ID, SECRET};
+use crate::s3::service::Kind;
 use crate::s3::Service;
 use crate::settings_state::{BucketConnection, BucketTest, ServerConnection, SettingsDialog};
 use crate::transfer::server_moves_test::{Behaviour, FakeServer as BoxBoxServer};
@@ -431,5 +434,76 @@ fn a_save_that_ends_after_remove_keeps_nothing(cx: &mut TestAppContext) {
     });
     assert_eq!(*keyring.log.lock().unwrap(), ["delete b1"], "the Save kept no secret");
     assert!(keyring.items.lock().unwrap().is_empty());
+    forget_settings(&view, cx);
+}
+
+#[gpui::test]
+fn one_add_bucket_makes_one_bucket_whatever_is_picked_meanwhile(cx: &mut TestAppContext) {
+    let (view, cx, _fixture) = open(cx, &["a.txt"]);
+    let s3 = FakeS3::start();
+    let keyring = Arc::new(FakeKeyring::default());
+    view.update(cx, |workspace, cx| {
+        workspace.buckets.keyring = keyring.clone();
+        cx.notify();
+    });
+    cx.simulate_keystrokes("ctrl-shift-o");
+    settle(cx);
+    click(cx, "buckets-add");
+    settle(cx);
+    click(cx, "bucket-service");
+    settle(cx);
+    click(cx, "bucket-service-4");
+    settle(cx);
+    let endpoint = format!("http://{}", s3.addr);
+    fill(&view, cx, &[(SettingsField::BucketEndpoint, &endpoint), (SettingsField::BucketName, "photos"), (SettingsField::BucketKeyId, KEY_ID), (SettingsField::BucketSecret, SECRET)]);
+    let dialog = |workspace: &Workspace| match &workspace.settings_panel.dialog {
+        Some(SettingsDialog::Bucket(dialog)) => Some((dialog.service, matches!(dialog.test, BucketTest::Running { .. }), dialog.test.saving())),
+        _ => None,
+    };
+
+    // A plain test drops its result when another provider is picked, as when a field is typed in.
+    view.update(cx, |workspace, cx| {
+        workspace.test_bucket(false, cx);
+        workspace.choose_bucket_service(Kind::Other, cx);
+        assert_eq!(dialog(workspace), Some((Kind::Other, true, false)), "the provider shown changes nothing");
+        workspace.choose_bucket_service(Kind::Aws, cx);
+        assert_eq!(dialog(workspace), Some((Kind::Aws, false, false)));
+        workspace.choose_bucket_service(Kind::Other, cx);
+    });
+    settle(cx);
+    assert!(cx.debug_bounds("bucket-tested").is_none() && error(&view, cx).is_none(), "the dropped test says nothing");
+
+    // Add bucket, then before the bucket answers: the provider picked again,
+    // another provider, and Add bucket once more. The Save keeps its values and runs once.
+    view.update(cx, |workspace, cx| {
+        workspace.test_bucket(true, cx);
+        for kind in [Kind::Other, Kind::Aws, Kind::R2] {
+            workspace.choose_bucket_service(kind, cx);
+            assert_eq!(dialog(workspace), Some((Kind::Other, true, true)), "{kind:?} while saving");
+        }
+        workspace.test_bucket(true, cx);
+    });
+    wait_for(&view, cx, "the bucket to open", |workspace| workspace.settings_panel.dialog.is_none() && workspace.pane().path == "bucket");
+    let saved = view.read_with(cx, |workspace, _| workspace.desktop_settings.buckets.clone());
+    assert_eq!(saved.len(), 1, "one bucket: {saved:?}");
+    assert_eq!(*keyring.log.lock().unwrap(), [format!("store {}", saved[0].id)]);
+    assert_eq!(s3.lines().iter().filter(|line| line.contains("max-keys=1")).count(), 2, "the dropped test and one Save asked the bucket: {:?}", s3.lines());
+
+    // On screen, a Save under way shows the provider it uses, and the picker does not open.
+    view.update(cx, |workspace, cx| {
+        workspace.open_bucket_dialog(None, None, cx);
+        if let Some(SettingsDialog::Bucket(dialog)) = &mut workspace.settings_panel.dialog {
+            dialog.test = BucketTest::Running { attempt: u64::MAX, saving: true };
+        }
+        cx.notify();
+    });
+    settle(cx);
+    click(cx, "bucket-service");
+    settle(cx);
+    assert!(cx.debug_bounds("bucket-service-0").is_none(), "the provider list stays closed");
+    view.update(cx, |workspace, cx| {
+        workspace.settings_panel.dialog = None;
+        cx.notify();
+    });
     forget_settings(&view, cx);
 }
