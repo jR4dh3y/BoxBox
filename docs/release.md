@@ -16,7 +16,7 @@ bun scripts/package-release.ts
 
 This builds the desktop binary and its installer archive, both standalone server targets, `SHA256SUMS` and `release-manifest.json` under `dist/release/`. Every packaging run builds the desktop from the current checkout so its manifest cannot describe a stale bundle. A local working-tree build is marked dirty in its manifest; official tag builds require clean source.
 
-On Windows x64, <code>pwsh -File scripts/package-windows.ps1</code> builds the portable ZIP under <code>dist/release/</code>. CI expands that ZIP and launches its executable on a temporary folder. The tag workflow adds the Windows ZIP to the release manifest and <code>SHA256SUMS</code> before publishing.
+On Windows x64, <code>pwsh -File scripts/package-windows.ps1</code> builds the portable ZIP under <code>dist/release/</code>. CI expands that ZIP and launches its executable on a temporary folder. The tag workflow adds the Windows ZIP to the release manifest and <code>SHA256SUMS</code> before publishing, with a version-free copy, <code>boxbox-desktop-windows-amd64.zip</code>.
 
 For a public stable release, merge both the desktop PR and its website/release follow-up into master first. Set `VERSION` to the intended version, keep `docs/releases/v0.4.2.md` current, and tag the tested master commit with `v0.4.2`. The release workflow verifies that the tag matches VERSION and belongs to master. It validates the server, website, Docker build, desktop tests and artifacts before publishing. The GitHub release stays a draft while files upload, then becomes public only after the Docker image succeeds. Published releases are not overwritten.
 
@@ -146,7 +146,7 @@ After GitHub downloads are published, the release workflow calls [Publish deskto
 - an AppImage with its AppStream metadata, launched under Xvfb with software Vulkan until it paints a folder;
 - a `.deb` and an `.rpm` from the same binary (`scripts/package-linux.sh`, using nfpm), installed on clean Ubuntu 24.04 and Fedora containers to check that every library resolves and the desktop entry and metainfo validate (`scripts/check-linux-packages.sh`). The verified `.deb` files also receive GitHub Artifact Attestations so the apt publisher can verify CI provenance (repository, `appimages.yml` workflow, release tag and commit) before loading the apt signing key.
 
-Each file gets a `.sha256` beside it. If the .deb or .rpm fails, the AppImages still publish without them. This job does not modify the GHCR images, `SHA256SUMS` or `release-manifest.json`, which are published before it runs.
+Each file gets a `.sha256` beside it. If the .deb or .rpm fails, the AppImages still publish without them. The upload adds `boxbox-desktop-x86_64.AppImage`, a version-free copy of the x86_64 AppImage with its own `.sha256`. With the Windows copy, `https://github.com/jR4dh3y/BoxBox/releases/latest/download/<name>` always gets the newest stable release; the web app's desktop download buttons use these links on development builds and the versioned files on releases. This job does not modify the GHCR images, `SHA256SUMS` or `release-manifest.json`, which are published before it runs.
 
 Use a fresh output directory for each local build. The validation script expects exactly one Debian package and one RPM.
 

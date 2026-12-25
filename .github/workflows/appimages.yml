@@ -159,6 +159,10 @@ jobs:
         run: |
           shopt -s nullglob
           sha256sum --check ./*.sha256
+          # Version-free copy: releases/latest/download/<name> always gets the newest x86_64 AppImage.
+          latest=boxbox-desktop-x86_64.AppImage
+          cp "boxbox-desktop-${RELEASE_TAG}-x86_64.AppImage" "$latest"
+          sha256sum "$latest" > "$latest.sha256"
           gh release view "$RELEASE_TAG"
           # Do not overwrite existing published assets on a retry.
           gh release upload "$RELEASE_TAG" ./*.AppImage ./*.deb ./*.rpm ./*.sha256
