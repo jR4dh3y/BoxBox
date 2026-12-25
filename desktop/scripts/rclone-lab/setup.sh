@@ -15,7 +15,8 @@ lab=$(cd "$(dirname "$0")" && pwd)
 work=$(mkdir -p "${1:?work dir}" && cd "$1" && pwd)
 port=47200
 if [ "${2:-}" = env ]; then
-  echo "export BOXBOX_RCLONE_LAB=$work RCLONE_CONFIG=$work/lab.conf HTTPS_PROXY=http://127.0.0.1:$port SSL_CERT_FILE=$work/ca.pem"
+  # Quoted for eval, so a work dir with spaces or shell characters stays one value.
+  printf 'export BOXBOX_RCLONE_LAB=%q RCLONE_CONFIG=%q HTTPS_PROXY=%q SSL_CERT_FILE=%q\n' "$work" "$work/lab.conf" "http://127.0.0.1:$port" "$work/ca.pem"
   exit 0
 fi
 cd "$work"
