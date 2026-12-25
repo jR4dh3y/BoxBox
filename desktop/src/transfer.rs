@@ -684,7 +684,13 @@ fn crosses_devices(error: &anyhow::Error) -> bool {
 }
 
 /// A staging folder, removed when dropped.
-struct TempDir(PathBuf);
+pub(crate) struct TempDir(PathBuf);
+
+impl TempDir {
+    pub(crate) fn path(&self) -> &Path {
+        &self.0
+    }
+}
 
 impl Drop for TempDir {
     fn drop(&mut self) {
@@ -697,7 +703,8 @@ fn next_stage() -> u64 {
     NEXT.fetch_add(1, Ordering::Relaxed)
 }
 
-fn temp_dir() -> Result<TempDir> {
+/// A new folder only this user can open, in the system's temporary folder.
+pub(crate) fn temp_dir() -> Result<TempDir> {
     for _ in 0..100 {
         let path = std::env::temp_dir().join(format!("boxbox-transfer-{}-{}", std::process::id(), next_stage()));
         let mut builder = fs::DirBuilder::new();

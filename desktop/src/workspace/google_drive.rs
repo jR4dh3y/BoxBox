@@ -360,8 +360,10 @@ impl Workspace {
         }
     }
 
-    /// Settings → Connections, at the Google Drive sign-in.
+    /// Settings → Connections, at the Google Drive sign-in, which also lists
+    /// the Google Drives rclone on this computer has.
     pub(crate) fn open_google_sign_in(&mut self, reason: Option<String>, cx: &mut Context<Self>) {
+        self.look_for_rclone(cx);
         self.settings_open = true;
         self.settings_section = SettingsSection::Connections;
         self.settings_panel.dialog = Some(SettingsDialog::GoogleDrive(GoogleSignIn::Choosing { advanced: false }));
@@ -520,7 +522,7 @@ impl Workspace {
 
     /// Takes a provider out of the window: its panes go to the Overview, its
     /// places leave every pane's Back and Forward, and what shows its items closes.
-    fn leave_provider(&mut self, provider: &ProviderId, cx: &mut Context<Self>) {
+    pub(super) fn leave_provider(&mut self, provider: &ProviderId, cx: &mut Context<Self>) {
         let on = |api: &Api| api.identity() == *provider;
         let inside: Vec<PaneTarget> = self.tabs.iter().chain(self.split_panes.values()).filter(|pane| on(&pane.api)).map(|pane| PaneTarget(pane.id)).collect();
         for target in &inside {

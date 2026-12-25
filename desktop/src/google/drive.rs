@@ -10,7 +10,7 @@ use serde::Deserialize;
 
 use super::session::Session;
 use super::{read_json, Rejected};
-use crate::api::drive::{DriveEngine, DriveFile, Gone, Quota, Shortcut};
+use crate::api::drive::{DriveEngine, DriveFile, Gone, Offers, Quota, Shortcut};
 use crate::api::{Unavailable, WebOnly};
 
 /// Only what BoxBox uses of each item.
@@ -198,6 +198,10 @@ impl DriveEngine for DriveV3 {
         let about: About = read_json(response)?;
         let number = |text: Option<String>| text.map(|text| text.parse::<u64>()).transpose().context("Google Drive sent a storage quota BoxBox cannot read");
         Ok(Quota { limit: number(about.storage_quota.limit)?, usage: number(about.storage_quota.usage)?.unwrap_or(0) })
+    }
+
+    fn offers(&self) -> Offers {
+        Offers { thumbnails: true }
     }
 }
 

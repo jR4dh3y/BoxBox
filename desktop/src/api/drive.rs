@@ -1,6 +1,7 @@
 //! Google Drive as a read-only provider, by ID: `my-drive/<folderId>/…/<fileId>`,
 //! so two files with one name are two paths. An engine does the talking
-//! (`DriveEngine`; Drive's own API in `google::drive`). This side keeps the
+//! (`DriveEngine`: Drive's own API in `google::drive`, or a remote rclone on
+//! this computer has, in `rclone::drive`). This side keeps the
 //! paths, the names listings bring for this account, and what BoxBox shows:
 //! shortcuts stand for their targets, Google's own documents are converted
 //! (`formats`), and items that share a name are told apart (`twins`).
@@ -18,7 +19,7 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use anyhow::{Context as _, Result};
 
-use formats::FOLDER;
+pub(crate) use formats::{FOLDER, SHORTCUT};
 pub(crate) use twins::Twin;
 
 use super::{DriveStats, FileInfo, Form, Hidden, MountPoint, Purpose, Representation, RootKind, ShortcutTo, Unavailable};
@@ -43,6 +44,14 @@ pub(crate) trait DriveEngine: Send + Sync {
     fn open(&self, id: &str, export: Option<&str>) -> Result<Box<dyn Read + Send>>;
     /// The picture Drive keeps of an item at its thumbnail link, about `edge` pixels across.
     fn thumbnail(&self, link: &str, edge: u32) -> Result<Vec<u8>>;
+    /// What it can do beyond listing and fetching bytes, so the window offers only that.
+    fn offers(&self) -> Offers;
+}
+
+/// What an engine can do beyond listing and fetching bytes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Offers {
+    pub thumbnails: bool,
 }
 
 /// Drive has no such item for this account: deleted, or no longer shared.
@@ -58,6 +67,7 @@ impl std::fmt::Display for Gone {
 impl std::error::Error for Gone {}
 
 /// An item as an engine reports it, before BoxBox checks it.
+#[derive(Clone)]
 pub(crate) struct DriveFile {
     pub id: String,
     pub name: String,
@@ -116,13 +126,24 @@ impl Known {
 pub(super) struct DriveApi {
     connection: String,
     account: String,
+    /// What the top of the drive is called: My Drive, or an rclone remote's name.
+    top: String,
     engine: Box<dyn DriveEngine>,
     known: Mutex<HashMap<String, Known>>,
 }
 
 impl DriveApi {
     pub(super) fn new(connection: String, account: String, engine: Box<dyn DriveEngine>) -> Self {
-        Self { connection, account, engine, known: Mutex::default() }
+        Self { connection, account, top: MY_DRIVE_LABEL.into(), engine, known: Mutex::default() }
+    }
+
+    /// The drive with its top called `top`.
+    pub(super) fn with_top(self, top: String) -> Self {
+        Self { top, ..self }
+    }
+
+    pub(super) fn offers(&self) -> Offers {
+        self.engine.offers()
     }
 
     pub(super) fn connection(&self) -> &str {
@@ -134,7 +155,7 @@ impl DriveApi {
     }
 
     pub(super) fn roots(&self) -> Vec<MountPoint> {
-        vec![MountPoint { name: MY_DRIVE.into(), label: Some(MY_DRIVE_LABEL.into()), kind: RootKind::Drive }]
+        vec![MountPoint { name: MY_DRIVE.into(), label: Some(self.top.clone()), kind: RootKind::Drive }]
     }
 
     pub(super) fn drives(&self) -> Result<Vec<DriveStats>> {
@@ -143,7 +164,7 @@ impl DriveApi {
         let used_pct = if total > 0 { quota.usage as f64 * 100. / total as f64 } else { 0. };
         Ok(vec![DriveStats {
             name: MY_DRIVE.into(),
-            label: Some(MY_DRIVE_LABEL.into()),
+            label: Some(self.top.clone()),
             device: None,
             fs_type: None,
             total_bytes: total,
@@ -189,7 +210,7 @@ impl DriveApi {
     /// The name of the item `path` ends in, as the last listing or lookup gave it.
     pub(super) fn label(&self, path: &str) -> Option<String> {
         if path == MY_DRIVE {
-            return Some(MY_DRIVE_LABEL.into());
+            return Some(self.top.clone());
         }
         let id = path.strip_prefix(MY_DRIVE)?.strip_prefix('/')?.rsplit('/').next()?;
         self.known().get(id).map(|known| known.name.clone())
@@ -429,8 +450,8 @@ fn item_id(path: &str) -> Result<&str> {
 }
 
 /// Drive IDs are letters, digits, `-` and `_`, so one is safe in a path, a
-/// URL and a Drive query.
-fn valid_id(id: &str) -> bool {
+/// URL, a Drive query and an rclone connection string.
+pub(crate) fn valid_id(id: &str) -> bool {
     (1..=256).contains(&id.len()) && id.bytes().all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
 }
 

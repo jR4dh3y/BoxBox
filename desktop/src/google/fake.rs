@@ -50,6 +50,8 @@ pub(crate) enum Delivery {
     Cut(usize),
     /// 64 KB at a time with a pause between, as a slow network sends it.
     Trickle,
+    /// Hangs up without a word, as a server that died does.
+    Nothing,
 }
 
 impl Reply {
@@ -67,6 +69,10 @@ impl Reply {
 
     pub fn delivered(self, delivery: Delivery) -> Self {
         Self { delivery, ..self }
+    }
+
+    pub fn nothing() -> Self {
+        Self::status(500, "").delivered(Delivery::Nothing)
     }
 }
 
@@ -87,6 +93,9 @@ impl FakeServer {
                 let Some(request) = read(&stream) else { continue };
                 let reply = handler(&request);
                 log.lock().unwrap().push(request);
+                if matches!(reply.delivery, Delivery::Nothing) {
+                    continue;
+                }
                 let head = format!(
                     "HTTP/1.1 {} Fake\r\nContent-Type: {}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
                     reply.status,
@@ -103,6 +112,7 @@ impl FakeServer {
                         std::thread::sleep(std::time::Duration::from_millis(5));
                         stream.write_all(chunk)
                     }),
+                    Delivery::Nothing => Ok(()),
                 };
             }
         });

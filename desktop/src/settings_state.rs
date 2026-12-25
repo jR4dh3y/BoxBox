@@ -76,6 +76,15 @@ pub(crate) struct DriveConnection {
     pub(crate) client_id: String,
 }
 
+/// A Google Drive remote that rclone on this computer has, used as a
+/// location. Only the remote's name is kept: rclone keeps its sign-in, and
+/// is asked for the rest each time.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct RcloneLocation {
+    pub(crate) id: String,
+    pub(crate) remote: String,
+}
+
 #[derive(Serialize, Deserialize)]
 #[serde(default)]
 pub(crate) struct DesktopSettings {
@@ -91,6 +100,8 @@ pub(crate) struct DesktopSettings {
     /// Google accounts signed in on this computer. A field of their own, which
     /// builds without Google Drive skip, so they still read every server.
     pub(crate) google_drives: Vec<DriveConnection>,
+    /// rclone's Google Drive remotes used as locations, in a field of their own too.
+    pub(crate) rclone_drives: Vec<RcloneLocation>,
     #[serde(skip)]
     pub(crate) load_error: Option<String>,
 }
@@ -106,6 +117,7 @@ impl Default for DesktopSettings {
             accent_from_wallpaper: true,
             connections: Vec::new(),
             google_drives: Vec::new(),
+            rclone_drives: Vec::new(),
             load_error: None,
         }
     }
@@ -135,7 +147,7 @@ impl DesktopSettings {
             }
         };
 
-        let original_len = settings.connections.len() + settings.google_drives.len();
+        let original_len = settings.connections.len() + settings.google_drives.len() + settings.rclone_drives.len();
         settings.connections.retain_mut(|connection| {
             if connection.id.is_empty() {
                 return false;
@@ -151,7 +163,8 @@ impl DesktopSettings {
             true
         });
         settings.google_drives.retain(|drive| validate_drive_connection(drive).is_ok());
-        if settings.connections.len() + settings.google_drives.len() != original_len {
+        settings.rclone_drives.retain(|location| validate_rclone_location(location).is_ok());
+        if settings.connections.len() + settings.google_drives.len() + settings.rclone_drives.len() != original_len {
             settings.load_error = Some(
                 "Some saved connections were invalid and have been omitted.".to_string(),
             );
@@ -173,6 +186,9 @@ impl DesktopSettings {
         for drive in &self.google_drives {
             validate_drive_connection(drive).map_err(|error| format!("Could not save desktop settings: {error}"))?;
         }
+        for location in &self.rclone_drives {
+            validate_rclone_location(location).map_err(|error| format!("Could not save desktop settings: {error}"))?;
+        }
         serde_json::to_vec_pretty(self).map_err(|error| format!("Could not encode desktop settings: {error}"))
     }
 }
@@ -186,6 +202,16 @@ fn validate_drive_connection(drive: &DriveConnection) -> Result<(), String> {
     }
     if drive.client_id.is_empty() || drive.client_id.len() > 256 || drive.client_id.chars().any(|letter| letter.is_control() || letter.is_whitespace()) {
         return Err("A Google Drive connection has no valid client ID.".into());
+    }
+    Ok(())
+}
+
+fn validate_rclone_location(location: &RcloneLocation) -> Result<(), String> {
+    if location.id.is_empty() {
+        return Err("An rclone location has no id.".into());
+    }
+    if !crate::rclone::detect::valid_name(&location.remote) {
+        return Err("An rclone location has no valid remote name.".into());
     }
     Ok(())
 }
@@ -226,6 +252,7 @@ pub(crate) enum SettingsDialog {
     RevokeShare { id: String, label: String },
     GoogleDrive(GoogleSignIn),
     DisconnectGoogleDrive { id: String, account: String },
+    RemoveRcloneDrive { id: String, remote: String },
 }
 
 /// The Google Drive sign-in dialog.
@@ -487,6 +514,21 @@ mod tests {
         assert_eq!((&again.connections, &again.google_drives, again.accent), (&settings.connections, &settings.google_drives, AccentColor::Rose));
         let before: DesktopSettings = serde_json::from_str(r#"{"accent":"green","connections":[{"id":"a1","name":"nas","url":"http://nas:8080"}]}"#).unwrap();
         assert_eq!((before.connections, before.google_drives, before.accent), (settings.connections, Vec::new(), AccentColor::Green));
+    }
+
+    #[test]
+    fn rclone_locations_round_trip_beside_older_files_and_need_a_remote_name() {
+        let settings = DesktopSettings { rclone_drives: vec![RcloneLocation { id: "r1".into(), remote: "Personal Drive".into() }], ..with_a_google_drive() };
+        let written = settings.encode().unwrap();
+        let again: DesktopSettings = serde_json::from_slice(&written).unwrap();
+        assert_eq!((&again.rclone_drives, &again.google_drives), (&settings.rclone_drives, &settings.google_drives));
+        let old: OldDesktopSettings = serde_json::from_slice(&written).expect("an older build reads the whole file");
+        assert_eq!(old.connections.len(), 1);
+        let json: serde_json::Value = serde_json::from_slice(&written).unwrap();
+        assert_eq!(json["rclone_drives"], serde_json::json!([{"id": "r1", "remote": "Personal Drive"}]), "only the remote's name");
+        for remote in ["", "a,b", "a:b", " x"] {
+            assert!(validate_rclone_location(&RcloneLocation { id: "r1".into(), remote: remote.into() }).is_err(), "{remote:?}");
+        }
     }
 
     #[test]

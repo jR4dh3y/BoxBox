@@ -1476,7 +1476,9 @@ impl Workspace {
                 Some(crate::api::Unavailable::WebOnly(reason)) => {
                     this.finish_operation(generation, Ok(()), cx);
                     this.notify(crate::components::ToastKind::Info, format!("“{}”: {}", item.name, crate::api::Unavailable::WebOnly(reason)), cx);
-                    this.open_on_web(&api, &item, cx);
+                    if api.web_link(&item.path).is_some() {
+                        this.open_on_web(&api, &item, cx);
+                    }
                 }
                 _ => this.finish_operation(generation, result, cx),
             });
