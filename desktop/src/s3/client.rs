@@ -288,7 +288,7 @@ impl Client {
         }
         let part_size = self.part_size.max(size.div_ceil(MAX_PARTS));
         let upload = self.start_multipart(key, vec![("content-type".into(), content_type(key))])?;
-        let sent = self.send_parts(key, &upload.id, source, size, part_size).and_then(|parts| self.complete(key, &upload.id, &parts, size));
+        let sent = self.send_parts(key, &upload.id, source, size, part_size).and_then(|parts| self.complete(key, &upload.id, &parts, size).map(drop));
         if sent.is_err() {
             self.abort(key, &upload);
         }
@@ -323,7 +323,7 @@ impl Client {
 
     /// Joins the parts into the object, unless the transfer was cancelled
     /// while the last one went: then the caller aborts the upload.
-    fn complete(&self, key: &str, id: &str, parts: &[(u32, String)], size: u64) -> Result<()> {
+    fn complete(&self, key: &str, id: &str, parts: &[(u32, String)], size: u64) -> Result<Version> {
         crate::progress::check()?;
         let body = xml::complete(parts);
         let call = Call::new("POST", Some(key), Action::Write).query("uploadId", id).header("content-type", "application/xml").body(Body::Bytes(body.as_bytes()));
@@ -346,10 +346,16 @@ impl Client {
     /// does, and every part reads the ETag its HeadObject found. Returns the
     /// version copied, which a move checks before it deletes `from`.
     pub(crate) fn copy(&self, from: &str, seen: &Version, to: &str, size: u64) -> Result<Version> {
+        self.copy_with_dest(from, seen, to, size).map(|(source, _)| source)
+    }
+
+    /// As `copy`, returning both the source version read and the destination
+    /// version written so callers can safely roll back only what they created.
+    pub(crate) fn copy_with_dest(&self, from: &str, seen: &Version, to: &str, size: u64) -> Result<(Version, Version)> {
         if size <= self.copy_limit {
             let call = Call::new("PUT", Some(to), Action::Write).headers(self.copy_source(from, seen)).body(Body::Bytes(&[]));
-            self.confirmed(call, Expected { root: "CopyObjectResult", etag: true, key: to, size })?;
-            return Ok(seen.clone());
+            let dest = self.confirmed(call, Expected { root: "CopyObjectResult", etag: true, key: to, size })?;
+            return Ok((seen.clone(), dest));
         }
         let original = self.head(from)?.ok_or(Problem::Gone)?;
         let source = self.copy_source(from, &original.version);
@@ -358,7 +364,7 @@ impl Client {
         if copied.is_err() {
             self.abort(to, &upload);
         }
-        copied.map(|()| original.version)
+        copied.map(|dest| (original.version, dest))
     }
 
     /// `x-amz-copy-source` for `key`, read only while its ETag is still
@@ -412,19 +418,19 @@ impl Client {
     /// CompleteMultipartUpload's and CopyObject's can. It is done when the
     /// answer is the result `expected` names; any other answer, empty or
     /// not S3's, counts only if HeadObject finds the object it makes.
-    fn confirmed(&self, call: Call<'_>, expected: Expected<'_>) -> Result<()> {
+    fn confirmed(&self, call: Call<'_>, expected: Expected<'_>) -> Result<Version> {
         let (action, sent) = (call.action, (self.clock)());
         let text = read_text(self.send(call)?)?;
         if let Some(failure) = xml::failure(&text) {
             return Err(Problem::of(200, Some(failure), self.context(action, None, sent)).into());
         }
-        if xml::result(&text, expected.root, expected.etag) {
-            return Ok(());
+        if let Some(etag) = xml::result_etag(&text, expected.root, expected.etag) {
+            return Ok(Version { etag });
         }
         match self.head(expected.key)? {
             Some(head) if head.size == expected.size => {
                 log::info!("{} answered a write to {} with no {}, but the object is there", self.bucket.host(), expected.key, expected.root);
-                Ok(())
+                Ok(head.version)
             }
             _ => anyhow::bail!(UNREADABLE),
         }

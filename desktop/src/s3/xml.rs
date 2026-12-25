@@ -84,12 +84,26 @@ pub(crate) fn etag(raw: &str) -> Option<String> {
     (!bare.is_empty()).then(|| bare.to_string())
 }
 
+/// Whether `xml` is the result `root` names, returning its ETag if present.
+/// With `require_etag`, refuses results without a non-empty ETag.
+pub(crate) fn result_etag(xml: &str, root: &str, require_etag: bool) -> Option<Option<String>> {
+    let document = parse(xml).ok()?;
+    let element = document.root_element();
+    if element.tag_name().name() != root {
+        return None;
+    }
+    let tag = text(element, "ETag").and_then(etag);
+    if require_etag && tag.is_none() {
+        return None;
+    }
+    Some(tag)
+}
+
 /// Whether `xml` is the result `root` names, as a write that worked
 /// answers; with `etag`, one that names the new object's ETag.
+#[cfg(test)]
 pub(crate) fn result(xml: &str, root: &str, etag: bool) -> bool {
-    let Ok(document) = parse(xml) else { return false };
-    let element = document.root_element();
-    element.tag_name().name() == root && (!etag || text(element, "ETag").is_some_and(|tag| !tag.trim().is_empty()))
+    result_etag(xml, root, etag).is_some()
 }
 
 /// The ID CreateMultipartUpload gives.

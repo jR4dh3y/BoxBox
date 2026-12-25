@@ -304,12 +304,15 @@ impl BucketApi {
             return Ok(Copied { originals: vec![(source, version)], folder: false, size: head.size, modified: head.modified });
         }
         let mut originals = Vec::with_capacity(inside.len());
-        let mut created = Vec::with_capacity(inside.len());
-        // Clean up only the keys created by this attempt so a failed or cancelled
-        // folder copy leaves the destination free for Retry.
-        let cleanup = |created: Vec<String>| {
-            for key in created.into_iter().rev() {
-                if let Err(clean) = self.client.delete(&key) {
+        let mut created: Vec<(String, Version)> = Vec::with_capacity(inside.len());
+        // Clean up only keys created by this attempt that still match the version
+        // BoxBox wrote, so a replacement by another app is never deleted.
+        let cleanup = |created: Vec<(String, Version)>| {
+            for (key, version) in created.into_iter().rev() {
+                if version.etag.is_none() {
+                    continue;
+                }
+                if let Err(clean) = self.client.delete_original(&key, &version) {
                     log::warn!("could not clean up partial bucket copy {key}: {clean:#}");
                 }
             }
@@ -329,9 +332,9 @@ impl BucketApi {
             };
             let listed = Version { etag: object.etag };
             let dest = format!("{target}/{rest}");
-            match self.client.copy(&object.key, &listed, &dest, object.size) {
-                Ok(version) => {
-                    created.push(dest);
+            match self.client.copy_with_dest(&object.key, &listed, &dest, object.size) {
+                Ok((version, dest_version)) => {
+                    created.push((dest, dest_version));
                     originals.push((object.key, version));
                 }
                 Err(error) => {
