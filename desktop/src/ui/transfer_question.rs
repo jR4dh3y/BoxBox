@@ -1,13 +1,15 @@
 //! What a running transfer asks: a name already taken, an item that failed,
 //! a shortcut to a folder, an item that cannot be copied, or too little space. Rows put the label left and the value right; the choices
-//! are the footer's buttons, and the ✕ cancels the transfer.
+//! are the footer's buttons, and the ✕ cancels the transfer. Into Google
+//! Drive, where two items can share a name, Rename is Keep both.
 
 use gpui::{div, prelude::*, px, AnyElement, Context, MouseButton};
 
 use crate::components::{Button, ButtonVariant, Modal, Toggle, Type};
 use crate::format::{file_size, full_date};
 use crate::theme::*;
-use crate::transfer::{Answer, Question, Side};
+use crate::api::Replace;
+use crate::transfer::{Answer, KeepBoth, Question, Side};
 use crate::workspace::Workspace;
 
 fn row(label: &'static str, value: impl IntoElement) -> gpui::Div {
@@ -40,25 +42,27 @@ impl Workspace {
     pub(crate) fn render_transfer_question(&self, cx: &mut Context<Self>) -> AnyElement {
         let Some(pending) = &self.transfer_question else { return div().into_any_element() };
         let (title, mut rows, buttons): (String, Vec<gpui::Div>, Vec<Button>) = match &pending.question {
-            Question::Conflict { name, existing, incoming, rename_to, .. } => {
+            Question::Conflict { name, existing, incoming, keep_both, replace, .. } => {
                 let folders = existing.is_dir && incoming.is_dir;
+                let (keep_label, keep_row) = match keep_both {
+                    KeepBoth::Rename(rename_to) => ("Rename", row("Rename makes", div().min_w_0().truncate().child(rename_to.clone()))),
+                    KeepBoth::SameName => ("Keep both", row("Keep both adds", div().min_w_0().truncate().child(format!("a second “{name}”")))),
+                };
                 let mut buttons = vec![
                     self.answer_button("transfer-skip", "Skip", Answer::Skip, false, cx),
-                    self.answer_button("transfer-rename", "Rename", Answer::Rename, false, cx),
-                    self.answer_button("transfer-replace", "Replace", Answer::Replace, !folders, cx),
+                    self.answer_button("transfer-rename", keep_label, Answer::Rename, !folders && replace.is_none(), cx),
                 ];
+                if replace.is_some() {
+                    buttons.push(self.answer_button("transfer-replace", "Replace", Answer::Replace, !folders, cx));
+                }
                 if folders {
                     buttons.push(self.answer_button("transfer-merge", "Merge", Answer::Merge, true, cx));
                 }
-                (
-                    format!("“{name}” is already in {}", pending.folder),
-                    vec![
-                        row("Already there", describe(existing)),
-                        row("Coming in", describe(incoming)),
-                        row("Rename makes", div().min_w_0().truncate().child(rename_to.clone())),
-                    ],
-                    buttons,
-                )
+                let mut rows = vec![row("Already there", describe(existing)), row("Coming in", describe(incoming)), keep_row];
+                if *replace == Some(Replace::NewVersion) {
+                    rows.push(row("Replace keeps", "the old one in its version history"));
+                }
+                (format!("“{name}” is already in {}", pending.folder), rows, buttons)
             }
             Question::Failed { name, error } => (
                 format!("Could not transfer “{name}”"),

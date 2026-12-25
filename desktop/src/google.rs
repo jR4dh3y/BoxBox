@@ -8,6 +8,8 @@ pub(crate) mod oauth;
 pub(crate) mod session;
 #[cfg(test)]
 pub(crate) mod fake;
+#[cfg(test)]
+pub(crate) mod fake_drive;
 
 use std::io::Read as _;
 use std::time::Duration;
@@ -17,9 +19,37 @@ use serde::de::DeserializeOwned;
 use serde::Deserialize;
 
 /// Read access to every file, and the account's address to name it by.
-/// Uploads will ask again with write access.
 pub(crate) const SCOPES: &str = "openid email https://www.googleapis.com/auth/drive.readonly";
+/// What the first copy into Drive asks for: the read scopes and `drive`.
+/// `drive.file` reaches only files BoxBox made or the person picked in
+/// Google's web Picker, so it cannot add to a folder they browse to here.
+pub(crate) const UPLOAD_SCOPES: &str = "openid email https://www.googleapis.com/auth/drive.readonly https://www.googleapis.com/auth/drive";
 const DRIVE_READONLY: &str = "https://www.googleapis.com/auth/drive.readonly";
+const DRIVE: &str = "https://www.googleapis.com/auth/drive";
+
+/// What a sign-in lets BoxBox do in Drive, from the scopes Google granted.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum Scope {
+    /// View and download.
+    Read,
+    /// Add files and folders too.
+    Write,
+}
+
+impl Scope {
+    /// What a token response's space-separated `scope` allows; `None` without Drive.
+    pub(crate) fn granted(scopes: &str) -> Option<Self> {
+        let mut granted = None;
+        for scope in scopes.split_whitespace() {
+            match scope {
+                DRIVE => return Some(Self::Write),
+                DRIVE_READONLY => granted = Some(Self::Read),
+                _ => {}
+            }
+        }
+        granted
+    }
+}
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 const READ_TIMEOUT: Duration = Duration::from_secs(60);
@@ -35,6 +65,8 @@ pub(crate) struct Endpoints {
     pub revoke: String,
     /// Drive API v3, without a trailing slash.
     pub drive: String,
+    /// Drive API v3's uploads, without a trailing slash.
+    pub upload: String,
 }
 
 impl Endpoints {
@@ -44,6 +76,19 @@ impl Endpoints {
             token: "https://oauth2.googleapis.com/token".into(),
             revoke: "https://oauth2.googleapis.com/revoke".into(),
             drive: "https://www.googleapis.com/drive/v3".into(),
+            upload: "https://www.googleapis.com/upload/drive/v3".into(),
+        }
+    }
+
+    /// Every endpoint on one fake server.
+    #[cfg(test)]
+    pub(crate) fn fake(url: &str) -> Self {
+        Self {
+            authorize: format!("{url}/auth"),
+            token: format!("{url}/token"),
+            revoke: format!("{url}/revoke"),
+            drive: format!("{url}/drive/v3"),
+            upload: format!("{url}/upload/drive/v3"),
         }
     }
 }
@@ -144,6 +189,18 @@ impl Failure {
     }
 }
 
+/// No answer came: the network dropped, or Google could not be reached.
+#[derive(Debug)]
+pub(crate) struct Unreachable;
+
+impl std::fmt::Display for Unreachable {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("cannot reach Google")
+    }
+}
+
+impl std::error::Error for Unreachable {}
+
 /// A request Google answered with an error status.
 #[derive(Debug)]
 pub(crate) struct Rejected {
@@ -163,7 +220,7 @@ impl std::error::Error for Rejected {}
 pub(crate) fn failure(error: ureq::Error) -> anyhow::Error {
     match error {
         ureq::Error::Status(status, response) => Rejected { status, failure: Failure::of(status, response) }.into(),
-        ureq::Error::Transport(_) => anyhow::anyhow!("cannot reach Google"),
+        ureq::Error::Transport(_) => Unreachable.into(),
     }
 }
 
@@ -174,9 +231,19 @@ mod tests {
     #[test]
     fn production_endpoints_are_googles_own() {
         let google = Endpoints::google();
-        for url in [&google.authorize, &google.token, &google.revoke, &google.drive] {
+        for url in [&google.authorize, &google.token, &google.revoke, &google.drive, &google.upload] {
             assert!(url.starts_with("https://") && url.contains(".google"), "{url}");
             assert!(!url.ends_with('/'), "{url}");
         }
+    }
+
+    #[test]
+    fn the_granted_scopes_say_what_drive_allows() {
+        assert_eq!(Scope::granted("openid https://www.googleapis.com/auth/drive.readonly"), Some(Scope::Read));
+        assert_eq!(Scope::granted("https://www.googleapis.com/auth/drive.readonly email https://www.googleapis.com/auth/drive"), Some(Scope::Write));
+        assert_eq!(Scope::granted("https://www.googleapis.com/auth/drive"), Some(Scope::Write), "drive includes reading");
+        assert_eq!(Scope::granted("https://www.googleapis.com/auth/drive.file openid"), None, "drive.file reaches only BoxBox's own files");
+        assert_eq!(Scope::granted(""), None);
+        assert!(Scope::Read < Scope::Write);
     }
 }

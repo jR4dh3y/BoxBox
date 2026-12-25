@@ -279,8 +279,12 @@ pub fn stopped(error: &anyhow::Error) -> bool {
 /// What a provider can do, so the window offers only that.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Capabilities {
-    /// New items, renames, deletions, pastes and drops in its folders.
+    /// New items, renames and deletions in its folders.
     pub writable: bool,
+    /// Whether copies, pastes and drops land in its folders.
+    pub upload: Upload,
+    /// What Replace does to an item a copy meets.
+    pub replace: Replace,
     /// A Trash that deleted items go to.
     pub trash: bool,
     /// Public share links.
@@ -291,8 +295,34 @@ pub struct Capabilities {
     /// Name search below a folder.
     pub search: bool,
     /// Two items in one folder never share a name. Drive's can, so a copy
-    /// out of it walks folders item by item and asks where names meet.
+    /// out of it walks folders item by item and asks where names meet, and
+    /// Keep both for a copy into it keeps the name.
     pub unique_names: bool,
+}
+
+impl Capabilities {
+    /// Whether files can be copied in, perhaps once the person allows it.
+    pub fn takes_copies(&self) -> bool {
+        self.upload != Upload::No
+    }
+}
+
+/// Whether files can be copied into a provider's folders.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Upload {
+    Yes,
+    /// Once the person allows BoxBox to add files, which the first copy in asks.
+    AfterConsent,
+    No,
+}
+
+/// What Replace does to the item already there.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Replace {
+    /// Deletes it, then copies the new one in.
+    Delete,
+    /// Keeps it and uploads the new bytes as its next version, as Google Drive keeps them.
+    NewVersion,
 }
 
 enum Provider {
@@ -306,7 +336,7 @@ pub struct Api {
 }
 
 /// What a Drive pane never asks for, as its capabilities say.
-const DRIVE_READ_ONLY: &str = "Google Drive is read-only in BoxBox";
+const DRIVE_READ_ONLY: &str = "BoxBox does not change items in Google Drive";
 const DRIVE_CANNOT: &str = "BoxBox cannot do this with Google Drive yet";
 
 impl Api {
@@ -352,10 +382,20 @@ impl Api {
 
     pub fn capabilities(&self) -> Capabilities {
         match &self.provider {
-            Provider::Local(_) => Capabilities { writable: true, trash: true, shares: false, thumbnails: true, download: true, search: true, unique_names: true },
-            Provider::Remote(_) => Capabilities { writable: true, trash: false, shares: true, thumbnails: true, download: true, search: true, unique_names: true },
-            // Read-only: files are looked at and copied out, nothing is changed.
-            Provider::Drive(_) => Capabilities { writable: false, trash: false, shares: false, thumbnails: true, download: true, search: false, unique_names: false },
+            Provider::Local(_) => Capabilities { writable: true, upload: Upload::Yes, replace: Replace::Delete, trash: true, shares: false, thumbnails: true, download: true, search: true, unique_names: true },
+            Provider::Remote(_) => Capabilities { writable: true, upload: Upload::Yes, replace: Replace::Delete, trash: false, shares: true, thumbnails: true, download: true, search: true, unique_names: true },
+            // Files are looked at, copied out and copied in; nothing there is renamed or deleted.
+            Provider::Drive(drive) => Capabilities {
+                writable: false,
+                upload: drive.uploads(),
+                replace: Replace::NewVersion,
+                trash: false,
+                shares: false,
+                thumbnails: true,
+                download: true,
+                search: false,
+                unique_names: false,
+            },
         }
     }
 
@@ -672,7 +712,39 @@ impl Api {
         match &self.provider {
             Provider::Local(local) => local.create_directory(parent, name),
             Provider::Remote(remote) => remote.create_directory(parent, name),
-            Provider::Drive(_) => anyhow::bail!(DRIVE_READ_ONLY),
+            Provider::Drive(drive) => drive.create_directory(parent, name),
+        }
+    }
+
+    /// The item named `name` in `parent`, where a copy of that name would
+    /// meet it; in Google Drive only one of the same kind, file or folder.
+    /// A filesystem or server that cannot find it has none. Blocks on the network.
+    pub fn existing(&self, parent: &str, name: &str, is_dir: bool) -> Result<Option<FileInfo>> {
+        match &self.provider {
+            Provider::Local(_) | Provider::Remote(_) => {
+                let path = if parent.is_empty() { name.to_string() } else { format!("{parent}/{name}") };
+                Ok(self.stat(&path).ok())
+            }
+            Provider::Drive(drive) => drive.existing(parent, name, is_dir),
+        }
+    }
+
+    /// Whether Replace can give the item at `path` new bytes: with
+    /// `Replace::NewVersion`, only a file that has its own.
+    pub fn replaceable(&self, item: &FileInfo) -> bool {
+        match &self.provider {
+            Provider::Local(_) | Provider::Remote(_) => true,
+            Provider::Drive(drive) => !item.is_dir && drive.has_own_bytes(&item.path),
+        }
+    }
+
+    /// Uploads `source` as the next version of the file at `existing`, for
+    /// a provider whose Replace keeps versions.
+    pub fn replace_file(&self, source: &Path, existing: &str) -> Result<FileInfo> {
+        let _span = crate::profile::span("api.replace_file").with(|| existing.to_string());
+        match &self.provider {
+            Provider::Local(_) | Provider::Remote(_) => anyhow::bail!("Replace deletes the item here before copying"),
+            Provider::Drive(drive) => drive.replace_file(source, existing),
         }
     }
 
@@ -752,7 +824,7 @@ impl Api {
         match &self.provider {
             Provider::Local(local) => local.import_file(source, parent),
             Provider::Remote(remote) => remote.import_file(source, parent),
-            Provider::Drive(_) => anyhow::bail!(DRIVE_READ_ONLY),
+            Provider::Drive(drive) => drive.import_file(source, parent),
         }
     }
 
@@ -1103,9 +1175,12 @@ mod tests {
         assert!(local.writable && local.trash && local.download && !local.shares);
         let server = Api::new("http://nas:8080", None).capabilities();
         assert!(server.writable && !server.trash && server.shares && server.download);
+        assert_eq!((local.upload, local.replace, server.upload, server.replace), (Upload::Yes, Replace::Delete, Upload::Yes, Replace::Delete));
+        // An engine that cannot ask for more, as an rclone remote, stays read-only.
         let drive = google("a").capabilities();
-        assert!(!drive.writable && !drive.trash && !drive.shares && !drive.search, "read-only");
+        assert!(!drive.writable && !drive.trash && !drive.shares && !drive.search, "nothing there changes");
         assert!(drive.download && drive.thumbnails && !drive.unique_names, "files are looked at and copied out");
+        assert_eq!((drive.upload, drive.replace, drive.takes_copies()), (Upload::No, Replace::NewVersion, false));
         assert!(local.unique_names && server.unique_names);
         assert!(google("a").create_directory("my-drive", "x").is_err());
     }

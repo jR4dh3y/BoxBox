@@ -148,6 +148,9 @@ impl Workspace {
                     Storage::ServerDrive { api, drive, .. } if !drive.read_only => {
                         Some(DropTarget::Place { provider: Provider(api.clone()), path: drive.name.clone() })
                     }
+                    Storage::GoogleDrive { api, .. } if api.capabilities().takes_copies() => {
+                        Some(DropTarget::Place { provider: Provider(api.clone()), path: crate::api::drive::MY_DRIVE.into() })
+                    }
                     _ => None,
                 };
                 let row = row.on_click(cx.listener(move |this, _, window, cx| this.open_storage(entry.clone(), window, cx)));

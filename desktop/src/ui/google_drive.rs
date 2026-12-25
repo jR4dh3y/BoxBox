@@ -1,14 +1,16 @@
 //! Settings → Connections → Google Drive: signing in with BoxBox's own Google
 //! client or, under Advanced, the user's own; the accounts signed in on this
-//! computer; and disconnecting one.
+//! computer; and disconnecting one. Also the question before the first copy
+//! into a Drive BoxBox may only view.
 
-use gpui::{div, prelude::*, px, AnyElement, Context, Window};
+use gpui::{div, prelude::*, px, AnyElement, Context, MouseButton, Window};
 
 use super::{icon, SettingsField, TextScale};
-use crate::components::{Button, ButtonVariant};
+use crate::components::{Button, ButtonVariant, Modal};
 use crate::google::Client;
 use crate::settings_state::{GoogleSignIn, SettingsDialog};
 use crate::theme::*;
+use crate::workspace::drive_uploads::{AddFiles, Stage};
 use crate::workspace::google_drive::{DriveState, DIRECT_LABEL, DIRECT_ROUTE};
 use crate::workspace::Workspace;
 
@@ -146,6 +148,42 @@ impl Workspace {
             None => div().into_any_element(),
         };
         (body, confirm)
+    }
+
+    /// "Allow BoxBox to add files to your Google Drive?", with the account it
+    /// is for; then, while Google's page is open, what happens next.
+    pub(crate) fn render_add_files(&self, cx: &mut Context<Self>) -> AnyElement {
+        let Some(AddFiles { account, stage, .. }) = &self.google_drives.adding else { return div().into_any_element() };
+        let line = |text: String, color| div().text_13().text_color(c(color)).child(text);
+        let cancel = Button::new("drive-consent-cancel").label("Cancel").variant(ButtonVariant::Secondary).on_click(cx.listener(|this, _, _, cx| this.decline_adding_files(cx)));
+        let (body, buttons) = match stage {
+            Stage::Asking => (
+                vec![line(account.account_email.clone(), TEXT_PRIMARY), line("Google asks you once, in your browser. Nothing is copied until you allow it.".into(), TEXT_SECONDARY)],
+                vec![
+                    cancel,
+                    Button::new("drive-consent-continue").label("Continue in browser").variant(ButtonVariant::Primary).on_click(cx.listener(|this, _, _, cx| this.allow_adding_files(cx))),
+                ],
+            ),
+            Stage::Browser(_) => (
+                vec![line("Finish in your browser. The copy starts when you are done.".into(), TEXT_PRIMARY), line(account.account_email.clone(), TEXT_SECONDARY)],
+                vec![cancel],
+            ),
+        };
+        div()
+            .id("drive-consent")
+            .debug_selector(|| "drive-consent".into())
+            .absolute()
+            .inset_0()
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .child(
+                Modal::new()
+                    .title("Allow BoxBox to add files to your Google Drive?")
+                    .close_selector("drive-consent-close")
+                    .on_close(cx.listener(|this, _, _, cx| this.decline_adding_files(cx)))
+                    .body(div().flex().flex_col().gap(px(6.)).children(body))
+                    .footer(div().flex().gap(px(8.)).children(buttons)),
+            )
+            .into_any_element()
     }
 
     /// Signs in with the client typed under Advanced.

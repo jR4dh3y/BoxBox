@@ -22,6 +22,7 @@ pub(crate) mod confirm;
 pub(crate) mod devices;
 pub(crate) mod servers;
 pub(crate) mod google_drive;
+pub(crate) mod drive_uploads;
 pub(crate) mod overview;
 pub(crate) mod drag_drop;
 pub(crate) mod jobs;
@@ -1541,6 +1542,7 @@ impl Workspace {
             || self.confirm.is_some()
             || self.devices.prompt.is_some()
             || self.transfer_question.is_some()
+            || self.google_drives.adding.is_some()
             || self.shortcuts_open
             || self.settings_open
             || self.properties.is_some()
@@ -1554,6 +1556,7 @@ impl Workspace {
         if self.confirm.is_some() { self.answer(false, cx); }
         else if self.devices.prompt.is_some() { self.cancel_credentials(window, cx); }
         else if self.transfer_question.is_some() { self.answer_transfer(crate::transfer::Answer::Cancel, cx); }
+        else if self.google_drives.adding.is_some() { self.decline_adding_files(cx); }
         else if self.shortcuts_open { self.shortcuts_open = false; }
         else if self.settings_open { self.settings_open = false; self.settings_panel.dialog = None; }
         else if self.customize.take().is_some() {}
@@ -1805,6 +1808,7 @@ impl Render for Workspace {
                 root
             })
             .when(self.transfer_question.is_some(), |root| root.child(self.render_transfer_question(cx)))
+            .when(self.google_drives.adding.is_some(), |root| root.child(self.render_add_files(cx)))
             .when(self.customize.is_some(), |root| root.child(self.render_customize_folder(window, cx)))
             .when(self.confirm.is_some(), |root| root.child(self.render_confirm(cx)))
             .when(self.shortcuts_open, |root| root.child(self.render_shortcuts(cx)))
@@ -1825,3 +1829,5 @@ mod move_to_test;
 mod google_drive_test;
 #[cfg(all(test, target_os = "linux"))]
 mod google_drive_files_test;
+#[cfg(all(test, target_os = "linux"))]
+mod drive_uploads_test;

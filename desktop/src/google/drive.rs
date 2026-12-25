@@ -1,17 +1,22 @@
 //! Google's Drive API v3 as a Drive engine: the requests, and Drive's JSON
-//! parsed into `DriveFile`s at the boundary.
+//! parsed into `DriveFile`s at the boundary. Uploads are in `upload`.
+
+mod upload;
+#[cfg(test)]
+mod upload_test;
 
 use std::collections::HashMap;
 use std::io::Read;
+use std::path::Path;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use anyhow::{Context as _, Result};
 use serde::Deserialize;
 
 use super::session::Session;
-use super::{read_json, Rejected};
-use crate::api::drive::{DriveEngine, DriveFile, Gone, Quota, Shortcut};
-use crate::api::{Unavailable, WebOnly};
+use super::{read_json, Rejected, Scope};
+use crate::api::drive::{DriveEngine, DriveFile, Gone, Quota, Shortcut, UploadTo};
+use crate::api::{Unavailable, Upload, WebOnly};
 
 /// Only what BoxBox uses of each item.
 const FILE_FIELDS: &str = "id,name,mimeType,size,modifiedTime,webViewLink,thumbnailLink,resourceKey,owners(displayName,emailAddress),capabilities(canDownload),shortcutDetails(targetId,targetMimeType,targetResourceKey)";
@@ -28,11 +33,38 @@ pub(crate) struct DriveV3 {
     /// The resource key of each item that has one, by ID, as listings gave
     /// them. An item shared by link may need its key to be reached.
     resource_keys: Mutex<HashMap<String, String>>,
+    /// IDs Google gave for items not made yet, so a create sent twice makes one.
+    fresh_ids: Mutex<Vec<String>>,
 }
 
 impl DriveV3 {
     pub(crate) fn new(session: Arc<Session>) -> Self {
-        Self { session, agent: super::agent(), resource_keys: Mutex::default() }
+        Self { session, agent: super::agent(), resource_keys: Mutex::default(), fresh_ids: Mutex::default() }
+    }
+
+    /// Every item `query` finds, across all pages; `folder` is the one it lists in.
+    fn find(&self, query: &str, folder: &str) -> Result<Vec<DriveFile>> {
+        let fields = format!("nextPageToken,files({FILE_FIELDS})");
+        let mut files = Vec::new();
+        let mut page: Option<String> = None;
+        for _ in 0..MAX_PAGES {
+            let response = self.session.send(|| {
+                let request = self.agent.get(&self.url("/files")).query("q", query).query("fields", &fields).query("pageSize", PAGE_SIZE).query("spaces", "drive");
+                let request = self.keyed(request, folder);
+                match &page {
+                    Some(token) => request.query("pageToken", token),
+                    None => request,
+                }
+            })?;
+            let listed: WireList = read_json(response)?;
+            self.learn(&listed.files);
+            files.extend(listed.files.into_iter().map(DriveFile::from));
+            match listed.next_page_token.filter(|token| !token.is_empty()) {
+                Some(next) => page = Some(next),
+                None => return Ok(files),
+            }
+        }
+        anyhow::bail!("Google Drive kept sending more pages of this folder")
     }
 
     fn url(&self, path: &str) -> String {
@@ -124,30 +156,33 @@ fn sized(link: &str, edge: u32) -> String {
     }
 }
 
+/// `text` as a string in a Drive query, where `'` and `\` are escaped.
+fn quoted(text: &str) -> String {
+    text.replace('\\', "\\\\").replace('\'', "\\'")
+}
+
 impl DriveEngine for DriveV3 {
     fn list(&self, folder: &str) -> Result<Vec<DriveFile>> {
-        let query = format!("'{folder}' in parents and trashed = false");
-        let fields = format!("nextPageToken,files({FILE_FIELDS})");
-        let mut files = Vec::new();
-        let mut page: Option<String> = None;
-        for _ in 0..MAX_PAGES {
-            let response = self.session.send(|| {
-                let request = self.agent.get(&self.url("/files")).query("q", &query).query("fields", &fields).query("pageSize", PAGE_SIZE).query("spaces", "drive");
-                let request = self.keyed(request, folder);
-                match &page {
-                    Some(token) => request.query("pageToken", token),
-                    None => request,
-                }
-            })?;
-            let listed: WireList = read_json(response)?;
-            self.learn(&listed.files);
-            files.extend(listed.files.into_iter().map(DriveFile::from));
-            match listed.next_page_token.filter(|token| !token.is_empty()) {
-                Some(next) => page = Some(next),
-                None => return Ok(files),
-            }
+        self.find(&format!("'{folder}' in parents and trashed = false"), folder)
+    }
+
+    fn named(&self, folder: &str, name: &str) -> Result<Vec<DriveFile>> {
+        self.find(&format!("'{folder}' in parents and name = '{}' and trashed = false", quoted(name)), folder)
+    }
+
+    fn uploads(&self) -> Upload {
+        match self.session.scope() {
+            Some(Scope::Write) => Upload::Yes,
+            Some(Scope::Read) | None => Upload::AfterConsent,
         }
-        anyhow::bail!("Google Drive kept sending more pages of this folder")
+    }
+
+    fn create_folder(&self, parent: &str, name: &str) -> Result<DriveFile> {
+        self.make_folder(parent, name)
+    }
+
+    fn upload(&self, source: &Path, to: UploadTo<'_>) -> Result<DriveFile> {
+        self.upload_file(source, to)
     }
 
     fn get(&self, id: &str) -> Result<DriveFile> {
@@ -213,7 +248,7 @@ struct WireList {
     files: Vec<WireFile>,
 }
 
-#[derive(Deserialize)]
+#[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct WireFile {
     id: String,
@@ -236,9 +271,12 @@ struct WireFile {
     capabilities: Option<WireCapabilities>,
     #[serde(default)]
     shortcut_details: Option<WireShortcut>,
+    /// Asked for only after an upload, to confirm what arrived.
+    #[serde(default)]
+    md5_checksum: Option<String>,
 }
 
-#[derive(Deserialize)]
+#[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct WireOwner {
     #[serde(default)]
@@ -247,13 +285,13 @@ struct WireOwner {
     email_address: Option<String>,
 }
 
-#[derive(Deserialize)]
+#[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct WireCapabilities {
     can_download: bool,
 }
 
-#[derive(Deserialize)]
+#[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct WireShortcut {
     target_id: String,

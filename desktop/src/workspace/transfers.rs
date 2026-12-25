@@ -1,6 +1,7 @@
 //! Paste, drop and download: a `transfer::run` on its own thread, which asks
 //! this window when it meets a taken name, a failure or too little space, and
-//! waits for the answer while the window stays responsive.
+//! waits for the answer while the window stays responsive. A copy into a
+//! Google Drive BoxBox may only view waits until the person allows adding files.
 
 use std::path::PathBuf;
 use std::sync::{mpsc, Arc};
@@ -9,7 +10,7 @@ use gpui::Context;
 
 use super::operations::{same_provider, ClipboardMode, FileClipboard, PaneTarget};
 use super::Workspace;
-use crate::api::{Api, FileInfo};
+use crate::api::{Api, FileInfo, Upload};
 use crate::transfer::{self, Answer, Question};
 
 /// Builds a transfer's job on its own thread, where finding the destination may wait.
@@ -74,6 +75,20 @@ impl Workspace {
         if parent.is_empty() {
             self.set_operation_error("Choose a destination folder before pasting.", cx);
             return;
+        }
+        let into = destination.capabilities();
+        match into.upload {
+            Upload::No => {
+                self.set_operation_error("Files cannot be copied here.", cx);
+                return;
+            }
+            // Only a copy between two providers reaches Google Drive.
+            _ if !into.writable && clipboard.entries.iter().any(|entry| same_provider(&entry.api, &destination)) => {
+                self.set_operation_error("BoxBox cannot copy or move items within Google Drive yet.", cx);
+                return;
+            }
+            Upload::AfterConsent => return self.ask_to_add_files(target, clipboard, destination, parent, cx),
+            Upload::Yes => {}
         }
         let mode = match clipboard.mode {
             ClipboardMode::Copy => transfer::Mode::Copy,
@@ -224,6 +239,10 @@ impl Workspace {
     /// A folder's name as the sidebar and path bar show it: a place's label
     /// (Documents, not `documents`), or the last part of the path.
     pub(crate) fn folder_label(&self, api: &Api, path: &str) -> String {
+        // A Google Drive path ends in an ID.
+        if let Some(label) = api.label(path) {
+            return label;
+        }
         if let Some((_, last)) = path.rsplit_once('/') {
             return last.to_string();
         }

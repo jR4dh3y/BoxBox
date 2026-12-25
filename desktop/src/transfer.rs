@@ -5,7 +5,9 @@
 //! bytes (Skip), and too little space before it starts. A remembered "Apply
 //! to all" answers the rest of the same kind. Names are made valid on FAT
 //! and exFAT drives. Items arrive under their representation's name, so a
-//! Google Doc lands as `Report.docx`.
+//! Google Doc lands as `Report.docx`. Into Google Drive, where names can
+//! meet, Rename is Keep both and keeps the name, and Replace uploads a new
+//! version of the file there.
 
 use std::collections::HashSet;
 use std::fs;
@@ -15,7 +17,7 @@ use std::sync::Arc;
 
 use anyhow::{bail, Context as _, Result};
 
-use crate::api::{Api, FileInfo, Form, Purpose};
+use crate::api::{Api, FileInfo, Form, Purpose, Replace};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Mode {
@@ -38,10 +40,20 @@ impl Side {
     }
 }
 
+/// What Rename (Keep both) does where a name is taken.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum KeepBoth {
+    /// The copy takes this free name.
+    Rename(String),
+    /// The copy keeps the name, beside the item there, as Google Drive allows.
+    SameName,
+}
+
 #[derive(Clone, Debug)]
 pub enum Question {
-    /// `name` is taken in the folder at virtual path `parent`. `rename_to` is the free name Rename uses.
-    Conflict { name: String, parent: String, existing: Side, incoming: Side, rename_to: String },
+    /// `name` is taken in the folder at virtual path `parent`. `replace` is
+    /// what Replace does, when it is offered.
+    Conflict { name: String, parent: String, existing: Side, incoming: Side, keep_both: KeepBoth, replace: Option<Replace> },
     Failed { name: String, error: String },
     /// `name` is a shortcut to a folder, named `target` once known; copying
     /// it copies that folder.
@@ -222,7 +234,6 @@ impl Run<'_> {
         }
         let converted = representation.form == Form::Export;
         let mut name = if self.fat { fat_safe(&representation.name) } else { representation.name };
-        let target = join(parent, &name);
         let same = same_provider(source, self.dest());
         // Before anything is replaced or copied; a folder link is pasted as a link.
         if item.is_dir && !is_link(source, &item.path) && self.goes_into_itself(source, item, parent)? {
@@ -231,8 +242,12 @@ impl Run<'_> {
         if self.fat && item.is_dir && !self.attempt(&item.name, || require_real_folder(source, &item.path))? {
             return Ok(());
         }
-        if let Ok(existing) = self.dest().stat(&target) {
-            let itself = same && (existing.path == item.path || same_local_file(source, &item.path, &target));
+        let job = self.job;
+        // Google Drive is asked by name, so a failed question is retried or skipped rather than missed.
+        let Some(existing) = self.attempt_value(&item.name, || job.destination.existing(parent, &name, item.is_dir))? else { return Ok(()) };
+        let mut over = None;
+        if let Some(existing) = existing {
+            let itself = same && (existing.path == item.path || same_local_file(source, &item.path, &existing.path));
             // Moved to where it already is, perhaps by another path: nothing to do.
             if itself && self.job.mode == Mode::Move {
                 return Ok(());
@@ -248,24 +263,26 @@ impl Run<'_> {
                     self.outcome.skipped += 1;
                     return Ok(());
                 }
+                // Where names can meet, Keep both adds a second item with the name.
+                Answer::Rename if !self.dest().capabilities().unique_names => {}
                 Answer::Rename => name = self.free_name(parent, &name)?,
+                Answer::Replace if self.dest().capabilities().replace == Replace::NewVersion => over = Some(existing),
                 Answer::Replace => {
                     // Replacing `A` with `A/A` would delete the item before it is copied.
-                    let holds = same && contains(source, &target, &item.path);
-                    let job = self.job;
+                    let holds = same && contains(source, &existing.path, &item.path);
                     let replace = || {
                         anyhow::ensure!(!holds, "“{name}” is inside the folder it would replace");
-                        job.destination.delete(&target, true)
+                        job.destination.delete(&existing.path, true)
                     };
                     if !self.attempt(&item.name, replace)? {
                         return Ok(());
                     }
                 }
                 Answer::Merge => {
-                    if self.goes_into_itself(source, item, &target)? {
+                    if self.goes_into_itself(source, item, &existing.path)? {
                         return Ok(());
                     }
-                    return self.merge_into(source, item, &target);
+                    return self.merge_into(source, item, &existing.path);
                 }
                 _ => bail!("Cancelled"),
             }
@@ -273,13 +290,15 @@ impl Run<'_> {
         // FAT needs every name inside checked too, and a provider whose names
         // can meet needs each one asked about, so folders are walked there.
         if item.is_dir && (self.fat || !source.capabilities().unique_names) {
-            if !self.attempt(&item.name, || self.job.destination.create_directory(parent, &name).map(|_| ()))? {
-                return Ok(());
-            }
-            return self.merge_into(source, item, &join(parent, &name));
+            let Some(made) = self.attempt_value(&item.name, || job.destination.create_directory(parent, &name))? else { return Ok(()) };
+            return self.merge_into(source, item, &made_path(&job.destination, parent, &name, made));
         }
-        let (job, fat) = (self.job, self.fat);
-        if self.attempt(&item.name, || Self::transfer_one(job, fat, source, item, parent, &name))? {
+        let fat = self.fat;
+        let landing = match &over {
+            Some(existing) => Landing::Over(existing),
+            None => Landing::In(parent),
+        };
+        if self.attempt(&item.name, || Self::transfer_one(job, fat, source, item, &name, landing))? {
             self.outcome.done += 1;
         }
         Ok(())
@@ -398,16 +417,24 @@ impl Run<'_> {
 
     fn conflict(&mut self, item: &FileInfo, converted: bool, existing: &FileInfo, parent: &str, name: &str, more: bool) -> Result<Answer> {
         let folders = item.is_dir && existing.is_dir;
+        let capabilities = self.dest().capabilities();
+        let replace = self.dest().replaceable(existing).then_some(capabilities.replace);
         let remembered = if folders { self.policy.folder_conflict } else { self.policy.file_conflict };
-        if let Some(answer) = remembered {
+        // A Replace kept for the rest asks again where Replace is not offered.
+        if let Some(answer) = remembered.filter(|answer| *answer != Answer::Replace || replace.is_some()) {
             return Ok(answer);
         }
+        let keep_both = match capabilities.unique_names {
+            true => KeepBoth::Rename(self.free_name(parent, name)?),
+            false => KeepBoth::SameName,
+        };
         let question = Question::Conflict {
             name: name.to_string(),
             parent: parent.to_string(),
             existing: Side::of(existing),
             incoming: Side { size: (!converted).then_some(item.size), ..Side::of(item) },
-            rename_to: self.free_name(parent, name)?,
+            keep_both,
+            replace,
         };
         let (mut answer, all) = (self.ask)(question, more);
         // Merge only joins two folders; for anything else it means Replace.
@@ -465,11 +492,12 @@ impl Run<'_> {
         }
     }
 
-    /// One item to `parent/name`, which is free.
-    fn transfer_one(job: &Job, fat: bool, source: &Arc<Api>, item: &FileInfo, parent: &str, name: &str) -> Result<()> {
-        let target = join(parent, name);
+    /// One item, as `name`, where `landing` says.
+    fn transfer_one(job: &Job, fat: bool, source: &Arc<Api>, item: &FileInfo, name: &str, landing: Landing<'_>) -> Result<()> {
         let dest = &job.destination;
         if same_provider(source, dest) {
+            let Landing::In(parent) = landing else { bail!("a new version comes only from another provider") };
+            let target = join(parent, name);
             return match job.mode {
                 Mode::Copy => dest.copy(&item.path, &target).with_context(|| format!("cannot copy {}", item.name)),
                 Mode::Move => match dest.rename(&item.path, &target) {
@@ -483,9 +511,10 @@ impl Run<'_> {
                 },
             };
         }
-        Self::between_providers(job, fat, source, item, parent, name)?;
+        Self::between_providers(job, fat, source, item, name, landing)?;
         // Across providers a move is a copy, then the original goes: to Trash
-        // where there is one, else for good.
+        // where there is one, else for good. A copy into Google Drive is done
+        // only once Drive confirmed its size and MD5.
         if job.mode == Mode::Move {
             crate::progress::check()?;
             match source.capabilities().trash {
@@ -496,19 +525,20 @@ impl Run<'_> {
         Ok(())
     }
 
-    /// Copies `item` into `parent` on another provider, as `name`.
-    fn between_providers(job: &Job, fat: bool, source: &Arc<Api>, item: &FileInfo, parent: &str, name: &str) -> Result<()> {
+    /// Copies `item` to another provider, as `name`, where `landing` says.
+    fn between_providers(job: &Job, fat: bool, source: &Arc<Api>, item: &FileInfo, name: &str, landing: Landing<'_>) -> Result<()> {
         crate::progress::check()?;
         let dest = &job.destination;
         if item.is_dir {
+            let Landing::In(parent) = landing else { bail!("a folder gets no new version") };
             // A listing shows a link to a folder as the folder; walking it would
             // copy what it points at, or loop for ever on a link to a parent.
             require_real_folder(source, &item.path)?;
             if let Some(unlisted) = unlisted_name(source, &item.path) {
                 bail!("{} holds {unlisted:?}, a name that is not UTF-8, which BoxBox cannot copy", item.name);
             }
-            dest.create_directory(parent, name).with_context(|| format!("cannot create folder {name}"))?;
-            let inside = join(parent, name);
+            let made = dest.create_directory(parent, name).with_context(|| format!("cannot create folder {name}"))?;
+            let inside = made_path(dest, parent, name, made);
             let children = source.list(&item.path).with_context(|| format!("cannot list {}", item.path))?;
             // A local tree was measured before the transfer; a server's is measured as it is walked.
             if !source.is_local() {
@@ -516,7 +546,7 @@ impl Run<'_> {
             }
             for child in children {
                 let child_name = if fat { fat_safe(&child.name) } else { child.name.clone() };
-                Self::between_providers(job, fat, source, &child, &inside, &child_name)?;
+                Self::between_providers(job, fat, source, &child, &child_name, Landing::In(&inside))?;
             }
             return Ok(());
         }
@@ -548,7 +578,10 @@ impl Run<'_> {
             }
         }
         // Dropping `temp` removes the staged copy.
-        let import = || dest.import_file(&staged, parent);
+        let import = || match landing {
+            Landing::In(parent) => dest.import_file(&staged, parent),
+            Landing::Over(existing) => dest.replace_file(&staged, &existing.path),
+        };
         match dest.is_local() {
             true => crate::progress::uncounted(import),
             false => import(),
@@ -627,6 +660,24 @@ fn entry_identity(path: &std::path::Path) -> Option<(u64, u64)> {
 
 pub fn same_provider(left: &Api, right: &Api) -> bool {
     left.identity() == right.identity()
+}
+
+/// Where an item lands on the destination.
+#[derive(Clone, Copy)]
+enum Landing<'a> {
+    /// A new item in this folder.
+    In(&'a str),
+    /// A new version of the file already there.
+    Over(&'a FileInfo),
+}
+
+/// Where a folder made in `parent` as `name` is: by its name on a
+/// filesystem or server, by the ID Google Drive gave it.
+fn made_path(dest: &Api, parent: &str, name: &str, made: FileInfo) -> String {
+    match dest.capabilities().unique_names {
+        true => join(parent, name),
+        false => made.path,
+    }
 }
 
 fn join(parent: &str, name: &str) -> String {
@@ -737,6 +788,8 @@ fn temp_dir() -> Result<TempDir> {
 pub(crate) mod server_moves_test;
 #[cfg(test)]
 pub(crate) mod drive_copy_test;
+#[cfg(test)]
+mod drive_upload_test;
 
 #[cfg(test)]
 mod tests {

@@ -216,6 +216,18 @@ impl Workspace {
         false
     }
 
+    /// Whether files can be pasted or dropped into the pane's folder: one
+    /// that can be changed, or a folder of Google Drive, where nothing
+    /// changes in place but copies come in, once the person allows it.
+    pub(crate) fn takes_copies(&self, target: PaneTarget) -> bool {
+        let Some(pane) = self.pane_by_id(target.0) else { return false };
+        let can = pane.api.capabilities();
+        match can.writable {
+            true => !self.read_only(target),
+            false => can.takes_copies() && !pane.is_at_root(),
+        }
+    }
+
     fn operation_target(&self, target: PaneTarget) -> Option<(&Pane, Arc<Api>, String)> {
         self.pane_by_id(target.0)
             .map(|pane| (pane, pane.api.clone(), pane.path.clone()))
@@ -652,7 +664,11 @@ impl Workspace {
     /// Pastes what another app copied when the system clipboard holds its files;
     /// otherwise BoxBox's own clipboard.
     pub(crate) fn paste_into(&mut self, target: PaneTarget, cx: &mut Context<Self>) {
-        if self.operation_status.is_busy() || !self.ensure_writable(target, cx) {
+        if self.operation_status.is_busy() {
+            return;
+        }
+        if !self.takes_copies(target) {
+            self.notify(crate::components::ToastKind::Info, "This location is read-only or unavailable", cx);
             return;
         }
         let Some(folder) = self.pane_by_id(target.0).map(|pane| pane.path.clone()) else { return };
@@ -729,8 +745,43 @@ impl Workspace {
             this.update(cx, |this, cx| match entries {
                 Some(Ok(entries)) => this.run_paste(target, FileClipboard { mode, entries }, destination, parent, cx),
                 Some(Err(error)) => this.report(Err(format!("Could not paste: {error:#}")), cx),
+                // Into Google Drive, where names can meet, through the transfer, which asks about each.
+                None if !destination.capabilities().unique_names => this.receive_from_this_computer(target, destination, parent, files, cx),
                 // Not reachable through this provider: copied in instead.
                 None => this.import_paths_to(destination, parent, files.paths, cx),
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Files from another app, as items of this computer: each comes from a
+    /// local provider rooted at its folder, so the transfer copies or moves it.
+    fn receive_from_this_computer(&mut self, target: PaneTarget, destination: Arc<Api>, parent: String, files: os_clipboard::Files, cx: &mut Context<Self>) {
+        let mode = match files.op {
+            os_clipboard::FileOp::Copy => ClipboardMode::Copy,
+            os_clipboard::FileOp::Cut => ClipboardMode::Cut,
+        };
+        cx.spawn(async move |this, cx| {
+            let entries = cx
+                .background_executor()
+                .spawn(async move {
+                    files
+                        .paths
+                        .iter()
+                        .map(|path| {
+                            let folder = path.parent().with_context(|| format!("{} is not in a folder", path.display()))?;
+                            let name = path.file_name().and_then(|name| name.to_str()).with_context(|| format!("{} has no name BoxBox can copy", path.display()))?;
+                            let api = Arc::new(Api::local_with_root(folder.to_path_buf())?);
+                            let item = api.stat(&format!("home/{name}"))?;
+                            Ok(ClipboardEntry { api, item })
+                        })
+                        .collect::<anyhow::Result<Vec<_>>>()
+                })
+                .await;
+            this.update(cx, |this, cx| match entries {
+                Ok(entries) => this.run_paste(target, FileClipboard { mode, entries }, destination, parent, cx),
+                Err(error) => this.report(Err(format!("Could not copy: {error:#}")), cx),
             })
             .ok();
         })

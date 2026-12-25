@@ -76,8 +76,8 @@ fn not_found() -> Reply {
 
 /// Google Drive at `server`, signed in.
 pub(crate) fn signed_in(server: &FakeServer) -> (Arc<Session>, Arc<Api>) {
-    let endpoints = Endpoints { authorize: String::new(), token: format!("{}/token", server.url), revoke: String::new(), drive: format!("{}/drive/v3", server.url) };
-    let access = AccessToken { value: "token".into(), expires: std::time::Instant::now() + std::time::Duration::from_secs(3600) };
+    let endpoints = Endpoints::fake(&server.url);
+    let access = AccessToken::test("token", crate::google::Scope::Read);
     let session = Arc::new(crate::google::session::signed_in(endpoints, "refresh", Some(access)));
     let engine = crate::google::drive::DriveV3::new(session.clone());
     (session, Arc::new(Api::google_drive("drive-1".into(), "ann@example.com".into(), Box::new(engine))))

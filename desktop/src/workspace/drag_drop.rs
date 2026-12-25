@@ -325,7 +325,7 @@ impl Workspace {
             (Origin::Outside, DropTarget::Favorites) => self.home.api.is_local(),
             (Origin::Window, _) => self.drop_allowed(&target, request(window.modifiers())),
             // The Overview holds drives, not files; any folder takes files from outside.
-            (Origin::Outside, _) => self.drop_destination(&target).is_some_and(|(_, api, folder)| takes_files(&folder) && api.capabilities().writable),
+            (Origin::Outside, _) => self.drop_destination(&target).is_some_and(|(_, api, folder)| takes_files(&folder) && api.capabilities().takes_copies()),
         };
         if allowed {
             self.drag_drop.candidate = Some(target);
@@ -352,8 +352,10 @@ impl Workspace {
             return false;
         };
         let same = same_provider(&source.api, &api);
-        // Bytes leave a provider only by download, and arrive only where it takes them.
-        if !api.capabilities().writable || (!same && !source.api.capabilities().download) {
+        let into = api.capabilities();
+        // Bytes leave a provider only by download, and arrive only where it
+        // takes them; Google Drive takes them only from another provider.
+        if !into.takes_copies() || (!same && !source.api.capabilities().download) || (same && !into.writable) {
             return false;
         }
         // A read-only provider's items are copied, never moved.

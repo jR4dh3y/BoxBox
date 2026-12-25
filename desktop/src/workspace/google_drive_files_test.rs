@@ -70,7 +70,7 @@ fn google() -> FakeServer {
 }
 
 fn endpoints(google: &FakeServer) -> Endpoints {
-    Endpoints { authorize: format!("{}/auth", google.url), token: format!("{}/token", google.url), revoke: format!("{}/revoke", google.url), drive: format!("{}/drive/v3", google.url) }
+    Endpoints::fake(&google.url)
 }
 
 fn index_of(view: &Entity<Workspace>, cx: &mut VisualTestContext, path: &str) -> usize {
