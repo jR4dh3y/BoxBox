@@ -95,7 +95,7 @@ impl Workspace {
         if !self.preferences.hover_details || self.renaming(target, &item.path) {
             return None;
         }
-        let location = pane.shows_locations().then(|| crate::search::location(&pane.path, &item.path).to_string());
+        let location = pane.shows_locations().then(|| pane.api.result_location(&pane.path, &item.path));
         Some(builder(cx.entity().downgrade(), pane.api.clone(), item.clone(), location))
     }
 }

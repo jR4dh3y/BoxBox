@@ -367,6 +367,7 @@ impl Nested {
             web_view_link: None,
             thumbnail_link: None,
             owners: Vec::new(),
+            parent: None,
             can_download: true,
             shortcut: None,
         }
@@ -396,6 +397,12 @@ impl crate::api::drive::DriveEngine for Arc<Nested> {
     }
     fn thumbnail(&self, _: &str, _: u32) -> anyhow::Result<Vec<u8>> {
         anyhow::bail!("no thumbnails")
+    }
+    fn shared_with_me(&self) -> anyhow::Result<Vec<crate::api::drive::DriveFile>> {
+        Ok(Vec::new())
+    }
+    fn search(&self, _: &crate::api::drive::search::Query, _: Option<&str>) -> anyhow::Result<crate::api::drive::search::Page> {
+        anyhow::bail!("no search")
     }
 }
 
@@ -483,6 +490,12 @@ impl crate::api::drive::DriveEngine for Arc<Exporting> {
     }
     fn thumbnail(&self, _: &str, _: u32) -> anyhow::Result<Vec<u8>> {
         anyhow::bail!("no thumbnails")
+    }
+    fn shared_with_me(&self) -> anyhow::Result<Vec<crate::api::drive::DriveFile>> {
+        Ok(Vec::new())
+    }
+    fn search(&self, _: &crate::api::drive::search::Query, _: Option<&str>) -> anyhow::Result<crate::api::drive::search::Page> {
+        anyhow::bail!("no search")
     }
 }
 

@@ -9,13 +9,16 @@ use anyhow::{Context as _, Result};
 use serde::Deserialize;
 
 use super::session::Session;
-use super::{read_json, Rejected};
+use super::{query, read_json, Rejected};
+use crate::api::drive::search::{Page, Query};
 use crate::api::drive::{DriveEngine, DriveFile, Gone, Quota, Shortcut};
 use crate::api::{Unavailable, WebOnly};
 
 /// Only what BoxBox uses of each item.
-const FILE_FIELDS: &str = "id,name,mimeType,size,modifiedTime,webViewLink,thumbnailLink,resourceKey,owners(displayName,emailAddress),capabilities(canDownload),shortcutDetails(targetId,targetMimeType,targetResourceKey)";
+const FILE_FIELDS: &str = "id,name,mimeType,size,modifiedTime,webViewLink,thumbnailLink,resourceKey,owners(displayName,emailAddress),capabilities(canDownload),shortcutDetails(targetId,targetMimeType,targetResourceKey),parents";
 const PAGE_SIZE: &str = "1000";
+/// A search page: a screenful or two, so the first results come quickly.
+const SEARCH_PAGE_SIZE: &str = "100";
 /// A folder that keeps sending pages past this many is not a real one.
 const MAX_PAGES: usize = 1000;
 /// A thumbnail is a small picture; one larger than this is refused.
@@ -37,6 +40,41 @@ impl DriveV3 {
 
     fn url(&self, path: &str) -> String {
         format!("{}{path}", self.session.endpoints().drive)
+    }
+
+    /// One page of `files.list` for the query `q`; `folder` is the folder it
+    /// lists or searches in, whose resource key goes with it.
+    fn page(&self, q: &str, folder: Option<&str>, size: &str, page: Option<&str>) -> Result<Page> {
+        let fields = format!("nextPageToken,files({FILE_FIELDS})");
+        let response = self.session.send(|| {
+            let request = self.agent.get(&self.url("/files")).query("q", q).query("fields", &fields).query("pageSize", size).query("spaces", "drive");
+            let request = match folder {
+                Some(folder) => self.keyed(request, folder),
+                None => request,
+            };
+            match page {
+                Some(token) => request.query("pageToken", token),
+                None => request,
+            }
+        })?;
+        let listed: WireList = read_json(response)?;
+        self.learn(&listed.files);
+        Ok(Page { files: listed.files.into_iter().map(DriveFile::from).collect(), next: listed.next_page_token.filter(|token| !token.is_empty()) })
+    }
+
+    /// Every page of `files.list` for the query `q`.
+    fn all(&self, q: &str, folder: Option<&str>) -> Result<Vec<DriveFile>> {
+        let mut files = Vec::new();
+        let mut page: Option<String> = None;
+        for _ in 0..MAX_PAGES {
+            let listed = self.page(q, folder, PAGE_SIZE, page.as_deref())?;
+            files.extend(listed.files);
+            match listed.next {
+                Some(next) => page = Some(next),
+                None => return Ok(files),
+            }
+        }
+        anyhow::bail!("Google Drive kept sending more pages of this folder")
     }
 
     /// `request` about `id`, with the item's resource key when it has one.
@@ -126,28 +164,15 @@ fn sized(link: &str, edge: u32) -> String {
 
 impl DriveEngine for DriveV3 {
     fn list(&self, folder: &str) -> Result<Vec<DriveFile>> {
-        let query = format!("'{folder}' in parents and trashed = false");
-        let fields = format!("nextPageToken,files({FILE_FIELDS})");
-        let mut files = Vec::new();
-        let mut page: Option<String> = None;
-        for _ in 0..MAX_PAGES {
-            let response = self.session.send(|| {
-                let request = self.agent.get(&self.url("/files")).query("q", &query).query("fields", &fields).query("pageSize", PAGE_SIZE).query("spaces", "drive");
-                let request = self.keyed(request, folder);
-                match &page {
-                    Some(token) => request.query("pageToken", token),
-                    None => request,
-                }
-            })?;
-            let listed: WireList = read_json(response)?;
-            self.learn(&listed.files);
-            files.extend(listed.files.into_iter().map(DriveFile::from));
-            match listed.next_page_token.filter(|token| !token.is_empty()) {
-                Some(next) => page = Some(next),
-                None => return Ok(files),
-            }
-        }
-        anyhow::bail!("Google Drive kept sending more pages of this folder")
+        self.all(&format!("'{folder}' in parents and trashed = false"), Some(folder))
+    }
+
+    fn shared_with_me(&self) -> Result<Vec<DriveFile>> {
+        self.all(query::SHARED_WITH_ME, None)
+    }
+
+    fn search(&self, search: &Query, page: Option<&str>) -> Result<Page> {
+        self.page(&query::build(search), search.parent.as_deref(), SEARCH_PAGE_SIZE, page)
     }
 
     fn get(&self, id: &str) -> Result<DriveFile> {
@@ -236,6 +261,9 @@ struct WireFile {
     capabilities: Option<WireCapabilities>,
     #[serde(default)]
     shortcut_details: Option<WireShortcut>,
+    /// The folder it is in, when this account can see it.
+    #[serde(default)]
+    parents: Vec<String>,
 }
 
 #[derive(Deserialize)]
@@ -281,6 +309,8 @@ impl From<WireFile> for DriveFile {
             // Drive leaves capabilities out only when they were not asked for.
             can_download: file.capabilities.is_none_or(|capabilities| capabilities.can_download),
             shortcut: file.shortcut_details.map(|shortcut| Shortcut { target_id: shortcut.target_id, target_mime_type: shortcut.target_mime_type }),
+            // Drive gives an item one parent.
+            parent: file.parents.into_iter().next(),
             mime_type: file.mime_type,
         }
     }

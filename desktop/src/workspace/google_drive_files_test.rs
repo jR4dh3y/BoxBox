@@ -78,7 +78,7 @@ fn index_of(view: &Entity<Workspace>, cx: &mut VisualTestContext, path: &str) ->
 }
 
 /// Puts the cursor on `path` alone and selects it.
-fn select(view: &Entity<Workspace>, cx: &mut VisualTestContext, path: &str) {
+pub(super) fn select(view: &Entity<Workspace>, cx: &mut VisualTestContext, path: &str) {
     let index = index_of(view, cx, path);
     view.update(cx, |workspace, cx| {
         workspace.pane_mut().move_cursor(index, Move::Select);
@@ -88,7 +88,7 @@ fn select(view: &Entity<Workspace>, cx: &mut VisualTestContext, path: &str) {
 }
 
 /// What Quick Look shows for `path` once it has loaded.
-fn quick_look(view: &Entity<Workspace>, cx: &mut VisualTestContext, path: &str) -> String {
+pub(super) fn quick_look(view: &Entity<Workspace>, cx: &mut VisualTestContext, path: &str) -> String {
     select(view, cx, path);
     cx.simulate_keystrokes("space");
     let look = view.read_with(cx, |workspace, _| workspace.quick_look.clone()).expect("Space opens Quick Look");
@@ -112,7 +112,7 @@ fn selected_text(view: &Entity<Workspace>, cx: &mut VisualTestContext, id: &'sta
 }
 
 /// The file the transfers left at `path`, or what the window said instead.
-fn landed(view: &Entity<Workspace>, cx: &mut VisualTestContext, path: &std::path::Path) -> String {
+pub(super) fn landed(view: &Entity<Workspace>, cx: &mut VisualTestContext, path: &std::path::Path) -> String {
     std::fs::read_to_string(path).unwrap_or_else(|error| {
         let said = view.read_with(cx, |workspace, _| {
             let notices: Vec<String> = workspace.notices.visible().iter().map(|notice| notice.message.clone()).collect();
@@ -149,7 +149,7 @@ fn copy_home(view: &Entity<Workspace>, cx: &mut VisualTestContext, api: &Arc<Api
 }
 
 /// Signs the window in to the fake Google, as Add Google Drive does.
-fn connect(view: &Entity<Workspace>, cx: &mut VisualTestContext, google: &FakeServer) -> Arc<Api> {
+pub(super) fn connect(view: &Entity<Workspace>, cx: &mut VisualTestContext, google: &FakeServer) -> Arc<Api> {
     let account = DriveConnection { id: "drive-1".into(), account_email: "ann@example.com".into(), client_id: "id".into() };
     let api = view.update(cx, |workspace, _| {
         workspace.google_drives.config.endpoints = endpoints(google);
