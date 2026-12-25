@@ -196,6 +196,9 @@ impl Workspace {
                 if result.is_ok() && mode == transfer::Mode::Move && spent {
                     this.file_clipboard = None;
                 }
+                for folder in result.as_ref().map_or(&[][..], |outcome| &outcome.kept) {
+                    this.notify(crate::components::ToastKind::Info, format!("Kept “{folder}” because it has items that were added during the move."), cx);
+                }
                 this.finish_transfer(job, result.map(|_| ()), cx);
                 if pane.is_some_and(|pane| this.pane_by_id(pane.0).is_none()) {
                     this.notify(crate::components::ToastKind::Error, "The destination pane was closed during the transfer.", cx);
