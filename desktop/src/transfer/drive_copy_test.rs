@@ -159,6 +159,26 @@ fn a_folder_copies_with_docs_converted_and_shortcuts_asked_about() {
 }
 
 #[test]
+fn a_chosen_shortcut_to_its_own_folder_copies_and_stops_inside() {
+    let (_google, drive) = google();
+    let (scratch, local) = home();
+    // Back to Project, chosen in Project, leads to Project itself.
+    let back = item(&drive, "my-drive/proj", "s-loop");
+    let job = Job { mode: Mode::Copy, items: vec![(drive.clone(), back)], destination: local, parent: "home".into() };
+    let (asked, _) = copied(&job, |question| match question {
+        Question::Shortcut { .. } => (Answer::Follow, false),
+        Question::Conflict { .. } => (Answer::Rename, false),
+        _ => (Answer::Skip, false),
+    });
+    assert_eq!(read(&scratch, "Back to Project/notes.txt"), "notes", "the chosen shortcut's folder is copied");
+    assert_eq!(read(&scratch, "Back to Project/Docs link/d.txt"), "in docs");
+    // Met again inside it, the same shortcut is a circle.
+    let circles: Vec<&str> = asked.iter().filter_map(|question| if let Question::Unavailable { name, reason } = question { reason.contains("go round in a circle").then_some(name.as_str()) } else { None }).collect();
+    assert_eq!(circles, ["Back to Project"], "{asked:?}");
+    assert!(!scratch.0.join("Back to Project/Back to Project").exists());
+}
+
+#[test]
 fn skipping_folder_shortcuts_for_the_rest_asks_once_and_follows_none() {
     let (_google, drive) = google();
     let (scratch, local) = home();

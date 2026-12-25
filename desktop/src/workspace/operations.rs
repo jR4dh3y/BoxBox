@@ -980,8 +980,11 @@ impl Workspace {
     }
 
     /// Copies `items` into `directory` on this computer through the normal
-    /// transfer, which shows progress and asks where names meet.
+    /// transfer, which shows progress and asks where names meet. The window
+    /// stays busy until the transfer takes over, so nothing starts between.
     fn copy_into_folder(&mut self, target: PaneTarget, source: Arc<Api>, items: Vec<FileInfo>, directory: PathBuf, cx: &mut Context<Self>) {
+        let generation = self.begin_operation("Preparing the download…");
+        cx.notify();
         let home = self.home.api.clone();
         cx.spawn(async move |this, cx| {
             // Off the window thread: resolving a path can wait on a slow network share.
@@ -995,12 +998,18 @@ impl Workspace {
                     }
                 })
                 .await;
-            this.update(cx, |this, cx| match destination {
-                Ok((destination, parent)) => {
-                    let entries = items.into_iter().map(|item| ClipboardEntry { api: source.clone(), item }).collect();
-                    this.start_transfer(target, FileClipboard { mode: ClipboardMode::Copy, entries }, destination, parent, cx);
+            this.update(cx, |this, cx| {
+                if this.mutation_generation != generation {
+                    return this.notify(crate::components::ToastKind::Error, "The download did not start because another task began. Try again.", cx);
                 }
-                Err(error) => this.set_operation_error(format!("Could not open the download folder: {error:#}"), cx),
+                match destination {
+                    Ok((destination, parent)) => {
+                        this.operation_status = OperationStatus::Idle;
+                        let entries = items.into_iter().map(|item| ClipboardEntry { api: source.clone(), item }).collect();
+                        this.start_transfer(target, FileClipboard { mode: ClipboardMode::Copy, entries }, destination, parent, cx);
+                    }
+                    Err(error) => this.set_operation_error(format!("Could not open the download folder: {error:#}"), cx),
+                }
             })
             .ok();
         })
