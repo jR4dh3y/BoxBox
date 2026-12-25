@@ -10,7 +10,7 @@ mod twins;
 #[cfg(test)]
 pub(crate) mod files_test;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs::{self, OpenOptions};
 use std::io::{Read, Write as _};
 use std::path::{Path, PathBuf};
@@ -30,6 +30,10 @@ const MY_DRIVE_LABEL: &str = "My Drive";
 const ROOT_ID: &str = "root";
 /// Bytes are read in chunks this large, so memory stays flat and a cancel lands between chunks.
 const CHUNK: usize = 1024 * 1024;
+/// The most shortcut targets one listing reads again. The listing waits for
+/// each, and twenty `files.get` cost Google's quota what one `files.list`
+/// page does; a target past them is read again when its shortcut is used.
+const TARGET_REFRESHES: usize = 20;
 
 /// What BoxBox asks of a Drive engine, by Drive ID.
 pub(crate) trait DriveEngine: Send + Sync {
@@ -103,6 +107,9 @@ struct Known {
     too_large: Vec<String>,
     /// Set when another item in its folder has its name.
     twin: Option<Twin>,
+    /// Set from when a listing finds a shortcut to it until it is read
+    /// again: a refusal it holds may be out of date.
+    unchecked: bool,
 }
 
 impl Known {
@@ -173,11 +180,13 @@ impl DriveApi {
             .map(|((id, entry), item)| twins::Entry { id, name: &item.name, modified: item.mod_time, size: (!item.is_dir).then_some(item.size), owner: entry.owners.first().map_or("", String::as_str) })
             .collect();
         let mut twins = twins::twins(&entries);
-        let listed: Vec<&str> = known.iter().map(|(id, _)| id.as_str()).collect();
-        let targets: Vec<String> = known
+        let listed: HashSet<&str> = known.iter().map(|(id, _)| id.as_str()).collect();
+        let mut seen = HashSet::new();
+        let mut targets: Vec<String> = known
             .iter()
             .filter_map(|(_, entry)| entry.shortcut.as_ref())
-            .filter(|shortcut| shortcut.target_mime_type.as_deref() != Some(FOLDER) && !listed.contains(&shortcut.target_id.as_str()))
+            .filter(|shortcut| shortcut.target_mime_type.as_deref() != Some(FOLDER) && !listed.contains(shortcut.target_id.as_str()))
+            .filter(|shortcut| seen.insert(shortcut.target_id.as_str()))
             .map(|shortcut| shortcut.target_id.clone())
             .collect();
         {
@@ -186,6 +195,14 @@ impl DriveApi {
                 entry.twin = twins.remove(&id);
                 remember(&mut cache, id, entry);
             }
+            // Only targets BoxBox holds are read again; each stays unchecked until it is.
+            targets.retain(|id| match cache.get_mut(id) {
+                Some(held) => {
+                    held.unchecked = true;
+                    true
+                }
+                None => false,
+            });
         }
         self.refresh_targets(targets);
         Ok(items)
@@ -194,22 +211,38 @@ impl DriveApi {
     /// Reads again the file shortcuts' targets BoxBox already holds, so a
     /// refresh sees an owner turn downloading back on. A remembered export
     /// refusal lasts while the target is unchanged. One that is gone is
-    /// forgotten, so using its shortcut explains it.
+    /// forgotten, so using its shortcut explains it. At most
+    /// `TARGET_REFRESHES` are read, and none after a cancel or a failure.
     fn refresh_targets(&self, targets: Vec<String>) {
-        for id in targets {
-            let Some(twin) = self.known().get(&id).map(|held| held.twin.clone()) else { continue };
-            match self.engine.get(&id).and_then(|file| check("", file)) {
-                Ok((fresh, _, mut entry)) if fresh == id => {
-                    entry.twin = twin;
-                    remember(&mut self.known(), fresh, entry);
+        for id in targets.into_iter().take(TARGET_REFRESHES) {
+            if crate::progress::check().is_err() {
+                return;
+            }
+            match self.reread(&id) {
+                Ok(_) => {}
+                Err(error) if error.downcast_ref::<Gone>().is_some() => {}
+                Err(error) => {
+                    log::debug!("cannot refresh the shortcut target {id}: {error:#}");
+                    return;
                 }
-                Err(error) if error.downcast_ref::<Gone>().is_some() => {
-                    self.known().remove(&id);
-                }
-                Ok(_) => log::debug!("Google Drive answered for {id} with another item"),
-                Err(error) => log::debug!("cannot refresh the shortcut target {id}: {error:#}"),
             }
         }
+    }
+
+    /// Fetches an item BoxBox holds again, keeping its duplicate-name hint,
+    /// which only its own folder's listing knows. One that is gone is forgotten.
+    fn reread(&self, id: &str) -> Result<Known> {
+        let twin = self.known().get(id).and_then(|held| held.twin.clone());
+        let file = self.engine.get(id).inspect_err(|error| {
+            if error.downcast_ref::<Gone>().is_some() {
+                self.known().remove(id);
+            }
+        })?;
+        let (fresh, _, mut entry) = check("", file)?;
+        anyhow::ensure!(fresh == id, "Google Drive answered for {id} with another item");
+        entry.twin = twin;
+        remember(&mut self.known(), fresh, entry.clone());
+        Ok(entry)
     }
 
     pub(super) fn stat(&self, path: &str) -> Result<FileInfo> {
@@ -280,7 +313,12 @@ impl DriveApi {
         let Some(shortcut) = &known.shortcut else { return formats::represent(&known.facts(), purpose) };
         match self.known().get(&shortcut.target_id) {
             // Under its own name, with its target's extension, so its app opens it.
-            Some(target) => formats::represent(&formats::Facts { name: &known.name, extension: formats::extension_of(&target.name), ..target.facts() }, purpose),
+            Some(target) => {
+                let facts = formats::Facts { name: &known.name, extension: formats::extension_of(&target.name), ..target.facts() };
+                // Using it reads the target again (`source`), which then decides.
+                let facts = if target.unchecked { formats::Facts { can_download: true, too_large: &[], ..facts } } else { facts };
+                formats::represent(&facts, purpose)
+            }
             None => {
                 let mime_type = shortcut.target_mime_type.as_deref().unwrap_or("application/octet-stream");
                 formats::represent(&formats::Facts { name: &known.name, extension: None, mime_type, can_download: true, too_large: &[] }, purpose)
@@ -426,16 +464,11 @@ impl DriveApi {
             return Ok((id.to_string(), known));
         }
         let Some(shortcut) = known.shortcut else { return Err(Unavailable::BrokenShortcut.into()) };
-        if let Some(target) = self.known().get(&shortcut.target_id).cloned() {
+        if let Some(target) = self.known().get(&shortcut.target_id).filter(|target| !target.unchecked).cloned() {
             return Ok((shortcut.target_id, target));
         }
-        match self.engine.get(&shortcut.target_id) {
-            Ok(file) => {
-                let (target_id, _, target) = check("", file)?;
-                anyhow::ensure!(target_id == shortcut.target_id, "Google Drive answered with another item");
-                remember(&mut self.known(), target_id.clone(), target.clone());
-                Ok((target_id, target))
-            }
+        match self.reread(&shortcut.target_id) {
+            Ok(target) => Ok((shortcut.target_id, target)),
             Err(error) if error.downcast_ref::<Gone>().is_some() => Err(Unavailable::BrokenShortcut.into()),
             Err(error) => Err(error),
         }
@@ -513,6 +546,7 @@ fn check(parent: &str, file: DriveFile) -> Result<(String, FileInfo, Known)> {
         shortcut,
         too_large: Vec::new(),
         twin: None,
+        unchecked: false,
         mime_type: file.mime_type,
     };
     Ok((file.id, item, known))

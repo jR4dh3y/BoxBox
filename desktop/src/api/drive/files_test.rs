@@ -325,6 +325,66 @@ fn refreshing_a_shortcuts_folder_reads_its_target_again() {
 }
 
 #[test]
+fn a_folder_of_many_shortcuts_reads_few_targets_again_and_the_rest_when_used() {
+    use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
+    const MANY: usize = 2000;
+    let allowed = Arc::new(AtomicBool::new(false));
+    let allow = allowed.clone();
+    let (google, drive) = drive(move |request| {
+        let locked = if allow.load(Relaxed) { "" } else { r#","capabilities":{"canDownload":false}"# };
+        let target = |id: &str| entry(id, &format!("{id}.pdf"), "application/pdf", &format!(r#","size":"5"{locked}"#));
+        let shortcut = |n: usize, target: usize| {
+            entry(&format!("s{n}"), &format!("Link {n}"), "application/vnd.google-apps.shortcut", &format!(r#","shortcutDetails":{{"targetId":"t{target}","targetMimeType":"application/pdf"}}"#))
+        };
+        match (request.path(), request.query("q").as_deref()) {
+            // My Drive holds the targets, which BoxBox has listed.
+            ("/drive/v3/files", Some("'root' in parents and trashed = false")) => listing(&(0..MANY).map(|n| target(&format!("t{n}"))).collect::<Vec<_>>()),
+            // A shared folder of shortcuts to them, led by a thousand to one of them.
+            ("/drive/v3/files", _) => listing(&std::iter::repeat_n(0, 1000).chain(0..MANY).enumerate().map(|(n, to)| shortcut(n, to)).collect::<Vec<_>>()),
+            ("/drive/v3/files/links", _) => Reply::json(entry("links", "Links", FOLDER, "")),
+            (path, _) => match path.strip_prefix("/drive/v3/files/") {
+                Some(_) if media(request) => Reply::bytes("application/pdf", &b"paper"[..]),
+                Some(id) if id.starts_with('t') => Reply::json(target(id)),
+                _ => not_found(),
+            },
+        }
+    });
+    let reads = |id: &str| google.lines().iter().filter(|line| line.starts_with(&format!("GET /drive/v3/files/{id}?")) && !line.contains("alt=media")).count();
+    let target_reads = || google.lines().iter().filter(|line| line.starts_with("GET /drive/v3/files/t") && !line.contains("alt=media")).count();
+    drive.list(MY_DRIVE).unwrap();
+    allowed.store(true, Relaxed);
+
+    let links = drive.list("my-drive/links").unwrap();
+    assert_eq!(links.len(), 1000 + MANY, "the listing completes");
+    assert_eq!(target_reads(), TARGET_REFRESHES, "at most {TARGET_REFRESHES} targets are read again");
+    assert_eq!((reads("t0"), reads(&format!("t{}", TARGET_REFRESHES - 1))), (1, 1), "each target once, in listing order");
+    let link = |n: usize| links.iter().find(|item| item.path == format!("my-drive/links/s{n}")).unwrap().clone();
+    // One read again shows what Drive says now.
+    assert_eq!(drive.representation(&link(1000), Purpose::Copy).form, Form::Own);
+
+    // One past the cap does not trust the refusal it holds; using it reads its target again.
+    let last = link(1000 + MANY - 1);
+    let last_target = format!("t{}", MANY - 1);
+    assert_eq!(drive.representation(&last, Purpose::Copy).form, Form::Own);
+    assert_eq!(reads(&last_target), 0);
+    let dir = Scratch::new();
+    assert_eq!(std::fs::read(fetch(&drive, &last, Purpose::Copy, &dir.0, None).unwrap()).unwrap(), b"paper");
+    assert_eq!(reads(&last_target), 1, "read again once, then held");
+    // Its owner turns downloading off again: the next one used says so once read.
+    allowed.store(false, Relaxed);
+    let other = link(1000 + MANY - 2);
+    drive.resolve(&other).unwrap();
+    assert_eq!(drive.representation(&other, Purpose::Copy).form, Form::WebOnly(WebOnly::DownloadOff));
+
+    // A cancelled transfer that lists the folder reads none of them.
+    let before = target_reads();
+    let progress = crate::progress::Progress::default();
+    progress.cancel();
+    assert_eq!(progress.scope(|| drive.list("my-drive/links")).unwrap().len(), 1000 + MANY);
+    assert_eq!(target_reads(), before);
+}
+
+#[test]
 fn an_interrupted_download_leaves_nothing_behind() {
     let (_google, drive) = drive(|request| match request.path() {
         "/drive/v3/files" => listing(&[entry("cut", "cut.bin", "application/octet-stream", r#","size":"300000""#), entry("slow", "slow.bin", "application/octet-stream", r#","size":"4194304""#)]),
