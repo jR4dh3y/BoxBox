@@ -238,6 +238,23 @@ fn a_new_version_keeps_the_file_and_its_id() {
 }
 
 #[test]
+fn a_lost_answer_on_a_small_new_version_checks_drive_instead_of_uploading_twice() {
+    let (drive, scratch) = (FakeDrive::start(), Scratch::new());
+    let uploads = engine(&drive, Scope::Write);
+    let small = drive.add_file("root", "a.txt", b"old");
+    drive.faults(|faults| faults.lost_answers = 1);
+    let made = uploads.upload(&local(&scratch, "a.txt", b"newer"), UploadTo::Version { id: &small }).unwrap();
+    assert_eq!((made.id.as_str(), made.size), (small.as_str(), Some(5)));
+    let files = drive.files();
+    assert_eq!((files[0].bytes.as_deref(), files[0].versions), (Some(&b"newer"[..]), 2), "no duplicate revision");
+    drive.server.with_requests(|requests| {
+        let patches = requests.iter().filter(|request| request.method == "PATCH").count();
+        let checks = requests.iter().filter(|request| request.method == "GET" && request.path() == format!("/drive/v3/files/{small}")).count();
+        assert_eq!((patches, checks), (1, 1), "checked Drive instead of resending PATCH");
+    });
+}
+
+#[test]
 fn a_copy_drive_holds_differently_is_not_counted_as_uploaded() {
     let (drive, scratch) = (FakeDrive::start(), Scratch::new());
     drive.faults(|faults| faults.corrupt = true);
