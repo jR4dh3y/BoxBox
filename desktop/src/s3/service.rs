@@ -70,7 +70,7 @@ impl Service {
         let hosted = if dns_safe(name) { Style::VirtualHosted } else { Style::Path };
         let bucket = |host: String, region: &str, style: Style| Bucket { scheme: "https", host, base: String::new(), name: name.to_string(), region: region.to_string(), style };
         Ok(match self {
-            Self::Aws { region } => bucket(format!("s3.{}.amazonaws.com", checked_region(region, "us-east-1")?), region.as_str(), hosted),
+            Self::Aws { region } => bucket(format!("s3.{}.{}", checked_region(region, "us-east-1")?, aws_domain(region)), region.as_str(), hosted),
             Self::R2 { account_id } => {
                 if !valid_account(account_id) {
                     return Err("Enter the account ID from your Cloudflare dashboard.".into());
@@ -109,6 +109,20 @@ pub(crate) fn endpoint_url(text: &str) -> Result<String, String> {
         return Err(ENDPOINT.into());
     }
     Ok(url.as_str().trim_end_matches('/').to_string())
+}
+
+/// The domain of the AWS partition `region` belongs to, as AWS's
+/// `partitions.json` names them. GovCloud (`us-gov-*`) uses the commercial one.
+fn aws_domain(region: &str) -> &'static str {
+    const PARTITIONS: [(&str, &str); 6] = [
+        ("cn-", "amazonaws.com.cn"),
+        ("eusc-", "amazonaws.eu"),
+        ("us-iso-", "c2s.ic.gov"),
+        ("us-isob-", "sc2s.sgov.gov"),
+        ("us-isof-", "csp.hci.ic.gov"),
+        ("eu-isoe-", "cloud.adc-e.uk"),
+    ];
+    PARTITIONS.iter().find(|(prefix, _)| region.starts_with(*prefix)).map_or("amazonaws.com", |(_, domain)| *domain)
 }
 
 fn checked_region<'a>(region: &'a str, example: &str) -> Result<&'a str, String> {
@@ -162,6 +176,12 @@ impl Bucket {
     #[cfg(test)]
     pub(crate) fn at(host: &str, name: &str, style: Style) -> Self {
         Self { scheme: "http", host: host.into(), base: String::new(), name: name.into(), region: DEFAULT_REGION.into(), style }
+    }
+
+    /// This bucket over plain HTTP, for a test server that answers its host.
+    #[cfg(test)]
+    pub(crate) fn over_http(self) -> Self {
+        Self { scheme: "http", ..self }
     }
 
     pub(crate) fn name(&self) -> &str {
@@ -222,6 +242,10 @@ mod tests {
         assert_eq!(r2.bucket("photos").unwrap().region(), "auto");
         assert_eq!(url(&Service::Backblaze { region: "us-west-004".into() }, "photos", None), "https://photos.s3.us-west-004.backblazeb2.com/");
         assert_eq!(url(&Service::Wasabi { region: "eu-central-1".into() }, "photos", Some("a")), "https://photos.s3.eu-central-1.wasabisys.com/a");
+        // China has its own domain; each partition's host is checked against the fake in `client_test`.
+        let china = Service::Aws { region: "cn-north-1".into() };
+        assert_eq!(url(&china, "photos", Some("a")), "https://photos.s3.cn-north-1.amazonaws.com.cn/a");
+        assert_eq!(url(&china, "my.photos", Some("a")), "https://s3.cn-north-1.amazonaws.com.cn/my.photos/a");
     }
 
     #[test]

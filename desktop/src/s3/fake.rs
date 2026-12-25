@@ -62,6 +62,8 @@ pub(crate) struct State {
     /// Keys every listing adds whatever its prefix, as a lying server's
     /// would; one ending in `/` as a folder.
     pub strays: Vec<String>,
+    /// The region requests must be signed for, as the bucket's own.
+    pub region: String,
     next_upload: u64,
 }
 
@@ -74,7 +76,7 @@ impl FakeS3 {
     pub(crate) fn start() -> Self {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = listener.local_addr().unwrap();
-        let state = Arc::new(Mutex::new(State { page_size: 1000, ..State::default() }));
+        let state = Arc::new(Mutex::new(State { page_size: 1000, region: "us-east-1".into(), ..State::default() }));
         let shared = state.clone();
         std::thread::spawn(move || {
             for stream in listener.incoming() {
@@ -167,7 +169,7 @@ fn serve(mut stream: TcpStream, state: &Mutex<State>) {
         let mut state = state.lock().unwrap();
         let seen = Seen { method: request.method.clone(), host: request.header("host").unwrap_or_default().to_string(), target: request.target.clone() };
         state.requests.push(seen);
-        match authenticate(&request) {
+        match authenticate(&request, &state.region) {
             Err(reply) => reply,
             Ok(()) => answer(&mut state, &request),
         }
@@ -240,7 +242,7 @@ fn decode(text: &str) -> String {
 }
 
 /// S3's own check of the `Authorization` header, made from what arrived.
-fn authenticate(request: &Request) -> Result<(), Reply> {
+fn authenticate(request: &Request, bucket_region: &str) -> Result<(), Reply> {
     let authorization = request.header("authorization").ok_or_else(|| Reply::error(403, "AccessDenied", ""))?;
     let field = |name: &str| authorization.split([' ', ',']).find_map(|part| part.strip_prefix(name)).unwrap_or_default().to_string();
     let credential = field("Credential=");
@@ -258,8 +260,8 @@ fn authenticate(request: &Request) -> Result<(), Reply> {
         let times = format!("<RequestTime>{date}</RequestTime><ServerTime>{}</ServerTime>", now.to_rfc3339_opts(chrono::SecondsFormat::Secs, true));
         return Err(Reply::error(403, "RequestTimeTooSkewed", &times));
     }
-    if *region != "us-east-1" {
-        return Err(Reply::error(400, "AuthorizationHeaderMalformed", "<Region>us-east-1</Region>"));
+    if *region != bucket_region {
+        return Err(Reply::error(400, "AuthorizationHeaderMalformed", &format!("<Region>{bucket_region}</Region>")));
     }
     let payload = request.header("x-amz-content-sha256").unwrap_or_default();
     if payload != sigv4::sha256_hex(&request.body) {
