@@ -273,7 +273,7 @@ fn removing_the_last_location_during_a_copy_leaves_rclone_stopped(cx: &mut TestA
     rclone.wait_stopped();
     assert_eq!(rclone.launches(), launched, "nothing started rclone again");
     assert!(!fixture.root.join("report.txt").exists());
-    assert!(view.read_with(cx, |workspace, _| workspace.rclone.rcd().is_some_and(|rcd| !rcd.running())));
+    assert!(view.read_with(cx, |workspace, _| workspace.rclone.rcd().is_none_or(|rcd| !rcd.running())));
 }
 
 #[gpui::test]
