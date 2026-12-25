@@ -500,6 +500,7 @@ pub struct Workspace {
     pub(crate) customize_scroll: gpui::UniformListScrollHandle,
     pub(crate) file_icons: file_icons::FileIcons,
     pub(crate) favorites: Favorites,
+    pub(crate) shelf: crate::shelf::Shelf,
     pub(crate) favorites_error: Option<String>,
     /// Whether the GTK bookmarks were read, so writing them keeps what they hold.
     pub(crate) bookmarks_read: bool,
@@ -614,6 +615,7 @@ impl Workspace {
             devices: Default::default(),
             home: overview::Home::new(api.clone()),
             servers: Default::default(),
+            shelf: Default::default(),
             google_drives: Default::default(),
             rclone: Default::default(),
             buckets: Default::default(),

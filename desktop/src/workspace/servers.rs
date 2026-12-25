@@ -208,6 +208,9 @@ impl Workspace {
                 ServerState::Ready { api, drives }
             }
             Ok(Connected::NeedsPairing(reason)) => {
+                // Immediately drop any open panes and shelved items for this revoked server
+                // while leaving local OS and independent cloud connections intact.
+                self.leave_server(&connection, cx);
                 if !waiting.is_empty() {
                     self.ask_to_pair(connection.clone(), reason.clone(), cx);
                 }
@@ -310,15 +313,19 @@ impl Workspace {
         self.open_settings_dialog(SettingsDialog::Pair { connection, reason }, &[(SettingsField::Code, String::new())], cx);
     }
 
-    /// Drops a removed server: its panes go back to the Overview, and the
-    /// server and the keyring forget this computer.
-    /// Sends every pane on this server back to the Overview. By address, not by
-    /// `Api`: after a failed refresh or a new pairing, open panes hold an `Api`
-    /// the server's state no longer has.
+    /// Sends every pane on this server back to the Overview and clears its shelved items.
+    /// By address, not by `Api`: after a failed refresh or a new pairing, open panes hold an `Api`
+    /// the server's state no longer has. Local OS and independent cloud credentials stay untouched.
     pub(crate) fn leave_server(&mut self, connection: &ServerConnection, cx: &mut Context<Self>) {
         let server = Api::new(&connection.url, None).identity();
         if server == (ProviderId::Server { url: String::new() }) {
             return;
+        }
+        self.shelf.clear_provider(&server);
+        if self.trash_provider.as_ref().is_some_and(|api| api.identity() == server) {
+            self.trash_open = false;
+            self.trash_provider = None;
+            self.trash = super::Load::Loading;
         }
         let inside: Vec<_> = self.tabs.iter().chain(self.split_panes.values()).filter(|pane| pane.api.identity() == server).map(|pane| super::PaneTarget(pane.id)).collect();
         for target in inside {

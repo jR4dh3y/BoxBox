@@ -96,7 +96,7 @@ impl Workspace {
     pub(crate) fn open_trash(&mut self, cx: &mut Context<Self>) {
         let api = self.active_api();
         if !api.capabilities().trash {
-            self.report(Err("Trash is available only for local storage".into()), cx);
+            self.report(Err("Trash is available only for local storage and BoxBox servers".into()), cx);
             return;
         }
         self.trash_open = true;
@@ -192,7 +192,7 @@ impl Workspace {
 
     /// Asks, then deletes everything in Trash.
     pub(crate) fn empty_trash(&mut self, cx: &mut Context<Self>) {
-        let Some(api) = self.local_api() else { return };
+        let Some(api) = self.trash_provider.clone().filter(|api| api.capabilities().trash).or_else(|| self.local_api()) else { return };
         let count = match &self.trash {
             Load::Loaded(items) if self.trash_open => Some(items.len()),
             _ => None,
