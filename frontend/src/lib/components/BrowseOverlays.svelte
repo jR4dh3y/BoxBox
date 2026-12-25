@@ -71,7 +71,7 @@
 		rememberPattern: (pattern: string) => void;
 		onClosePattern: () => void;
 		settingsOpen: boolean;
-		settingsSection: 'general' | 'connections';
+		settingsSection: 'general' | 'connections' | 'account';
 		onCloseSettings: () => void;
 	} = $props();
 
@@ -220,7 +220,11 @@
 
 {#if settingsOpen}
 	{#await import('#lib/components/settings/SettingsModal.svelte') then { default: SettingsModal }}
-		<SettingsModal initialSection={settingsSection} onclose={onCloseSettings} />
+		<SettingsModal
+			initialSection={settingsSection}
+			onclose={onCloseSettings}
+			onopenpath={(path) => location.navigate(path)}
+		/>
 	{:catch}
 		<LoadError label="settings" onClose={onCloseSettings} />
 	{/await}
@@ -236,5 +240,32 @@
 		/>
 	{:catch}
 		<LoadError label="share window" onClose={actions.closeShare} />
+	{/await}
+{/if}
+
+{#if actions?.permanentDeleteDialog.open}
+	{#await import('#lib/components/ui/index.js') then { Button, Modal }}
+		<Modal open title="Delete permanently?" onclose={actions.closePermanentDelete}>
+			<div class="flex flex-col gap-2 text-sm text-text-primary">
+				<p class="m-0">
+					Recovery in Trash is unavailable for {actions.permanentDeleteDialog.items.length} item{actions
+						.permanentDeleteDialog.items.length === 1
+						? ''
+						: 's'}:
+				</p>
+				<ul class="m-0 list-disc space-y-1 pl-5 text-xs text-text-secondary">
+					{#each actions.permanentDeleteDialog.reasons as reason, idx (`${idx}:${reason}`)}
+						<li>{reason}</li>
+					{/each}
+				</ul>
+				<p class="m-0 text-xs text-text-muted">Permanent deletion cannot be undone.</p>
+			</div>
+			{#snippet footer()}
+				<Button variant="secondary" size="sm" onclick={actions.closePermanentDelete}>Cancel</Button>
+				<Button variant="danger" size="sm" onclick={() => void actions.confirmPermanentDelete()}>
+					Delete permanently ({actions.permanentDeleteDialog.items.length})
+				</Button>
+			{/snippet}
+		</Modal>
 	{/await}
 {/if}

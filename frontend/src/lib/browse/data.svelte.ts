@@ -22,6 +22,7 @@ export function useBrowseData(
 ) {
 	const settings = $derived(settingsStore.current);
 	const inRecent = $derived(location.place.kind === 'recent');
+	const isSpecialPage = $derived(location.place.kind !== 'folder');
 	const source = $derived(parseRemotePath(location.path));
 	const isDeploymentRoot = $derived(source.kind === 'remote' && source.path === '');
 	const deploymentState = $derived.by((): RemoteCatalogState | null => {
@@ -70,7 +71,7 @@ export function useBrowseData(
 		return untrack(() => browseRequests.observeSearch(path, query));
 	});
 
-	const isAtRoot = $derived((location.path === '' && !inRecent) || isDeploymentRoot);
+	const isAtRoot = $derived((location.path === '' && !isSpecialPage) || isDeploymentRoot);
 	const combinedRoots = $derived([
 		...(localCatalog.roots.value?.roots ?? []),
 		...(catalog()?.roots ?? [])

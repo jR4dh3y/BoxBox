@@ -13,7 +13,6 @@ import { ApiRequestError, AuthSessionClosedError } from '#lib/api/client.js';
 import { browseRequests } from '#lib/browse/requests.svelte.js';
 import { CONFIG } from '#lib/config.js';
 import { settingsStore } from './settings.svelte';
-import { resetShareWallpaperLoginSync } from '#lib/utils/wallpaperSync.js';
 
 type AuthAlert =
 	| { kind: 'transient'; source: 'restore' | 'refresh' | 'logout'; message: string }
@@ -147,6 +146,21 @@ class AuthStore {
 		this.clearTransientAuthAlert();
 	}
 
+	/** Immediately ends the local session when another device or owner revokes it. */
+	handleSessionRevoked(reason: string): void {
+		this.stopTokenRefresh();
+		this.reset();
+		this.authAlert = {
+			kind: 'terminal',
+			message: reason || 'This session was revoked. Please sign in again.'
+		};
+	}
+
+	/** Adopts a newly redeemed invitation or switched account session without re-logging in. */
+	adoptActiveSession(): void {
+		this.startSignedInSession();
+	}
+
 	private endSession(error: ApiRequestError): void {
 		this.stopTokenRefresh();
 		this.reset();
@@ -166,7 +180,7 @@ class AuthStore {
 	}
 
 	private reset(): void {
-		resetShareWallpaperLoginSync();
+		void import('#lib/utils/wallpaperSync.js').then((m) => m.resetShareWallpaperLoginSync());
 		browseRequests.reset();
 		settingsStore.clearSession();
 		this.isAuthenticated = false;

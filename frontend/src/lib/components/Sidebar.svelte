@@ -15,6 +15,8 @@
 		Music,
 		LayoutDashboard,
 		Star,
+		Trash2,
+		Users,
 		Video,
 		X
 	} from 'lucide-svelte';
@@ -31,6 +33,10 @@
 		currentPath?: string;
 		recentActive?: boolean;
 		onRecent?: () => void;
+		sharedWithMeActive?: boolean;
+		onSharedWithMe?: () => void;
+		trashActive?: boolean;
+		onTrash?: () => void;
 		devices?: Snippet<[itemClass: string, navigate: (path: string) => void]>;
 		roots?: MountPoint[];
 		onNavigate?: (path: string) => void;
@@ -54,6 +60,10 @@
 		currentPath = '',
 		recentActive = false,
 		onRecent,
+		sharedWithMeActive = false,
+		onSharedWithMe,
+		trashActive = false,
+		onTrash,
 		devices,
 		roots = [],
 		onNavigate,
@@ -151,7 +161,7 @@
 	}
 
 	function isActive(path: string): boolean {
-		if (recentActive) return false;
+		if (recentActive || sharedWithMeActive || trashActive) return false;
 		if (path === '') return currentPath === '';
 		// "media" owns "media/movies" but not "media2".
 		return currentPath === path || currentPath.startsWith(`${path}/`);
@@ -308,6 +318,35 @@
 	{/if}
 
 	{@render devices?.(navItemClass, handleNavigate)}
+
+	{#if onSharedWithMe || onTrash}
+		<div class="border-b border-border-secondary py-1.5">
+			{#if onSharedWithMe}
+				<button
+					type="button"
+					class="{navItemClass} {sharedWithMeActive ? navItemActiveClass : ''}"
+					onclick={() => {
+						onSharedWithMe?.();
+						onClose?.();
+					}}
+				>
+					<Users size={16} class="shrink-0 opacity-80" />Shared with me
+				</button>
+			{/if}
+			{#if onTrash}
+				<button
+					type="button"
+					class="{navItemClass} {trashActive ? navItemActiveClass : ''}"
+					onclick={() => {
+						onTrash?.();
+						onClose?.();
+					}}
+				>
+					<Trash2 size={16} class="shrink-0 opacity-80" />Trash
+				</button>
+			{/if}
+		</div>
+	{/if}
 
 	<!-- Favorites Section: a folder dropped here, not on a favorite, is pinned. -->
 	<div

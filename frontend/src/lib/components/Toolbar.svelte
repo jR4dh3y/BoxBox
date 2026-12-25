@@ -6,12 +6,15 @@
 	import {
 		ChevronLeft,
 		ChevronRight,
+		Inbox,
 		PanelLeft,
 		PanelRight,
 		Plus,
 		RefreshCw,
-		Settings
+		Settings,
+		User
 	} from 'lucide-svelte';
+	import { shelfStore } from '#lib/stores/shelf.svelte.js';
 	import EditablePathBar from '#lib/components/EditablePathBar.svelte';
 	import type { DropZone } from '#lib/browse/dropZone.svelte.js';
 	import type { Place } from '#lib/browse/placeMenu.js';
@@ -44,6 +47,8 @@
 		onNavigate?: (path: string) => void;
 		onRefresh?: () => void;
 		onSettings?: () => void;
+		/** Opens Settings directly to the Account & Profile panel. */
+		onProfile?: () => void;
 		/** Shows or hides the Details panel; absent where there is none. */
 		onToggleDetails?: () => void;
 		detailsOpen?: boolean;
@@ -81,6 +86,7 @@
 		onNavigate,
 		onRefresh,
 		onSettings,
+		onProfile,
 		onToggleDetails,
 		detailsOpen = false,
 		onToggleSidebar,
@@ -227,6 +233,28 @@
 				aria-pressed={detailsOpen}
 			>
 				<PanelRight size={16} />
+			</button>
+		{/if}
+		{#if shelfStore.count > 0}
+			<button
+				type="button"
+				class="flex h-7 shrink-0 cursor-pointer items-center gap-1 rounded border border-border-primary bg-surface-secondary px-2 text-xs font-medium text-text-primary hover:bg-surface-elevated"
+				aria-label={`Open file shelf with ${shelfStore.count} items`}
+				onclick={() => shelfStore.toggle()}
+			>
+				<Inbox size={14} />
+				<span>Shelf ({shelfStore.count})</span>
+			</button>
+		{/if}
+		{#if onProfile && !isLocalDesktop()}
+			<button
+				type="button"
+				class={navBtnClass}
+				onclick={onProfile}
+				title="Profile and Account"
+				aria-label="Profile and Account"
+			>
+				<User size={16} />
 			</button>
 		{/if}
 		<button type="button" class={navBtnClass} onclick={onSettings} title="Settings">

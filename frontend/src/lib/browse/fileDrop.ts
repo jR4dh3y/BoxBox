@@ -1,5 +1,4 @@
 import { isLocalDesktop } from '#lib/api/desktop.js';
-import { entriesFromDataTransfer } from '#lib/utils/uploadEntries.js';
 import { queueUploads } from '#lib/stores/uploadQueue.svelte.js';
 import { toastStore } from '#lib/stores/toast.svelte.js';
 import {
@@ -81,7 +80,8 @@ export function useFileDrop(
 				return;
 			}
 			if (kind === 'external')
-				void entriesFromDataTransfer(transfer)
+				void import('#lib/utils/uploadEntries.js')
+					.then(({ entriesFromDataTransfer }) => entriesFromDataTransfer(transfer))
 					.then((entries) => queueUploads(entries, destination))
 					.catch(() => toastStore.error('Unable to read the dropped items'));
 		}

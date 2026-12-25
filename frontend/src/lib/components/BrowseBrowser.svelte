@@ -6,7 +6,6 @@
 	import { createDropZone } from '#lib/browse/dropZone.svelte.js';
 	import { useFileDrop, type DropQuestion } from '#lib/browse/fileDrop.js';
 	import { browseRequests } from '#lib/browse/requests.svelte.js';
-	import { watchDesktopDirectory } from '#lib/browse/desktopWatch.js';
 	import { isNativePath } from '#lib/api/desktop.js';
 	import type { BrowsePaneState } from '#lib/browse/pane.svelte.js';
 	import type { RemoteCatalogSnapshot } from '#lib/browse/catalog.js';
@@ -18,6 +17,8 @@
 	import LoadError from '#lib/components/LoadError.svelte';
 	import Notifications from '#lib/components/Notifications.svelte';
 	import Button from '#lib/components/ui/Button.svelte';
+	import { shelfStore } from '#lib/stores/shelf.svelte.js';
+	import { isLocalDesktop } from '#lib/api/desktop.js';
 	import { settingsStore } from '#lib/stores/settings.svelte.js';
 	import { uploadQueue } from '#lib/stores/uploadQueue.svelte.js';
 	import { jobsStore } from '#lib/stores/jobs.svelte.js';
@@ -83,8 +84,10 @@
 	);
 	const settings = $derived(settingsStore.current);
 	const inRecent = $derived(location.place.kind === 'recent');
+	const inSharedWithMe = $derived(location.place.kind === 'shared-with-me');
+	const inServerTrash = $derived(location.place.kind === 'trash');
 	let settingsOpen = $state(false);
-	let settingsSection = $state<'general' | 'connections'>('general');
+	let settingsSection = $state<'general' | 'connections' | 'account'>('general');
 	let sidebarOpen = $state(false);
 	let toolbar: Toolbar | undefined;
 	function handleAdd(action: AddAction) {
@@ -143,10 +146,16 @@
 	const selectedBytes = $derived(selectedFileBytes(data.displayItems, selection.paths));
 	$effect(() => {
 		const path = location.path;
-		if (paneState && path && isNativePath(path))
-			return watchDesktopDirectory(path, () => {
-				data.reload();
-			});
+		if (!paneState || !path || !isNativePath(path)) return;
+		let active = true;
+		let stop: (() => void) | undefined;
+		void import('#lib/browse/desktopWatch.js').then(({ watchDesktopDirectory }) => {
+			if (active) stop = watchDesktopDirectory(path, () => data.reload());
+		});
+		return () => {
+			active = false;
+			stop?.();
+		};
 	});
 	// Uploads keep running without their panel, so closing the error only hides the message.
 	let uploadErrorDismissed = $state(false);
@@ -389,7 +398,13 @@
 	extraActions?: Snippet,
 	refresh: () => void = () => void refreshAll(),
 	refreshDisabled = false,
-	pageTitle: string | null = inRecent ? 'Recent' : null
+	pageTitle: string | null = inRecent
+		? 'Recent'
+		: inSharedWithMe
+			? 'Shared with me'
+			: inServerTrash
+				? 'Trash'
+				: null
 )}
 	<Toolbar
 		bind:this={toolbar}
@@ -414,6 +429,10 @@
 		detailsOpen={settings.detailsPanel}
 		onSettings={() => {
 			settingsSection = 'general';
+			settingsOpen = true;
+		}}
+		onProfile={() => {
+			settingsSection = 'account';
 			settingsOpen = true;
 		}}
 		onToggleSidebar={() => (onToggleSidebar ? onToggleSidebar() : (sidebarOpen = !sidebarOpen))}
@@ -480,6 +499,12 @@
 			currentPath={location.path}
 			recentActive={inRecent}
 			onRecent={'openRecent' in location ? location.openRecent : undefined}
+			sharedWithMeActive={inSharedWithMe}
+			onSharedWithMe={!isLocalDesktop() && 'openSharedWithMe' in location
+				? location.openSharedWithMe
+				: undefined}
+			trashActive={inServerTrash}
+			onTrash={!isLocalDesktop() && 'openTrash' in location ? location.openTrash : undefined}
 			roots={data.roots}
 			onNavigate={location.navigate}
 			{onFolderHover}
@@ -536,6 +561,18 @@
 							toolbar={browserToolbar}
 							selectionCheckboxes={settings.selectionCheckboxes}
 						/>{/await}
+				{:else if inSharedWithMe}
+					{#await import('#lib/components/SharedWithMeView.svelte') then { default: SharedWithMeView }}
+						<SharedWithMeView onOpenFolder={(path) => location.navigate(path)} />
+					{:catch}
+						<LoadError label="Shared with me" inline />
+					{/await}
+				{:else if inServerTrash}
+					{#await import('#lib/components/ServerTrashView.svelte') then { default: ServerTrashView }}
+						<ServerTrashView />
+					{:catch}
+						<LoadError label="Trash" inline />
+					{/await}
 				{:else if data.isDeploymentRoot && data.deploymentError}
 					<div class="space-y-3 p-6 text-sm text-text-secondary">
 						<p>
@@ -632,7 +669,7 @@
 	</div>
 </div>
 
-{#if (actions?.previewFile && focused) || hasOpenDialog || actions?.openWithFile || actions?.customizeFolder || actions?.shareItem || dropQuestion || placeMenu || historyMenu || shortcutsOpen || patternOpen || settingsOpen || hover.cards?.shown}
+{#if (actions?.previewFile && focused) || hasOpenDialog || actions?.permanentDeleteDialog.open || actions?.openWithFile || actions?.customizeFolder || actions?.shareItem || dropQuestion || placeMenu || historyMenu || shortcutsOpen || patternOpen || settingsOpen || hover.cards?.shown}
 	{#await import('./BrowseOverlays.svelte') then { default: BrowseOverlays }}
 		<BrowseOverlays
 			{actions}
@@ -668,6 +705,24 @@
 		/>
 	{:catch}
 		<LoadError label="file browser controls" />
+	{/await}
+{/if}
+
+{#if focused && !isLocalDesktop() && shelfStore.open}
+	{#await import('#lib/components/FileShelfTray.svelte') then { default: FileShelfTray }}
+		<FileShelfTray
+			currentFolder={location.place.kind === 'folder' ? location.path : ''}
+			currentReadOnly={data.isReadOnly}
+			onShareItem={(item) =>
+				actions?.openShare({
+					name: item.name,
+					path: item.path,
+					size: item.size,
+					isDir: item.isDir,
+					modTime: '',
+					permissions: ''
+				})}
+		/>
 	{/await}
 {/if}
 

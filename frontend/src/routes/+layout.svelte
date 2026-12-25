@@ -9,12 +9,11 @@
 	const dev = import.meta.env.DEV;
 	import { browseRequests } from '#lib/browse/requests.svelte.js';
 	import Spinner from '#lib/components/ui/Spinner.svelte';
-	import Button from '#lib/components/ui/Button.svelte';
-	import { AlertTriangle, X } from 'lucide-svelte';
 	import { AuthRefreshEvent } from '#lib/api/client.js';
 	import { jobsStore } from '#lib/stores/jobs.svelte.js';
 	import { websocketStore } from '#lib/stores/websocket.svelte.js';
 	import { settingsStore } from '#lib/stores/settings.svelte.js';
+	import { accountStore } from '#lib/stores/account.svelte.js';
 	import { shareWallpaperStore } from '#lib/stores/shareWallpaper.svelte.js';
 	import { resolveBackgroundImage, resolveBackgroundImageUrl } from '#lib/utils/appearance.js';
 	import { accentTheme } from '#lib/theme/accent.svelte.js';
@@ -22,14 +21,13 @@
 		getWallpaperBackgroundStyle,
 		normalizeBackgroundImageMode
 	} from '#lib/utils/wallpaper.js';
-	import { syncShareWallpaperOnLogin } from '#lib/utils/wallpaperSync.js';
 
 	let { children } = $props();
 	let initialized = $state(false);
 	let authWasActive = false;
 
 	// Public routes that don't require authentication. /dev/ holds development-only pages.
-	const publicRoutes = dev ? ['/login', '/s/', '/dev/'] : ['/login', '/s/'];
+	const publicRoutes = dev ? ['/login', '/s/', '/invite/', '/dev/'] : ['/login', '/s/', '/invite/'];
 	const isPublicRoute = $derived(publicRoutes.some((route) => page.url.pathname.startsWith(route)));
 	const isLoginPage = $derived(page.url.pathname.startsWith('/login'));
 	// Share pages show the share owner's wallpaper, never the visitor's own.
@@ -68,6 +66,19 @@
 	onMount(() => {
 		window.addEventListener(AuthRefreshEvent.eventName, handleAuthRefresh);
 		jobsStore.onFinished = () => void browseRequests.changed();
+		websocketStore.onStorageChanged = () => {
+			accountStore.bumpStorageRevision();
+			void browseRequests.changed();
+		};
+		websocketStore.onAccessChanged = () => {
+			accountStore.bumpAccessRevision();
+			void browseRequests.changed();
+		};
+		websocketStore.onSessionRevoked = (reason) => {
+			accountStore.teardownClientState();
+			authStore.handleSessionRevoked(reason);
+			void goto(resolve('login'));
+		};
 		const disconnectBrowse = browseRequests.connect();
 		void authStore.initialize().finally(() => {
 			initialized = true;
@@ -77,6 +88,9 @@
 			window.removeEventListener(AuthRefreshEvent.eventName, handleAuthRefresh);
 			disconnectBrowse();
 			jobsStore.onFinished = undefined;
+			websocketStore.onStorageChanged = undefined;
+			websocketStore.onAccessChanged = undefined;
+			websocketStore.onSessionRevoked = undefined;
 		};
 	});
 
@@ -105,11 +119,11 @@
 			if (!authWasActive) {
 				authWasActive = true;
 				jobsStore.loadJobs();
+				void accountStore.load();
 			}
 		} else if (authWasActive) {
 			authWasActive = false;
-			websocketStore.disconnect();
-			jobsStore.reset();
+			accountStore.teardownClientState();
 		}
 	});
 
@@ -147,7 +161,9 @@
 	});
 
 	$effect(() => {
-		if (initialized && authStore.isAuthenticated && !isSharePage) syncShareWallpaperOnLogin();
+		if (initialized && authStore.isAuthenticated && !isSharePage) {
+			void import('#lib/utils/wallpaperSync.js').then((m) => m.syncShareWallpaperOnLogin());
+		}
 	});
 
 	function handleAuthRefresh(event: Event): void {
@@ -203,44 +219,9 @@
 			{@render children()}
 		{/if}
 		{#if authStore.authAlert}
-			<div
-				class="fixed right-4 z-[200] flex w-[calc(100vw-2rem)] max-w-lg items-start gap-3 rounded-lg border px-4 py-3 shadow-lg {isLoginPage
-					? 'top-4'
-					: 'bottom-11'} {authStore.authAlert.kind === 'terminal'
-					? 'border-warning/40 bg-warning/10 text-warning'
-					: 'border-danger/30 bg-danger/10 text-danger'}"
-				role="alert"
-				aria-live="assertive"
-			>
-				<AlertTriangle size={18} class="mt-0.5 shrink-0" />
-				<div class="flex-1 space-y-2">
-					<p class="m-0 text-sm">{authStore.authAlert.message}</p>
-					{#if authStore.authAlert.kind === 'transient' && authStore.authAlert.source === 'restore'}
-						<Button
-							type="button"
-							variant="secondary"
-							size="sm"
-							disabled={authStore.isRestoringSession || authStore.isLoading}
-							onclick={() => authStore.initialize()}
-						>
-							{#if authStore.isRestoringSession}
-								<Spinner size="sm" />
-								<span>Retrying...</span>
-							{:else}
-								<span>Retry session</span>
-							{/if}
-						</Button>
-					{/if}
-				</div>
-				<button
-					type="button"
-					class="shrink-0 rounded p-0.5 transition-colors hover:bg-surface-elevated"
-					onclick={() => authStore.clearAuthAlert()}
-					aria-label="Dismiss authentication alert"
-				>
-					<X size={16} />
-				</button>
-			</div>
+			{#await import('#lib/components/AuthAlertBanner.svelte') then { default: AuthAlertBanner }}
+				<AuthAlertBanner {isLoginPage} />
+			{/await}
 		{/if}
 	</div>
 </div>

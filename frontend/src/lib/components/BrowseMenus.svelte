@@ -83,7 +83,14 @@
 	<ContextMenu
 		items={menu.places.map(({ index, place }) => ({
 			id: String(index),
-			label: place.kind === 'recent' ? 'Recent' : placeLabel(place.path)
+			label:
+				place.kind === 'recent'
+					? 'Recent'
+					: place.kind === 'shared-with-me'
+						? 'Shared with me'
+						: place.kind === 'trash'
+							? 'Trash'
+							: placeLabel(place.path)
 		}))}
 		x={menu.x}
 		y={menu.y}
