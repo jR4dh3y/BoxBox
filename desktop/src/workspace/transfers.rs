@@ -1,6 +1,7 @@
 //! Paste, drop and download: a `transfer::run` on its own thread, which asks
 //! this window when it meets a taken name, a failure or too little space, and
-//! waits for the answer while the window stays responsive.
+//! waits for the answer while the window stays responsive. A copy into a
+//! Google Drive BoxBox may only view waits until the person allows adding files.
 
 use std::path::PathBuf;
 use std::sync::{mpsc, Arc};
@@ -9,7 +10,7 @@ use gpui::Context;
 
 use super::operations::{same_provider, ClipboardMode, FileClipboard, PaneTarget};
 use super::Workspace;
-use crate::api::{Api, FileInfo};
+use crate::api::{Api, FileInfo, Upload};
 use crate::transfer::{self, Answer, Question};
 
 /// Builds a transfer's job on its own thread, where finding the destination may wait.
@@ -17,7 +18,6 @@ type MakeJob = Box<dyn FnOnce() -> anyhow::Result<transfer::Job> + Send>;
 
 /// A transfer about to start, as its job shows it.
 struct Launch {
-    count: usize,
     title: String,
     /// The destination folder as the user sees it.
     folder: String,
@@ -75,6 +75,20 @@ impl Workspace {
             self.set_operation_error("Choose a destination folder before pasting.", cx);
             return;
         }
+        let into = destination.capabilities();
+        match into.upload {
+            Upload::No => {
+                self.set_operation_error("Files cannot be copied here.", cx);
+                return;
+            }
+            // Only a copy between two providers reaches Google Drive.
+            _ if !into.writable && clipboard.entries.iter().any(|entry| same_provider(&entry.api, &destination)) => {
+                self.set_operation_error("BoxBox cannot copy or move items within Google Drive yet.", cx);
+                return;
+            }
+            Upload::AfterConsent => return self.ask_to_add_files(target, clipboard, destination, parent, cx),
+            Upload::Yes => {}
+        }
         let mode = match clipboard.mode {
             ClipboardMode::Copy => transfer::Mode::Copy,
             ClipboardMode::Cut => transfer::Mode::Move,
@@ -97,7 +111,6 @@ impl Workspace {
             return;
         }
         let launch = Launch {
-            count: items.len(),
             title: title(&items),
             folder: self.folder_label(&destination, &parent),
             mode,
@@ -119,7 +132,6 @@ impl Workspace {
         let home = self.home.api.clone();
         let folder = directory.file_name().map_or_else(|| directory.display().to_string(), |name| name.to_string_lossy().into_owned());
         let launch = Launch {
-            count: items.len(),
             title: title(&items),
             folder,
             mode: transfer::Mode::Copy,
@@ -139,10 +151,12 @@ impl Workspace {
         self.launch(launch, cx);
     }
 
-    /// Starts `launch` on its own thread, with its job, its questions and its end.
+    /// Starts `launch` on its own thread, with its job, its questions and its
+    /// end. A transfer runs beside the window's one operation and beside other
+    /// transfers: it never sets `operation_status`, and its questions and its
+    /// end touch only its own job.
     fn launch(&mut self, launch: Launch, cx: &mut Context<Self>) {
-        let Launch { count, title, folder, mode, affected, labels, job: make_job, clipboard, pane } = launch;
-        let generation = self.begin_operation(format!("Transferring {count} item(s)…"));
+        let Launch { title, folder, mode, affected, labels, job: make_job, clipboard, pane } = launch;
         let (job, progress) = self.start_job(title, folder, mode == transfer::Mode::Move, cx);
         let (questions, asked) = async_channel::unbounded::<(Question, bool, mpsc::Sender<(Answer, bool)>)>();
         let (done, finished) = async_channel::bounded(1);
@@ -163,7 +177,7 @@ impl Workspace {
             let _ = done.send_blocking(result);
         });
         if let Err(error) = spawned {
-            self.finish_transfer(job, generation, Err(error.into()), cx);
+            self.finish_transfer(job, Err(error.into()), cx);
             return;
         }
         // Questions arrive while the thread runs; the channel closes when it ends.
@@ -175,7 +189,8 @@ impl Workspace {
                         Question::Conflict { parent, .. } => this.folder_label(&label_api, parent),
                         _ => String::new(),
                     };
-                    this.transfer_question = Some(PendingQuestion { job, question, more, apply_all: false, folder, reply });
+                    // Behind any other job's question; each answer goes to its own job.
+                    this.transfer_questions.push_back(PendingQuestion { job, question, more, apply_all: false, folder, reply });
                     cx.notify();
                 });
                 if shown.is_err() {
@@ -187,7 +202,7 @@ impl Workspace {
         cx.spawn(async move |this, cx| {
             let result = finished.recv().await.unwrap_or_else(|_| Err(anyhow::anyhow!("The transfer stopped")));
             this.update(cx, move |this, cx| {
-                this.transfer_question = None;
+                this.transfer_questions.retain(|pending| pending.job != job);
                 for api in affected {
                     this.refresh_provider(api, cx);
                 }
@@ -196,9 +211,9 @@ impl Workspace {
                 if result.is_ok() && mode == transfer::Mode::Move && spent {
                     this.file_clipboard = None;
                 }
-                this.finish_transfer(job, generation, result.map(|_| ()), cx);
+                this.finish_transfer(job, result.map(|_| ()), cx);
                 if pane.is_some_and(|pane| this.pane_by_id(pane.0).is_none()) {
-                    this.report(Err("The destination pane was closed during the transfer.".into()), cx);
+                    this.notify(crate::components::ToastKind::Error, "The destination pane was closed during the transfer.", cx);
                 }
             })
             .ok();
@@ -206,10 +221,10 @@ impl Workspace {
         .detach();
     }
 
-    /// The dialog's answer goes back to the waiting transfer. Cancel also
-    /// stops it, so its job shows as cancelled.
+    /// The dialog's answer goes back to the transfer that asked. Cancel also
+    /// stops it, so its job shows as cancelled; other jobs go on.
     pub(crate) fn answer_transfer(&mut self, answer: Answer, cx: &mut Context<Self>) {
-        let Some(pending) = self.transfer_question.take() else { return };
+        let Some(pending) = self.transfer_questions.pop_front() else { return };
         if answer == Answer::Cancel {
             if let Some(job) = self.jobs.iter().find(|job| job.id == pending.job) {
                 job.progress.cancel();
@@ -224,6 +239,10 @@ impl Workspace {
     /// A folder's name as the sidebar and path bar show it: a place's label
     /// (Documents, not `documents`), or the last part of the path.
     pub(crate) fn folder_label(&self, api: &Api, path: &str) -> String {
+        // A Google Drive path ends in an ID.
+        if let Some(label) = api.label(path) {
+            return label;
+        }
         if let Some((_, last)) = path.rsplit_once('/') {
             return last.to_string();
         }

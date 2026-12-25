@@ -11,7 +11,9 @@ pub(crate) struct Request {
     pub target: String,
     /// Names in lower case.
     pub headers: Vec<(String, String)>,
-    pub body: String,
+    pub body: Vec<u8>,
+    /// The server stopped reading the body here and hung up without answering.
+    pub cut: bool,
 }
 
 impl Request {
@@ -31,13 +33,14 @@ impl Request {
 
     /// A field of a form body, decoded.
     pub fn form(&self, name: &str) -> Option<String> {
-        url::form_urlencoded::parse(self.body.as_bytes()).find(|(key, _)| key == name).map(|(_, value)| value.into_owned())
+        url::form_urlencoded::parse(&self.body).find(|(key, _)| key == name).map(|(_, value)| value.into_owned())
     }
 }
 
 pub(crate) struct Reply {
     pub status: u16,
     pub content_type: &'static str,
+    pub headers: Vec<(&'static str, String)>,
     pub body: Vec<u8>,
     pub delivery: Delivery,
 }
@@ -50,6 +53,8 @@ pub(crate) enum Delivery {
     Cut(usize),
     /// 64 KB at a time with a pause between, as a slow network sends it.
     Trickle,
+    /// Hangs up without a word, as a server that died or a dropped network does.
+    Nothing,
 }
 
 impl Reply {
@@ -58,17 +63,29 @@ impl Reply {
     }
 
     pub fn status(status: u16, body: impl Into<String>) -> Self {
-        Self { status, content_type: "application/json", body: body.into().into_bytes(), delivery: Delivery::Whole }
+        Self { status, content_type: "application/json", headers: Vec::new(), body: body.into().into_bytes(), delivery: Delivery::Whole }
     }
 
     pub fn bytes(content_type: &'static str, body: impl Into<Vec<u8>>) -> Self {
-        Self { status: 200, content_type, body: body.into(), delivery: Delivery::Whole }
+        Self { status: 200, content_type, headers: Vec::new(), body: body.into(), delivery: Delivery::Whole }
     }
 
     pub fn delivered(self, delivery: Delivery) -> Self {
         Self { delivery, ..self }
     }
+
+    pub fn header(mut self, name: &'static str, value: impl Into<String>) -> Self {
+        self.headers.push((name, value.into()));
+        self
+    }
+
+    pub fn nothing() -> Self {
+        Self::status(500, "").delivered(Delivery::Nothing)
+    }
 }
+
+/// Stops reading a request's body after this many bytes, then hangs up.
+type Cutter = dyn Fn(&Request) -> Option<usize> + Send;
 
 pub(crate) struct FakeServer {
     pub url: String,
@@ -77,18 +94,33 @@ pub(crate) struct FakeServer {
 
 impl FakeServer {
     pub fn start(handler: impl Fn(&Request) -> Reply + Send + 'static) -> Self {
+        Self::start_cutting(|_| None, handler)
+    }
+
+    /// As `start`, but `cut` sees each request before its body and may stop
+    /// reading it part way, as a dropped network does. The handler then sees
+    /// what arrived, with `cut` set, and the connection closes unanswered.
+    pub fn start_cutting(cut: impl Fn(&Request) -> Option<usize> + Send + 'static, handler: impl Fn(&Request) -> Reply + Send + 'static) -> Self {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let url = format!("http://{}", listener.local_addr().unwrap());
         let requests = Arc::new(Mutex::new(Vec::new()));
         let log = requests.clone();
+        let cut: Box<Cutter> = Box::new(cut);
         std::thread::spawn(move || {
             for stream in listener.incoming() {
                 let Ok(mut stream) = stream else { return };
-                let Some(request) = read(&stream) else { continue };
+                let Some(request) = read(&stream, &cut) else { continue };
                 let reply = handler(&request);
+                let hang_up = request.cut || matches!(reply.delivery, Delivery::Nothing);
                 log.lock().unwrap().push(request);
+                if hang_up {
+                    // Unread bytes make the close a reset, as a dropped network does.
+                    drop(stream);
+                    continue;
+                }
+                let extra: String = reply.headers.iter().map(|(name, value)| format!("{name}: {value}\r\n")).collect();
                 let head = format!(
-                    "HTTP/1.1 {} Fake\r\nContent-Type: {}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    "HTTP/1.1 {} Fake\r\nContent-Type: {}\r\nContent-Length: {}\r\n{extra}Connection: close\r\n\r\n",
                     reply.status,
                     reply.content_type,
                     reply.body.len()
@@ -103,6 +135,7 @@ impl FakeServer {
                         std::thread::sleep(std::time::Duration::from_millis(5));
                         stream.write_all(chunk)
                     }),
+                    Delivery::Nothing => Ok(()),
                 };
             }
         });
@@ -120,7 +153,7 @@ impl FakeServer {
     }
 }
 
-fn read(stream: &std::net::TcpStream) -> Option<Request> {
+fn read(stream: &std::net::TcpStream, cut: &Cutter) -> Option<Request> {
     let mut reader = BufReader::new(stream.try_clone().ok()?);
     let mut line = String::new();
     reader.read_line(&mut line).ok()?;
@@ -136,8 +169,17 @@ fn read(stream: &std::net::TcpStream) -> Option<Request> {
             headers.push((name.trim().to_ascii_lowercase(), value.trim().to_string()));
         }
     }
-    let length = headers.iter().find(|(name, _)| name == "content-length").and_then(|(_, value)| value.parse().ok()).unwrap_or(0);
-    let mut body = vec![0; length];
+    let length: usize = headers.iter().find(|(name, _)| name == "content-length").and_then(|(_, value)| value.parse().ok()).unwrap_or(0);
+    let mut request = Request { method, target, headers, body: Vec::new(), cut: false };
+    let wanted = match cut(&request) {
+        Some(stop) if stop < length => {
+            request.cut = true;
+            stop
+        }
+        _ => length,
+    };
+    let mut body = vec![0; wanted];
     reader.read_exact(&mut body).ok()?;
-    Some(Request { method, target, headers, body: String::from_utf8_lossy(&body).into_owned() })
+    request.body = body;
+    Some(request)
 }

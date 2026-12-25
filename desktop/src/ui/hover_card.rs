@@ -95,7 +95,7 @@ impl Workspace {
         if !self.preferences.hover_details || self.renaming(target, &item.path) {
             return None;
         }
-        let location = pane.shows_locations().then(|| crate::search::location(&pane.path, &item.path).to_string());
+        let location = pane.shows_locations().then(|| pane.api.result_location(&pane.path, &item.path));
         Some(builder(cx.entity().downgrade(), pane.api.clone(), item.clone(), location))
     }
 }
@@ -365,6 +365,14 @@ impl Workspace {
                 }
                 "Google".into()
             }
+            Storage::RcloneDrive { .. } | Storage::RcloneLocation { .. } => {
+                details.push(("Through", "rclone on this computer".into()));
+                details.push(("Route", crate::workspace::google_drive::DIRECT_ROUTE.into()));
+                if let Storage::RcloneLocation { reason: Some(reason), .. } = storage {
+                    details.push(("Reason", reason.clone()));
+                }
+                "Google".into()
+            }
             Storage::Bucket { bucket, reason, .. } | Storage::BucketPending { bucket, reason, .. } => {
                 details.push(("Route", crate::workspace::buckets::ROUTE.into()));
                 if !bucket.folder.is_empty() {
@@ -548,7 +556,10 @@ impl Workspace {
     fn provider_name(&self, api: &Api) -> SharedString {
         let url = match api.identity() {
             crate::api::ProviderId::Local => return "This computer".into(),
-            crate::api::ProviderId::GoogleDrive { .. } => return crate::workspace::google_drive::DIRECT_LABEL.into(),
+            crate::api::ProviderId::GoogleDrive { connection } => {
+                let rclone = self.desktop_settings.rclone_drives.iter().find(|location| location.id == connection);
+                return rclone.map_or_else(|| crate::workspace::google_drive::DIRECT_LABEL.into(), |location| crate::workspace::rclone_drives::label(&location.remote).into());
+            }
             crate::api::ProviderId::Bucket { connection } => {
                 let saved = self.desktop_settings.buckets.iter().find(|bucket| bucket.id == connection);
                 return saved.map_or_else(|| "S3-compatible storage".into(), |bucket| bucket.label().into());

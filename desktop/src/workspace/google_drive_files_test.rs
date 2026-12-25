@@ -70,7 +70,7 @@ fn google() -> FakeServer {
 }
 
 fn endpoints(google: &FakeServer) -> Endpoints {
-    Endpoints { authorize: format!("{}/auth", google.url), token: format!("{}/token", google.url), revoke: format!("{}/revoke", google.url), drive: format!("{}/drive/v3", google.url) }
+    Endpoints::fake(&google.url)
 }
 
 fn index_of(view: &Entity<Workspace>, cx: &mut VisualTestContext, path: &str) -> usize {
@@ -78,7 +78,7 @@ fn index_of(view: &Entity<Workspace>, cx: &mut VisualTestContext, path: &str) ->
 }
 
 /// Puts the cursor on `path` alone and selects it.
-fn select(view: &Entity<Workspace>, cx: &mut VisualTestContext, path: &str) {
+pub(super) fn select(view: &Entity<Workspace>, cx: &mut VisualTestContext, path: &str) {
     let index = index_of(view, cx, path);
     view.update(cx, |workspace, cx| {
         workspace.pane_mut().move_cursor(index, Move::Select);
@@ -88,7 +88,7 @@ fn select(view: &Entity<Workspace>, cx: &mut VisualTestContext, path: &str) {
 }
 
 /// What Quick Look shows for `path` once it has loaded.
-fn quick_look(view: &Entity<Workspace>, cx: &mut VisualTestContext, path: &str) -> String {
+pub(super) fn quick_look(view: &Entity<Workspace>, cx: &mut VisualTestContext, path: &str) -> String {
     select(view, cx, path);
     cx.simulate_keystrokes("space");
     let look = view.read_with(cx, |workspace, _| workspace.quick_look.clone()).expect("Space opens Quick Look");
@@ -112,7 +112,7 @@ fn selected_text(view: &Entity<Workspace>, cx: &mut VisualTestContext, id: &'sta
 }
 
 /// The file the transfers left at `path`, or what the window said instead.
-fn landed(view: &Entity<Workspace>, cx: &mut VisualTestContext, path: &std::path::Path) -> String {
+pub(super) fn landed(view: &Entity<Workspace>, cx: &mut VisualTestContext, path: &std::path::Path) -> String {
     std::fs::read_to_string(path).unwrap_or_else(|error| {
         let said = view.read_with(cx, |workspace, _| {
             let notices: Vec<String> = workspace.notices.visible().iter().map(|notice| notice.message.clone()).collect();
@@ -257,13 +257,13 @@ fn journey(cx: &mut TestAppContext, boxbox: Option<&BoxBoxServer>) {
     copy_home(&view, cx, &api, "my-drive/report-a");
     for _ in 0..300 {
         cx.run_until_parked();
-        if view.read_with(cx, |workspace, _| workspace.transfer_question.is_some()) {
+        if view.read_with(cx, |workspace, _| !workspace.transfer_questions.is_empty()) {
             break;
         }
         std::thread::sleep(std::time::Duration::from_millis(10));
     }
     view.read_with(cx, |workspace, _| {
-        let question = &workspace.transfer_question.as_ref().expect("the name is taken").question;
+        let question = &workspace.transfer_questions.front().expect("the name is taken").question;
         assert!(matches!(question, crate::transfer::Question::Conflict { name, .. } if name == "report.txt"), "{question:?}");
     });
     settle(cx);
@@ -313,54 +313,91 @@ fn drive_files_preview_and_copy_out_while_the_server_is_unreachable(cx: &mut Tes
 }
 
 #[gpui::test]
-fn a_download_keeps_going_while_the_window_opens_other_folders(cx: &mut TestAppContext) {
-    let (view, cx, fixture) = open(cx, &["a.txt", "dst/"]);
-    // Google holds the Doc's conversion until the window has moved on, as a
-    // slow network share holds the download folder's check.
+fn two_transfers_each_get_their_own_answers_while_the_window_opens_other_folders(cx: &mut TestAppContext) {
+    let (view, cx, fixture) = open(cx, &["a.txt", "dst/a.txt"]);
+    // Google holds the Docs listing until the window has moved on, as a slow
+    // network share holds a download folder's check. Docs holds two notes.txt.
     let (release, held) = std::sync::mpsc::channel::<()>();
     let held = std::sync::Mutex::new(held);
     let google = FakeServer::start(move |request| match (request.path(), request.query("q").as_deref()) {
         ("/drive/v3/about", _) => Reply::json(r#"{"storageQuota":{"limit":"1000","usage":"100"}}"#),
-        ("/drive/v3/files", Some("'root' in parents and trashed = false")) => listing(&[entry("plan", "Plan", "application/vnd.google-apps.document", "")]),
-        ("/drive/v3/files/plan/export", _) => {
+        ("/drive/v3/files", Some("'root' in parents and trashed = false")) => listing(&[entry("docs", "Docs", FOLDER, "")]),
+        ("/drive/v3/files", Some("'docs' in parents and trashed = false")) => {
             let _ = held.lock().unwrap().recv_timeout(std::time::Duration::from_secs(10));
-            Reply::bytes("application/octet-stream", &b"plan as docx"[..])
+            listing(&[entry("notes-a", "notes.txt", "text/plain", r#","size":"1""#), entry("notes-b", "notes.txt", "text/plain", r#","size":"1""#)])
         }
+        ("/drive/v3/files/notes-a", _) => Reply::bytes("text/plain", &b"A"[..]),
+        ("/drive/v3/files/notes-b", _) => Reply::bytes("text/plain", &b"B"[..]),
         _ => Reply::status(404, r#"{"error":{"code":404,"message":"File not found."}}"#),
     });
     let api = connect(&view, cx, &google);
     let saved = fixture.root.join("saved");
     std::fs::create_dir(&saved).unwrap();
+    select(&view, cx, "home/a.txt");
+    cx.simulate_keystrokes("ctrl-c");
+
+    // Ctrl+D starts the download, which waits on Google.
     open_drive(&view, cx, &api);
-    select(&view, cx, "my-drive/plan");
+    select(&view, cx, "my-drive/docs");
     cx.simulate_keystrokes("ctrl-d");
     cx.simulate_path_prompt_response(|_| Some(vec![saved.clone()]));
     cx.run_until_parked();
-    let running = |view: &Entity<Workspace>, cx: &mut VisualTestContext| {
-        view.read_with(cx, |workspace, _| workspace.jobs.iter().filter(|job| matches!(job.state, super::jobs::JobState::Running)).map(|job| job.title.clone()).collect::<Vec<_>>())
+    let jobs = |view: &Entity<Workspace>, cx: &mut VisualTestContext| {
+        view.read_with(cx, |workspace, _| workspace.jobs.iter().map(|job| (job.id, job.title.clone(), matches!(job.state, super::jobs::JobState::Running))).collect::<Vec<_>>())
     };
-    assert_eq!(running(&view, cx), ["Plan.docx"], "the download is a job from the moment its folder is chosen");
+    let download = match jobs(&view, cx).as_slice() {
+        [(id, _, true)] => *id,
+        other => panic!("the download runs: {other:?}"),
+    };
 
-    // Another transfer waits its turn, as during any transfer.
-    let home = view.read_with(cx, |workspace, _| workspace.home.api.clone());
-    let a = home.stat("home/a.txt").unwrap();
-    view.update(cx, |workspace, cx| {
-        let target = PaneTarget(workspace.pane().id);
-        let clipboard = super::operations::FileClipboard { mode: super::operations::ClipboardMode::Copy, entries: vec![super::operations::ClipboardEntry { api: home.clone(), item: a }] };
-        workspace.start_transfer(target, clipboard, home.clone(), "home/dst".into(), cx);
-    });
-    // Ctrl+L opens another folder meanwhile.
+    // Ctrl+L opens another folder, and once it has, a paste starts there.
     view.update(cx, |workspace, cx| workspace.navigate_to(workspace.active_pane, workspace.home.api.clone(), "home".into(), cx));
     settle(cx);
     cx.simulate_keystrokes("ctrl-l");
     cx.simulate_input(&format!("{}/dst", std::fs::canonicalize(&fixture.root).unwrap().display()));
     cx.simulate_keystrokes("enter");
     settle(cx);
-    assert_eq!(view.read_with(cx, |workspace, _| workspace.pane().path.clone()), "home/dst");
-    assert_eq!(running(&view, cx), ["Plan.docx"], "opening a folder leaves the download alone");
+    assert_eq!(view.read_with(cx, |workspace, _| (workspace.pane().path.clone(), workspace.operation_status.is_busy())), ("home/dst".to_string(), false));
+    view.update(cx, |workspace, cx| workspace.paste_into(workspace.active_pane, cx));
+    let asked = |view: &Entity<Workspace>, cx: &mut VisualTestContext, count: usize| {
+        for _ in 0..500 {
+            cx.run_until_parked();
+            let questions = view.read_with(cx, |workspace, _| {
+                workspace.transfer_questions.iter().map(|pending| match &pending.question {
+                    crate::transfer::Question::Conflict { name, .. } => (pending.job, name.clone()),
+                    question => panic!("only names meet here: {question:?}"),
+                }).collect::<Vec<_>>()
+            });
+            if questions.len() == count {
+                return questions;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        panic!("{count} questions were not asked");
+    };
+    let paste_question = asked(&view, cx, 1);
+    let paste = paste_question[0].0;
+    assert!(paste != download && paste_question[0].1 == "a.txt", "{paste_question:?}");
 
+    // The download goes on and asks about its second notes.txt, behind the paste's question.
     release.send(()).unwrap();
+    assert_eq!(asked(&view, cx, 2), [(paste, "a.txt".to_string()), (download, "notes.txt".to_string())]);
+    // Each answer reaches its own job, and the paste's end leaves the download's question.
+    click(cx, "transfer-rename");
+    for _ in 0..500 {
+        cx.run_until_parked();
+        if jobs(&view, cx).iter().any(|(id, _, running)| *id == paste && !running) {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    assert_eq!(asked(&view, cx, 1), [(download, "notes.txt".to_string())]);
+    click(cx, "transfer-rename");
     wait_for_transfers(&view, cx);
-    assert_eq!(landed(&view, cx, &saved.join("Plan.docx")), "plan as docx");
-    assert!(!fixture.root.join("dst/a.txt").exists());
+
+    assert_eq!(landed(&view, cx, &fixture.root.join("dst/a (copy 1).txt")), "a.txt");
+    assert_eq!(landed(&view, cx, &saved.join("Docs/notes.txt")), "A");
+    assert_eq!(landed(&view, cx, &saved.join("Docs/notes (copy 1).txt")), "B");
+    let states = view.read_with(cx, |workspace, _| workspace.jobs.iter().map(|job| matches!(job.state, super::jobs::JobState::Done)).collect::<Vec<_>>());
+    assert_eq!(states, [true, true], "neither job was cancelled");
 }

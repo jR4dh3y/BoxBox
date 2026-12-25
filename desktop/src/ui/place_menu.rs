@@ -24,10 +24,10 @@ impl Workspace {
         let folder_items = |pane: PaneTarget, path: String, cx: &mut Context<Self>| -> Vec<MenuItem> {
             let listing = path.is_empty() || path == crate::local::RECENT || path == crate::local::NETWORK;
             let local = self.pane_by_id(pane.0).is_some_and(|pane| pane.api.is_local());
-            let writable = self.pane_by_id(pane.0).is_some_and(|pane| pane.api.capabilities().writable);
+            let takes_copies = self.pane_by_id(pane.0).is_some_and(|pane| pane.api.capabilities().takes_copies());
             let (tab, paste, properties) = (path.clone(), path.clone(), path);
             let mut items = vec![item("place-new-tab", "Open in New Tab", "plus", Box::new(move |this, _, cx| this.open_in_new_tab(pane, tab.clone(), cx)), cx)];
-            if writable {
+            if takes_copies {
                 items.push(item("place-paste", "Paste Into Folder", "clipboard-paste", Box::new(move |this, _, cx| this.paste_into_folder(pane, paste.clone(), cx)), cx).disabled(listing));
             }
             items.push(MenuItem::Separator);
@@ -152,6 +152,7 @@ impl Workspace {
                 }));
                 items
             }
+            Place::SearchFilter { pane, menu } => self.search_filter_items(*pane, *menu, cx),
             Place::TrashItems => {
                 let selected = self.selected_trash();
                 let restorable = selected.iter().any(|item| item.can_restore);

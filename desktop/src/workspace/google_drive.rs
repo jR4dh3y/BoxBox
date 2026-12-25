@@ -17,6 +17,7 @@ use crate::api::{Api, DriveStats, ProviderId};
 use crate::google::oauth;
 use crate::google::session::{Credentials, Session};
 use crate::google::{Client, Endpoints, Refused};
+use crate::rclone::detect::Remote;
 use crate::secrets::Owner;
 use crate::settings_state::{DriveConnection, GoogleSignIn, SettingsDialog, SignInCancel};
 use crate::workspace::{PaneTarget, SettingsSection, Workspace};
@@ -98,11 +99,22 @@ pub(crate) struct GoogleDrives {
     /// time per account, so an older answer cannot land after a newer one.
     refreshing: HashSet<String>,
     attempts: u64,
+    /// A copy into a Drive that may only be viewed, asking to add files.
+    pub(crate) adding: Option<super::drive_uploads::AddFiles>,
 }
 
 impl Default for GoogleDrives {
     fn default() -> Self {
-        Self { states: HashMap::new(), sessions: HashMap::new(), refused: async_channel::unbounded(), config: OAuthConfig::default(), wanted: None, refreshing: HashSet::new(), attempts: 0 }
+        Self {
+            states: HashMap::new(),
+            sessions: HashMap::new(),
+            refused: async_channel::unbounded(),
+            config: OAuthConfig::default(),
+            wanted: None,
+            refreshing: HashSet::new(),
+            attempts: 0,
+            adding: None,
+        }
     }
 }
 
@@ -116,14 +128,26 @@ impl GoogleDrives {
         !self.refreshing.is_empty() || self.states.values().any(|state| matches!(state, DriveState::Connecting(_)))
     }
 
+    /// Whether Connect Google Drive is offered outside Settings: a person can
+    /// finish it with clicks alone, because this build has BoxBox's own
+    /// client or rclone on this computer has `remotes` not in BoxBox yet.
+    pub fn connect_offered(&self, remotes: &[Remote]) -> bool {
+        self.config.built_in.is_some() || !remotes.is_empty()
+    }
+
     /// Drops a waiting open: the user went elsewhere.
     pub fn forget_wanted(&mut self) {
         self.wanted = None;
     }
 
+    /// The OAuth client an account is signed in with, while it is.
+    pub(super) fn client(&self, id: &str) -> Option<Client> {
+        self.sessions.get(id).and_then(|session| session.client())
+    }
+
     /// An account's sign-in, made on first use. It tells the window when
     /// Google stops accepting it.
-    fn session(&mut self, id: &str) -> Arc<Session> {
+    pub(super) fn session(&mut self, id: &str) -> Arc<Session> {
         let (endpoints, refused) = (self.config.endpoints.clone(), self.refused.0.clone());
         let session = self.sessions.entry(id.to_string()).or_insert_with(|| {
             let id = id.to_string();
@@ -141,6 +165,7 @@ impl GoogleDrives {
         self.states.remove(id);
         self.refreshing.remove(id);
         self.wanted.take_if(|(wanted, _)| wanted == id);
+        self.adding.take_if(|adding| adding.account.id == id);
         self.sessions.remove(id).and_then(|session| session.end()).map(|credentials| credentials.refresh_token)
     }
 
@@ -158,7 +183,13 @@ impl GoogleDrives {
     /// so a test can start on My Drive.
     #[cfg(test)]
     pub fn test_sign_in(&mut self, account: &DriveConnection) -> Arc<Api> {
-        let access = oauth::AccessToken { value: "token".into(), expires: std::time::Instant::now() + std::time::Duration::from_secs(3600) };
+        self.test_sign_in_as(account, crate::google::Scope::Read)
+    }
+
+    /// As `test_sign_in`, with `scope`.
+    #[cfg(test)]
+    pub fn test_sign_in_as(&mut self, account: &DriveConnection, scope: crate::google::Scope) -> Arc<Api> {
+        let access = oauth::AccessToken::test("token", scope);
         let session = self.session(&account.id);
         session.sign_in(Credentials { client: Client { id: account.client_id.clone(), secret: "secret".into() }, refresh_token: "refresh".into(), access: Some(access) });
         Arc::new(drive_api(account, session))
@@ -167,9 +198,9 @@ impl GoogleDrives {
 
 /// What the keyring holds for one connection.
 #[derive(Serialize, Deserialize)]
-struct Saved {
-    refresh_token: String,
-    client_secret: String,
+pub(super) struct Saved {
+    pub(super) refresh_token: String,
+    pub(super) client_secret: String,
 }
 
 enum Connected {
@@ -235,7 +266,7 @@ fn sign_in(pending: oauth::Pending, config: &OAuthConfig, client: Client, saved:
 /// Asks Google to forget this computer's sign-in, then drops it from the
 /// keyring. Google may be unreachable, so only the keyring has to succeed.
 /// `held` is the refresh token the session had, if it had one.
-fn forget(connection: &DriveConnection, endpoints: &Endpoints, keyring: &dyn Keyring, held: Option<String>) -> Result<()> {
+pub(super) fn forget(connection: &DriveConnection, endpoints: &Endpoints, keyring: &dyn Keyring, held: Option<String>) -> Result<()> {
     let refresh_token = match held {
         Some(token) => Some(token),
         None => match keyring.lookup(&connection.id)?.map(|saved| serde_json::from_str::<Saved>(&saved)) {
@@ -360,8 +391,10 @@ impl Workspace {
         }
     }
 
-    /// Settings → Connections, at the Google Drive sign-in.
+    /// Settings → Connections, at the Google Drive sign-in, which also lists
+    /// the Google Drives rclone on this computer has.
     pub(crate) fn open_google_sign_in(&mut self, reason: Option<String>, cx: &mut Context<Self>) {
+        self.look_for_rclone(cx);
         self.settings_open = true;
         self.settings_section = SettingsSection::Connections;
         self.settings_panel.dialog = Some(SettingsDialog::GoogleDrive(GoogleSignIn::Choosing { advanced: false }));
@@ -375,7 +408,7 @@ impl Workspace {
     pub(crate) fn sign_in_to_google(&mut self, client: Client, cx: &mut Context<Self>) {
         let advanced = self.google_drives.config.built_in.as_ref() != Some(&client);
         let config = self.google_drives.config.clone();
-        let pending = match oauth::begin(&config.endpoints, &client.id) {
+        let pending = match oauth::begin(&config.endpoints, &client.id, oauth::Consent::Read) {
             Ok(pending) => pending,
             Err(error) => {
                 self.settings_panel.error = Some(format!("Could not start signing in: {error:#}"));
@@ -620,7 +653,7 @@ pub(crate) mod tests {
     }
 
     pub(crate) fn endpoints(server: &FakeServer) -> Endpoints {
-        Endpoints { authorize: format!("{}/auth", server.url), token: format!("{}/token", server.url), revoke: format!("{}/revoke", server.url), drive: format!("{}/drive/v3", server.url) }
+        Endpoints::fake(&server.url)
     }
 
     /// The browser: Google sends it back to the redirect with a code.
@@ -641,7 +674,7 @@ pub(crate) mod tests {
         let client = Client { id: "boxbox.apps.googleusercontent.com".into(), secret: "boxbox-secret".into() };
         let keyring = Arc::new(FakeKeyring::default());
         let config = OAuthConfig { endpoints: endpoints(&server), built_in: Some(client.clone()), keyring: keyring.clone() };
-        let pending = oauth::begin(&config.endpoints, &client.id).unwrap();
+        let pending = oauth::begin(&config.endpoints, &client.id, oauth::Consent::Read).unwrap();
         assert!(pending.url.contains("client_id=boxbox.apps.googleusercontent.com"));
         let browser = consent(&pending.url);
         // Signed in before with another client: the same account keeps its connection.
@@ -660,7 +693,7 @@ pub(crate) mod tests {
         let server = google();
         let client = Client { id: "own".into(), secret: "own-secret".into() };
         let config = OAuthConfig { endpoints: endpoints(&server), built_in: None, keyring: Arc::new(FakeKeyring { locked: true, ..FakeKeyring::default() }) };
-        let pending = oauth::begin(&config.endpoints, &client.id).unwrap();
+        let pending = oauth::begin(&config.endpoints, &client.id, oauth::Consent::Read).unwrap();
         let browser = consent(&pending.url);
         let error = sign_in(pending, &config, client, &[], &AtomicBool::new(false)).err().unwrap();
         browser.join().unwrap();

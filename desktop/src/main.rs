@@ -52,6 +52,7 @@ mod profile;
 mod helper;
 mod library;
 mod quick_look;
+mod rclone;
 mod root;
 mod s3;
 mod search;

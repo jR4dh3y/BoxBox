@@ -82,8 +82,8 @@ fn arriving(partial: &Path) {
 /// A drive whose files come from `files` and whose sign-in renews at
 /// `accounts`, so one answers while the other is busy. It holds `token`.
 fn split(files: &FakeServer, accounts: &FakeServer) -> (Arc<Session>, Arc<DriveApi>) {
-    let endpoints = crate::google::Endpoints { authorize: String::new(), token: format!("{}/token", accounts.url), revoke: String::new(), drive: format!("{}/drive/v3", files.url) };
-    let access = crate::google::oauth::AccessToken { value: "token".into(), expires: std::time::Instant::now() + std::time::Duration::from_secs(3600) };
+    let endpoints = crate::google::Endpoints { drive: format!("{}/drive/v3", files.url), ..crate::google::Endpoints::fake(&accounts.url) };
+    let access = crate::google::oauth::AccessToken::test("token", crate::google::Scope::Read);
     let session = Arc::new(crate::google::session::signed_in(endpoints, "refresh", Some(access)));
     let drive = Arc::new(DriveApi::new("drive-1".into(), "ann@example.com".into(), Box::new(crate::google::drive::DriveV3::new(session.clone()))));
     (session, drive)
@@ -312,8 +312,8 @@ fn a_disconnect_stops_a_download_part_way_and_leaves_nothing() {
         "/drive/v3/files/slow" => Reply::bytes("application/octet-stream", vec![9; 4 << 20]).delivered(Delivery::Trickle),
         _ => not_found(),
     });
-    let endpoints = crate::google::Endpoints { authorize: String::new(), token: format!("{}/token", server.url), revoke: String::new(), drive: format!("{}/drive/v3", server.url) };
-    let access = crate::google::oauth::AccessToken { value: "token".into(), expires: std::time::Instant::now() + std::time::Duration::from_secs(3600) };
+    let endpoints = crate::google::Endpoints::fake(&server.url);
+    let access = crate::google::oauth::AccessToken::test("token", crate::google::Scope::Read);
     let session = Arc::new(crate::google::session::signed_in(endpoints, "refresh", Some(access)));
     let drive = Arc::new(DriveApi::new("drive-1".into(), "ann@example.com".into(), Box::new(crate::google::drive::DriveV3::new(session.clone()))));
     let slow = listed(&drive, MY_DRIVE, "slow");

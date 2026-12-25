@@ -101,6 +101,29 @@ pub(crate) struct DriveConnection {
     pub(crate) client_id: String,
 }
 
+/// Whether this profile has answered "Choose a starting point". A profile is
+/// new only with no settings file and no saved server, Google account,
+/// rclone location or bucket (`Startup::deferred`); a file from before the
+/// card has no `starting_point`, and loads as answered.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum StartingPoint {
+    /// The first launch: the window opens with the card.
+    Unanswered,
+    /// Any choice, Skip for now or Escape.
+    #[default]
+    Answered,
+}
+
+/// A Google Drive remote that rclone on this computer has, used as a
+/// location. Only the remote's name is kept: rclone keeps its sign-in, and
+/// is asked for the rest each time.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct RcloneLocation {
+    pub(crate) id: String,
+    pub(crate) remote: String,
+}
+
 #[derive(Serialize, Deserialize)]
 #[serde(default)]
 pub(crate) struct DesktopSettings {
@@ -116,8 +139,11 @@ pub(crate) struct DesktopSettings {
     /// Google accounts signed in on this computer. A field of their own, which
     /// builds without Google Drive skip, so they still read every server.
     pub(crate) google_drives: Vec<DriveConnection>,
+    /// rclone's Google Drive remotes used as locations, in a field of their own too.
+    pub(crate) rclone_drives: Vec<RcloneLocation>,
     /// S3-compatible buckets added on this computer, in a field older builds skip.
     pub(crate) buckets: Vec<BucketConnection>,
+    pub(crate) starting_point: StartingPoint,
     #[serde(skip)]
     pub(crate) load_error: Option<String>,
 }
@@ -133,18 +159,24 @@ impl Default for DesktopSettings {
             accent_from_wallpaper: true,
             connections: Vec::new(),
             google_drives: Vec::new(),
+            rclone_drives: Vec::new(),
             buckets: Vec::new(),
+            starting_point: StartingPoint::default(),
             load_error: None,
         }
     }
 }
 
 impl DesktopSettings {
+    /// The saved settings. With no file this may be the first launch, which
+    /// `Startup::deferred` settles with the preferences file.
     pub(crate) fn load() -> Self {
         let path = settings_path();
         let bytes = match fs::read(&path) {
             Ok(bytes) => bytes,
-            Err(error) if error.kind() == io::ErrorKind::NotFound => return Self::default(),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                return Self { starting_point: StartingPoint::Unanswered, ..Self::default() }
+            }
             Err(error) => {
                 return Self {
                     load_error: Some(format!("Could not read desktop settings: {error}")),
@@ -163,7 +195,7 @@ impl DesktopSettings {
             }
         };
 
-        let original_len = settings.connections.len() + settings.google_drives.len() + settings.buckets.len();
+        let original_len = settings.connections.len() + settings.google_drives.len() + settings.rclone_drives.len() + settings.buckets.len();
         settings.connections.retain_mut(|connection| {
             if connection.id.is_empty() {
                 return false;
@@ -179,8 +211,9 @@ impl DesktopSettings {
             true
         });
         settings.google_drives.retain(|drive| validate_drive_connection(drive).is_ok());
+        settings.rclone_drives.retain(|location| validate_rclone_location(location).is_ok());
         settings.buckets.retain(|bucket| validate_bucket_connection(bucket).is_ok());
-        if settings.connections.len() + settings.google_drives.len() + settings.buckets.len() != original_len {
+        if settings.connections.len() + settings.google_drives.len() + settings.rclone_drives.len() + settings.buckets.len() != original_len {
             settings.load_error = Some(
                 "Some saved connections were invalid and have been omitted.".to_string(),
             );
@@ -202,6 +235,9 @@ impl DesktopSettings {
         for drive in &self.google_drives {
             validate_drive_connection(drive).map_err(|error| format!("Could not save desktop settings: {error}"))?;
         }
+        for location in &self.rclone_drives {
+            validate_rclone_location(location).map_err(|error| format!("Could not save desktop settings: {error}"))?;
+        }
         for bucket in &self.buckets {
             validate_bucket_connection(bucket).map_err(|error| format!("Could not save desktop settings: {error}"))?;
         }
@@ -218,6 +254,16 @@ fn validate_drive_connection(drive: &DriveConnection) -> Result<(), String> {
     }
     if drive.client_id.is_empty() || drive.client_id.len() > 256 || drive.client_id.chars().any(|letter| letter.is_control() || letter.is_whitespace()) {
         return Err("A Google Drive connection has no valid client ID.".into());
+    }
+    Ok(())
+}
+
+fn validate_rclone_location(location: &RcloneLocation) -> Result<(), String> {
+    if location.id.is_empty() {
+        return Err("An rclone location has no id.".into());
+    }
+    if !crate::rclone::detect::valid_name(&location.remote) {
+        return Err("An rclone location has no valid remote name.".into());
     }
     Ok(())
 }
@@ -286,6 +332,7 @@ pub(crate) enum SettingsDialog {
     RevokeShare { id: String, label: String },
     GoogleDrive(GoogleSignIn),
     DisconnectGoogleDrive { id: String, account: String },
+    RemoveRcloneDrive { id: String, remote: String },
     /// Adding an S3-compatible bucket, or giving a saved one its secret again.
     Bucket(BucketDialog),
     RemoveBucket { id: String, label: String },
@@ -568,6 +615,32 @@ mod tests {
         assert_eq!((&again.connections, &again.google_drives, again.accent), (&settings.connections, &settings.google_drives, AccentColor::Rose));
         let before: DesktopSettings = serde_json::from_str(r#"{"accent":"green","connections":[{"id":"a1","name":"nas","url":"http://nas:8080"}]}"#).unwrap();
         assert_eq!((before.connections, before.google_drives, before.accent), (settings.connections, Vec::new(), AccentColor::Green));
+    }
+
+    #[test]
+    fn a_settings_file_from_before_the_card_counts_as_answered() {
+        let earlier: DesktopSettings = serde_json::from_str(r#"{"accent":"green","connections":[{"id":"a1","name":"nas","url":"http://nas:8080"}]}"#).unwrap();
+        assert_eq!(earlier.starting_point, StartingPoint::Answered);
+        let unanswered = DesktopSettings { starting_point: StartingPoint::Unanswered, ..DesktopSettings::default() };
+        let written: serde_json::Value = serde_json::from_slice(&unanswered.encode().unwrap()).unwrap();
+        assert_eq!(written["starting_point"], "unanswered");
+        // Reset to defaults keeps the card away.
+        assert_eq!(DesktopSettings::default().starting_point, StartingPoint::Answered);
+    }
+
+    #[test]
+    fn rclone_locations_round_trip_beside_older_files_and_need_a_remote_name() {
+        let settings = DesktopSettings { rclone_drives: vec![RcloneLocation { id: "r1".into(), remote: "Personal Drive".into() }], ..with_a_google_drive() };
+        let written = settings.encode().unwrap();
+        let again: DesktopSettings = serde_json::from_slice(&written).unwrap();
+        assert_eq!((&again.rclone_drives, &again.google_drives), (&settings.rclone_drives, &settings.google_drives));
+        let old: OldDesktopSettings = serde_json::from_slice(&written).expect("an older build reads the whole file");
+        assert_eq!(old.connections.len(), 1);
+        let json: serde_json::Value = serde_json::from_slice(&written).unwrap();
+        assert_eq!(json["rclone_drives"], serde_json::json!([{"id": "r1", "remote": "Personal Drive"}]), "only the remote's name");
+        for remote in ["", "a,b", "a:b", " x"] {
+            assert!(validate_rclone_location(&RcloneLocation { id: "r1".into(), remote: remote.into() }).is_err(), "{remote:?}");
+        }
     }
 
     #[test]

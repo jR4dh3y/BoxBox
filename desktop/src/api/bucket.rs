@@ -118,13 +118,25 @@ impl BucketApi {
     /// A folder if anything is inside it, else the object.
     pub(super) fn stat(&self, path: &str) -> Result<FileInfo> {
         anyhow::ensure!(path != ROOT, "{path} is a drive, not an entry");
+        let name = display_name(path.rsplit('/').next().unwrap_or_default());
+        self.at(path)?.with_context(|| format!("“{name}” is not in the bucket"))
+    }
+
+    /// What a copy named `name` would meet in the folder `parent`. A lookup
+    /// that fails is an error, never a free name.
+    pub(super) fn existing(&self, parent: &str, name: &str) -> Result<Option<FileInfo>> {
+        self.at(&format!("{parent}/{name}"))
+    }
+
+    /// The folder at `path` if anything is inside it, else the object, else nothing.
+    fn at(&self, path: &str) -> Result<Option<FileInfo>> {
         let key = self.key(path)?;
         let name = display_name(path.rsplit('/').next().unwrap_or_default());
         if self.is_folder(&key)? {
-            return Ok(FileInfo { name, path: path.into(), size: 0, is_dir: true, hidden: Hidden::No, mod_time: None });
+            return Ok(Some(FileInfo { name, path: path.into(), size: 0, is_dir: true, hidden: Hidden::No, mod_time: None }));
         }
-        let head = self.client.head(&key)?.with_context(|| format!("“{name}” is not in the bucket"))?;
-        Ok(FileInfo { name, path: path.into(), size: head.size, is_dir: false, hidden: Hidden::No, mod_time: head.modified })
+        let head = self.client.head(&key)?;
+        Ok(head.map(|head| FileInfo { name, path: path.into(), size: head.size, is_dir: false, hidden: Hidden::No, mod_time: head.modified }))
     }
 
     /// An object arrives as it is kept, under a name safe here.

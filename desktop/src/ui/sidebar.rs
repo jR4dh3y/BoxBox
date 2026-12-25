@@ -107,7 +107,8 @@ impl Workspace {
     }
 
     /// Each paired server's drives, or one row for a server that has none to
-    /// show yet, then each Google Drive signed in on this computer, then each bucket.
+    /// show yet, then each Google Drive signed in on this computer, then each
+    /// rclone remote used as a location, then each bucket.
     fn server_rows(&self, cx: &mut Context<Self>) -> Vec<gpui::AnyElement> {
         use crate::workspace::buckets::ROUTE as BUCKET_ROUTE;
         use crate::workspace::google_drive::DIRECT_ROUTE;
@@ -126,7 +127,10 @@ impl Workspace {
                         (server.name.clone(), true, reason.clone().or_else(|| entry.route()).unwrap_or_else(|| (*status).to_string()))
                     }
                     Storage::GoogleDrive { account, .. } => (account.account_email.clone(), false, DIRECT_ROUTE.to_string()),
-                    Storage::GoogleAccount { status, reason, .. } => ((*status).to_string(), true, reason.clone().unwrap_or_else(|| DIRECT_ROUTE.to_string())),
+                    Storage::GoogleAccount { status, reason, .. } | Storage::RcloneLocation { status, reason, .. } => {
+                        ((*status).to_string(), true, reason.clone().unwrap_or_else(|| DIRECT_ROUTE.to_string()))
+                    }
+                    Storage::RcloneDrive { .. } => (crate::workspace::rclone_drives::THROUGH.to_string(), false, DIRECT_ROUTE.to_string()),
                     Storage::Bucket { bucket, reason, .. } => (bucket.service.kind().name().to_string(), false, reason.clone().unwrap_or_else(|| BUCKET_ROUTE.to_string())),
                     Storage::BucketPending { status, reason, .. } => ((*status).to_string(), true, reason.clone().unwrap_or_else(|| BUCKET_ROUTE.to_string())),
                     Storage::Drive(_) | Storage::Volume(_) => unreachable!("filtered above"),
@@ -150,6 +154,9 @@ impl Workspace {
                 let folder = match &entry {
                     Storage::ServerDrive { api, drive, .. } if !drive.read_only => {
                         Some(DropTarget::Place { provider: Provider(api.clone()), path: drive.name.clone() })
+                    }
+                    Storage::GoogleDrive { api, .. } if api.capabilities().takes_copies() => {
+                        Some(DropTarget::Place { provider: Provider(api.clone()), path: crate::api::drive::MY_DRIVE.into() })
                     }
                     Storage::Bucket { api, reason: None, .. } => Some(DropTarget::Place { provider: Provider(api.clone()), path: crate::api::bucket::ROOT.to_string() }),
                     _ => None,
@@ -214,6 +221,13 @@ impl Workspace {
             drives.extend(self.device_rows(cx).into_iter().map(IntoElement::into_any_element));
         }
         drives.extend(self.server_rows(cx));
+        // Last, where Nautilus has Other Locations and Thunar Browse Network.
+        drives.push(
+            div()
+                .debug_selector(|| "sidebar-add-location".into())
+                .child(components::NavItem::new("add-location", "Add location", "plus").on_click(cx.listener(|this, _, window, cx| this.open_add_location(window, cx))))
+                .into_any_element(),
+        );
         let places = roots
             .iter()
             .filter(|root| root.kind == RootKind::Place)

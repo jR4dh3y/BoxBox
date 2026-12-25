@@ -3,8 +3,8 @@
 
 use crate::api::{Form, Purpose, Representation, WebOnly};
 
-pub(super) const FOLDER: &str = "application/vnd.google-apps.folder";
-pub(super) const SHORTCUT: &str = "application/vnd.google-apps.shortcut";
+pub(crate) const FOLDER: &str = "application/vnd.google-apps.folder";
+pub(crate) const SHORTCUT: &str = "application/vnd.google-apps.shortcut";
 const GOOGLE: &str = "application/vnd.google-apps.";
 const PDF: (&str, &str) = ("application/pdf", "pdf");
 /// Room for " (copy 12)" under the usual 255-byte limit of a file name.

@@ -12,7 +12,7 @@ use anyhow::{anyhow, bail, Context as _, Result};
 use serde::Deserialize;
 use sha2::{Digest as _, Sha256};
 
-use super::{agent, read_json, Client, Endpoints, Failure, Refused, DRIVE_READONLY, SCOPES, SIGN_IN_AGAIN};
+use super::{agent, read_json, Client, Endpoints, Failure, Refused, Scope, SCOPES, SIGN_IN_AGAIN, UPLOAD_SCOPES};
 
 /// How long the browser has to finish signing in.
 pub(crate) const SIGN_IN_TIMEOUT: Duration = Duration::from_secs(5 * 60);
@@ -27,14 +27,54 @@ pub(crate) struct AccessToken {
     pub value: String,
     /// When it is no longer sent.
     pub expires: Instant,
+    /// What it lets BoxBox do in Drive.
+    pub scope: Scope,
 }
 
 impl AccessToken {
-    fn new(value: String, expires_in: u64) -> Self {
+    fn new(value: String, expires_in: u64, scope: Scope) -> Self {
         let lifetime = Duration::from_secs(expires_in).saturating_sub(EXPIRY_MARGIN);
-        Self { value, expires: Instant::now() + lifetime }
+        Self { value, expires: Instant::now() + lifetime, scope }
+    }
+
+    /// A token the fakes accept for an hour.
+    #[cfg(test)]
+    pub(crate) fn test(value: &str, scope: Scope) -> Self {
+        Self { value: value.into(), expires: Instant::now() + Duration::from_secs(3600), scope }
     }
 }
+
+/// What a sign-in asks Google for.
+#[derive(Clone, Copy)]
+pub(crate) enum Consent<'a> {
+    /// To view and download, as when an account is added.
+    Read,
+    /// To add files too, for `account`, which is signed in already: Google
+    /// offers that account and keeps what it granted before.
+    Write { account: &'a str },
+}
+
+impl Consent<'_> {
+    fn wants(self) -> Scope {
+        match self {
+            Self::Read => Scope::Read,
+            Self::Write { .. } => Scope::Write,
+        }
+    }
+}
+
+/// The person did not allow what BoxBox asked for: they refused in the
+/// browser, or left Drive's access unticked.
+#[derive(Debug)]
+pub(crate) struct Declined;
+
+impl std::fmt::Display for Declined {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("Access to Google Drive was not allowed in the browser.")
+    }
+}
+
+impl std::error::Error for Declined {}
 
 /// A finished sign-in: the refresh token for the keyring, a first access
 /// token, and the account that signed in.
@@ -50,25 +90,31 @@ pub(crate) struct Pending {
     redirect_uri: String,
     state: String,
     verifier: String,
+    /// What the grant must allow.
+    wants: Scope,
     /// Google's consent page, for the system browser.
     pub url: String,
 }
 
 /// Listens on an ephemeral port and makes the consent page's address.
-pub(crate) fn begin(endpoints: &Endpoints, client_id: &str) -> Result<Pending> {
+pub(crate) fn begin(endpoints: &Endpoints, client_id: &str, consent: Consent<'_>) -> Result<Pending> {
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).context("cannot listen on 127.0.0.1 for Google's answer")?;
     listener.set_nonblocking(true)?;
     let redirect_uri = format!("http://127.0.0.1:{}", listener.local_addr()?.port());
     let verifier = random_text(32)?;
     let state = random_text(16)?;
     let challenge = base64url(&Sha256::digest(verifier.as_bytes())[..]);
-    let url = url::Url::parse_with_params(
+    let scopes = match consent {
+        Consent::Read => SCOPES,
+        Consent::Write { .. } => UPLOAD_SCOPES,
+    };
+    let mut url = url::Url::parse_with_params(
         &endpoints.authorize,
         [
             ("client_id", client_id),
             ("redirect_uri", redirect_uri.as_str()),
             ("response_type", "code"),
-            ("scope", SCOPES),
+            ("scope", scopes),
             ("code_challenge", challenge.as_str()),
             ("code_challenge_method", "S256"),
             ("state", state.as_str()),
@@ -78,7 +124,10 @@ pub(crate) fn begin(endpoints: &Endpoints, client_id: &str) -> Result<Pending> {
         ],
     )
     .context("the authorization endpoint is not a URL")?;
-    Ok(Pending { listener, redirect_uri, state, verifier, url: url.into() })
+    if let Consent::Write { account } = consent {
+        url.query_pairs_mut().append_pair("login_hint", account).append_pair("include_granted_scopes", "true");
+    }
+    Ok(Pending { listener, redirect_uri, state, verifier, wants: consent.wants(), url: url.into() })
 }
 
 impl Pending {
@@ -87,7 +136,7 @@ impl Pending {
     pub(crate) fn finish(self, endpoints: &Endpoints, client: &Client, cancel: &AtomicBool, timeout: Duration) -> Result<Grant> {
         let code = self.wait(cancel, timeout)?;
         drop(self.listener);
-        exchange(endpoints, client, &code, &self.redirect_uri, &self.verifier)
+        exchange(endpoints, client, &code, &self.redirect_uri, &self.verifier, self.wants)
     }
 
     fn wait(&self, cancel: &AtomicBool, timeout: Duration) -> Result<String> {
@@ -146,7 +195,7 @@ impl Pending {
             Outcome::Error(error) => {
                 respond(&mut stream, 200, "Google Drive was not connected. You can close this tab.");
                 match error.as_str() {
-                    "access_denied" => bail!("Access to Google Drive was not allowed in the browser."),
+                    "access_denied" => Err(Declined.into()),
                     _ => bail!("Google refused the sign-in: {error}"),
                 }
             }
@@ -211,7 +260,7 @@ struct Tokens {
     id_token: Option<String>,
 }
 
-fn exchange(endpoints: &Endpoints, client: &Client, code: &str, redirect_uri: &str, verifier: &str) -> Result<Grant> {
+fn exchange(endpoints: &Endpoints, client: &Client, code: &str, redirect_uri: &str, verifier: &str, wants: Scope) -> Result<Grant> {
     let response = agent()
         .post(&endpoints.token)
         .send_form(&[
@@ -224,14 +273,15 @@ fn exchange(endpoints: &Endpoints, client: &Client, code: &str, redirect_uri: &s
         ])
         .map_err(token_failure)?;
     let tokens: Tokens = read_json(response)?;
-    // The consent page lets the user leave Drive unticked.
-    anyhow::ensure!(
-        tokens.scope.split_whitespace().any(|scope| scope == DRIVE_READONLY),
-        "Google did not grant access to Drive. Sign in again and allow BoxBox to see your Google Drive files."
-    );
+    // The consent page lets the user leave Drive, or adding files, unticked.
+    let scope = match Scope::granted(&tokens.scope) {
+        Some(scope) if scope >= wants => scope,
+        Some(_) => return Err(Declined.into()),
+        None => anyhow::bail!("Google did not grant access to Drive. Sign in again and allow BoxBox to see your Google Drive files."),
+    };
     let refresh_token = tokens.refresh_token.filter(|token| !token.is_empty()).context("Google sent no refresh token, so BoxBox cannot stay signed in.")?;
     let email = account_email(tokens.id_token.as_deref().context("Google did not say which account signed in")?)?;
-    Ok(Grant { refresh_token, access: AccessToken::new(tokens.access_token, tokens.expires_in), email })
+    Ok(Grant { refresh_token, access: AccessToken::new(tokens.access_token, tokens.expires_in, scope), email })
 }
 
 /// A new access token from the refresh token.
@@ -240,6 +290,8 @@ pub(crate) fn refresh(endpoints: &Endpoints, client: &Client, refresh_token: &st
     struct Refreshed {
         access_token: String,
         expires_in: u64,
+        #[serde(default)]
+        scope: String,
     }
     let response = agent()
         .post(&endpoints.token)
@@ -251,7 +303,9 @@ pub(crate) fn refresh(endpoints: &Endpoints, client: &Client, refresh_token: &st
         ])
         .map_err(token_failure)?;
     let refreshed: Refreshed = read_json(response)?;
-    Ok(AccessToken::new(refreshed.access_token, refreshed.expires_in))
+    // Google names the token's scopes; without them it is taken as read-only.
+    let scope = Scope::granted(&refreshed.scope).unwrap_or(Scope::Read);
+    Ok(AccessToken::new(refreshed.access_token, refreshed.expires_in, scope))
 }
 
 /// Asks Google to forget the sign-in: the refresh token, and every access
@@ -342,8 +396,10 @@ mod tests {
     use super::*;
     use crate::google::fake::{FakeServer, Reply};
 
+    const DRIVE_READONLY: &str = "https://www.googleapis.com/auth/drive.readonly";
+
     fn endpoints(server: &FakeServer) -> Endpoints {
-        Endpoints { authorize: format!("{}/auth", server.url), token: format!("{}/token", server.url), revoke: format!("{}/revoke", server.url), drive: format!("{}/drive/v3", server.url) }
+        Endpoints::fake(&server.url)
     }
 
     fn client() -> Client {
@@ -382,7 +438,11 @@ mod tests {
     }
 
     fn sign_in(endpoints: Endpoints, cancel: Arc<AtomicBool>, timeout: Duration) -> (String, std::thread::JoinHandle<Result<Grant>>) {
-        let pending = begin(&endpoints, &client().id).unwrap();
+        ask(endpoints, Consent::Read, cancel, timeout)
+    }
+
+    fn ask(endpoints: Endpoints, consent: Consent<'_>, cancel: Arc<AtomicBool>, timeout: Duration) -> (String, std::thread::JoinHandle<Result<Grant>>) {
+        let pending = begin(&endpoints, &client().id, consent).unwrap();
         let url = pending.url.clone();
         let finished = std::thread::spawn(move || pending.finish(&endpoints, &client(), &cancel, timeout));
         (url, finished)
@@ -449,6 +509,37 @@ mod tests {
         browse(&redirect, &format!("/?error=access_denied&state={state}"));
         let error = finished.join().unwrap().err().expect("denied");
         assert!(error.to_string().contains("not allowed"), "{error}");
+        assert!(error.downcast_ref::<Declined>().is_some());
+    }
+
+    #[test]
+    fn adding_files_asks_for_drive_for_the_account_signed_in() {
+        let google = token_server("openid https://www.googleapis.com/auth/drive.readonly https://www.googleapis.com/auth/drive");
+        let (url, finished) = ask(endpoints(&google), Consent::Write { account: "ann@example.com" }, Arc::default(), Duration::from_secs(10));
+        for (name, value) in [("scope", UPLOAD_SCOPES), ("login_hint", "ann@example.com"), ("include_granted_scopes", "true"), ("access_type", "offline")] {
+            assert_eq!(query(&url, name), value);
+        }
+        browse(&query(&url, "redirect_uri"), &format!("/?state={}&code=the-code", query(&url, "state")));
+        let grant = finished.join().unwrap().unwrap();
+        assert_eq!((grant.access.scope, grant.email.as_str()), (Scope::Write, "ann@example.com"));
+        // Read access alone asks for no write scope and names no account.
+        let pending = begin(&endpoints(&google), &client().id, Consent::Read).unwrap();
+        assert_eq!(query(&pending.url, "scope"), SCOPES);
+        assert!(!pending.url.contains("login_hint") && !pending.url.contains("include_granted_scopes"));
+    }
+
+    #[test]
+    fn a_grant_without_adding_files_is_a_refusal_and_read_access_is_still_a_grant() {
+        // Google's page let the person untick adding files.
+        let google = token_server("openid https://www.googleapis.com/auth/drive.readonly");
+        let (url, finished) = ask(endpoints(&google), Consent::Write { account: "ann@example.com" }, Arc::default(), Duration::from_secs(10));
+        browse(&query(&url, "redirect_uri"), &format!("/?state={}&code=the-code", query(&url, "state")));
+        let error = finished.join().unwrap().err().expect("not allowed to add files");
+        assert!(error.downcast_ref::<Declined>().is_some(), "{error}");
+        // The same grant is what a sign-in to view files needs.
+        let (url, finished) = sign_in(endpoints(&google), Arc::default(), Duration::from_secs(10));
+        browse(&query(&url, "redirect_uri"), &format!("/?state={}&code=the-code", query(&url, "state")));
+        assert_eq!(finished.join().unwrap().unwrap().access.scope, Scope::Read);
     }
 
     #[test]
@@ -474,13 +565,20 @@ mod tests {
         browse(&query(&url, "redirect_uri"), &format!("/?state={}&code=the-code", query(&url, "state")));
         let error = finished.join().unwrap().err().expect("no Drive scope");
         assert!(error.to_string().contains("did not grant access to Drive"), "{error}");
+        // drive.file reaches only BoxBox's own files, which is no way to browse Drive.
+        let google = token_server("openid https://www.googleapis.com/auth/drive.file");
+        let (url, finished) = ask(endpoints(&google), Consent::Write { account: "ann@example.com" }, Arc::default(), Duration::from_secs(10));
+        browse(&query(&url, "redirect_uri"), &format!("/?state={}&code=the-code", query(&url, "state")));
+        assert!(finished.join().unwrap().err().expect("no Drive scope").to_string().contains("did not grant access to Drive"));
     }
 
     #[test]
     fn refresh_renews_and_a_revoked_grant_asks_to_connect_again() {
         let google = token_server(DRIVE_READONLY);
         let access = refresh(&endpoints(&google), &client(), "refresh-1").unwrap();
-        assert_eq!(access.value, "access-2");
+        assert_eq!((access.value.as_str(), access.scope), ("access-2", Scope::Read), "a renewal that names no scope is read-only");
+        let writes = FakeServer::start(|_| Reply::json(r#"{"access_token":"access-3","expires_in":3599,"scope":"https://www.googleapis.com/auth/drive openid"}"#));
+        assert_eq!(refresh(&endpoints(&writes), &client(), "refresh-1").unwrap().scope, Scope::Write);
         let error = refresh(&endpoints(&google), &client(), "revoked").unwrap_err();
         assert_eq!(error.downcast_ref::<Refused>().map(|refused| refused.0.as_str()), Some(SIGN_IN_AGAIN), "{error}");
     }

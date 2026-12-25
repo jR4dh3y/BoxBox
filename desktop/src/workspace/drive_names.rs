@@ -70,12 +70,13 @@ impl Workspace {
             Storage::Volume(volume) => Some((DriveKey::volume(volume), volume.name.clone())),
             Storage::ServerDrive { api, drive, .. } => Some((DriveKey::root(api, &drive.name), drive.display_name().to_string())),
             Storage::GoogleDrive { api, .. } => Some((DriveKey::root(api, crate::api::drive::MY_DRIVE), crate::workspace::google_drive::DIRECT_LABEL.to_string())),
+            Storage::RcloneDrive { api, location, .. } => Some((DriveKey::root(api, crate::api::drive::MY_DRIVE), crate::workspace::rclone_drives::label(&location.remote))),
             Storage::Bucket { bucket, api, .. } => Some((DriveKey::root(api, crate::api::bucket::ROOT), bucket.label())),
             // The URL as `Api` keeps it, so the key matches once the server answers.
             Storage::Remembered { server, drive, .. } => {
                 Some((DriveKey(format!("drive:{} {}", server.url.trim_end_matches('/'), drive.name)), drive.display_name().to_string()))
             }
-            Storage::Server { .. } | Storage::GoogleAccount { .. } | Storage::BucketPending { .. } => None,
+            Storage::Server { .. } | Storage::GoogleAccount { .. } | Storage::RcloneLocation { .. } | Storage::BucketPending { .. } => None,
         }
     }
 

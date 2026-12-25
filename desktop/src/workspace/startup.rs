@@ -14,7 +14,7 @@ use gpui::{Context, WindowBackgroundAppearance};
 use super::{launch_path, PaneTarget, Preferences, StartLocation, Workspace};
 use crate::api::{Api, DriveStats, FileInfo, MountPoint};
 use crate::pane::View;
-use crate::settings_state::DesktopSettings;
+use crate::settings_state::{DesktopSettings, StartingPoint};
 
 /// What `Workspace::new` starts from.
 pub struct Startup {
@@ -95,8 +95,14 @@ impl Startup {
     /// Reads nothing until the window asks, as tests need.
     pub fn deferred(api: Api, argument: &str) -> Self {
         let api = Arc::new(api);
-        let preferences = Preferences::load();
-        let desktop_settings = DesktopSettings::load();
+        let saved = Preferences::saved();
+        let mut desktop_settings = DesktopSettings::load();
+        // A profile that saved preferences or a place to open (a server, a Google account, an rclone location or a bucket) has run BoxBox before.
+        let places = !desktop_settings.connections.is_empty() || !desktop_settings.google_drives.is_empty() || !desktop_settings.rclone_drives.is_empty() || !desktop_settings.buckets.is_empty();
+        if saved.is_some() || places {
+            desktop_settings.starting_point = StartingPoint::Answered;
+        }
+        let preferences = saved.unwrap_or_default();
         let (path, fallback) = match argument.is_empty() {
             false => (launch_path(&api, argument), false),
             true => (start_path(&api, preferences.start_location), true),

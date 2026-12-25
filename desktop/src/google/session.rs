@@ -14,7 +14,7 @@ use std::time::Instant;
 use anyhow::Result;
 
 use super::oauth::{self, AccessToken};
-use super::{failure, Client, Disconnected, Endpoints, Refused, SIGN_IN_AGAIN};
+use super::{failure, Client, Disconnected, Endpoints, Refused, Scope, SIGN_IN_AGAIN};
 
 /// What a sign-in leaves to send with.
 pub(crate) struct Credentials {
@@ -95,6 +95,23 @@ impl Session {
         }
     }
 
+    /// What the current sign-in lets BoxBox do, once Google has given it a token.
+    pub(crate) fn scope(&self) -> Option<Scope> {
+        match &*self.state() {
+            State::SignedIn(_, credentials) => credentials.access.as_ref().map(|access| access.scope),
+            State::SignedOut(_) | State::Ended => None,
+        }
+    }
+
+    /// The OAuth client the current sign-in was made with, to ask the same
+    /// account for more.
+    pub(crate) fn client(&self) -> Option<Client> {
+        match &*self.state() {
+            State::SignedIn(_, credentials) => Some(credentials.client.clone()),
+            State::SignedOut(_) | State::Ended => None,
+        }
+    }
+
     /// Why nothing more can be sent: Google refused the sign-in, or the
     /// account was disconnected. A download in flight checks it between
     /// chunks; a sign-in made since it began lets it go on.
@@ -120,20 +137,37 @@ impl Session {
     /// renews the token and sends it once more; a second 401 means the
     /// sign-in the request began with no longer works.
     pub(crate) fn send(&self, build: impl Fn() -> ureq::Request) -> Result<ureq::Response> {
+        self.send_with(build, None)
+    }
+
+    /// As `send`, with `body`.
+    pub(crate) fn send_bytes(&self, build: impl Fn() -> ureq::Request, body: &[u8]) -> Result<ureq::Response> {
+        self.send_with(build, Some(body))
+    }
+
+    fn send_with(&self, build: impl Fn() -> ureq::Request, body: Option<&[u8]>) -> Result<ureq::Response> {
+        // `None` when Google refused the token.
+        let go = |token: &str| {
+            let request = build().set("Authorization", &format!("Bearer {token}"));
+            let sent = match body {
+                Some(body) => request.send_bytes(body),
+                None => request.call(),
+            };
+            match sent {
+                Err(ureq::Error::Status(401, _)) => None,
+                result => Some(result.map_err(failure)),
+            }
+        };
         let held = self.token(None)?;
-        match build().set("Authorization", &format!("Bearer {}", held.value)).call() {
-            Err(ureq::Error::Status(401, _)) => {}
-            result => return result.map_err(failure),
+        if let Some(result) = go(&held.value) {
+            return result;
         }
         let renewed = self.token(Some(&held))?;
-        match build().set("Authorization", &format!("Bearer {}", renewed.value)).call() {
-            Err(ureq::Error::Status(401, _)) => {
-                // A sign-in made since this request began stays.
-                self.refuse(&mut self.state(), held.generation, SIGN_IN_AGAIN.into());
-                Err(Refused(SIGN_IN_AGAIN.into()).into())
-            }
-            result => result.map_err(failure),
-        }
+        go(&renewed.value).unwrap_or_else(|| {
+            // A sign-in made since this request began stays.
+            self.refuse(&mut self.state(), held.generation, SIGN_IN_AGAIN.into());
+            Err(Refused(SIGN_IN_AGAIN.into()).into())
+        })
     }
 
     /// A token to send: the one held, unless it expired or is `stale`, the
@@ -233,7 +267,7 @@ mod tests {
             _ if request.header("authorization") == Some(&format!("Bearer token-{accepted}")) => Reply::json("{}"),
             _ => Reply::status(401, r#"{"error":{"code":401,"message":"Invalid Credentials"}}"#),
         });
-        let endpoints = Endpoints { authorize: String::new(), token: format!("{}/token", server.url), revoke: String::new(), drive: server.url.clone() };
+        let endpoints = Endpoints { authorize: String::new(), token: format!("{}/token", server.url), revoke: String::new(), drive: server.url.clone(), upload: String::new() };
         (server, endpoints)
     }
 
@@ -264,12 +298,12 @@ mod tests {
 
     fn hold(session: &Session, value: &str, expires: Instant) {
         let State::SignedIn(_, credentials) = &mut *session.state() else { panic!("signed in") };
-        credentials.access = Some(AccessToken { value: value.into(), expires });
+        credentials.access = Some(AccessToken { value: value.into(), expires, scope: Scope::Read });
     }
 
     /// A sign-in that holds `new`, which the fakes accept.
     fn second_sign_in() -> Credentials {
-        let access = AccessToken { value: "new".into(), expires: Instant::now() + Duration::from_secs(600) };
+        let access = AccessToken { value: "new".into(), expires: Instant::now() + Duration::from_secs(600), scope: Scope::Read };
         Credentials { client: Client { id: "id".into(), secret: "secret".into() }, refresh_token: "refresh-2".into(), access: Some(access) }
     }
 
@@ -288,8 +322,21 @@ mod tests {
             _ if request.header("authorization") == Some("Bearer new") => Reply::json("{}"),
             _ => Reply::status(401, r#"{"error":{"code":401,"message":"Invalid Credentials"}}"#),
         });
-        let endpoints = Endpoints { authorize: String::new(), token: format!("{}/token", server.url), revoke: String::new(), drive: server.url.clone() };
+        let endpoints = Endpoints { authorize: String::new(), token: format!("{}/token", server.url), revoke: String::new(), drive: server.url.clone(), upload: String::new() };
         (server, endpoints, heard, release)
+    }
+
+    #[test]
+    fn the_scope_is_the_current_tokens_and_a_new_sign_in_replaces_it() {
+        let (_server, endpoints) = google(1);
+        let session = signed_in(endpoints, "refresh", None);
+        assert_eq!((session.scope(), session.client().map(|client| client.id)), (None, Some("id".into())), "no token yet");
+        session.sign_in(Credentials { client: Client { id: "id".into(), secret: "secret".into() }, refresh_token: "r".into(), access: Some(AccessToken::test("a", Scope::Read)) });
+        assert_eq!(session.scope(), Some(Scope::Read));
+        session.sign_in(Credentials { client: Client { id: "id".into(), secret: "secret".into() }, refresh_token: "r2".into(), access: Some(AccessToken::test("b", Scope::Write)) });
+        assert_eq!(session.scope(), Some(Scope::Write), "every Api holding the session sees the new sign-in");
+        session.end();
+        assert_eq!((session.scope(), session.client()), (None, None));
     }
 
     #[test]
@@ -395,7 +442,7 @@ mod tests {
             _ if request.header("authorization") == Some("Bearer new") => Reply::json("{}"),
             _ => Reply::status(401, r#"{"error":{"code":401,"message":"Invalid Credentials"}}"#),
         });
-        let endpoints = Endpoints { authorize: String::new(), token: format!("{}/token", google.url), revoke: String::new(), drive: google.url.clone() };
+        let endpoints = Endpoints { authorize: String::new(), token: format!("{}/token", google.url), revoke: String::new(), drive: google.url.clone(), upload: String::new() };
         // Refuses request A's first try at once, and its retry once `release` sends.
         let (retried, heard) = mpsc::channel();
         let (release, released) = mpsc::channel::<()>();

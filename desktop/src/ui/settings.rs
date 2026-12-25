@@ -85,8 +85,9 @@ impl Workspace {
                 this.commit_preferences(cx);
                 let connections = std::mem::take(&mut this.desktop_settings.connections);
                 let google_drives = std::mem::take(&mut this.desktop_settings.google_drives);
+                let rclone_drives = std::mem::take(&mut this.desktop_settings.rclone_drives);
                 let buckets = std::mem::take(&mut this.desktop_settings.buckets);
-                this.desktop_settings = DesktopSettings { connections, google_drives, buckets, ..DesktopSettings::default() };
+                this.desktop_settings = DesktopSettings { connections, google_drives, rclone_drives, buckets, ..DesktopSettings::default() };
                 this.favorites.entries.retain(|favorite| favorite.provider == crate::workspace::favorites::FavoriteProvider::Local);
                 this.save_favorites(false, cx);
                 this.reload_wallpaper(cx);
@@ -681,13 +682,7 @@ impl Workspace {
                         "Add server".to_string(),
                         true,
                         cx,
-                        |this, cx| {
-                            this.open_settings_dialog(
-                                SettingsDialog::EditConnection { index: None },
-                                &[(SettingsField::First, String::new()), (SettingsField::Second, String::new()), (SettingsField::Code, String::new())],
-                                cx,
-                            );
-                        },
+                        |this, cx| this.open_add_server(cx),
                     )),
             )
             .child(local)
@@ -880,6 +875,11 @@ impl Workspace {
                 let id = id.clone();
                 self.settings_panel.dialog = None;
                 self.disconnect_google_drive(&id, cx);
+            }
+            Some(SettingsDialog::RemoveRcloneDrive { id, .. }) => {
+                let id = id.clone();
+                self.settings_panel.dialog = None;
+                self.remove_rclone_drive(&id, cx);
             }
             Some(SettingsDialog::Bucket(_)) => self.test_bucket(true, cx),
             Some(SettingsDialog::RemoveBucket { id, .. }) => {
@@ -1614,6 +1614,17 @@ impl Workspace {
                     .child(div().text_13().text_color(c(TEXT_SECONDARY)).child("This removes access on this computer. Your files stay in Google Drive."))
                     .into_any_element(),
                 confirm("settings-google-disconnect-confirm", "Disconnect Google Drive", true, ButtonVariant::Danger, cx),
+            ),
+            SettingsDialog::RemoveRcloneDrive { remote, .. } => (
+                "Remove from BoxBox",
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(6.))
+                    .child(div().text_13().text_color(c(TEXT_PRIMARY)).child(crate::workspace::rclone_drives::label(remote)))
+                    .child(div().text_13().text_color(c(TEXT_SECONDARY)).child("Your existing connection and files will stay in place."))
+                    .into_any_element(),
+                confirm("settings-rclone-remove-confirm", "Remove from BoxBox", true, ButtonVariant::Danger, cx),
             ),
             SettingsDialog::Bucket(dialog) => {
                 let (body, confirm) = self.render_bucket_dialog(dialog, window, cx);
