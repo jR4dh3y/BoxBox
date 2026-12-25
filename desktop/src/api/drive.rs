@@ -135,8 +135,9 @@ struct Known {
     shortcut: Option<Shortcut>,
     /// As `DriveFile::parent`.
     parent: Option<String>,
-    /// Google refused to convert it for its size, so it opens in Drive from now on.
-    too_large: bool,
+    /// The types Google refused to convert it to for their size; for those
+    /// it opens in Drive from now on.
+    too_large: Vec<String>,
     /// Set when another item in its folder has its name.
     twin: Option<Twin>,
 }
@@ -147,7 +148,7 @@ impl Known {
     }
 
     fn facts(&self) -> formats::Facts<'_> {
-        formats::Facts { name: &self.name, mime_type: &self.mime_type, can_download: self.can_download, too_large: self.too_large }
+        formats::Facts { name: &self.name, mime_type: &self.mime_type, can_download: self.can_download, too_large: &self.too_large }
     }
 
     /// Whether it lists as a folder: one, or a shortcut to one.
@@ -470,14 +471,14 @@ impl DriveApi {
     pub(super) fn representation(&self, item: &FileInfo, purpose: Purpose) -> Representation {
         let Some(known) = self.known_at(&item.path) else {
             let mime_type = if item.is_dir { FOLDER } else { "application/octet-stream" };
-            return formats::represent(&formats::Facts { name: &item.name, mime_type, can_download: true, too_large: false }, purpose);
+            return formats::represent(&formats::Facts { name: &item.name, mime_type, can_download: true, too_large: &[] }, purpose);
         };
         let Some(shortcut) = &known.shortcut else { return formats::represent(&known.facts(), purpose) };
         match self.known().get(&shortcut.target_id) {
             Some(target) => formats::represent(&formats::Facts { name: &known.name, ..target.facts() }, purpose),
             None => {
                 let mime_type = shortcut.target_mime_type.as_deref().unwrap_or("application/octet-stream");
-                formats::represent(&formats::Facts { name: &known.name, mime_type, can_download: true, too_large: false }, purpose)
+                formats::represent(&formats::Facts { name: &known.name, mime_type, can_download: true, too_large: &[] }, purpose)
             }
         }
     }
@@ -529,8 +530,10 @@ impl DriveApi {
             Ok(reader) => reader,
             Err(error) => {
                 if super::unavailable(&error) == Some(Unavailable::WebOnly(super::WebOnly::TooLargeToExport)) {
-                    if let Some(known) = self.known().get_mut(&id) {
-                        known.too_large = true;
+                    if let (Some(known), Some(refused)) = (self.known().get_mut(&id), export) {
+                        if !known.too_large.iter().any(|earlier| earlier == refused) {
+                            known.too_large.push(refused.to_string());
+                        }
                     }
                 }
                 // A shortcut's target went since it was looked up: asked again next time.
@@ -655,12 +658,12 @@ fn running(run: &Run) -> Result<()> {
     Ok(())
 }
 
-/// Keeps what Drive now says of the item `id`. A refusal to convert it for
-/// its size, which Google gives only when asked, lasts while the item is
+/// Keeps what Drive now says of the item `id`. Refusals to convert it for
+/// their size, which Google gives only when asked, last while the item is
 /// unchanged, so a refresh does not ask again.
 fn remember(cache: &mut HashMap<String, Known>, id: String, mut entry: Known) {
-    if let Some(old) = cache.get(&id) {
-        entry.too_large |= old.too_large && old.modified == entry.modified;
+    if let Some(old) = cache.remove(&id).filter(|old| old.modified == entry.modified) {
+        entry.too_large = old.too_large;
     }
     cache.insert(id, entry);
 }
@@ -741,7 +744,7 @@ fn check(parent: &str, file: DriveFile) -> Result<(String, FileInfo, Known)> {
         can_download: file.can_download,
         shortcut,
         parent: file.parent.filter(|parent| valid_id(parent)),
-        too_large: false,
+        too_large: Vec::new(),
         twin: None,
         mime_type: file.mime_type,
     };
@@ -994,6 +997,26 @@ mod tests {
         });
         assert!(drive.searches_folder("my-drive/work") && drive.searches_folder(MY_DRIVE) && !drive.searches_folder(SHARED_WITH_ME));
         assert!(search(&drive, SHARED_WITH_ME, "report", only, None, &Run::default()).is_err(), "Shared with me is no folder");
+    }
+
+    #[test]
+    fn this_folder_only_sends_a_shared_folders_resource_key() {
+        // Team was shared by link; without its key Drive leaves out what is in it.
+        let team = file("s1", "Team", true);
+        let team = format!(r#"{},"resourceKey":"key-9"}}"#, &team[..team.len() - 1]);
+        let (google, drive) = drive(move |request| {
+            let keyed = request.header("x-goog-drive-resource-keys") == Some("s1/key-9");
+            match request.query("q").as_deref() {
+                Some("sharedWithMe = true and trashed = false") => files(std::slice::from_ref(&team), None),
+                Some(q) if q.contains("'s1' in parents") && keyed => files(&[child("n1", "notes.txt", false, Some("s1"))], None),
+                _ => files(&[], None),
+            }
+        });
+        drive.list(SHARED_WITH_ME).unwrap();
+        let only = Filters { scope: Scope::ThisFolder, ..Filters::default() };
+        let found = search(&drive, "shared-with-me/s1", "notes", only, None, &Run::default()).unwrap();
+        assert_eq!(names(&found.items), [("notes.txt", "shared-with-me/s1/n1")]);
+        google.with_requests(|requests| assert_eq!(requests[1].header("x-goog-drive-resource-keys"), Some("s1/key-9")));
     }
 
     #[test]

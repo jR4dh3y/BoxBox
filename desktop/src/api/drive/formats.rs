@@ -31,8 +31,9 @@ pub(super) struct Facts<'a> {
     pub name: &'a str,
     pub mime_type: &'a str,
     pub can_download: bool,
-    /// Google refused to convert it for its size.
-    pub too_large: bool,
+    /// The types Google refused to convert it to for their size. Its 10 MB
+    /// limit is on the result, so a PDF may be refused and a DOCX not.
+    pub too_large: &'a [String],
 }
 
 /// What an item gives for `purpose`: its own bytes, a conversion, or only its page in Drive.
@@ -47,10 +48,8 @@ pub(super) fn represent(facts: &Facts<'_>, purpose: Purpose) -> Representation {
     if !facts.mime_type.starts_with(GOOGLE) {
         return own(Form::Own);
     }
-    if facts.too_large {
-        return own(Form::WebOnly(WebOnly::TooLargeToExport));
-    }
     match export(facts.mime_type, purpose) {
+        Some((mime_type, _)) if facts.too_large.iter().any(|refused| refused == mime_type) => own(Form::WebOnly(WebOnly::TooLargeToExport)),
         Some((mime_type, extension)) => Representation { name: file_name(facts.name, Some(extension)), mime_type: Some(mime_type.into()), form: Form::Export },
         None => own(Form::WebOnly(WebOnly::NoFileForm)),
     }
@@ -110,7 +109,7 @@ mod tests {
     use super::*;
 
     fn facts<'a>(name: &'a str, mime_type: &'a str) -> Facts<'a> {
-        Facts { name, mime_type, can_download: true, too_large: false }
+        Facts { name, mime_type, can_download: true, too_large: &[] }
     }
 
     #[test]
@@ -143,8 +142,11 @@ mod tests {
         }
         let locked = Facts { can_download: false, ..facts("paper.pdf", "application/pdf") };
         assert_eq!(represent(&locked, Purpose::Copy).form, Form::WebOnly(WebOnly::DownloadOff));
-        let big = Facts { too_large: true, ..facts("Plan", "application/vnd.google-apps.document") };
+        // Refused as a PDF, a Doc may still fit as a DOCX.
+        let refused = ["application/pdf".to_string()];
+        let big = Facts { too_large: &refused, ..facts("Plan", "application/vnd.google-apps.document") };
         assert_eq!(represent(&big, Purpose::Preview).form, Form::WebOnly(WebOnly::TooLargeToExport));
+        assert_eq!(represent(&big, Purpose::Copy).form, Form::Export);
         assert_eq!(represent(&facts("Docs", FOLDER), Purpose::Copy).form, Form::Own);
     }
 

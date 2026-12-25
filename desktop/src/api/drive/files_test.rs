@@ -167,12 +167,16 @@ fn an_oversized_export_and_a_locked_file_open_in_google_drive() {
     let error = fetch(&drive, &big, Purpose::Preview, &dir.0, None).unwrap_err();
     assert_eq!(crate::api::unavailable(&error), Some(Unavailable::WebOnly(WebOnly::TooLargeToExport)), "{error:#}");
     assert!(dir.entries().is_empty(), "nothing is left behind");
-    // From now on it opens in Google Drive without asking again.
+    // From now on its preview opens in Google Drive without asking again. A
+    // copy asks for its own type, which Google refuses too here.
+    assert_eq!(drive.representation(&big, Purpose::Preview).form, Form::WebOnly(WebOnly::TooLargeToExport));
+    assert_eq!(drive.representation(&big, Purpose::Copy).form, Form::Export);
+    assert!(fetch(&drive, &big, Purpose::Copy, &dir.0, None).is_err());
     for purpose in [Purpose::Preview, Purpose::Copy] {
         assert_eq!(drive.representation(&big, purpose).form, Form::WebOnly(WebOnly::TooLargeToExport));
+        assert!(fetch(&drive, &big, purpose, &dir.0, None).is_err());
     }
-    assert!(fetch(&drive, &big, Purpose::Copy, &dir.0, None).is_err());
-    assert_eq!(google.lines().iter().filter(|line| line.contains("/export?")).count(), 1);
+    assert_eq!(google.lines().iter().filter(|line| line.contains("/export?")).count(), 2);
 
     let locked = listed(&drive, MY_DRIVE, "locked");
     assert_eq!(drive.representation(&locked, Purpose::Copy).form, Form::WebOnly(WebOnly::DownloadOff));
@@ -187,19 +191,21 @@ fn an_oversized_export_and_a_locked_file_open_in_google_drive() {
 }
 
 #[test]
-fn an_export_refusal_lasts_until_the_document_changes() {
+fn an_export_refusal_holds_for_its_type_until_the_document_changes() {
     let edited = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let changed = edited.clone();
+    // As a PDF the Doc is past Google's limit; as a DOCX it is not.
     let (google, drive) = drive(move |request| {
         let doc = entry("big", "Plan", DOC, "");
         let doc = if changed.load(std::sync::atomic::Ordering::Relaxed) { doc.replace("2026-01-02T03:04:05Z", "2026-01-03T09:00:00Z") } else { doc };
-        match request.path() {
-            "/drive/v3/files" => listing(&[doc]),
-            "/drive/v3/files/big" => Reply::json(doc),
-            "/drive/v3/files/big/export" => Reply::status(
+        match (request.path(), request.query("mimeType").as_deref()) {
+            ("/drive/v3/files", _) => listing(&[doc]),
+            ("/drive/v3/files/big", _) => Reply::json(doc),
+            ("/drive/v3/files/big/export", Some("application/pdf")) => Reply::status(
                 403,
                 r#"{"error":{"code":403,"message":"This file is too large to be exported.","errors":[{"domain":"global","reason":"exportSizeLimitExceeded","message":"This file is too large to be exported."}]}}"#,
             ),
+            ("/drive/v3/files/big/export", Some(DOCX)) => Reply::bytes(DOCX, &b"docx"[..]),
             _ => not_found(),
         }
     });
@@ -208,14 +214,18 @@ fn an_export_refusal_lasts_until_the_document_changes() {
     assert!(fetch(&drive, &big, Purpose::Preview, &dir.0, None).is_err());
     // A refresh of the folder, and of the item itself, keeps what Google said.
     let big = listed(&drive, MY_DRIVE, "big");
-    assert_eq!(drive.representation(&big, Purpose::Copy).form, Form::WebOnly(WebOnly::TooLargeToExport));
+    assert_eq!(drive.representation(&big, Purpose::Preview).form, Form::WebOnly(WebOnly::TooLargeToExport));
     drive.stat("my-drive/big").unwrap();
     assert_eq!(drive.representation(&big, Purpose::Preview).form, Form::WebOnly(WebOnly::TooLargeToExport));
     assert_eq!(google.lines().iter().filter(|line| line.contains("/export?")).count(), 1, "asked once");
+    // The copy asks for its own type and gets it.
+    assert_eq!(drive.representation(&big, Purpose::Copy).form, Form::Export);
+    let copy = fetch(&drive, &big, Purpose::Copy, &dir.0, None).unwrap();
+    assert_eq!((copy.file_name().unwrap().to_str().unwrap(), std::fs::read(&copy).unwrap()), ("Plan.docx", b"docx".to_vec()));
     // Edited since, it may be small enough now.
     edited.store(true, std::sync::atomic::Ordering::Relaxed);
     let big = listed(&drive, MY_DRIVE, "big");
-    assert_eq!(drive.representation(&big, Purpose::Copy).form, Form::Export);
+    assert_eq!(drive.representation(&big, Purpose::Preview).form, Form::Export);
 }
 
 /// My Drive holding shortcuts to a folder, to a file shared by link, and to an item that is gone.

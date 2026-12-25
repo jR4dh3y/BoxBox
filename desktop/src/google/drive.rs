@@ -43,7 +43,7 @@ impl DriveV3 {
     }
 
     /// One page of `files.list` for the query `q`; `folder` is the folder it
-    /// lists, whose resource key goes with it.
+    /// lists or searches in, whose resource key goes with it.
     fn page(&self, q: &str, folder: Option<&str>, size: &str, page: Option<&str>) -> Result<Page> {
         let fields = format!("nextPageToken,files({FILE_FIELDS})");
         let response = self.session.send(|| {
@@ -172,7 +172,7 @@ impl DriveEngine for DriveV3 {
     }
 
     fn search(&self, search: &Query, page: Option<&str>) -> Result<Page> {
-        self.page(&query::build(search), None, SEARCH_PAGE_SIZE, page)
+        self.page(&query::build(search), search.parent.as_deref(), SEARCH_PAGE_SIZE, page)
     }
 
     fn get(&self, id: &str) -> Result<DriveFile> {

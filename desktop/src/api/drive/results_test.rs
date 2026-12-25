@@ -8,6 +8,7 @@ use std::sync::mpsc;
 use super::files_test::{entry, listing, Scratch};
 use super::tests::{drive, names, search};
 use super::*;
+use crate::api::WebOnly;
 use crate::google::fake::Reply;
 
 const DOC: &str = "application/vnd.google-apps.document";
@@ -133,6 +134,37 @@ fn a_folder_shortcut_is_searched_and_hidden_as_it_is_browsed() {
     assert_eq!((from_shortcut[0].path.as_str(), from_shortcut[0].hidden), ("my-drive/cfg/n1", Hidden::No));
     let from_top = search(&drive, MY_DRIVE, "notes", Filters::default(), None, &Run::default()).unwrap().items;
     assert_eq!(from_top[0].hidden, Hidden::Inside);
+}
+
+#[test]
+fn a_results_export_refusal_holds_for_its_type_when_found_again() {
+    // As a PDF the Doc is past Google's limit; as a DOCX it is not.
+    let (google, drive) = drive(|request| match (request.path(), request.query("mimeType").as_deref()) {
+        ("/drive/v3/files/root", _) => Reply::json(entry("0Aroot", "My Drive", FOLDER, "")),
+        ("/drive/v3/files", _) => listing(&[inside("0Aroot", "big", "Plan", DOC, "")]),
+        ("/drive/v3/files/big/export", Some("application/pdf")) => Reply::status(
+            403,
+            r#"{"error":{"code":403,"message":"This file is too large to be exported.","errors":[{"domain":"global","reason":"exportSizeLimitExceeded","message":"This file is too large to be exported."}]}}"#,
+        ),
+        ("/drive/v3/files/big/export", Some(mime_type)) => Reply::bytes("application/octet-stream", format!("plan as {mime_type}").into_bytes()),
+        _ => not_found(),
+    });
+    let find = || search(&drive, MY_DRIVE, "plan", Filters::default(), None, &Run::default()).unwrap().items.remove(0);
+    let plan = find();
+    let dir = Scratch::new();
+    let preview = FileInfo { name: drive.representation(&plan, Purpose::Preview).name, ..plan.clone() };
+    let error = drive.download(&preview, Purpose::Preview, &dir.0, None).unwrap_err();
+    assert_eq!(crate::api::unavailable(&error), Some(Unavailable::WebOnly(WebOnly::TooLargeToExport)), "{error:#}");
+
+    // Found again, it opens in Google Drive to look at, and still copies out as a DOCX.
+    let plan = find();
+    assert_eq!(drive.representation(&plan, Purpose::Preview).form, Form::WebOnly(WebOnly::TooLargeToExport));
+    let copy = drive.representation(&plan, Purpose::Copy);
+    assert_eq!((copy.name.as_str(), copy.form), ("Plan.docx", Form::Export));
+    let saved = drive.download(&FileInfo { name: copy.name, ..plan }, Purpose::Copy, &dir.0, None).unwrap();
+    assert!(std::fs::read_to_string(saved).unwrap().starts_with("plan as application/vnd.openxmlformats"));
+    let pdfs = google.with_requests(|requests| requests.iter().filter(|request| request.query("mimeType").as_deref() == Some("application/pdf")).count());
+    assert_eq!(pdfs, 1, "the PDF is not asked for again");
 }
 
 /// An engine that holds its answer about the folder 2024 until told, so a
