@@ -10,6 +10,7 @@ use crate::format::{file_size, full_date};
 use crate::theme::*;
 use crate::api::Replace;
 use crate::transfer::{Answer, KeepBoth, Question, Side};
+use crate::workspace::transfers::Asked;
 use crate::workspace::Workspace;
 
 fn row(label: &'static str, value: impl IntoElement) -> gpui::Div {
@@ -40,7 +41,7 @@ impl Workspace {
     }
 
     pub(crate) fn render_transfer_question(&self, cx: &mut Context<Self>) -> AnyElement {
-        let Some(pending) = self.transfer_questions.front() else { return div().into_any_element() };
+        let Some(pending) = self.transfer_question() else { return div().into_any_element() };
         let (title, mut rows, buttons): (String, Vec<gpui::Div>, Vec<Button>) = match &pending.question {
             Question::Conflict { name, existing, incoming, keep_both, replace, .. } => {
                 let folders = existing.is_dir && incoming.is_dir;
@@ -101,7 +102,7 @@ impl Workspace {
                 div().debug_selector(|| "transfer-apply-all".into()).child(Toggle::new("transfer-apply-all", pending.apply_all).on_change(move |on, _, _, cx| {
                     workspace
                         .update(cx, |this, cx| {
-                            if let Some(pending) = this.transfer_questions.front_mut() {
+                            if let Some(Asked::Transfer(pending)) = this.questions.front_mut() {
                                 pending.apply_all = on;
                             }
                             cx.notify();

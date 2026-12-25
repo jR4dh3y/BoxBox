@@ -244,7 +244,7 @@ impl Workspace {
     /// "Allow BoxBox to add files to your Google Drive?", with the account it
     /// is for; then, while Google's page is open, what happens next.
     pub(crate) fn render_add_files(&self, cx: &mut Context<Self>) -> AnyElement {
-        let Some(AddFiles { account, stage, .. }) = &self.google_drives.adding else { return div().into_any_element() };
+        let Some(AddFiles { account, stage, .. }) = self.adding_files() else { return div().into_any_element() };
         let line = |text: String, color| div().text_13().text_color(c(color)).child(text);
         let cancel = Button::new("drive-consent-cancel").label("Cancel").variant(ButtonVariant::Secondary).on_click(cx.listener(|this, _, _, cx| this.decline_adding_files(cx)));
         let (body, buttons) = match stage {

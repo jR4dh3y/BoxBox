@@ -432,8 +432,9 @@ pub struct Workspace {
     pub(crate) file_clipboard: Option<FileClipboard>,
     system_file_clipboard: Arc<crate::clipboard::Writer>,
     system_file_contents: operations::SystemFileClipboard,
-    /// Running transfers' questions, each keyed by its job, shown one at a time.
-    pub(crate) transfer_questions: std::collections::VecDeque<transfers::PendingQuestion>,
+    /// Running transfers' questions, each keyed by its job, and a held copy's
+    /// question about adding files to Google Drive, shown one at a time.
+    pub(crate) questions: std::collections::VecDeque<transfers::Asked>,
     pub(crate) confirm: Option<confirm::Confirm>,
     /// The last move to Trash or rename, for Ctrl+Z.
     pub(crate) last_undo: Option<undo::Undo>,
@@ -657,7 +658,7 @@ impl Workspace {
             file_clipboard: None,
             system_file_clipboard,
             system_file_contents: operations::SystemFileClipboard::Ready(None),
-            transfer_questions: Default::default(),
+            questions: Default::default(),
             confirm: None,
             last_undo: None,
             shortcuts_open: false,
@@ -1568,8 +1569,7 @@ impl Workspace {
         open_with
             || self.confirm.is_some()
             || self.devices.prompt.is_some()
-            || !self.transfer_questions.is_empty()
-            || self.google_drives.adding.is_some()
+            || !self.questions.is_empty()
             || self.shortcuts_open
             || self.starting_point.is_some()
             || self.settings_open
@@ -1583,8 +1583,8 @@ impl Workspace {
         // Escape closes the topmost dialog first, as the web Modal does.
         if self.confirm.is_some() { self.answer(false, cx); }
         else if self.devices.prompt.is_some() { self.cancel_credentials(window, cx); }
-        else if !self.transfer_questions.is_empty() { self.answer_transfer(crate::transfer::Answer::Cancel, cx); }
-        else if self.google_drives.adding.is_some() { self.decline_adding_files(cx); }
+        else if matches!(self.questions.front(), Some(transfers::Asked::Transfer(_))) { self.answer_transfer(crate::transfer::Answer::Cancel, cx); }
+        else if matches!(self.questions.front(), Some(transfers::Asked::AddFiles(_))) { self.decline_adding_files(cx); }
         else if self.shortcuts_open { self.shortcuts_open = false; }
         else if self.starting_point.is_some() { self.close_starting_point(window, cx); }
         else if self.settings_open { self.settings_open = false; self.settings_panel.dialog = None; }
@@ -1844,8 +1844,8 @@ impl Render for Workspace {
                 let root = root.when(self.open_with.is_some(), |root| root.child(self.render_open_with(window, cx)));
                 root
             })
-            .when(!self.transfer_questions.is_empty(), |root| root.child(self.render_transfer_question(cx)))
-            .when(self.google_drives.adding.is_some(), |root| root.child(self.render_add_files(cx)))
+            .when(matches!(self.questions.front(), Some(transfers::Asked::Transfer(_))), |root| root.child(self.render_transfer_question(cx)))
+            .when(matches!(self.questions.front(), Some(transfers::Asked::AddFiles(_))), |root| root.child(self.render_add_files(cx)))
             .when(self.customize.is_some(), |root| root.child(self.render_customize_folder(window, cx)))
             .when(self.confirm.is_some(), |root| root.child(self.render_confirm(cx)))
             .when(self.shortcuts_open, |root| root.child(self.render_shortcuts(cx)))

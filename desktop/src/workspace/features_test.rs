@@ -1287,7 +1287,7 @@ fn a_paste_asks_about_a_taken_name(cx: &mut TestAppContext) {
     let asked = |view: &Entity<Workspace>, cx: &mut VisualTestContext| {
         for _ in 0..300 {
             cx.run_until_parked();
-            if view.read_with(cx, |workspace, _| !workspace.transfer_questions.is_empty()) {
+            if view.read_with(cx, |workspace, _| !workspace.questions.is_empty()) {
                 return;
             }
             std::thread::sleep(std::time::Duration::from_millis(10));
@@ -1296,7 +1296,7 @@ fn a_paste_asks_about_a_taken_name(cx: &mut TestAppContext) {
     };
     asked(&view, cx);
     view.read_with(cx, |workspace, _| {
-        let pending = workspace.transfer_questions.front().unwrap();
+        let pending = workspace.transfer_question().unwrap();
         assert!(matches!(&pending.question, crate::transfer::Question::Conflict { name, .. } if name == "a.txt"));
         assert!(pending.more, "a second item follows, so Apply to all is offered");
     });

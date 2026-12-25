@@ -20,6 +20,7 @@ use crate::google::{Client, Endpoints, Refused};
 use crate::rclone::detect::Remote;
 use crate::secrets::Owner;
 use crate::settings_state::{DriveConnection, GoogleSignIn, SettingsDialog, SignInCancel};
+use crate::workspace::transfers::Asked;
 use crate::workspace::{PaneTarget, SettingsSection, Workspace};
 
 /// The tooltip and detail line of a direct connection.
@@ -99,8 +100,6 @@ pub(crate) struct GoogleDrives {
     /// time per account, so an older answer cannot land after a newer one.
     refreshing: HashSet<String>,
     attempts: u64,
-    /// A copy into a Drive that may only be viewed, asking to add files.
-    pub(crate) adding: Option<super::drive_uploads::AddFiles>,
 }
 
 impl Default for GoogleDrives {
@@ -113,7 +112,6 @@ impl Default for GoogleDrives {
             wanted: None,
             refreshing: HashSet::new(),
             attempts: 0,
-            adding: None,
         }
     }
 }
@@ -165,7 +163,6 @@ impl GoogleDrives {
         self.states.remove(id);
         self.refreshing.remove(id);
         self.wanted.take_if(|(wanted, _)| wanted == id);
-        self.adding.take_if(|adding| adding.account.id == id);
         self.sessions.remove(id).and_then(|session| session.end()).map(|credentials| credentials.refresh_token)
     }
 
@@ -535,6 +532,7 @@ impl Workspace {
         let connection = self.desktop_settings.google_drives.remove(index);
         self.save_desktop_settings(cx);
         let held = self.google_drives.end(id);
+        self.questions.retain(|asked| !matches!(asked, Asked::AddFiles(adding) if adding.account.id == id));
         self.leave_provider(&ProviderId::GoogleDrive { connection: connection.id.clone() }, cx);
         let (endpoints, keyring) = (self.google_drives.config.endpoints.clone(), self.google_drives.config.keyring.clone());
         cx.spawn(async move |this, cx| {

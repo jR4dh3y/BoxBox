@@ -2,10 +2,11 @@
 //! a file of up to 5 MiB goes in one multipart request, and a larger one
 //! through a resumable session in 8 MiB chunks: after a dropped connection
 //! or a 5xx, Google is asked how much arrived and the upload goes on from
-//! there, waiting twice as long each time up to half a minute. The session's
-//! address lives only in this upload's memory. A new item carries an ID
-//! Google gave beforehand, so a retry of a create that did land finds it
-//! instead of making a second one. A file counts as uploaded only once
+//! there, waiting twice as long each time up to half a minute. A chunk
+//! Google answers without taking any of it counts as a failed try too. The
+//! session's address lives only in this upload's memory. A new item carries
+//! an ID Google gave beforehand, so a retry of a create that did land finds
+//! it instead of making a second one. A file counts as uploaded only once
 //! Drive's size and MD5 match what was sent. Once the account's sign-in
 //! ends, nothing more is sent.
 
@@ -37,6 +38,8 @@ const FOLDER: &str = "application/vnd.google-apps.folder";
 const JSON: &str = "application/json; charset=UTF-8";
 /// How many IDs for new items are asked for at once.
 const ID_BATCH: &str = "20";
+/// When Google keeps answering chunks without taking them.
+const STALLED: &str = "Google Drive stopped accepting this upload.";
 
 /// What Google says of a resumable session.
 enum Answer {
@@ -170,9 +173,10 @@ impl DriveV3 {
                     self.put(session, held, chunk, read.size)
                 }
             };
-            let answer = match sent {
-                Ok(answer) => answer,
-                Err(error) => self.recover(session, read.size, error, backoff)?,
+            // After a failure, `recover` has waited and counted the try already.
+            let (answer, recovered) = match sent {
+                Ok(answer) => (answer, false),
+                Err(error) => (self.recover(session, read.size, error, backoff)?, true),
             };
             match answer {
                 Answer::Done(made) => return Ok(*made),
@@ -181,6 +185,9 @@ impl DriveV3 {
                 Answer::Holds(holds) => {
                     if holds > held {
                         backoff.progressed();
+                    } else if !recovered {
+                        // Google answered the chunk and kept none of it: a failed try too.
+                        backoff.wait(anyhow::anyhow!(STALLED)).map_err(Stop::Failed)?;
                     }
                     held = holds;
                 }
