@@ -4,7 +4,7 @@
 
 use std::cmp::Ordering;
 use std::collections::HashSet;
-use std::sync::atomic::{self, AtomicBool};
+use std::sync::atomic::{self, AtomicBool, AtomicUsize};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
@@ -204,6 +204,12 @@ pub fn best_by<T>(values: &mut Vec<T>, hit: impl Fn(&T) -> &Hit) {
     values.sort_unstable_by(|left, right| compare(hit(left), hit(right)));
 }
 
+/// The requests a provider's own search may send on its own, from its first
+/// page to its last: folder lookups to place results, and pages asked for
+/// while the end of the results is still in view. The pages the person
+/// scrolls to or asks for are not counted.
+pub const BUDGET: usize = 300;
+
 /// One search from its first page to its last, as its pane keeps it. Each
 /// search has its own, so a search in another pane cannot change it.
 #[derive(Default)]
@@ -213,6 +219,8 @@ pub struct Run {
     /// The items whose folder this search has read, by ID. A provider's
     /// search places its later pages' results by them.
     placed: Mutex<HashSet<String>>,
+    /// What this search has asked of `BUDGET`, granted or not.
+    asked: AtomicUsize,
 }
 
 impl Run {
@@ -226,6 +234,13 @@ impl Run {
 
     pub(crate) fn placed(&self) -> MutexGuard<'_, HashSet<String>> {
         self.placed.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Takes up to `wanted` requests from what is left of the budget, and
+    /// says how many the search may send.
+    pub(crate) fn spend(&self, wanted: usize) -> usize {
+        let before = self.asked.fetch_add(wanted, atomic::Ordering::Relaxed);
+        wanted.min(BUDGET.saturating_sub(before))
     }
 }
 
@@ -368,5 +383,14 @@ mod tests {
     fn a_result_names_its_folder_below_the_search() {
         assert_eq!(location("home/docs", "home/docs/a.txt"), "");
         assert_eq!(location("home/docs", "home/docs/tax/2024/a.txt"), "tax/2024");
+    }
+
+    #[test]
+    fn a_run_grants_no_more_than_its_budget() {
+        let run = Run::default();
+        assert_eq!(run.spend(BUDGET - 10), BUDGET - 10);
+        assert_eq!(run.spend(25), 10, "only what is left");
+        assert_eq!(run.spend(1), 0);
+        assert_eq!(Run::default().spend(1), 1, "each search has its own");
     }
 }

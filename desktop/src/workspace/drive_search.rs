@@ -7,12 +7,9 @@
 use gpui::Context;
 
 use crate::api::drive::search::{Filters, Kind, Modified, Owner, Scope, Within};
-use crate::pane::{arrange, Search, SPINNER_DELAY};
+use crate::pane::{ArrangedPage, Search, AHEAD, SPINNER_DELAY};
 
 use super::{PaneTarget, Workspace};
-
-/// How many rows before the end of the results the next page is asked for.
-const AHEAD: usize = 20;
 
 /// One filter under the search box, each with its own menu.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -81,7 +78,7 @@ impl Workspace {
         cx.spawn(async move |this, cx| {
             let result = cx
                 .background_executor()
-                .spawn(async move { api.search_page(&path, &text, &filters, now, None, &run).map(|results| (arrange(results.items, view), results.next)) })
+                .spawn(async move { api.search_page(&path, &text, &filters, now, None, &run).map(|results| ArrangedPage::new(results, view)) })
                 .await;
             this.update(cx, |this, cx| {
                 let Some(changed) = this.pane_mut_by_id(pane_id).and_then(|pane| pane.finish_first_page(generation, result, view)) else { return };
@@ -115,7 +112,7 @@ impl Workspace {
         cx.spawn(async move |this, cx| {
             let result = cx
                 .background_executor()
-                .spawn(async move { api.search_page(&path, &text, &filters, now, Some(&next), &run).map(|results| (arrange(results.items, view), results.next)) })
+                .spawn(async move { api.search_page(&path, &text, &filters, now, Some(&next), &run).map(|results| ArrangedPage::new(results, view)) })
                 .await;
             this.update(cx, |this, cx| {
                 let Some(resort) = this.pane_mut_by_id(target.0).and_then(|pane| pane.finish_more(generation, result, view)) else { return };
@@ -131,11 +128,19 @@ impl Workspace {
     }
 
     /// A page whose results are all hidden leaves no rows to reach the end
-    /// of, so the next page is asked for at once.
+    /// of, so the next page is asked for at once, while the pane lets it.
     fn fill_results(&mut self, pane_id: usize, cx: &mut Context<Self>) {
         if self.pane_by_id(pane_id).is_some_and(|pane| pane.items.is_empty()) {
             self.send_more(PaneTarget(pane_id), cx);
         }
+    }
+
+    /// Asks for the next page once the search stopped asking on its own.
+    pub(crate) fn load_more_results(&mut self, target: PaneTarget, cx: &mut Context<Self>) {
+        if self.pane_mut_by_id(target.0).is_some_and(|pane| pane.resume_more()) {
+            self.send_more(target, cx);
+        }
+        cx.notify();
     }
 
     /// Draws again once a search has run long enough to show its spinner.

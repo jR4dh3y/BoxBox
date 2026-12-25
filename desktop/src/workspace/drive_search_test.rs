@@ -318,3 +318,96 @@ fn a_search_google_refuses_signs_the_account_out_and_sends_nothing_more(cx: &mut
     });
     assert!(boxbox.requests().is_empty(), "the BoxBox server heard: {:?}", boxbox.requests());
 }
+
+/// Google with pages of results for "notes" that never end: five notes.txt
+/// in .secret on each, and with `shown` one more in Docs.
+fn hidden_google(shown: bool) -> FakeServer {
+    FakeServer::start(move |request| {
+        let page: usize = request.query("pageToken").and_then(|token| token.strip_prefix('p')?.parse().ok()).unwrap_or(0);
+        match (request.path(), request.query("q").as_deref()) {
+            ("/drive/v3/about", _) => Reply::json(r#"{"storageQuota":{"limit":"1000","usage":"100"}}"#),
+            ("/drive/v3/files/root", _) => Reply::json(file("0Aroot", "My Drive", true, "none")),
+            ("/drive/v3/files/docs", _) => Reply::json(file("docs", "Docs", true, "0Aroot")),
+            ("/drive/v3/files/secret", _) => Reply::json(file("secret", ".secret", true, "0Aroot")),
+            ("/drive/v3/files", Some("'root' in parents and trashed = false")) => listing(&[file("docs", "Docs", true, "0Aroot")]),
+            ("/drive/v3/files", Some(q)) if q.contains("'notes'") => {
+                let mut found: Vec<String> = (0..5).map(|index| file(&format!("s{page}-{index}"), "notes.txt", false, "secret")).collect();
+                if shown {
+                    found.push(file(&format!("d{page}"), "notes.txt", false, "docs"));
+                }
+                Reply::json(format!(r#"{{"nextPageToken":"p{}","files":[{}]}}"#, page + 1, found.join(",")))
+            }
+            _ => Reply::status(404, r#"{"error":{"code":404,"message":"File not found."}}"#),
+        }
+    })
+}
+
+/// Lets rows on screen ask for pages, and the pages come in, until nothing more is asked.
+fn settle_pages(cx: &mut VisualTestContext) {
+    for _ in 0..10 {
+        settle(cx);
+    }
+}
+
+/// Folder lookups Google was sent.
+fn lookups(google: &FakeServer) -> usize {
+    google.lines().iter().filter(|line| line.starts_with("GET /drive/v3/files/")).count()
+}
+
+#[gpui::test]
+fn pages_of_only_hidden_results_stop_after_a_few_and_the_list_offers_more(cx: &mut TestAppContext) {
+    const NOTE: &str = "Some results are in hidden folders. Show hidden files to see them, or load more.";
+    let boxbox = BoxBoxServer::start(&[], Behaviour::Works);
+    let google = hidden_google(false);
+    let (view, cx, _fixture) = my_drive(cx, &google, &boxbox);
+    search_for(cx, "notes");
+    settle_pages(cx);
+    assert_eq!(searches(&google).len(), 4, "the first page and three more on their own, then none");
+    assert!(paths(&view, cx).is_empty());
+    view.read_with(cx, |workspace, _| assert_eq!(workspace.pane().placeholder().unwrap().1, NOTE));
+    assert_eq!(lookups(&google), 2, "My Drive's own ID, and .secret once for the search");
+
+    // Load more results: the page asked for, then three more on their own.
+    click(cx, "search-load-more");
+    settle_pages(cx);
+    assert_eq!(searches(&google).len(), 8);
+    view.read_with(cx, |workspace, _| assert_eq!(workspace.pane().placeholder().unwrap().1, NOTE));
+
+    // Show hidden files searches again, and what .secret holds shows.
+    click(cx, "search-show-hidden");
+    settle_pages(cx);
+    let shown = paths(&view, cx);
+    assert_eq!(shown.len(), 20, "four pages of five, as each leaves the end of the list in view: {shown:?}");
+    assert_eq!(shown[..2], ["my-drive/secret/s0-0", "my-drive/secret/s0-1"]);
+    assert_eq!(searches(&google).len(), 12);
+    view.read_with(cx, |workspace, _| {
+        let pane = workspace.pane();
+        assert_eq!(pane.more.paused_note(), Some("Google Drive has more results."));
+        assert!(pane.placeholder().is_none());
+    });
+    assert!(cx.debug_bounds("search-load-more").is_some() && cx.debug_bounds("search-show-hidden").is_none(), "the filter row offers more");
+    assert_eq!(lookups(&google), 3, "the new search read .secret again, once");
+    assert!(boxbox.requests().is_empty(), "the BoxBox server heard: {:?}", boxbox.requests());
+}
+
+#[gpui::test]
+fn pages_with_a_result_or_two_to_show_stop_after_a_few_too(cx: &mut TestAppContext) {
+    let boxbox = BoxBoxServer::start(&[], Behaviour::Works);
+    let google = hidden_google(true);
+    let (view, cx, _fixture) = my_drive(cx, &google, &boxbox);
+    search_for(cx, "notes");
+    settle_pages(cx);
+    // Each page leaves the end of the list in view, so its rows would ask for the next without end.
+    assert_eq!(searches(&google).len(), 4);
+    assert_eq!(paths(&view, cx), ["my-drive/docs/d0", "my-drive/docs/d1", "my-drive/docs/d2", "my-drive/docs/d3"]);
+    view.read_with(cx, |workspace, _| assert_eq!(workspace.pane().more, crate::pane::More::Paused { next: "p4".into(), hidden: true }));
+    assert!(cx.debug_bounds("search-load-more").is_some() && cx.debug_bounds("search-show-hidden").is_some());
+    assert_eq!(lookups(&google), 3, "My Drive's own ID, .secret and Docs");
+
+    click(cx, "search-load-more");
+    settle_pages(cx);
+    assert_eq!(searches(&google).len(), 8);
+    assert_eq!(paths(&view, cx).len(), 8);
+    assert_eq!(lookups(&google), 3, "the search read its folders once");
+    assert!(boxbox.requests().is_empty(), "the BoxBox server heard: {:?}", boxbox.requests());
+}
