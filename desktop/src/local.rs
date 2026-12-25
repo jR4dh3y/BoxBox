@@ -250,12 +250,39 @@ impl LocalFiles {
     }
 
     pub fn create_directory(&self, parent: &str, name: &str) -> Result<FileInfo> {
+        self.create_directory_with(parent, name, &fs::DirBuilder::new())
+    }
+
+    /// As `create_directory`, for a copy to fill: only this user can open it
+    /// until `set_permissions` gives it its source's, as `cp -a` does.
+    pub fn create_private_directory(&self, parent: &str, name: &str) -> Result<FileInfo> {
+        let mut builder = fs::DirBuilder::new();
+        #[cfg(unix)]
+        std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
+        self.create_directory_with(parent, name, &builder)
+    }
+
+    fn create_directory_with(&self, parent: &str, name: &str, builder: &fs::DirBuilder) -> Result<FileInfo> {
         validate_name(name)?;
         let (mount, directory) = self.resolve_directory(parent)?;
         let target = directory.join(name);
         self.ensure_mutable_target(&target, true)?;
-        fs::create_dir(&target).with_context(|| format!("cannot create directory {name:?}"))?;
+        builder.create(&target).with_context(|| format!("cannot create directory {name:?}"))?;
         self.info_for_path(&mount, parent, &target)
+    }
+
+    /// The permissions of the entry at `path` itself, not of a link's target.
+    pub fn permissions(&self, path: &str) -> Result<fs::Permissions> {
+        let (_, entry) = self.resolve_entry(path)?;
+        Ok(fs::symlink_metadata(&entry).with_context(|| format!("cannot inspect {path}"))?.permissions())
+    }
+
+    /// Gives the folder at `path` the permissions a copy's source had.
+    pub fn set_permissions(&self, path: &str, permissions: fs::Permissions) -> Result<()> {
+        let (_, entry) = self.resolve_entry(path)?;
+        ensure!(fs::symlink_metadata(&entry)?.is_dir(), "{path} is not a real directory");
+        self.ensure_mutable_target(&entry, false)?;
+        fs::set_permissions(&entry, permissions).with_context(|| format!("cannot set the permissions of {path}"))
     }
 
     pub fn rename(&self, old_path: &str, new_path: &str) -> Result<FileInfo> {
