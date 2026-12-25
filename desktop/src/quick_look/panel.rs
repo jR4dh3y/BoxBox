@@ -23,7 +23,7 @@ use super::content::{self, Load, Loaded, Room, Staged, Subject};
 use super::pdf::Document;
 use super::player::{self, clock, speaker, Playback, Player, Sound, Status};
 use super::Drawn;
-use crate::api::{Api, FileInfo};
+use crate::api::{Api, FileInfo, Purpose};
 use crate::components::glass::{draggable, slider, slider_share, wheel_step, SliderDrag, SliderLook, SliderPointer};
 use crate::components::skeleton;
 use crate::format::Kind;
@@ -58,8 +58,16 @@ enum Shape {
 }
 
 impl Shape {
-    fn of(item: &FileInfo) -> Option<Self> {
-        match Kind::of(&item.name, item.is_dir) {
+    /// By the type its provider gives, else the name the file is staged
+    /// under: a Google Doc is previewed as a PDF. One that gives no bytes
+    /// shows its icon.
+    fn of(api: &Api, item: &FileInfo) -> Option<Self> {
+        let representation = api.representation(item, Purpose::Preview);
+        if item.is_dir || representation.unavailable().is_some() {
+            return None;
+        }
+        let kind = representation.mime_type.as_deref().and_then(content::drawn_as);
+        match kind.unwrap_or_else(|| Kind::of(&representation.name, false)) {
             Kind::Image => Some(Self::Picture),
             Kind::Pdf => Some(Self::Page),
             Kind::Video => Some(Self::Video),
@@ -151,7 +159,8 @@ struct Key {
 
 impl Key {
     fn new(api: &Arc<Api>, item: &FileInfo) -> Self {
-        Self { api: Arc::as_ptr(api) as usize, path: item.path.clone(), mod_time: item.mod_time, size: item.size }
+        let (mod_time, size) = api.preview_stamp(item);
+        Self { api: Arc::as_ptr(api) as usize, path: item.path.clone(), mod_time, size }
     }
 }
 
@@ -267,7 +276,7 @@ impl PanelPreview {
         self.clear(cx);
         self.thumbnail = thumbnail;
         self.key = Some(key);
-        self.shape = Shape::of(item);
+        self.shape = Shape::of(api, item);
         self.shown_at = std::time::Instant::now();
         let generation = self.generation;
         self.loading = Progress::default();
