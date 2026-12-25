@@ -145,6 +145,12 @@ fn a_remote_rclone_has_opens_as_a_location_without_asking_the_server(cx: &mut Te
     assert!(rclone.paths().iter().all(|path| READS.contains(&path.as_str())), "{:?}", rclone.paths());
     assert!(rclone.calls().iter().filter(|call| call.path == "backend/command").all(|call| call.input["command"] == "copyid"));
     assert!(boxbox.requests().is_empty(), "the BoxBox server heard: {:?}", boxbox.requests());
+    // Use and Remove saved the settings file, which every test in the process shares: leave no server in it.
+    view.update(cx, |workspace, cx| {
+        workspace.desktop_settings.connections.clear();
+        workspace.save_desktop_settings(cx);
+    });
+    settle(cx);
 }
 
 #[gpui::test]
