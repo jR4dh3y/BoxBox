@@ -128,7 +128,7 @@ impl BucketApi {
 
     /// An object arrives as it is kept, under a name safe here.
     pub(super) fn representation(&self, item: &FileInfo) -> Representation {
-        Representation { name: formats::file_name(&item.name, None), ..Representation::own(&item.name, item.is_dir) }
+        Representation::own(&formats::file_name(&item.name, None))
     }
 
     /// Writes the object's bytes into `dir` under `item.name`, which the

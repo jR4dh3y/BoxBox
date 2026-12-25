@@ -85,7 +85,9 @@ fn hostile_keys_are_left_out_or_made_safe() {
     // Copied out, everything lands inside the destination, under safe names, byte for byte.
     let out = Scratch::new();
     let folder = api.stat("bucket/box").unwrap();
-    let landed = crate::transfer::copy_out(&api, &folder, &out.0).unwrap().unwrap();
+    let copied = crate::transfer::copy_out(&api, &folder, &out.0).unwrap();
+    assert!(copied.left_out.is_empty(), "a bucket's items all give bytes: {:?}", copied.left_out);
+    let landed = copied.path.unwrap();
     let mut names: Vec<String> = std::fs::read_dir(&landed).unwrap().map(|entry| entry.unwrap().file_name().into_string().unwrap()).collect();
     names.sort();
     assert_eq!(names, ["a\u{2216}b.txt", "ok.txt", "\u{fffd}bell\u{fffd}txt.exe"]);
