@@ -159,7 +159,8 @@ struct Key {
 
 impl Key {
     fn new(api: &Arc<Api>, item: &FileInfo) -> Self {
-        Self { api: Arc::as_ptr(api) as usize, path: item.path.clone(), mod_time: item.mod_time, size: item.size }
+        let (mod_time, size) = api.preview_stamp(item);
+        Self { api: Arc::as_ptr(api) as usize, path: item.path.clone(), mod_time, size }
     }
 }
 

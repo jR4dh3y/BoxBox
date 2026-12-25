@@ -610,3 +610,43 @@ fn a_shortcut_shows_its_targets_thumbnail_though_no_listing_brought_the_target()
     assert_eq!(drive.thumbnail("my-drive/s-own", 256).unwrap(), b"own");
     assert!(!google.lines().iter().any(|line| line.starts_with("GET /drive/v3/files/other")));
 }
+
+#[test]
+fn folder_shortcut_keeps_its_name_and_extensionless_drive_items_offer_thumbnails_and_fresh_stamps() {
+    let url = Arc::new(OnceLock::<String>::new());
+    let link = url.clone();
+    let edited = Arc::new(AtomicBool::new(false));
+    let changed = edited.clone();
+    let (google, drive) = drive(move |request| {
+        let thumb = format!(r#","thumbnailLink":"{}/thumb/doc=s220""#, link.get().unwrap());
+        let (size, modified) = if changed.load(Relaxed) { ("200", "2026-02-01T00:00:00Z") } else { ("100", "2026-01-01T00:00:00Z") };
+        match request.path() {
+            "/drive/v3/files" => listing(&[
+                entry("archive", "Archive.2026", FOLDER, ""),
+                entry("s-folder", "Photos", SHORTCUT, r#","shortcutDetails":{"targetId":"archive","targetMimeType":"application/vnd.google-apps.folder"}"#),
+                entry("plan", "Plan", "application/vnd.google-apps.document", &thumb),
+                entry("paper", "Paper", SHORTCUT, r#","shortcutDetails":{"targetId":"t-paper","targetMimeType":"application/pdf"}"#),
+            ]),
+            "/drive/v3/files/t-paper" => Reply::json(entry("t-paper", "paper.pdf", "application/pdf", &format!(r#","size":"{size}","modifiedTime":"{modified}"{thumb}"#))),
+            _ => not_found(),
+        }
+    });
+    url.set(google.url.clone()).unwrap();
+    let items = drive.list(MY_DRIVE).unwrap();
+    let by_id = |id: &str| items.iter().find(|item| item.path == format!("my-drive/{id}")).unwrap().clone();
+    assert_eq!(drive.representation(&by_id("s-folder"), Purpose::Copy).name, "Photos", "folder shortcut does not inherit .2026");
+    assert!(drive.has_thumbnail(&by_id("plan")), "extensionless Google Doc with thumbnailLink offers thumbnail");
+    assert!(drive.has_thumbnail(&by_id("paper")), "extensionless file shortcut offers thumbnail");
+    assert!(!drive.has_thumbnail(&by_id("s-folder")), "folder shortcut has no thumbnail");
+
+    // Resolve Paper's target, then edit the target and refresh the folder: preview_stamp updates.
+    drive.resolve(&by_id("paper")).unwrap();
+    let before = drive.preview_stamp(&by_id("paper"));
+    assert_eq!(before.1, 100);
+    edited.store(true, Relaxed);
+    let items = drive.list(MY_DRIVE).unwrap();
+    let paper = items.into_iter().find(|item| item.path == "my-drive/paper").unwrap();
+    let after = drive.preview_stamp(&paper);
+    assert_eq!(after.1, 200);
+    assert_ne!(after, before);
+}
