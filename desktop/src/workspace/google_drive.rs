@@ -6,7 +6,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 
 use anyhow::{Context as _, Result};
 use gpui::Context;
@@ -34,10 +34,26 @@ pub(crate) enum DriveState {
     Offline(String),
 }
 
-/// One connect from the keyring. Its answer counts only while the account
-/// is still connecting with it: a sign-in or Disconnect since replaces it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// One connect from the keyring, or one sign-in through the browser. A
+/// connect's answer counts only while the account is still connecting with
+/// it: a sign-in or Disconnect since replaces it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) struct Attempt(u64);
+
+/// A sign-in through the browser, from Google's consent page until the
+/// keyring holds it, as the window and the thread that runs it share it.
+#[derive(Default)]
+struct SigningIn {
+    /// The accounts disconnected since it began, by address. A sign-in for
+    /// one of them is not kept.
+    disconnected: Mutex<HashSet<String>>,
+}
+
+impl SigningIn {
+    fn voided_for(&self, email: &str) -> bool {
+        self.disconnected.lock().unwrap_or_else(PoisonError::into_inner).contains(email)
+    }
+}
 
 /// Where each account's sign-in is kept: the system keyring, or a test's stand-in.
 pub(crate) trait Keyring: Send + Sync {
@@ -97,12 +113,23 @@ pub(crate) struct GoogleDrives {
     /// Accounts whose space Refresh asked for and has not arrived. One at a
     /// time per account, so an older answer cannot land after a newer one.
     refreshing: HashSet<String>,
+    /// Sign-ins through the browser that have not finished.
+    signing_in: HashMap<Attempt, Arc<SigningIn>>,
     attempts: u64,
 }
 
 impl Default for GoogleDrives {
     fn default() -> Self {
-        Self { states: HashMap::new(), sessions: HashMap::new(), refused: async_channel::unbounded(), config: OAuthConfig::default(), wanted: None, refreshing: HashSet::new(), attempts: 0 }
+        Self {
+            states: HashMap::new(),
+            sessions: HashMap::new(),
+            refused: async_channel::unbounded(),
+            config: OAuthConfig::default(),
+            wanted: None,
+            refreshing: HashSet::new(),
+            signing_in: HashMap::new(),
+            attempts: 0,
+        }
     }
 }
 
@@ -147,6 +174,13 @@ impl GoogleDrives {
     fn attempt(&mut self) -> Attempt {
         self.attempts += 1;
         Attempt(self.attempts)
+    }
+
+    /// No sign-in still running keeps `email`: it was disconnected.
+    fn void_sign_ins(&mut self, email: &str) {
+        for signing_in in self.signing_in.values() {
+            signing_in.disconnected.lock().unwrap_or_else(PoisonError::into_inner).insert(email.to_string());
+        }
     }
 
     #[cfg(test)]
@@ -216,9 +250,17 @@ struct SignedIn {
 /// Finishes a sign-in the browser is showing and keeps it in the keyring.
 /// Every request to Google comes before that, so nothing can fail between
 /// keeping the secret and saving the account. An account signed in before
-/// keeps its connection, now with this client.
-fn sign_in(pending: oauth::Pending, config: &OAuthConfig, client: Client, saved: &[DriveConnection], cancel: &AtomicBool) -> Result<SignedIn> {
+/// keeps its connection, now with this client. `None` when it was cancelled
+/// or its account disconnected while Google traded the code: Google is asked
+/// to revoke it and the keyring is not touched.
+fn sign_in(pending: oauth::Pending, config: &OAuthConfig, client: Client, saved: &[DriveConnection], cancel: &AtomicBool, signing_in: &SigningIn) -> Result<Option<SignedIn>> {
     let grant = pending.finish(&config.endpoints, &client, cancel, oauth::SIGN_IN_TIMEOUT)?;
+    if cancel.load(Ordering::Relaxed) || signing_in.voided_for(&grant.email) {
+        if let Err(revoked) = oauth::revoke(&config.endpoints, &grant.refresh_token) {
+            log::info!("Google did not revoke the sign-in nobody wanted any more: {revoked:#}");
+        }
+        return Ok(None);
+    }
     let id = saved.iter().find(|known| known.account_email == grant.email).map_or_else(crate::settings_state::new_connection_id, |known| known.id.clone());
     let connection = DriveConnection { id, account_email: grant.email, client_id: client.id.clone() };
     let secret = serde_json::to_string(&Saved { refresh_token: grant.refresh_token.clone(), client_secret: client.secret.clone() })?;
@@ -229,7 +271,7 @@ fn sign_in(pending: oauth::Pending, config: &OAuthConfig, client: Client, saved:
         }
         return Err(error);
     }
-    Ok(SignedIn { connection, credentials: Credentials { client, refresh_token: grant.refresh_token, access: Some(grant.access) } })
+    Ok(Some(SignedIn { connection, credentials: Credentials { client, refresh_token: grant.refresh_token, access: Some(grant.access) } }))
 }
 
 /// Asks Google to forget this computer's sign-in, then drops it from the
@@ -389,30 +431,56 @@ impl Workspace {
         self.settings_panel.dialog = Some(SettingsDialog::GoogleDrive(GoogleSignIn::Waiting(SignInCancel(cancel.clone()))));
         cx.notify();
         let saved = self.desktop_settings.google_drives.clone();
+        let attempt = self.google_drives.attempt();
+        let signing_in = Arc::new(SigningIn::default());
+        self.google_drives.signing_in.insert(attempt, signing_in.clone());
         // Its own thread: the wait lasts as long as the browser takes, which
         // must not hold one of the executor's few threads.
         let (sender, finished) = async_channel::bounded(1);
         let waiting = cancel.clone();
         let started = std::thread::Builder::new().name("google sign-in".into()).spawn(move || {
-            let _ = sender.send_blocking(sign_in(pending, &config, client, &saved, &waiting));
+            let _ = sender.send_blocking(sign_in(pending, &config, client, &saved, &waiting, &signing_in));
         });
         if let Err(error) = started {
+            self.google_drives.signing_in.remove(&attempt);
             self.settings_panel.error = Some(format!("Could not start signing in: {error}"));
             self.settings_panel.dialog = Some(SettingsDialog::GoogleDrive(GoogleSignIn::Choosing { advanced }));
             return;
         }
         cx.spawn(async move |this, cx| {
             let Ok(result) = finished.recv().await else { return };
-            this.update(cx, |this, cx| this.signed_in(cancel, advanced, result, cx)).ok();
+            this.update(cx, |this, cx| this.signed_in(attempt, cancel, advanced, result, cx)).ok();
         })
         .detach();
     }
 
-    fn signed_in(&mut self, cancel: Arc<AtomicBool>, advanced: bool, result: Result<SignedIn>, cx: &mut Context<Self>) {
+    fn signed_in(&mut self, attempt: Attempt, cancel: Arc<AtomicBool>, advanced: bool, result: Result<Option<SignedIn>>, cx: &mut Context<Self>) {
+        let signing_in = self.google_drives.signing_in.remove(&attempt);
         let waiting = matches!(&self.settings_panel.dialog, Some(SettingsDialog::GoogleDrive(GoogleSignIn::Waiting(SignInCancel(shown)))) if Arc::ptr_eq(shown, &cancel));
+        let result = match result {
+            // Disconnected while the keyring took it: dropped again, at Google too.
+            Ok(Some(SignedIn { connection, credentials })) if signing_in.as_deref().is_some_and(|signing_in| signing_in.voided_for(&connection.account_email)) => {
+                let (endpoints, keyring) = (self.google_drives.config.endpoints.clone(), self.google_drives.config.keyring.clone());
+                cx.background_executor()
+                    .spawn(async move {
+                        if let Err(error) = forget(&connection, &endpoints, keyring.as_ref(), Some(credentials.refresh_token)) {
+                            log::info!("could not drop the sign-in of disconnected {}: {error:#}", connection.account_email);
+                        }
+                    })
+                    .detach();
+                Ok(None)
+            }
+            result => result,
+        };
         match result {
+            // Cancelled, or its account disconnected, so not kept.
+            Ok(None) => {
+                if waiting {
+                    self.settings_panel.dialog = Some(SettingsDialog::GoogleDrive(GoogleSignIn::Choosing { advanced }));
+                }
+            }
             // The keyring holds it, so the account is saved now, whatever Google says next.
-            Ok(SignedIn { connection, credentials }) => {
+            Ok(Some(SignedIn { connection, credentials })) => {
                 match self.desktop_settings.google_drives.iter_mut().find(|saved| saved.id == connection.id) {
                     Some(saved) => *saved = connection.clone(),
                     None => self.desktop_settings.google_drives.push(connection.clone()),
@@ -501,6 +569,7 @@ impl Workspace {
         let Some(index) = self.desktop_settings.google_drives.iter().position(|saved| saved.id == id) else { return };
         let connection = self.desktop_settings.google_drives.remove(index);
         self.save_desktop_settings(cx);
+        self.google_drives.void_sign_ins(&connection.account_email);
         let held = self.google_drives.end(id);
         self.leave_provider(&ProviderId::GoogleDrive { connection: connection.id.clone() }, cx);
         let (endpoints, keyring) = (self.google_drives.config.endpoints.clone(), self.google_drives.config.keyring.clone());
@@ -646,7 +715,7 @@ pub(crate) mod tests {
         let browser = consent(&pending.url);
         // Signed in before with another client: the same account keeps its connection.
         let saved = [DriveConnection { id: "drive-1".into(), account_email: "ann@example.com".into(), client_id: "own-client".into() }];
-        let SignedIn { connection, credentials } = sign_in(pending, &config, client, &saved, &AtomicBool::new(false)).unwrap();
+        let SignedIn { connection, credentials } = sign_in(pending, &config, client, &saved, &AtomicBool::new(false), &SigningIn::default()).unwrap().expect("kept");
         browser.join().unwrap();
         assert_eq!(connection, DriveConnection { id: "drive-1".into(), account_email: "ann@example.com".into(), client_id: "boxbox.apps.googleusercontent.com".into() });
         assert_eq!(*keyring.log.lock().unwrap(), ["store drive-1"]);
@@ -662,12 +731,32 @@ pub(crate) mod tests {
         let config = OAuthConfig { endpoints: endpoints(&server), built_in: None, keyring: Arc::new(FakeKeyring { locked: true, ..FakeKeyring::default() }) };
         let pending = oauth::begin(&config.endpoints, &client.id).unwrap();
         let browser = consent(&pending.url);
-        let error = sign_in(pending, &config, client, &[], &AtomicBool::new(false)).err().unwrap();
+        let error = sign_in(pending, &config, client, &[], &AtomicBool::new(false), &SigningIn::default()).err().unwrap();
         browser.join().unwrap();
         assert_eq!(error.to_string(), "no keyring service is running");
         server.with_requests(|requests| {
             assert_eq!(requests.iter().map(|request| request.path()).collect::<Vec<_>>(), ["/token", "/revoke"]);
             assert_eq!(requests[1].form("token").as_deref(), Some("refresh-1"));
+        });
+    }
+
+    #[test]
+    fn a_sign_in_for_an_account_disconnected_meanwhile_is_revoked_and_not_kept() {
+        let server = google();
+        let client = Client { id: "own".into(), secret: "own-secret".into() };
+        let keyring = Arc::new(FakeKeyring::default());
+        let config = OAuthConfig { endpoints: endpoints(&server), built_in: None, keyring: keyring.clone() };
+        let pending = oauth::begin(&config.endpoints, &client.id).unwrap();
+        let signing_in = SigningIn::default();
+        signing_in.disconnected.lock().unwrap().insert("ann@example.com".into());
+        let browser = consent(&pending.url);
+        let saved = [DriveConnection { id: "drive-1".into(), account_email: "ann@example.com".into(), client_id: "own".into() }];
+        assert!(sign_in(pending, &config, client, &saved, &AtomicBool::new(false), &signing_in).unwrap().is_none());
+        browser.join().unwrap();
+        assert!(keyring.log.lock().unwrap().is_empty(), "the keyring was not touched");
+        server.with_requests(|requests| {
+            assert_eq!(requests.iter().map(|request| request.path()).collect::<Vec<_>>(), ["/token", "/revoke"]);
+            assert_eq!(requests[1].form("token").as_deref(), Some("refresh-1"), "the new grant is revoked");
         });
     }
 }
