@@ -264,14 +264,33 @@ impl DriveApi {
     /// Looks up the folders on `path` whose names no listing brought, as when
     /// a typed path opens. Blocks on the network.
     pub(super) fn resolve_labels(&self, path: &str) -> Result<()> {
-        let Some(below) = path.strip_prefix(MY_DRIVE).and_then(|rest| rest.strip_prefix('/')) else { return Ok(()) };
-        for id in below.split('/').filter(|id| valid_id(id)) {
-            if self.known().contains_key(id) {
-                continue;
+        self.look_up_labels(path, |id| !self.known().contains_key(id)).map(|_| ())
+    }
+
+    /// Looks up every folder on `path` again, as Refresh asks: a listing
+    /// brings only a folder's items, so one renamed since would keep its old
+    /// name. Returns whether a name changed. Blocks on the network.
+    pub(super) fn refresh_labels(&self, path: &str) -> Result<bool> {
+        self.look_up_labels(path, |_| true)
+    }
+
+    /// Looks up the folders on `path` that `wanted` picks, and returns whether a name changed.
+    fn look_up_labels(&self, path: &str, wanted: impl Fn(&str) -> bool) -> Result<bool> {
+        let Some(below) = path.strip_prefix(MY_DRIVE).and_then(|rest| rest.strip_prefix('/')) else { return Ok(false) };
+        let mut changed = false;
+        for id in below.split('/').filter(|id| valid_id(id) && wanted(id)) {
+            let previous = self.known().get(id).map(|known| (known.name.clone(), known.twin.clone()));
+            let (id, _, mut entry) = check("", self.engine.get(id)?)?;
+            let name = entry.name.clone();
+            if let Some((old_name, twin)) = previous {
+                entry.twin = twin;
+                changed |= old_name != name;
+            } else {
+                changed = true;
             }
-            self.lookup(id)?;
+            remember(&mut self.known(), id, entry);
         }
-        Ok(())
+        Ok(changed)
     }
 
     /// Where the item opens in Google Drive.
@@ -676,6 +695,41 @@ mod tests {
         assert_eq!(google.lines().iter().filter(|line| line.starts_with("GET /drive/v3/files/d9?")).count(), 1, "looked up once");
         let error = drive.resolve_labels("my-drive/gone").unwrap_err();
         assert!(format!("{error:#}").contains("File not found"), "{error:#}");
+    }
+
+    #[test]
+    fn refresh_reads_every_folder_name_on_the_path_again() {
+        let renamed = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let name = renamed.clone();
+        let (google, drive) = drive(move |request| {
+            let docs = if name.load(std::sync::atomic::Ordering::SeqCst) { "Papers" } else { "Docs" };
+            match request.path() {
+                "/drive/v3/files" => match request.query("q").as_deref() {
+                    Some("'root' in parents and trashed = false") => Reply::json(format!(r#"{{"files":[{}]}}"#, file("d1", docs, true))),
+                    Some("'d1' in parents and trashed = false") => Reply::json(format!(r#"{{"files":[{}]}}"#, file("d2", "Inner", true))),
+                    _ => Reply::json(r#"{"files":[]}"#),
+                },
+                "/drive/v3/files/d1" => Reply::json(file("d1", docs, true)),
+                "/drive/v3/files/d2" => Reply::json(file("d2", "Inner", true)),
+                _ => Reply::status(404, r#"{"error":{"code":404,"message":"File not found: x."}}"#),
+            }
+        });
+        drive.list(MY_DRIVE).unwrap();
+        drive.list("my-drive/d1").unwrap();
+        renamed.store(true, std::sync::atomic::Ordering::SeqCst);
+        // Opening the folders again keeps the names listings brought.
+        drive.resolve_labels("my-drive/d1/d2").unwrap();
+        drive.list("my-drive/d1/d2").unwrap();
+        assert_eq!(drive.label("my-drive/d1").as_deref(), Some("Docs"));
+        let asked = google.lines().len();
+        assert!(drive.refresh_labels("my-drive/d1/d2").unwrap(), "a name changed");
+        assert_eq!(drive.label("my-drive/d1").as_deref(), Some("Papers"));
+        assert_eq!(drive.label("my-drive/d1/d2").as_deref(), Some("Inner"));
+        let lines: Vec<_> = google.lines()[asked..].iter().map(|line| line.split('?').next().unwrap().to_string()).collect();
+        assert_eq!(lines, ["GET /drive/v3/files/d1", "GET /drive/v3/files/d2"], "one lookup per folder");
+        assert!(!drive.refresh_labels("my-drive/d1/d2").unwrap(), "no name changed");
+        assert!(!drive.refresh_labels(MY_DRIVE).unwrap());
+        assert_eq!(google.lines().len(), asked + 4, "My Drive's own name is not asked for");
     }
 
     #[test]

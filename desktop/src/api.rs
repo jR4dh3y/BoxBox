@@ -408,6 +408,16 @@ impl Api {
         }
     }
 
+    /// Reads the labels of every folder on `path` again, as Refresh asks,
+    /// and says whether one changed. Blocks on the network, so call it off
+    /// the UI thread.
+    pub fn refresh_labels(&self, path: &str) -> Result<bool> {
+        match &self.provider {
+            Provider::Local(_) | Provider::Remote(_) => Ok(false),
+            Provider::Drive(drive) => drive.refresh_labels(path),
+        }
+    }
+
     /// Where the item opens on the provider's own website.
     pub fn web_link(&self, path: &str) -> Option<String> {
         match &self.provider {
