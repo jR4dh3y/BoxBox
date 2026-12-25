@@ -724,6 +724,68 @@ fn signing_in_again_while_the_keyring_takes_the_first_sign_in_saves_the_account_
 }
 
 #[gpui::test]
+fn cancelling_a_second_sign_in_while_it_waits_its_turn_keeps_the_first_and_revokes_the_second(cx: &mut TestAppContext) {
+    let (view, cx, _fixture) = open(cx, &["a.txt"]);
+    let trades = AtomicUsize::new(0);
+    let google = FakeServer::start(move |request| match request.path() {
+        "/token" if request.form("code").as_deref() == Some("the-code") => {
+            let trade = trades.fetch_add(1, Ordering::SeqCst) + 1;
+            Reply::json(format!(
+                r#"{{"access_token":"access-{trade}","expires_in":3600,"refresh_token":"refresh-{trade}","scope":"openid https://www.googleapis.com/auth/drive.readonly","id_token":"{ID_TOKEN}"}}"#
+            ))
+        }
+        "/revoke" => Reply::json("{}"),
+        "/drive/v3/about" => Reply::json(r#"{"storageQuota":{"limit":"1000","usage":"100"}}"#),
+        "/drive/v3/files" => listing(request.query("q").as_deref()).unwrap_or_else(|| Reply::status(404, NOT_FOUND)),
+        _ => Reply::status(404, NOT_FOUND),
+    });
+    let keyring = fake_google(&view, cx, endpoints(&google), Some(built_in()));
+    let (stores, storing) = mpsc::channel();
+    *keyring.held.lock().unwrap() = Some(stores);
+
+    // Ann signs in, and the keyring holds the first store.
+    cx.simulate_keystrokes("ctrl-shift-o");
+    settle(cx);
+    click(cx, "google-add");
+    settle(cx);
+    click(cx, "google-sign-in");
+    settle(cx);
+    consent(&cx.opened_url().expect("Google's consent page opened in the browser")).join().unwrap();
+    let (first, keep_first) = next_store(cx, &storing);
+
+    // The person cancels the first dialog, signs in again, then cancels the second while it waits its turn.
+    click(cx, "settings-dialog-cancel");
+    settle(cx);
+    click(cx, "google-add");
+    settle(cx);
+    click(cx, "google-sign-in");
+    settle(cx);
+    consent(&cx.opened_url().expect("Google's consent page opened again")).join().unwrap();
+    wait_for(&view, cx, "the second sign-in to wait its turn", |workspace| workspace.google_drives.keeping() == 2);
+    click(cx, "settings-dialog-cancel");
+    settle(cx);
+
+    // Once the first finishes, the cancelled second is revoked and never stored.
+    keep_first.send(()).unwrap();
+    wait_for(&view, cx, "both sign-ins to finish", |workspace| workspace.google_drives.keeping() == 0);
+    settle(cx);
+    assert_eq!(*keyring.log.lock().unwrap(), [format!("store {first}")], "the cancelled second never touched the keyring");
+    assert_eq!(keyring.kept(&first), Some(("refresh-1".into(), "boxbox-secret".into())));
+    let revoked = google.with_requests(|requests| requests.iter().filter(|request| request.path() == "/revoke").filter_map(|request| request.form("token")).collect::<Vec<_>>());
+    assert_eq!(revoked, ["refresh-2"]);
+    let api = view.read_with(cx, |workspace, _| match workspace.google_drives.state(&first) {
+        Some(DriveState::Ready { api, .. }) => api.clone(),
+        _ => panic!("the first sign-in stays ready"),
+    });
+    api.list(MY_DRIVE).unwrap();
+    google.with_requests(|requests| assert_eq!(requests.last().unwrap().header("authorization"), Some("Bearer access-1")));
+
+    // Leaves the settings file, which every test shares, as it was.
+    view.update(cx, |workspace, cx| workspace.disconnect_google_drive(&first, cx));
+    settle(cx);
+}
+
+#[gpui::test]
 fn disconnecting_stops_the_account_everywhere_even_when_google_cannot_revoke(cx: &mut TestAppContext) {
     let (view, cx, _fixture) = open(cx, &["a.txt"]);
     let drive = google();
