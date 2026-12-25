@@ -169,7 +169,7 @@ pub(crate) fn detect(rcd: &Rcd) -> Result<Found> {
     struct Listed {
         remotes: Vec<String>,
     }
-    // rclone before 1.7x stops at once on a config it cannot decrypt; later ones refuse its calls.
+    // An rclone that stops as it starts, saying it cannot decrypt its config, is locked too.
     let version: Version = match rcd.call("core/version", &json!({})) {
         Ok(version) => version,
         Err(error) if locked(&error) => return Ok(Found::Locked),
@@ -360,11 +360,26 @@ mod tests {
     }
 
     #[test]
-    fn an_rclone_that_stops_at_its_encrypted_config_is_locked_too() {
+    fn an_rclone_that_dies_at_its_encrypted_config_is_locked_too() {
         let rclone = FakeRclone::new();
-        rclone.stop_at_locked_config();
+        rclone.die_at_locked_config();
         assert_eq!(detect(&rclone.rcd()).unwrap(), Found::Locked);
-        assert!(rclone.paths().is_empty(), "nothing answered: {:?}", rclone.paths());
+        assert_eq!(rclone.paths(), ["core/pid", "core/version", "config/providers", "config/listremotes", "core/pid", "config/listremotes"], "the call is made once more, on a new start");
+    }
+
+    /// A real process that stops as it starts, whose last words arrive after it has exited.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn an_rclone_that_exits_at_its_encrypted_config_says_so() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let dir = crate::api::drive::files_test::Scratch::new();
+        let program = dir.0.join("rclone");
+        let said = r#"2026/12/25 06:11:09 Failed to load config file "/home/ann/.config/rclone/rclone.conf": unable to decrypt configuration and not allowed to ask for password - set RCLONE_CONFIG_PASS to your configuration password"#;
+        std::fs::write(&program, format!("#!/bin/sh\necho '{said}' >&2\nexit 1\n")).unwrap();
+        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+        for _ in 0..5 {
+            assert_eq!(detect(&Rcd::new(Box::new(super::super::rcd::Program(program.clone())))).unwrap(), Found::Locked);
+        }
     }
 
     #[test]

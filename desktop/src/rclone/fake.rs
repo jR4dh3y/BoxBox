@@ -41,8 +41,8 @@ struct State {
     version: [u64; 3],
     query: bool,
     locked: bool,
-    /// The config is encrypted, and rclone stops as it starts, as 1.67 does.
-    stops_at_locked_config: bool,
+    /// The config is encrypted, and rclone dies on the first call that reads it, as 1.67 does.
+    dies_at_locked_config: bool,
     /// Each remote's config section, in rclone's order.
     remotes: Vec<(String, Value)>,
     /// Listings by the Drive ID they are asked for.
@@ -114,7 +114,7 @@ impl FakeRclone {
             version: [1, 76, 1],
             query: true,
             locked: false,
-            stops_at_locked_config: false,
+            dies_at_locked_config: false,
             remotes,
             folders,
             files,
@@ -203,9 +203,9 @@ impl FakeRclone {
     }
 
     /// The config is encrypted and RCLONE_CONFIG_PASS is not set, and
-    /// rclone stops as it starts, saying why, as 1.67 does.
-    pub(crate) fn stop_at_locked_config(&self) {
-        self.state().stops_at_locked_config = true;
+    /// rclone dies on the first call that reads it, saying why, as 1.67 does.
+    pub(crate) fn die_at_locked_config(&self) {
+        self.state().dies_at_locked_config = true;
     }
 
     pub(crate) fn set_remotes(&self, remotes: Vec<(&str, Value)>) {
@@ -250,7 +250,7 @@ impl Launch for FakeLaunch {
             let mut state = self.0.lock().unwrap();
             state.launches += 1;
             state.current = state.launches;
-            state.alive = !state.stops_at_locked_config;
+            state.alive = true;
             state.jobs.clear();
             state.current
         };
@@ -273,6 +273,11 @@ impl Launch for FakeLaunch {
             locked.calls.push(Call { path: path.clone(), input: input.clone(), authorized });
             if !authorized {
                 return Reply::status(401, r#"{"error":"Unauthorized"}"#);
+            }
+            let reads_config = (path.starts_with("config/") && path != "config/providers") || path.starts_with("operations/") || path.starts_with("backend/");
+            if locked.dies_at_locked_config && reads_config {
+                locked.alive = false;
+                return Reply::nothing();
             }
             while input["fs"].as_str().is_some_and(|fs| locked.held.contains(&parse_fs(fs).0)) {
                 drop(locked);
@@ -318,7 +323,7 @@ struct FakeProcess {
 impl Process for FakeProcess {
     fn ended(&mut self) -> Option<String> {
         let state = self.state.lock().unwrap();
-        let said = if state.stops_at_locked_config { LOCKED_AT_START } else { "killed" };
+        let said = if state.dies_at_locked_config { LOCKED_1_67 } else { "killed" };
         (state.current != self.generation || !state.alive).then(|| said.to_string())
     }
 }
@@ -339,7 +344,7 @@ fn refuse(status: u16, message: &str) -> Reply {
 
 const LOCKED: &str = "panic received: fatal error: Failed to load config file \"/home/ann/.config/rclone/rclone.conf\": unable to decrypt configuration and not allowed to ask for password - set RCLONE_CONFIG_PASS to your configuration password";
 
-const LOCKED_AT_START: &str = "2026/12/25 06:11:09 Failed to load config file \"/home/ann/.config/rclone/rclone.conf\": unable to decrypt configuration and not allowed to ask for password - set RCLONE_CONFIG_PASS to your configuration password";
+const LOCKED_1_67: &str = "2026/12/25 06:11:09 Failed to load config file \"/home/ann/.config/rclone/rclone.conf\": unable to decrypt configuration and not allowed to ask for password - set RCLONE_CONFIG_PASS to your configuration password";
 
 /// The remote, its root folder override and its export format, from a
 /// connection string such as `Personal Drive,root_folder_id=root,export_formats=docx:`.

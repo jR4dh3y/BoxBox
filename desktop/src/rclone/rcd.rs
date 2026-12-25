@@ -167,10 +167,17 @@ impl Rcd {
     pub(crate) fn call_started<T: DeserializeOwned>(&self, path: &str, input: &Value) -> Result<(T, Start)> {
         let address = self.address()?;
         match self.post(&address, path, input) {
-            Err(Failed::Unreachable(error)) if self.ended(&address) => {
+            Err(Failed::Unreachable(error)) if self.ended(&address).is_some() => {
                 log::info!("rclone stopped during {path} ({error:#}); starting it again");
                 let address = self.address()?;
-                self.post(&address, path, input).map(|answer| (answer, address.start)).map_err(Failed::into_error)
+                match self.post(&address, path, input) {
+                    // It stopped on this call again, as rclone 1.67 does on a config it cannot decrypt: its last words say why.
+                    Err(Failed::Unreachable(error)) => match self.ended(&address) {
+                        Some(Some(why)) => Err(anyhow::Error::from(Refusal { message: why }).context(format!("rclone stopped during {path}"))),
+                        _ => Err(error),
+                    },
+                    result => result.map(|answer| (answer, address.start)).map_err(Failed::into_error),
+                }
             }
             result => result.map(|answer| (answer, address.start)).map_err(Failed::into_error),
         }
@@ -230,24 +237,25 @@ impl Rcd {
         Ok(address)
     }
 
-    /// Whether the server at `address` has stopped. A dying process may
+    /// Whether the server at `address` has stopped, with its last words
+    /// when it ended by itself; `None` while it runs. A dying process may
     /// refuse connections a moment before it can be seen to have ended.
-    fn ended(&self, address: &Address) -> bool {
+    fn ended(&self, address: &Address) -> Option<Option<String>> {
         let deadline = Instant::now() + Duration::from_millis(500);
         loop {
             let mut running = self.lock();
             match running.as_mut() {
                 Some(current) if current.address.start == address.start => {
-                    if current.process.ended().is_some() {
-                        return true;
+                    if let Some(why) = current.process.ended() {
+                        return Some(Some(why));
                     }
                 }
                 // Started again meanwhile, or stopped.
-                _ => return true,
+                _ => return Some(None),
             }
             drop(running);
             if Instant::now() >= deadline {
-                return false;
+                return None;
             }
             std::thread::sleep(Duration::from_millis(25));
         }
@@ -411,11 +419,14 @@ impl Launch for Program {
         command.env("RCLONE_RC_USER", &user).env("RCLONE_RC_PASS", &password).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::piped());
         let mut child = spawn(command).with_context(|| format!("cannot start {}", self.0.display()))?;
         let said = Arc::new(Mutex::new(VecDeque::new()));
+        // Closed once its output has all been read.
+        let (read_all, finished) = std::sync::mpsc::channel::<()>();
         #[cfg(not(unix))]
         let (tell, told) = std::sync::mpsc::channel();
         if let Some(stderr) = child.stderr.take() {
             let kept = said.clone();
             let _ = std::thread::Builder::new().name("rclone output".into()).spawn(move || {
+                let _read_all = read_all;
                 for line in BufReader::new(stderr).lines().map_while(Result::ok) {
                     log::debug!("rclone: {line}");
                     // Only this rclone writes here, so the port is the one it holds.
@@ -434,6 +445,7 @@ impl Launch for Program {
         let process = Rclone {
             child,
             said,
+            finished,
             #[cfg(unix)]
             _folder: folder,
         };
@@ -442,9 +454,18 @@ impl Launch for Program {
         #[cfg(not(unix))]
         let endpoint = match told.recv_timeout(READY_WITHIN) {
             Ok(port) => Endpoint::Port(port),
-            Err(_) => {
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => anyhow::bail!("rclone did not say where it listens"),
+            // Its output ended: it stopped, and its last words say why.
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
                 let mut process = process;
-                anyhow::bail!("rclone did not say where it listens: {}", process.ended().unwrap_or_else(|| "it is still starting".into()))
+                let deadline = Instant::now() + Duration::from_secs(2);
+                loop {
+                    if let Some(why) = process.ended() {
+                        return Err(Refusal { message: why }).context("rclone stopped as it started");
+                    }
+                    anyhow::ensure!(Instant::now() < deadline, "rclone did not say where it listens");
+                    std::thread::sleep(Duration::from_millis(25));
+                }
             }
         };
         Ok(Launched { endpoint, user, password, process: Box::new(process) })
@@ -462,6 +483,8 @@ struct Rclone {
     child: Child,
     /// Its last lines on stderr.
     said: Arc<Mutex<VecDeque<String>>>,
+    /// Disconnected once all it wrote to stderr is in `said`.
+    finished: std::sync::mpsc::Receiver<()>,
     /// Its socket's folder, removed once it has exited.
     #[cfg(unix)]
     _folder: TempDir,
@@ -472,6 +495,8 @@ impl Process for Rclone {
         match self.child.try_wait() {
             Ok(None) => None,
             Ok(Some(status)) => {
+                // Its last words may still be on their way from the pipe.
+                let _ = self.finished.recv_timeout(Duration::from_millis(500));
                 let said = self.said.lock().unwrap_or_else(PoisonError::into_inner);
                 Some(said.back().cloned().unwrap_or_else(|| status.to_string()))
             }
