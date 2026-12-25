@@ -35,7 +35,7 @@ const MAX_HEAD_BYTES: u64 = 64 * 1024;
 /// What rclone said last before it stopped, for the reason.
 const KEPT_LINES: usize = 20;
 
-/// rclone answered a call with an error.
+/// rclone answered a call with an error, or stopped as it started, saying why.
 #[derive(Debug)]
 pub(crate) struct Refusal {
     pub message: String,
@@ -260,8 +260,9 @@ impl Rcd {
         let address = Address { start, endpoint: launched.endpoint.clone(), authorization: basic(&launched.user, &launched.password) };
         let deadline = Instant::now() + READY_WITHIN;
         loop {
+            // Its last words, such as an older rclone's on a config it cannot decrypt.
             if let Some(why) = launched.process.ended() {
-                anyhow::bail!("rclone stopped as it started: {why}");
+                return Err(Refusal { message: why }).context("rclone stopped as it started");
             }
             match self.post::<IgnoredAny>(&address, "core/pid", &json!({})) {
                 Ok(_) => {

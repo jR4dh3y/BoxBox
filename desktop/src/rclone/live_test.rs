@@ -94,7 +94,9 @@ fn a_real_rclone_lists_downloads_and_converts_google_drive_by_id() {
         assert!(api.shortcut(&back.path).is_some_and(|shortcut| shortcut.folder), "{back:?}");
     }
     let scoped_api = location(&rcd, scoped);
-    assert_eq!(scoped_api.list("my-drive").unwrap().len(), 2, "a scoped remote opens at its own root");
+    let mut top: Vec<String> = scoped_api.list("my-drive").unwrap().into_iter().map(|item| item.name).filter(|name| name != "back to Docs").collect();
+    top.sort();
+    assert_eq!(top, ["deep", "inner.txt"], "a scoped remote opens at its own root");
 
     // The second of two same-named files downloads its own bytes, by ID.
     let dir = Scratch::new();

@@ -146,7 +146,12 @@ pub(crate) fn detect(rcd: &Rcd) -> Result<Found> {
     struct Listed {
         remotes: Vec<String>,
     }
-    let version: Version = rcd.call("core/version", &json!({}))?;
+    // rclone before 1.7x stops at once on a config it cannot decrypt; later ones refuse its calls.
+    let version: Version = match rcd.call("core/version", &json!({})) {
+        Ok(version) => version,
+        Err(error) if locked(&error) => return Ok(Found::Locked),
+        Err(error) => return Err(error),
+    };
     let recent = match version.decomposed.as_slice() {
         [major, minor, ..] => (*major, *minor) >= OLDEST,
         _ => false,
@@ -317,6 +322,14 @@ mod tests {
         let no_query = FakeRclone::new();
         no_query.without_query();
         assert_eq!(detect(&no_query.rcd()).unwrap(), Found::Nothing);
+    }
+
+    #[test]
+    fn an_rclone_that_stops_at_its_encrypted_config_is_locked_too() {
+        let rclone = FakeRclone::new();
+        rclone.stop_at_locked_config();
+        assert_eq!(detect(&rclone.rcd()).unwrap(), Found::Locked);
+        assert!(rclone.paths().is_empty(), "nothing answered: {:?}", rclone.paths());
     }
 
     #[test]
