@@ -869,7 +869,7 @@ pub(crate) mod tests {
         let client = Client { id: "own".into(), secret: "own-secret".into() };
         let keyring = Arc::new(FakeKeyring::default());
         let config = OAuthConfig { endpoints: endpoints(&server), built_in: None, keyring: keyring.clone() };
-        let pending = oauth::begin(&config.endpoints, &client.id).unwrap();
+        let pending = oauth::begin(&config.endpoints, &client.id, oauth::Consent::Read).unwrap();
         let signing_in = SigningIn::default();
         signing_in.disconnected.lock().unwrap().insert("ann@example.com".into());
         let browser = consent(&pending.url);
@@ -889,7 +889,7 @@ pub(crate) mod tests {
         let client = Client { id: "own".into(), secret: "own-secret".into() };
         let keyring = Arc::new(FakeKeyring::default());
         let config = OAuthConfig { endpoints: endpoints(&server), built_in: None, keyring: keyring.clone() };
-        let pending = oauth::begin(&config.endpoints, &client.id).unwrap();
+        let pending = oauth::begin(&config.endpoints, &client.id, oauth::Consent::Read).unwrap();
         let signing_in = SigningIn::default();
         let browser = consent(&pending.url);
         // An earlier sign-in for the account is in the keyring when Disconnect comes.
