@@ -313,9 +313,21 @@ fn drive_files_preview_and_copy_out_while_the_server_is_unreachable(cx: &mut Tes
 }
 
 #[gpui::test]
-fn a_download_waiting_on_its_folder_keeps_the_window_busy(cx: &mut TestAppContext) {
+fn a_download_keeps_going_while_the_window_opens_other_folders(cx: &mut TestAppContext) {
     let (view, cx, fixture) = open(cx, &["a.txt", "dst/"]);
-    let google = google();
+    // Google holds the Doc's conversion until the window has moved on, as a
+    // slow network share holds the download folder's check.
+    let (release, held) = std::sync::mpsc::channel::<()>();
+    let held = std::sync::Mutex::new(held);
+    let google = FakeServer::start(move |request| match (request.path(), request.query("q").as_deref()) {
+        ("/drive/v3/about", _) => Reply::json(r#"{"storageQuota":{"limit":"1000","usage":"100"}}"#),
+        ("/drive/v3/files", Some("'root' in parents and trashed = false")) => listing(&[entry("plan", "Plan", "application/vnd.google-apps.document", "")]),
+        ("/drive/v3/files/plan/export", _) => {
+            let _ = held.lock().unwrap().recv_timeout(std::time::Duration::from_secs(10));
+            Reply::bytes("application/octet-stream", &b"plan as docx"[..])
+        }
+        _ => Reply::status(404, r#"{"error":{"code":404,"message":"File not found."}}"#),
+    });
     let api = connect(&view, cx, &google);
     let saved = fixture.root.join("saved");
     std::fs::create_dir(&saved).unwrap();
@@ -323,13 +335,13 @@ fn a_download_waiting_on_its_folder_keeps_the_window_busy(cx: &mut TestAppContex
     select(&view, cx, "my-drive/plan");
     cx.simulate_keystrokes("ctrl-d");
     cx.simulate_path_prompt_response(|_| Some(vec![saved.clone()]));
-    // Step until the folder is chosen and its check has not run: as slow as a network share.
-    let status = |view: &Entity<Workspace>, cx: &mut VisualTestContext| view.read_with(cx, |workspace, _| workspace.operation_status.message().map(str::to_owned));
-    while status(&view, cx).as_deref() != Some("Preparing the download…") {
-        assert!(cx.executor().tick(), "the chosen folder was taken up: {:?}", status(&view, cx));
-    }
-    assert!(view.read_with(cx, |workspace, _| workspace.jobs.is_empty()), "the check is still running");
-    // Another transfer started meanwhile waits its turn, as during any operation.
+    cx.run_until_parked();
+    let running = |view: &Entity<Workspace>, cx: &mut VisualTestContext| {
+        view.read_with(cx, |workspace, _| workspace.jobs.iter().filter(|job| matches!(job.state, super::jobs::JobState::Running)).map(|job| job.title.clone()).collect::<Vec<_>>())
+    };
+    assert_eq!(running(&view, cx), ["Plan.docx"], "the download is a job from the moment its folder is chosen");
+
+    // Another transfer waits its turn, as during any transfer.
     let home = view.read_with(cx, |workspace, _| workspace.home.api.clone());
     let a = home.stat("home/a.txt").unwrap();
     view.update(cx, |workspace, cx| {
@@ -337,7 +349,18 @@ fn a_download_waiting_on_its_folder_keeps_the_window_busy(cx: &mut TestAppContex
         let clipboard = super::operations::FileClipboard { mode: super::operations::ClipboardMode::Copy, entries: vec![super::operations::ClipboardEntry { api: home.clone(), item: a }] };
         workspace.start_transfer(target, clipboard, home.clone(), "home/dst".into(), cx);
     });
+    // Ctrl+L opens another folder meanwhile.
+    view.update(cx, |workspace, cx| workspace.navigate_to(workspace.active_pane, workspace.home.api.clone(), "home".into(), cx));
+    settle(cx);
+    cx.simulate_keystrokes("ctrl-l");
+    cx.simulate_input(&format!("{}/dst", std::fs::canonicalize(&fixture.root).unwrap().display()));
+    cx.simulate_keystrokes("enter");
+    settle(cx);
+    assert_eq!(view.read_with(cx, |workspace, _| workspace.pane().path.clone()), "home/dst");
+    assert_eq!(running(&view, cx), ["Plan.docx"], "opening a folder leaves the download alone");
+
+    release.send(()).unwrap();
     wait_for_transfers(&view, cx);
-    assert!(landed(&view, cx, &saved.join("Plan.docx")).starts_with("plan as application/vnd.openxmlformats"), "the download was not dropped");
+    assert_eq!(landed(&view, cx, &saved.join("Plan.docx")), "plan as docx");
     assert!(!fixture.root.join("dst/a.txt").exists());
 }
