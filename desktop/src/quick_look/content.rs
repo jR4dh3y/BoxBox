@@ -130,6 +130,8 @@ fn read(subject: &Subject, room: Room) -> Load {
     if !std::fs::metadata(&path).is_ok_and(|metadata| metadata.is_file()) {
         return Load { loaded: Loaded::Other { poster: None, note: Some("This is not a regular file.".into()) }, _staged: staged };
     }
+    // Re-read after `file()` resolved any shortcut target and learned its real name and type.
+    let representation = subject.api.representation(item, Purpose::Preview);
     let loaded = match kind(&representation, &path) {
         Kind::Image => match picture::decode(&path, room.picture_edge) {
             Ok(picture) => Loaded::Picture(Shown::new(picture)),
