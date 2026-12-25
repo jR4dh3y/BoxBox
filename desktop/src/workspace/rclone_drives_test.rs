@@ -186,6 +186,10 @@ fn a_saved_location_connects_in_the_background_and_survives_rclone_dying(cx: &mu
         workspace.desktop_settings.rclone_drives.push(saved.clone());
         workspace.connect_rclone_drives(cx);
     });
+    // Not during the first frames: a second after launch.
+    settle(cx);
+    assert_eq!(rclone.launches(), 0);
+    cx.executor().advance_clock(Duration::from_secs(1));
     wait_for(&view, cx, "the location to connect", |workspace| matches!(workspace.rclone.state("rclone-1"), Some(RcloneState::Ready { .. })));
     view.update(cx, |workspace, cx| workspace.open_rclone_drive(saved.clone(), cx));
     wait_for(&view, cx, "the shared drive's listing", |workspace| workspace.pane().items.iter().any(|item| item.name == "team.txt"));

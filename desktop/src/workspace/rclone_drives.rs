@@ -32,6 +32,9 @@ pub(crate) enum RcloneState {
     Offline(String),
 }
 
+/// How long after launch saved locations connect: past the first frames.
+const AFTER_LAUNCH: std::time::Duration = std::time::Duration::from_secs(1);
+
 /// How rclone is found: on this computer, or a test's fake.
 pub(crate) type Finder = Arc<dyn Fn() -> Option<Box<dyn Launch>> + Send + Sync>;
 
@@ -169,13 +172,24 @@ impl Workspace {
         }
     }
 
-    /// Opens each saved location in the background. Without one, nothing
-    /// looks for rclone at launch.
+    /// Opens each saved location in the background, once the window has
+    /// shown its first folder: starting rclone forks this process, and the
+    /// copied pages would slow the first frames. Without a saved location,
+    /// nothing looks for rclone at launch.
     pub(crate) fn connect_rclone_drives(&mut self, cx: &mut Context<Self>) {
-        let saved = self.desktop_settings.rclone_drives.clone();
-        if !saved.is_empty() {
-            self.connect_rclone(saved, cx);
+        if self.desktop_settings.rclone_drives.is_empty() {
+            return;
         }
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(AFTER_LAUNCH).await;
+            this.update(cx, |this, cx| {
+                // Not the ones opened meanwhile.
+                let waiting = this.desktop_settings.rclone_drives.iter().filter(|location| this.rclone.states.get(&location.id).is_none()).cloned().collect();
+                this.connect_rclone(waiting, cx);
+            })
+            .ok();
+        })
+        .detach();
     }
 
     /// Looks for rclone and its Google Drive remotes in the background, for
