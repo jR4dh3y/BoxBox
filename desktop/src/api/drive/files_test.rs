@@ -581,3 +581,32 @@ fn thumbnails_come_from_drive_with_the_token_and_only_from_google() {
     assert!(error.to_string().contains("another site"), "{error}");
     assert!(!google.lines().iter().any(|line| line.contains("example")));
 }
+
+#[test]
+fn a_shortcut_shows_its_targets_thumbnail_though_no_listing_brought_the_target() {
+    let url = Arc::new(OnceLock::<String>::new());
+    let link = url.clone();
+    let (google, drive) = drive(move |request| {
+        let thumbnail = |id: &str| format!(r#","thumbnailLink":"{}/thumb/{id}=s220""#, link.get().unwrap());
+        match request.path() {
+            "/drive/v3/files" => listing(&[
+                entry("s-photo", "photo.jpg", "application/vnd.google-apps.shortcut", r#","shortcutDetails":{"targetId":"pic","targetMimeType":"image/jpeg"}"#),
+                entry("s-own", "own.jpg", "application/vnd.google-apps.shortcut", &format!(r#"{},"shortcutDetails":{{"targetId":"other","targetMimeType":"image/jpeg"}}"#, thumbnail("own"))),
+            ]),
+            "/drive/v3/files/pic" => Reply::json(entry("pic", "pic.jpg", "image/jpeg", &thumbnail("pic"))),
+            "/thumb/pic=s256" => Reply::bytes("image/png", &b"pic"[..]),
+            "/thumb/own=s256" => Reply::bytes("image/png", &b"own"[..]),
+            _ => not_found(),
+        }
+    });
+    url.set(google.url.clone()).unwrap();
+    drive.list(MY_DRIVE).unwrap();
+    // Its target is read once, on the thumbnail's own path, and then held.
+    for _ in 0..2 {
+        assert_eq!(drive.thumbnail("my-drive/s-photo", 256).unwrap(), b"pic");
+    }
+    assert_eq!(google.lines().iter().filter(|line| line.starts_with("GET /drive/v3/files/pic?")).count(), 1);
+    // Drive's own picture of a shortcut needs no lookup.
+    assert_eq!(drive.thumbnail("my-drive/s-own", 256).unwrap(), b"own");
+    assert!(!google.lines().iter().any(|line| line.starts_with("GET /drive/v3/files/other")));
+}

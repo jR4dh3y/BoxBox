@@ -423,12 +423,22 @@ impl DriveApi {
         Ok(target)
     }
 
-    /// The thumbnail Drive made of the item, or of a shortcut's target.
+    /// The thumbnail Drive made of the item. A shortcut shows its own when
+    /// Drive has one, else its target's, which is looked up by ID when no
+    /// listing brought it: one request for a tile on screen, as the
+    /// thumbnail itself is.
     pub(super) fn thumbnail(&self, path: &str, edge: u32) -> Result<Vec<u8>> {
         let known = self.known_at(path).context("Google Drive has not listed this item")?;
-        let link = match &known.shortcut {
-            Some(shortcut) => self.known().get(&shortcut.target_id).and_then(|target| target.thumbnail_link.clone()),
-            None => known.thumbnail_link,
+        let link = match (&known.shortcut, known.thumbnail_link) {
+            (Some(shortcut), None) => {
+                // Not in the match: its lock would be held while the lookup takes it again.
+                let held = self.known().get(&shortcut.target_id).cloned();
+                match held {
+                    Some(target) => target.thumbnail_link,
+                    None => self.reread(&shortcut.target_id)?.thumbnail_link,
+                }
+            }
+            (_, link) => link,
         };
         self.engine.thumbnail(&link.context("Google Drive has no thumbnail of this item")?, edge)
     }
