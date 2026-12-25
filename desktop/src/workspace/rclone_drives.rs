@@ -19,7 +19,7 @@ use crate::rclone::drive::RcloneEngine;
 use crate::rclone::rcd::{Launch, Program, Rcd};
 use crate::rclone::NotInRclone;
 use crate::settings_state::RcloneLocation;
-use crate::workspace::waiting::Opening;
+use crate::workspace::pending_open::PendingOpen;
 use crate::workspace::Workspace;
 
 pub(crate) enum RcloneState {
@@ -282,10 +282,14 @@ impl Workspace {
         // Not removed, or opened again, meanwhile.
         let location = self.desktop_settings.rclone_drives.iter().find(|location| location.id == id).cloned();
         if let Some(location) = location.filter(|_| matches!(self.rclone.states.get(&id), Some(RcloneState::Connecting))) {
-            let wanted = self.take_waiting(|opening| *opening == Opening::Rclone(id.clone())).map(|waiting| waiting.pane);
-            match (&state, wanted) {
-                (RcloneState::Ready { api, .. }, Some(pane)) => self.navigate_to(pane, api.clone(), MY_DRIVE.to_string(), cx),
-                (RcloneState::Missing(reason) | RcloneState::Offline(reason), Some(_)) => {
+            let waiting = self.pending_opens.take_rclone(&id);
+            match &state {
+                RcloneState::Ready { api, .. } => {
+                    for pane in waiting {
+                        self.navigate_to(pane, api.clone(), MY_DRIVE.to_string(), cx);
+                    }
+                }
+                RcloneState::Missing(reason) | RcloneState::Offline(reason) if !waiting.is_empty() => {
                     self.report(Err(format!("Could not open {}: {reason}", label(&location.remote))), cx);
                 }
                 _ => {}
@@ -320,9 +324,9 @@ impl Workspace {
                 let api = api.clone();
                 self.navigate_to(self.active_pane, api, MY_DRIVE.to_string(), cx);
             }
-            Some(RcloneState::Connecting) => self.wait_to_open(Opening::Rclone(location.id)),
+            Some(RcloneState::Connecting) => self.pending_opens.wait(self.active_pane, PendingOpen::Rclone { id: location.id }),
             Some(RcloneState::Missing(_) | RcloneState::Offline(_)) | None => {
-                self.wait_to_open(Opening::Rclone(location.id.clone()));
+                self.pending_opens.wait(self.active_pane, PendingOpen::Rclone { id: location.id.clone() });
                 self.connect_rclone(vec![location], cx);
             }
         }
@@ -392,7 +396,7 @@ impl Workspace {
         }
         self.rclone.states.remove(id);
         self.rclone.refreshing.remove(id);
-        self.take_waiting(|opening| *opening == Opening::Rclone(id.to_string()));
+        self.pending_opens.take_rclone(id);
         self.leave_provider(&ProviderId::GoogleDrive { connection: id.to_string() }, cx);
         self.stop_unused_rclone(cx);
         cx.notify();

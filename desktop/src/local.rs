@@ -33,6 +33,19 @@ pub(super) struct Mount {
     pub(super) path: PathBuf,
 }
 
+/// Which file an entry is, whatever its name, and how it stood: its device
+/// and inode on Unix, its creation time elsewhere (a rename keeps both),
+/// with its size and modification time.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Identity {
+    #[cfg(unix)]
+    file: (u64, u64),
+    #[cfg(not(unix))]
+    file: Option<std::time::SystemTime>,
+    size: u64,
+    modified: Option<std::time::SystemTime>,
+}
+
 /// Local files exposed through the same virtual paths as the remote file API.
 pub struct LocalFiles {
     pub(super) mounts: Vec<Mount>,
@@ -494,6 +507,21 @@ impl LocalFiles {
             return self.local_path(path);
         }
         Ok(self.resolve_entry(path)?.1)
+    }
+
+    /// The entry at `path` itself, a final link not followed, as a move
+    /// checks it before deleting it.
+    pub fn identity(&self, path: &str) -> Result<Identity> {
+        let entry = self.entry_path(path)?;
+        let metadata = fs::symlink_metadata(&entry).with_context(|| format!("cannot inspect {path}"))?;
+        #[cfg(unix)]
+        let file = {
+            use std::os::unix::fs::MetadataExt as _;
+            (metadata.dev(), metadata.ino())
+        };
+        #[cfg(not(unix))]
+        let file = metadata.created().ok();
+        Ok(Identity { file, size: metadata.len(), modified: metadata.modified().ok() })
     }
 
     pub fn create_file(&self, parent: &str, name: &str, content: &str) -> Result<FileInfo> {

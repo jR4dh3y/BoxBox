@@ -15,7 +15,7 @@ use crate::api::{Api, DriveStats, ProviderId, Unauthorized};
 use crate::secrets::Owner;
 use crate::settings_state::{ServerConnection, SettingsDialog};
 use crate::ui::SettingsField;
-use crate::workspace::waiting::{Opening, Waiting};
+use crate::workspace::pending_open::PendingOpen;
 use crate::workspace::{PaneTarget, SettingsSection, Workspace};
 
 pub(crate) enum ServerState {
@@ -162,7 +162,7 @@ impl Workspace {
             self.open_server_drive(self.active_pane, api.clone(), drive, cx);
             return;
         }
-        self.wait_to_open(Opening::Server { server: connection.id.clone(), drive });
+        self.pending_opens.wait(self.active_pane, PendingOpen::ServerDrive { server: connection.id.clone(), drive });
         cx.notify();
         self.connect_server(connection, false, cx);
     }
@@ -187,19 +187,19 @@ impl Workspace {
         .detach();
     }
 
-    /// A server answered, or failed to. A drive the user opened while it
-    /// connected opens now; a failure they were waiting on is shown.
+    /// A server answered, or failed to. A drive a pane still waits for opens
+    /// now; a failure one was waiting on is shown.
     fn connected(&mut self, connection: ServerConnection, result: Result<Connected>, cx: &mut Context<Self>) {
         // Removed while it connected.
         if !self.desktop_settings.connections.iter().any(|saved| saved.id == connection.id) {
             self.servers.states.remove(&connection.id);
             return;
         }
-        let wanted = self.take_waiting(|opening| matches!(opening, Opening::Server { server, .. } if *server == connection.id));
+        let waiting = self.pending_opens.take_server_drives(&connection.id);
         let state = match result {
             Ok(Connected::Ready(api, drives)) => {
                 self.remember(&connection.id, &drives, cx);
-                if let Some(Waiting { opening: Opening::Server { drive, .. }, pane }) = wanted {
+                for (pane, drive) in waiting {
                     // A remembered drive the server no longer has opens its first.
                     let drive = drive.filter(|path| drives.iter().any(|drive| path.split('/').next() == Some(drive.name.as_str())));
                     let drive = drive.or_else(|| drives.first().map(|drive| drive.name.clone())).unwrap_or_default();
@@ -208,14 +208,14 @@ impl Workspace {
                 ServerState::Ready { api, drives }
             }
             Ok(Connected::NeedsPairing(reason)) => {
-                if wanted.is_some() {
+                if !waiting.is_empty() {
                     self.ask_to_pair(connection.clone(), reason.clone(), cx);
                 }
                 ServerState::NeedsPairing(reason)
             }
             Err(error) => {
                 let message = format!("{error:#}");
-                if wanted.is_some() {
+                if !waiting.is_empty() {
                     let shown = format!("Could not open {}: {message}", connection.name);
                     match self.settings_open {
                         true => self.settings_panel.error = Some(shown),
@@ -331,6 +331,7 @@ impl Workspace {
             self.save_remembered(cx);
         }
         self.servers.states.remove(&connection.id);
+        self.pending_opens.take_server_drives(&connection.id);
         self.leave_server(&connection, cx);
         cx.spawn(async move |this, cx| {
             let name = connection.name.clone();

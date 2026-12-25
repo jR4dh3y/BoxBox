@@ -1,6 +1,8 @@
 /**
  * Where "Download BoxBox for Windows" and "for Linux" go: the desktop app of the release the
  * server was built from, so the two match, or the latest release for a dev or unknown build.
+ * The release workflow makes a release public only with both files attached, and tags its server
+ * image after that, so a release server never links a file that is not there yet.
  */
 import { describedVersion } from '#lib/settings/versionLabel.js';
 

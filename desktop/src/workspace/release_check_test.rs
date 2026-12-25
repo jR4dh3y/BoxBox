@@ -101,7 +101,7 @@ fn release_check_drive_finds_and_downloads_the_right_twin_with_the_home_server_o
     assert_eq!(paths(&view, cx), ["my-drive/docs/report-a", "my-drive/docs/report-b"]);
     assert_eq!(names(&view, cx), ["report.txt", "report.txt"]);
     let browsed = notes(&view, cx);
-    assert!(browsed[0].contains("7 B") && browsed[0].ends_with("ID …rt-a") && browsed[1].ends_with("ID …rt-b"), "{browsed:?}");
+    assert!(browsed[0].starts_with("ID …rt-a · 7 B · ") && browsed[1].starts_with("ID …rt-b · 7 B · "), "{browsed:?}");
 
     // 4. Back in My Drive, a search finds both, in Docs.
     cx.simulate_keystrokes("alt-left");
@@ -112,7 +112,7 @@ fn release_check_drive_finds_and_downloads_the_right_twin_with_the_home_server_o
 
     // 5. The second is picked by its hint and downloaded to a folder on this computer.
     let found = notes(&view, cx);
-    let second = found.iter().position(|note| note.ends_with("ID …rt-b")).unwrap_or_else(|| panic!("a result says ID …rt-b: {found:?}"));
+    let second = found.iter().position(|note| note.starts_with("Docs · ID …rt-b · ")).unwrap_or_else(|| panic!("a result says ID …rt-b: {found:?}"));
     assert!(found[second].starts_with("Docs · "), "{found:?}");
     click(cx, row(second));
     settle(cx);

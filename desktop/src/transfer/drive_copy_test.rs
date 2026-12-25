@@ -346,3 +346,204 @@ fn a_disconnected_account_ends_the_transfer_without_asking() {
     assert_eq!(google.lines().len(), listed, "nothing more reached Google");
     assert!(!scratch.0.join("Project/notes.txt").exists());
 }
+
+/// My Drive holding `0` and `after.txt`, where each folder `n` holds only
+/// the folder `n + 1`, `LEVELS` deep. Each listing notes its folder's
+/// depth and how far down the transfer thread's stack it was asked.
+struct Nested {
+    listed: std::sync::Mutex<Vec<(usize, usize)>>,
+}
+
+impl Nested {
+    const LEVELS: usize = 10_000;
+
+    fn folder(depth: usize) -> crate::api::drive::DriveFile {
+        crate::api::drive::DriveFile {
+            id: format!("d{depth}"),
+            name: depth.to_string(),
+            mime_type: FOLDER.into(),
+            size: None,
+            modified: None,
+            web_view_link: None,
+            thumbnail_link: None,
+            owners: Vec::new(),
+            parent: None,
+            can_download: true,
+            shortcut: None,
+        }
+    }
+}
+
+impl crate::api::drive::DriveEngine for Arc<Nested> {
+    fn list(&self, folder: &str) -> anyhow::Result<Vec<crate::api::drive::DriveFile>> {
+        if folder == "root" {
+            let after = crate::api::drive::DriveFile { id: "after".into(), name: "after.txt".into(), mime_type: "text/plain".into(), size: Some(5), ..Nested::folder(0) };
+            return Ok(vec![Nested::folder(0), after]);
+        }
+        let depth: usize = folder.trim_start_matches('d').parse()?;
+        let here = 0u8;
+        self.listed.lock().unwrap().push((depth, std::ptr::from_ref(&here).addr()));
+        Ok((depth + 1 < Nested::LEVELS).then(|| Nested::folder(depth + 1)).into_iter().collect())
+    }
+    fn get(&self, id: &str) -> anyhow::Result<crate::api::drive::DriveFile> {
+        anyhow::bail!("{id} is not looked up: listings brought every folder")
+    }
+    fn quota(&self) -> anyhow::Result<crate::api::drive::Quota> {
+        Ok(crate::api::drive::Quota { limit: None, usage: 0 })
+    }
+    fn open(&self, id: &str, export: Option<&str>, _: &std::path::Path) -> anyhow::Result<crate::api::drive::Bytes> {
+        anyhow::ensure!(id == "after" && export.is_none(), "only after.txt has bytes");
+        Ok(crate::api::drive::Bytes::Stream(Box::new(&b"after"[..])))
+    }
+    fn thumbnail(&self, _: &str, _: u32) -> anyhow::Result<Vec<u8>> {
+        anyhow::bail!("no thumbnails")
+    }
+    fn offers(&self) -> crate::api::drive::Offers {
+        crate::api::drive::Offers { thumbnails: false, search: false }
+    }
+    fn shared_with_me(&self) -> anyhow::Result<Vec<crate::api::drive::DriveFile>> {
+        Ok(Vec::new())
+    }
+    fn search(&self, _: &crate::api::drive::search::Query, _: Option<&str>) -> anyhow::Result<crate::api::drive::search::Page> {
+        anyhow::bail!("no search")
+    }
+}
+
+#[test]
+fn a_folder_nested_ten_thousand_deep_stops_at_the_cap_and_the_copy_goes_on() {
+    let nested = Arc::new(Nested { listed: std::sync::Mutex::default() });
+    let drive = Arc::new(Api::google_drive("nested".into(), "ann@example.com".into(), Box::new(nested.clone())));
+    let (scratch, local) = home();
+    let items = drive.list("my-drive").unwrap().into_iter().map(|item| (drive.clone(), item)).collect();
+    let job = Job { mode: Mode::Copy, items, destination: local, parent: "home".into() };
+    // On a thread with the stack a transfer's own thread gets.
+    let walked = std::thread::Builder::new().stack_size(2 * 1024 * 1024).spawn(move || {
+        let asked = RefCell::new(Vec::new());
+        let ask = |question: Question, _| {
+            asked.borrow_mut().push(question);
+            (Answer::Skip, false)
+        };
+        let mut walk = super::Run { job: &job, ask: &ask, policy: super::Policy::default(), outcome: super::Outcome::default(), fat: false, walking: Vec::new() };
+        for (source, item) in &job.items {
+            walk.put(source, item, &job.parent, true).unwrap();
+        }
+        assert!(walk.walking.is_empty(), "every level was left: {}", walk.walking.len());
+        let outcome = walk.outcome;
+        (asked.into_inner(), outcome)
+    });
+    let (asked, outcome) = walked.unwrap().join().expect("the walk kept within its stack");
+    let reason = "It is nested too deeply to copy, more than 256 folders down.";
+    assert!(matches!(&asked[..], [Question::Unavailable { name, reason: said }] if name == "256" && said == reason), "{asked:?}");
+    assert_eq!((outcome.done, outcome.skipped), (256 + 1, 1), "256 folders and after.txt");
+    let deepest: std::path::PathBuf = (0..256).map(|depth| depth.to_string()).collect();
+    assert!(scratch.0.join(&deepest).is_dir() && std::fs::read_dir(scratch.0.join(&deepest)).unwrap().next().is_none(), "the 256th folder arrives empty");
+    assert_eq!(read(&scratch, "after.txt"), "after", "the copy went on past the folder it stopped");
+
+    // 256 listings of 10,000, so at most 256 are held, each dropped as its level returns.
+    let listed = nested.listed.lock().unwrap();
+    assert_eq!(listed.iter().map(|(depth, _)| *depth).collect::<Vec<_>>(), (0..256).collect::<Vec<_>>());
+    let per_level = listed[0].1.abs_diff(listed[255].1) / 255;
+    eprintln!("the walk takes {per_level} bytes of stack a level, {} KiB at the cap", per_level * 256 / 1024);
+    assert!(per_level * 256 < 1024 * 1024, "{per_level} bytes a level leave too little of a 2 MiB stack");
+}
+
+/// My Drive holding `small.txt` and the Doc `Plan`, whose export arrives in
+/// three 1 MiB chunks with no size known ahead. Each read of the export
+/// notes how far the transfer's progress reads at that moment.
+struct Exporting {
+    progress: crate::progress::Progress,
+    seen: std::sync::Mutex<Vec<crate::progress::Reading>>,
+}
+
+const EXPORTED: usize = 3 << 20;
+
+struct Sampled {
+    engine: Arc<Exporting>,
+    left: usize,
+}
+
+impl std::io::Read for Sampled {
+    fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
+        self.engine.seen.lock().unwrap().push(self.engine.progress.reading());
+        let chunk = self.left.min(buffer.len()).min(1 << 20);
+        buffer[..chunk].fill(7);
+        self.left -= chunk;
+        Ok(chunk)
+    }
+}
+
+impl crate::api::drive::DriveEngine for Arc<Exporting> {
+    fn list(&self, _: &str) -> anyhow::Result<Vec<crate::api::drive::DriveFile>> {
+        let small = crate::api::drive::DriveFile { id: "small".into(), name: "small.txt".into(), mime_type: "text/plain".into(), size: Some(5), ..Nested::folder(0) };
+        let plan = crate::api::drive::DriveFile { id: "plan".into(), name: "Plan".into(), mime_type: "application/vnd.google-apps.document".into(), ..Nested::folder(0) };
+        Ok(vec![small, plan])
+    }
+    fn get(&self, id: &str) -> anyhow::Result<crate::api::drive::DriveFile> {
+        anyhow::bail!("{id} is not looked up")
+    }
+    fn quota(&self) -> anyhow::Result<crate::api::drive::Quota> {
+        Ok(crate::api::drive::Quota { limit: None, usage: 0 })
+    }
+    fn open(&self, id: &str, export: Option<&str>, _: &std::path::Path) -> anyhow::Result<crate::api::drive::Bytes> {
+        match (id, export) {
+            ("small", None) => Ok(crate::api::drive::Bytes::Stream(Box::new(&b"small"[..]))),
+            ("plan", Some(_)) => Ok(crate::api::drive::Bytes::Stream(Box::new(Sampled { engine: self.clone(), left: EXPORTED }))),
+            _ => anyhow::bail!("{id} has no such bytes"),
+        }
+    }
+    fn thumbnail(&self, _: &str, _: u32) -> anyhow::Result<Vec<u8>> {
+        anyhow::bail!("no thumbnails")
+    }
+    fn offers(&self) -> crate::api::drive::Offers {
+        crate::api::drive::Offers { thumbnails: false, search: false }
+    }
+    fn shared_with_me(&self) -> anyhow::Result<Vec<crate::api::drive::DriveFile>> {
+        Ok(Vec::new())
+    }
+    fn search(&self, _: &crate::api::drive::search::Query, _: Option<&str>) -> anyhow::Result<crate::api::drive::search::Page> {
+        anyhow::bail!("no search")
+    }
+}
+
+#[test]
+fn a_converted_doc_shows_bytes_so_far_and_never_reads_as_finished_early() {
+    use crate::progress::{Progress, Reading};
+    // The Doc alone, then after small.txt, then to a paired server.
+    for (ids, to_server) in [(&["plan"][..], false), (&["small", "plan"][..], false), (&["plan"][..], true)] {
+        let progress = Progress::default();
+        let engine = Arc::new(Exporting { progress: progress.clone(), seen: std::sync::Mutex::default() });
+        let drive = Arc::new(Api::google_drive("exports".into(), "ann@example.com".into(), Box::new(engine.clone())));
+        let (scratch, local) = home();
+        let server = BoxBoxServer::start(&[], Behaviour::Works);
+        let (destination, parent) = if to_server { (server.api(), "media") } else { (local, "home") };
+        let items = ids.iter().map(|id| (drive.clone(), item(&drive, "my-drive", id))).collect();
+        let job = Job { mode: Mode::Copy, items, destination, parent: parent.into() };
+        let outcome = progress.scope(|| {
+            super::measure(&job);
+            run(&job, &|question, _| panic!("nothing to ask: {question:?}"))
+        });
+        assert_eq!(outcome.unwrap().done, ids.len());
+        let seen = engine.seen.lock().unwrap();
+        assert_eq!(seen.len(), 4, "three chunks and the end");
+        assert!(seen.iter().all(|reading| reading.percent().is_none_or(|percent| percent < 100.)), "{ids:?} to the server {to_server}: {seen:?}");
+        let mib = 1 << 20;
+        match (ids.len(), to_server) {
+            // Nothing of a known size: only the bytes so far, with no share to show.
+            (1, false) => {
+                assert_eq!(seen[..], [Reading::SoFar(0), Reading::SoFar(mib), Reading::SoFar(2 * mib), Reading::SoFar(3 * mib)]);
+                assert_eq!((progress.reading(), progress.reading().percent()), (Reading::SoFar(3 * mib), None));
+                assert_eq!(std::fs::metadata(scratch.0.join("Plan.docx")).unwrap().len(), 3 * mib);
+            }
+            // small.txt's 5 bytes are all done while the Doc is still to come: not 100%.
+            (2, false) => {
+                assert_eq!(seen[..2], [Reading::Measured { done: 5, total: 5, so_far: Some(0) }, Reading::Measured { done: 5, total: 5, so_far: Some(mib) }]);
+                assert_eq!(seen[0].percent(), Some(99.));
+            }
+            // The upload counts the staged Doc, so the share ends full only once it is sent.
+            _ => {
+                assert_eq!(progress.reading(), Reading::Measured { done: 3 * mib, total: 3 * mib, so_far: None });
+                assert!(server.file("Plan.docx").is_some_and(|bytes| bytes.len() == EXPORTED));
+            }
+        }
+    }
+}
