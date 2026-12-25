@@ -29,6 +29,9 @@ fn export(mime_type: &str, purpose: Purpose) -> Option<(&'static str, &'static s
 pub(super) struct Facts<'a> {
     /// The name Drive shows, made safe to display.
     pub name: &'a str,
+    /// The extension its own bytes need when `name` lacks it, as a shortcut
+    /// named `Paper` to `paper.pdf` needs `pdf`: apps are chosen by it.
+    pub extension: Option<&'a str>,
     pub mime_type: &'a str,
     pub can_download: bool,
     /// The types Google refused to convert it to for their size. Its 10 MB
@@ -38,7 +41,7 @@ pub(super) struct Facts<'a> {
 
 /// What an item gives for `purpose`: its own bytes, a conversion, or only its page in Drive.
 pub(super) fn represent(facts: &Facts<'_>, purpose: Purpose) -> Representation {
-    let own = |form| Representation { name: file_name(facts.name, None), mime_type: Some(facts.mime_type.to_string()), form };
+    let own = |form| Representation { name: file_name(facts.name, facts.extension), mime_type: Some(facts.mime_type.to_string()), form };
     if facts.mime_type == FOLDER {
         return own(Form::Own);
     }
@@ -69,6 +72,12 @@ pub(super) fn file_name(display: &str, extension: Option<&str>) -> String {
     #[cfg(windows)]
     let name = windows_safe(&name);
     name
+}
+
+/// The extension of a file name, such as `pdf` for `paper.pdf`: letters and
+/// digits after its last dot, which is neither first nor last.
+pub(super) fn extension_of(name: &str) -> Option<&str> {
+    name.rsplit_once('.').filter(|(stem, extension)| !stem.is_empty() && (1..=16).contains(&extension.len()) && extension.bytes().all(|byte| byte.is_ascii_alphanumeric())).map(|(_, extension)| extension)
 }
 
 fn has_extension(name: &str, extension: &str) -> bool {
@@ -109,7 +118,7 @@ mod tests {
     use super::*;
 
     fn facts<'a>(name: &'a str, mime_type: &'a str) -> Facts<'a> {
-        Facts { name, mime_type, can_download: true, too_large: &[] }
+        Facts { name, extension: None, mime_type, can_download: true, too_large: &[] }
     }
 
     #[test]
@@ -148,6 +157,14 @@ mod tests {
         assert_eq!(represent(&big, Purpose::Preview).form, Form::WebOnly(WebOnly::TooLargeToExport));
         assert_eq!(represent(&big, Purpose::Copy).form, Form::Export);
         assert_eq!(represent(&facts("Docs", FOLDER), Purpose::Copy).form, Form::Own);
+    }
+
+    #[test]
+    fn bytes_named_without_their_extension_get_it() {
+        let pdf = |name| Facts { extension: extension_of("paper.pdf"), ..facts(name, "application/pdf") };
+        assert_eq!(represent(&pdf("Paper"), Purpose::Copy).name, "Paper.pdf");
+        assert_eq!(represent(&pdf("Notes.PDF"), Purpose::Preview).name, "Notes.PDF", "one extension");
+        assert_eq!([extension_of("archive.tar.gz"), extension_of(".bashrc"), extension_of("v1."), extension_of("a.b c")], [Some("gz"), None, None, None]);
     }
 
     #[test]
