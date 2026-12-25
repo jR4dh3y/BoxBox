@@ -105,8 +105,6 @@ pub fn run(job: &Job, ask: &Ask) -> Result<Outcome> {
     let count = job.items.len();
     for (index, (source, item)) in job.items.iter().enumerate() {
         crate::progress::check()?;
-        // The folders the item is in: a shortcut back to one of them leads round in a circle.
-        run.walking = ancestors(source, &item.path);
         run.put(source, item, &job.parent, index + 1 < count)?;
     }
     Ok(run.outcome)
@@ -156,18 +154,6 @@ pub fn copy_out(source: &Arc<Api>, item: &FileInfo, folder: &Path) -> Result<Cop
     Ok(CopiedOut { path: fs::read_dir(folder)?.flatten().map(|entry| entry.path()).next(), left_out: left_out.into_inner() })
 }
 
-/// What tells apart each folder that holds `path`, outermost first.
-fn ancestors(api: &Api, path: &str) -> Vec<String> {
-    let mut prefix = String::new();
-    let mut found = Vec::new();
-    let segments: Vec<&str> = path.split('/').collect();
-    for segment in &segments[..segments.len().saturating_sub(1)] {
-        prefix = if prefix.is_empty() { segment.to_string() } else { format!("{prefix}/{segment}") };
-        found.extend(api.folder_identity(&prefix));
-    }
-    found
-}
-
 /// Answers kept by "Apply to all", one per kind of question.
 #[derive(Default)]
 struct Policy {
@@ -185,8 +171,10 @@ struct Run<'a> {
     outcome: Outcome,
     /// The destination is FAT or exFAT, so names lose what those refuse.
     fat: bool,
-    /// What names each folder being walked, outermost first, where the
-    /// provider can say: a folder met again is a circle of shortcuts.
+    /// What names each folder this copy has entered and not left, outermost
+    /// first, where the provider can say: one met again is a circle of
+    /// shortcuts. The folders above a chosen item do not count, so a chosen
+    /// shortcut to one of them copies it.
     walking: Vec<String>,
 }
 
