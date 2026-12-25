@@ -373,9 +373,19 @@ impl Workspace {
                 }
                 "Google".into()
             }
+            Storage::Bucket { bucket, reason, .. } | Storage::BucketPending { bucket, reason, .. } => {
+                details.push(("Route", crate::workspace::buckets::ROUTE.into()));
+                if !bucket.folder.is_empty() {
+                    details.push(("Folder", format!("/{}", bucket.folder)));
+                }
+                if let Some(reason) = reason {
+                    details.push(("Reason", reason.clone()));
+                }
+                "S3-compatible storage".into()
+            }
         };
-        // A whole server's device is its address.
-        let device_label = if matches!(storage, Storage::Server { .. }) { "Address" } else { "Device" };
+        // A whole server's device, and a bucket's, is its address.
+        let device_label = if matches!(storage, Storage::Server { .. } | Storage::Bucket { .. } | Storage::BucketPending { .. }) { "Address" } else { "Device" };
         if let Some(device) = info.device.clone().filter(|device| !device.is_empty()) {
             details.push((device_label, device));
         }
@@ -549,6 +559,10 @@ impl Workspace {
             crate::api::ProviderId::GoogleDrive { connection } => {
                 let rclone = self.desktop_settings.rclone_drives.iter().find(|location| location.id == connection);
                 return rclone.map_or_else(|| crate::workspace::google_drive::DIRECT_LABEL.into(), |location| crate::workspace::rclone_drives::label(&location.remote).into());
+            }
+            crate::api::ProviderId::Bucket { connection } => {
+                let saved = self.desktop_settings.buckets.iter().find(|bucket| bucket.id == connection);
+                return saved.map_or_else(|| "S3-compatible storage".into(), |bucket| bucket.label().into());
             }
             crate::api::ProviderId::Server { url } => url,
         };

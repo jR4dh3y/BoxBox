@@ -25,6 +25,7 @@ pub(crate) mod google_drive;
 pub(crate) mod drive_uploads;
 pub(crate) mod rclone_drives;
 pub(crate) mod drive_search;
+pub(crate) mod buckets;
 pub(crate) mod pending_open;
 pub(crate) mod overview;
 pub(crate) mod drag_drop;
@@ -393,7 +394,8 @@ pub struct Workspace {
     pub(crate) servers: servers::Servers,
     pub(crate) google_drives: google_drive::GoogleDrives,
     pub(crate) rclone: rclone_drives::RcloneDrives,
-    /// What each pane opens once a server, Google or rclone answers.
+    pub(crate) buckets: buckets::Buckets,
+    /// What each pane opens once a server, Google, rclone or bucket answers.
     pub(crate) pending_opens: pending_open::PendingOpens,
     /// The toolbar Refresh that was pressed last, while its icon turns.
     pub(crate) refreshing: Option<refreshing::Refreshing>,
@@ -478,8 +480,9 @@ pub struct Workspace {
     pub(crate) select_dismissed: Option<&'static str>,
     pub(crate) accent_field: Entity<TextField>,
     /// The settings dialogs' fields: first, second, the masked pairing code,
-    /// and an own Google client's ID and masked secret.
-    pub(crate) settings_fields: [Entity<TextField>; 5],
+    /// an own Google client's ID and masked secret, and a bucket's place,
+    /// name, keys and folder.
+    pub(crate) settings_fields: [Entity<TextField>; 12],
     /// A settings field to focus on the next render, once a dialog opens.
     pub(crate) pending_field_focus: Option<crate::ui::SettingsField>,
     /// The accent field holds text that is not a colour.
@@ -553,6 +556,13 @@ impl Workspace {
             cx.new(|cx| TextField::new("Paste token; it will not be saved", cx).masked()),
             cx.new(|cx| TextField::new("1234-abc.apps.googleusercontent.com", cx)),
             cx.new(|cx| TextField::new("Client secret", cx).masked()),
+            cx.new(|cx| TextField::new("http://192.168.1.10:9000", cx)),
+            cx.new(|cx| TextField::new("Account ID", cx)),
+            cx.new(|cx| TextField::new("Region", cx)),
+            cx.new(|cx| TextField::new("Bucket name", cx)),
+            cx.new(|cx| TextField::new("Access key ID", cx)),
+            cx.new(|cx| TextField::new("Secret access key", cx).masked()),
+            cx.new(|cx| TextField::new("Optional, such as photos/2024", cx)),
         ];
         let device_fields = [
             cx.new(|cx| TextField::new("User name", cx)),
@@ -606,6 +616,7 @@ impl Workspace {
             servers: Default::default(),
             google_drives: Default::default(),
             rclone: Default::default(),
+            buckets: Default::default(),
             pending_opens: Default::default(),
             refreshing: None,
             last_location,
@@ -726,6 +737,7 @@ impl Workspace {
         workspace.connect_servers(cx);
         workspace.connect_google_drives(cx);
         workspace.connect_rclone_drives(cx);
+        workspace.connect_buckets(cx);
         if first_run {
             workspace.offer_starting_point(cx);
         }
@@ -1186,7 +1198,7 @@ impl Workspace {
 
     /// Opens `path` on `api` in a pane, moving it to that provider if it is another.
     pub(crate) fn navigate_to(&mut self, target: PaneTarget, api: Arc<Api>, path: String, cx: &mut Context<Self>) {
-        // Going somewhere drops what the pane still waited for a server, Google or rclone to open.
+        // Going somewhere drops what the pane still waited for a server, Google, rclone or bucket to open.
         self.pending_opens.forget(target);
         self.trash_open = false;
         self.trash_error = None;
@@ -1250,10 +1262,11 @@ impl Workspace {
             self.folder_looks.invalidate_paths();
             if self.pane().is_at_root() {
                 self.load_drives(target, cx);
-                // The Overview lists every server's drives and every Google Drive's space too.
+                // The Overview lists every server's drives, every Google Drive's space and every bucket too.
                 self.refresh_servers(cx);
                 self.refresh_google_drives(cx);
                 self.refresh_rclone_drives(cx);
+                self.refresh_buckets(cx);
             } else {
                 self.load_pane(target, cx);
                 self.refresh_labels(target, cx);
@@ -1899,6 +1912,8 @@ mod google_drive_test;
 mod drive_search_test;
 #[cfg(all(test, target_os = "linux"))]
 mod google_drive_files_test;
+#[cfg(all(test, target_os = "linux"))]
+mod bucket_test;
 #[cfg(all(test, target_os = "linux"))]
 mod drive_uploads_test;
 #[cfg(all(test, target_os = "linux"))]

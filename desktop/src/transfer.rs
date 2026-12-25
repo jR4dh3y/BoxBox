@@ -17,7 +17,7 @@ use std::sync::Arc;
 
 use anyhow::{bail, Context as _, Result};
 
-use crate::api::{Api, FileInfo, Form, Purpose, Replace};
+use crate::api::{Api, FileInfo, Form, Purpose, Replace, Version};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Mode {
@@ -146,7 +146,7 @@ pub fn run(job: &Job, ask: &Ask) -> Result<Outcome> {
     let count = job.items.len();
     for (index, (source, item)) in job.items.iter().enumerate() {
         crate::progress::check()?;
-        run.put(source, item, &job.parent, index + 1 < count)?;
+        run.put(source, item, None, &job.parent, index + 1 < count)?;
     }
     Ok(run.outcome)
 }
@@ -255,9 +255,10 @@ impl Run<'_> {
     }
 
     /// Puts `item` into `parent` on the destination, asking about a taken name.
+    /// `listed` is the version its folder's listing saw, where the source names one.
     /// `more` is whether items of this kind may follow, so "Apply to all" helps.
-    fn put(&mut self, source: &Arc<Api>, item: &FileInfo, parent: &str, more: bool) -> Result<()> {
-        let Some(next) = self.put_step(source, item, parent, more)? else { return Ok(()) };
+    fn put(&mut self, source: &Arc<Api>, item: &FileInfo, listed: Option<Version>, parent: &str, more: bool) -> Result<()> {
+        let Some(next) = self.put_step(source, item, listed, parent, more)? else { return Ok(()) };
         match next.as_ref() {
             Descend::Walk { item, name } => self.walk_into(source, item, parent, name),
             Descend::Merge { item, target } => self.merge_into(source, item, target),
@@ -267,7 +268,7 @@ impl Run<'_> {
     /// Runs the non-recursive part of `put` in its own stack frame so its locals
     /// are freed before descending into a subfolder.
     #[inline(never)]
-    fn put_step(&mut self, source: &Arc<Api>, item: &FileInfo, parent: &str, more: bool) -> Result<Option<Box<Descend>>> {
+    fn put_step(&mut self, source: &Arc<Api>, item: &FileInfo, listed: Option<Version>, parent: &str, more: bool) -> Result<Option<Box<Descend>>> {
         let Some(item) = self.through_shortcut(source, item, more)? else { return Ok(None) };
         let representation = source.representation(&item, Purpose::Copy);
         if let Some(unavailable) = representation.unavailable() {
@@ -300,8 +301,8 @@ impl Run<'_> {
         let Some(existing) = self.attempt_value(&item.name, || job.destination.existing(parent, &name, item.is_dir))? else { return Ok(None) };
         let mut over = None;
         if let Some(existing) = existing {
-            let itself = same && (existing.path == item.path || same_local_file(source, &item.path, &existing.path));
-            // Moved to where it already is, perhaps by another path: nothing to do.
+            let itself = (same && (existing.path == item.path || same_local_file(source, &item.path, &existing.path))) || same_object(source, &item.path, self.dest(), &existing.path);
+            // Moved to where it already is, perhaps by another path or another saved bucket: nothing to do.
             if itself && self.job.mode == Mode::Move {
                 return Ok(None);
             }
@@ -316,13 +317,13 @@ impl Run<'_> {
                     self.outcome.skipped += 1;
                     return Ok(None);
                 }
-                // Where names can meet, Keep both adds a second item with the name.
-                Answer::Rename if !self.dest().capabilities().unique_names => {}
+                // Where a folder can hold two of a name, Keep both adds a second item with it.
+                Answer::Rename if self.dest().capabilities().duplicate_names => {}
                 Answer::Rename => name = self.free_name(parent, &name)?,
                 Answer::Replace if self.dest().capabilities().replace == Replace::NewVersion => over = Some(existing),
                 Answer::Replace => {
                     // Replacing `A` with `A/A` would delete the item before it is copied.
-                    let holds = same && contains(source, &existing.path, &item.path);
+                    let holds = (same && contains(source, &existing.path, &item.path)) || object_within(source, &item.path, self.dest(), &existing.path);
                     let replace = || {
                         anyhow::ensure!(!holds, "“{name}” is inside the folder it would replace");
                         job.destination.delete(&existing.path, true)
@@ -341,12 +342,14 @@ impl Run<'_> {
             }
         }
         // FAT needs every name inside checked too, a provider whose names can
-        // meet needs each one asked about, and a move by copying must not
-        // remove what arrived during it, so folders are walked there. Into
-        // one whose names can meet, each item is also its own step: Retry
-        // repeats a file, and the folder is made once.
-        let names_meet = !job.destination.capabilities().unique_names;
-        if item.is_dir && (self.fat || !source.capabilities().unique_names || names_meet || copies_to_move) {
+        // meet needs each one asked about when they leave it, and a move by
+        // copying must not remove what arrived during it, so folders are
+        // walked there; inside one bucket the provider moves every key, even
+        // those no path names. Into a provider whose names can meet, each
+        // item is also its own step: Retry repeats a file, and the folder is
+        // made once.
+        let names_meet = !same && !job.destination.capabilities().unique_names;
+        if item.is_dir && (self.fat || (!same && !source.capabilities().unique_names) || names_meet || copies_to_move) {
             return Ok(Some(Box::new(Descend::Walk { item, name })));
         }
         let fat = self.fat;
@@ -354,7 +357,9 @@ impl Run<'_> {
             Some(existing) => Landing::Over(existing),
             None => Landing::In(parent),
         };
-        match self.attempt_value(&item.name, || Self::transfer_one(job, fat, source, &item, &name, landing))? {
+        // A retry reads the file as it is then, not as it was listed.
+        let listed = std::cell::Cell::new(listed);
+        match self.attempt_value(&item.name, || Self::transfer_one(job, fat, source, &item, &name, landing, listed.take()))? {
             Some(Moved::Whole) => self.outcome.done += 1,
             Some(Moved::Walk) => return Ok(Some(Box::new(Descend::Walk { item, name }))),
             None => {}
@@ -460,7 +465,8 @@ impl Run<'_> {
     /// Whether `item` would go into `parent`, itself or inside it, which reports
     /// it as the item's failure.
     fn goes_into_itself(&mut self, source: &Arc<Api>, item: &FileInfo, parent: &str) -> Result<bool> {
-        if !same_provider(source, self.dest()) || !within(source, &item.path, parent) {
+        let inside = (same_provider(source, self.dest()) && within(source, &item.path, parent)) || object_within(self.dest(), parent, source, &item.path);
+        if !inside {
             return Ok(false);
         }
         let into_itself = || anyhow::bail!("“{}” cannot go inside itself", item.name);
@@ -473,9 +479,9 @@ impl Run<'_> {
         let Some(children) = self.list_merge_children(source, item, target)? else { return Ok(()) };
         let depth = self.walking.len();
         self.walking.push(source.folder_identity(&item.path));
-        for child in &children {
+        for (child, listed) in &children {
             crate::progress::check()?;
-            self.put(source, child, target, true)?;
+            self.put(source, child, listed.clone(), target, true)?;
         }
         self.walking.truncate(depth);
         // A moved folder is gone once everything left it, and only then: a
@@ -488,23 +494,23 @@ impl Run<'_> {
     }
 
     #[inline(never)]
-    fn list_merge_children(&mut self, source: &Arc<Api>, item: &FileInfo, target: &str) -> Result<Option<Vec<FileInfo>>> {
+    fn list_merge_children(&mut self, source: &Arc<Api>, item: &FileInfo, target: &str) -> Result<Option<Vec<(FileInfo, Option<Version>)>>> {
         let destination = self.job.destination.clone();
         let Some(children) = self.attempt_value(&item.name, || {
             require_real_folder(source, &item.path)?;
             require_real_folder(&destination, target)?;
             whole_listing(source, item)?;
-            source.list(&item.path)
+            source.list_versions(&item.path)
         })? else { return Ok(None) };
         // Bytes are counted only when they cross to another provider.
         if !source.is_local() && !same_provider(source, &destination) {
-            crate::progress::add_total(children.iter().filter(|child| !child.is_dir).map(|child| child.size).sum());
+            crate::progress::add_total(children.iter().filter(|(child, _)| !child.is_dir).map(|(child, _)| child.size).sum());
         }
         Ok(Some(children))
     }
 
     #[inline(never)]
-    fn finish_moved_folder(&mut self, source: &Arc<Api>, item: &FileInfo, children: &[FileInfo]) -> Result<bool> {
+    fn finish_moved_folder(&mut self, source: &Arc<Api>, item: &FileInfo, children: &[(FileInfo, Option<Version>)]) -> Result<bool> {
         crate::progress::check()?;
         let Some(left) = self.attempt_value(&item.name, || {
             require_real_folder(source, &item.path)?;
@@ -517,7 +523,7 @@ impl Run<'_> {
             }
             Ok(left)
         })? else { return Ok(false) };
-        let listed: HashSet<&str> = children.iter().map(|child| child.name.as_str()).collect();
+        let listed: HashSet<&str> = children.iter().map(|(child, _)| child.name.as_str()).collect();
         if left.iter().any(|name| !listed.contains(name.as_str())) {
             self.outcome.kept.push(item.name.clone());
         }
@@ -533,9 +539,9 @@ impl Run<'_> {
         if let Some(answer) = remembered.filter(|answer| *answer != Answer::Replace || replace.is_some()) {
             return Ok(answer);
         }
-        let keep_both = match capabilities.unique_names {
-            true => KeepBoth::Rename(self.free_name(parent, name)?),
-            false => KeepBoth::SameName,
+        let keep_both = match capabilities.duplicate_names {
+            false => KeepBoth::Rename(self.free_name(parent, name)?),
+            true => KeepBoth::SameName,
         };
         let question = Question::Conflict {
             name: name.to_string(),
@@ -606,8 +612,10 @@ impl Run<'_> {
         }
     }
 
-    /// One item, as `name`, where `landing` says.
-    fn transfer_one(job: &Job, fat: bool, source: &Arc<Api>, item: &FileInfo, name: &str, landing: Landing<'_>) -> Result<Moved> {
+    /// One item, as `name`, where `landing` says. A file moved from a
+    /// provider that tells versions apart reads the version `listed`, or
+    /// the one there now.
+    fn transfer_one(job: &Job, fat: bool, source: &Arc<Api>, item: &FileInfo, name: &str, landing: Landing<'_>, listed: Option<Version>) -> Result<Moved> {
         let dest = &job.destination;
         if same_provider(source, dest) {
             let Landing::In(parent) = landing else { bail!("a new version comes only from another provider") };
@@ -629,22 +637,29 @@ impl Run<'_> {
         }
         // A folder moved to another provider is walked (`put`), so only a file gets here to be removed.
         anyhow::ensure!(job.mode == Mode::Copy || !item.is_dir, "{} is a folder, which a move walks", item.name);
-        let copy = || Self::between_providers(job, fat, source, item, name, landing);
+        let read = match (job.mode, listed) {
+            (Mode::Copy, _) => None,
+            (Mode::Move, Some(version)) => Some(version),
+            (Mode::Move, None) => source.version(&item.path).with_context(|| format!("cannot download {}", item.name))?,
+        };
+        let copy = || Self::between_providers(job, fat, source, item, name, landing, read.as_ref());
         match job.mode {
             Mode::Copy => copy()?,
             // Across providers a move is a copy, then the original goes: to
-            // Trash where there is one, else for good. A copy into Google Drive
-            // is done only once Drive confirmed its size and MD5.
+            // Trash where there is one, else for good, and only while it is
+            // still the item or version read. A copy into Google Drive is done
+            // only once Drive confirmed its size and MD5.
             Mode::Move => move_by_copy(source, item, copy, || match source.capabilities().trash {
                 true => source.move_to_trash(&item.path).map(drop).with_context(|| format!("cannot move {} to Trash", item.name)),
-                false => source.delete(&item.path, true).with_context(|| format!("cannot delete {}", item.name)),
+                false => source.delete_original(&item.path, read.as_ref()).with_context(|| format!("cannot delete {}", item.name)),
             })?,
         }
         Ok(Moved::Whole)
     }
 
-    /// Copies `item` to another provider, as `name`, where `landing` says.
-    fn between_providers(job: &Job, fat: bool, source: &Arc<Api>, item: &FileInfo, name: &str, landing: Landing<'_>) -> Result<()> {
+    /// Copies `item` to another provider, as `name`, where `landing` says:
+    /// a file of the `version` a move read, where it names one.
+    fn between_providers(job: &Job, fat: bool, source: &Arc<Api>, item: &FileInfo, name: &str, landing: Landing<'_>, version: Option<&Version>) -> Result<()> {
         crate::progress::check()?;
         let dest = &job.destination;
         if item.is_dir {
@@ -662,7 +677,7 @@ impl Run<'_> {
             }
             for child in children {
                 let child_name = if fat { fat_safe(&child.name) } else { child.name.clone() };
-                Self::between_providers(job, fat, source, &child, &child_name, Landing::In(&inside))?;
+                Self::between_providers(job, fat, source, &child, &child_name, Landing::In(&inside), None)?;
             }
             return Ok(());
         }
@@ -679,7 +694,7 @@ impl Run<'_> {
             None => {
                 // Under the name it gets, which is safe and has its type's extension.
                 let named = FileInfo { name: name.to_string(), ..item.clone() };
-                let download = || source.download(&named, &stage);
+                let download = || source.download_version(&named, version, &stage);
                 let downloaded = match dest.is_local() {
                     true => download(),
                     false => crate::progress::uncounted(download),
@@ -769,6 +784,21 @@ fn same_local_file(api: &Api, left: &str, right: &str) -> bool {
     identity(left).is_some_and(|left| identity(right) == Some(left))
 }
 
+/// Whether `path` on `source` and `other` on `destination` are one object,
+/// which two saved buckets can reach by two paths.
+fn same_object(source: &Api, path: &str, destination: &Api, other: &str) -> bool {
+    source.object_location(path).is_some_and(|here| destination.object_location(other) == Some(here))
+}
+
+/// Whether the object or folder `path` on `source` is the folder `folder`
+/// on `destination` or lies inside it, by where they really are.
+fn object_within(source: &Api, path: &str, destination: &Api, folder: &str) -> bool {
+    match (source.object_location(path), destination.object_location(folder)) {
+        (Some(item), Some(folder)) => item.within(&folder),
+        _ => false,
+    }
+}
+
 /// The device and file number of an entry, not following a final link.
 #[cfg(target_os = "linux")]
 fn entry_identity(path: &std::path::Path) -> Option<(u64, u64)> {
@@ -795,11 +825,11 @@ enum Landing<'a> {
 }
 
 /// Where a folder made in `parent` as `name` is: by its name on a
-/// filesystem or server, by the ID Google Drive gave it.
+/// filesystem, server or bucket, by the ID Google Drive gave it.
 fn made_path(dest: &Api, parent: &str, name: &str, made: FileInfo) -> String {
-    match dest.capabilities().unique_names {
-        true => join(parent, name),
-        false => made.path,
+    match dest.capabilities().duplicate_names {
+        false => join(parent, name),
+        true => made.path,
     }
 }
 
@@ -1148,7 +1178,7 @@ mod tests {
         let ask = |question, _| panic!("unexpected question: {question:?}");
         let mut run = Run { job: &job, ask: &ask, policy: Policy::default(), outcome: Outcome::default(), fat: true, walking: Vec::new() };
         let (source, item) = &job.items[0];
-        run.put(source, item, &job.parent, false).unwrap();
+        run.put(source, item, None, &job.parent, false).unwrap();
         assert!(root.0.join("dst/docs/sub/notes.txt").is_file());
         assert!(!root.0.join("src/docs").exists());
     }

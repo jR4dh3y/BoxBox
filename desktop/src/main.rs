@@ -1,7 +1,8 @@
 #![cfg_attr(all(windows, not(debug_assertions), not(test)), windows_subsystem = "windows")]
 
 //! Native BoxBox desktop with direct local filesystem access, remote HTTP
-//! connections, and Google Drive reached from this computer.
+//! connections, and Google Drive and S3-compatible buckets reached from this
+//! computer.
 
 mod api;
 mod assets;
@@ -53,6 +54,7 @@ mod library;
 mod quick_look;
 mod rclone;
 mod root;
+mod s3;
 mod search;
 mod share_status;
 #[cfg_attr(windows, path = "windows/secrets.rs")]

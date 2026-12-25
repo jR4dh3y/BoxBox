@@ -425,7 +425,7 @@ fn a_folder_nested_ten_thousand_deep_stops_at_the_cap_and_the_copy_goes_on() {
         };
         let mut walk = super::Run { job: &job, ask: &ask, policy: super::Policy::default(), outcome: super::Outcome::default(), fat: false, walking: Vec::new() };
         for (source, item) in &job.items {
-            walk.put(source, item, &job.parent, true).unwrap();
+            walk.put(source, item, None, &job.parent, true).unwrap();
         }
         assert!(walk.walking.is_empty(), "every level was left: {}", walk.walking.len());
         let outcome = walk.outcome;

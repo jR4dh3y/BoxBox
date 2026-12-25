@@ -16,6 +16,7 @@ fn copy(choice: Choice) -> (&'static str, &'static str, &'static str, &'static s
         Choice::LocalFiles => ("starting-local", "monitor", "Use local files", "Browse files on this computer."),
         Choice::Server => ("starting-server", "server", "Pair a BoxBox server", "Access files on your home server."),
         Choice::GoogleDrive => ("starting-google", "cloud", "Connect Google Drive", "Browse, search and download directly from Google."),
+        Choice::Bucket => ("starting-bucket", "database", "S3-compatible storage", "Browse and copy files in a bucket on Amazon S3, R2, B2, Wasabi or MinIO."),
     }
 }
 

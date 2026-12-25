@@ -19,7 +19,7 @@ use crate::api::Api;
 use crate::google::fake::{FakeServer, Reply};
 use crate::google::Client;
 use crate::rclone::fake::FakeRclone;
-use crate::settings_state::{DesktopSettings, GoogleSignIn, RcloneLocation, SettingsDialog, StartingPoint};
+use crate::settings_state::{BucketDialog, DesktopSettings, GoogleSignIn, RcloneLocation, SettingsDialog, StartingPoint};
 
 fn card(view: &Entity<Workspace>, cx: &mut VisualTestContext) -> Option<StartingPointCard> {
     view.read_with(cx, |workspace, _| workspace.starting_point.map(|open| open.card))
@@ -65,6 +65,7 @@ fn a_first_launch_shows_the_card_and_the_next_one_does_not(cx: &mut TestAppConte
     let (view, cx, fixture) = first_launch(cx, &["a.txt"]);
     assert_eq!(card(&view, cx), Some(StartingPointCard::FirstRun));
     assert!(shown(cx, "starting-local") && shown(cx, "starting-server") && shown(cx, "starting-skip"));
+    assert!(!shown(cx, "starting-bucket"), "a bucket is added later, from Add location");
     assert_eq!(saved(), StartingPoint::Unanswered);
     // The folder is listed behind it.
     assert_eq!(names(&view, cx), ["a.txt"]);
@@ -239,6 +240,7 @@ fn only_a_profile_without_settings_files_is_new() {
         ("a saved server", Some((File::Desktop, r#"{"starting_point":"unanswered","connections":[{"id":"a1","name":"nas","url":"http://nas:8080"}]}"#)), StartingPoint::Answered),
         ("a saved Google account", Some((File::Desktop, r#"{"starting_point":"unanswered","google_drives":[{"id":"g1","account_email":"ann@example.com","client_id":"id"}]}"#)), StartingPoint::Answered),
         ("a saved rclone location", Some((File::Desktop, r#"{"starting_point":"unanswered","rclone_drives":[{"id":"r1","remote":"Personal Drive"}]}"#)), StartingPoint::Answered),
+        ("a saved bucket", Some((File::Desktop, r#"{"starting_point":"unanswered","buckets":[{"id":"b1","service":{"kind":"r2","account_id":"0123abcd"},"bucket":"photos","folder":"","access_key_id":"AKID"}]}"#)), StartingPoint::Answered),
     ];
     for (profile, file, expected) in cases {
         let _config = TestConfig::fresh(folder.join("config"));
@@ -280,6 +282,23 @@ fn add_location_reopens_the_choices_with_close(cx: &mut TestAppContext) {
     settle(cx);
     view.read_with(cx, |workspace, _| assert!(matches!(workspace.settings_panel.dialog, Some(SettingsDialog::EditConnection { index: None }))));
     assert_eq!(saved(), StartingPoint::Answered);
+
+    // S3-compatible storage opens Add bucket, empty.
+    view.update(cx, |workspace, cx| {
+        workspace.settings_open = false;
+        workspace.settings_panel.dialog = None;
+        cx.notify();
+    });
+    click(cx, "sidebar-add-location");
+    settle(cx);
+    click(cx, "starting-bucket");
+    settle(cx);
+    view.read_with(cx, |workspace, _| {
+        assert_eq!(workspace.starting_point, None);
+        assert!(workspace.settings_open && workspace.settings_section == SettingsSection::Connections);
+        assert!(matches!(&workspace.settings_panel.dialog, Some(SettingsDialog::Bucket(BucketDialog { editing: None, .. }))));
+    });
+    assert!(shown(cx, "settings-bucket-region") && shown(cx, "settings-bucket-name"));
 }
 
 /// Whether the last look for rclone has answered.

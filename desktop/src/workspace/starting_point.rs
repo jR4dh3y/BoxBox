@@ -1,5 +1,6 @@
 //! "Choose a starting point": the card the first launch on a profile opens
-//! with, and Add location in the sidebar, which offers the same places later.
+//! with, and Add location in the sidebar, which offers the same places later,
+//! and a bucket.
 //! Whether the card was answered is read with the desktop settings at launch
 //! and saved with them.
 
@@ -29,7 +30,7 @@ pub fn bind_keys(cx: &mut App) {
 pub(crate) enum StartingPointCard {
     /// The first launch: Use local files and Skip for now as well.
     FirstRun,
-    /// Add location: only places to add, and Close.
+    /// Add location: only places to add, S3-compatible storage too, and Close.
     AddLocation,
 }
 
@@ -39,6 +40,7 @@ pub(crate) enum Choice {
     LocalFiles,
     Server,
     GoogleDrive,
+    Bucket,
 }
 
 /// The open card, and the choice the keyboard is on.
@@ -83,12 +85,14 @@ impl Workspace {
         cx.notify();
     }
 
-    /// What `card` offers, top to bottom.
+    /// What `card` offers, top to bottom. Only Add location offers a bucket.
     pub(crate) fn starting_choices(&self, card: StartingPointCard) -> Vec<Choice> {
-        let local = (card == StartingPointCard::FirstRun).then_some(Choice::LocalFiles);
+        let first_run = card == StartingPointCard::FirstRun;
         let remotes = self.rclone.offered(&self.desktop_settings.rclone_drives);
         let google = self.google_drives.connect_offered(&remotes).then_some(Choice::GoogleDrive);
-        local.into_iter().chain([Choice::Server]).chain(google).collect()
+        let local = first_run.then_some(Choice::LocalFiles);
+        let bucket = (!first_run).then_some(Choice::Bucket);
+        local.into_iter().chain([Choice::Server]).chain(google).chain(bucket).collect()
     }
 
     /// Whether the card is open with no dialog over it, so its keys are its own.
@@ -138,6 +142,7 @@ impl Workspace {
             Choice::LocalFiles => {}
             Choice::Server => self.open_add_server(cx),
             Choice::GoogleDrive => self.open_google_sign_in(None, cx),
+            Choice::Bucket => self.open_bucket_dialog(None, None, cx),
         }
     }
 

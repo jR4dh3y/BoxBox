@@ -1,19 +1,22 @@
 //! The Overview: every drive the window can open, in one list that the cards,
 //! the table, the sidebar and the status bar share. This computer's drives and
 //! devices come first, then each paired server's drives, as if they were local,
-//! then each Google Drive this computer signs in to itself.
+//! then each Google Drive this computer signs in to itself, then each bucket
+//! it reaches itself.
 
 use std::sync::Arc;
 
 use gpui::{Context, Window};
 
+use crate::api::bucket::ROOT as BUCKET_ROOT;
 use crate::api::drive::MY_DRIVE;
 use crate::api::{Api, DriveStats, MountPoint};
 use crate::components::skeleton::Wait;
 use crate::components::{DriveInfo, DriveState, Usage};
 use crate::devices::{Kind, State, Volume};
 use crate::pane::Load;
-use crate::settings_state::{DriveConnection, RcloneLocation, ServerConnection};
+use crate::settings_state::{BucketConnection, DriveConnection, RcloneLocation, ServerConnection};
+use crate::workspace::buckets::{self, BucketState};
 use crate::workspace::google_drive::{self, DIRECT_LABEL};
 use crate::workspace::rclone_drives::{self, RcloneState};
 use crate::workspace::servers::{RememberedDrive, ServerState};
@@ -58,6 +61,10 @@ pub(crate) enum Storage {
     /// A location whose remote is not open: connecting, gone from rclone,
     /// or unreachable, with the reason.
     RcloneLocation { location: RcloneLocation, status: &'static str, reason: Option<String> },
+    /// An S3-compatible bucket whose key is read; `reason` says why it did not answer the last check.
+    Bucket { bucket: BucketConnection, api: Arc<Api>, reason: Option<String> },
+    /// A bucket being checked, or with no key here.
+    BucketPending { bucket: BucketConnection, status: &'static str, reason: Option<String> },
 }
 
 pub(crate) fn volume_glyph(volume: &Volume) -> &'static str {
@@ -93,6 +100,7 @@ impl Storage {
     pub(crate) fn route(&self) -> Option<String> {
         match self {
             Storage::GoogleDrive { .. } | Storage::GoogleAccount { .. } | Storage::RcloneDrive { .. } | Storage::RcloneLocation { .. } => Some(google_drive::DIRECT_ROUTE.into()),
+            Storage::Bucket { .. } | Storage::BucketPending { .. } => Some(buckets::ROUTE.into()),
             _ => self.via().map(|server| format!("Your files pass through {server}. It needs to be online.")),
         }
     }
@@ -209,6 +217,8 @@ impl Storage {
                 device: None,
                 fs_type: None,
             },
+            Storage::Bucket { bucket, reason, .. } => bucket_info(bucket, if reason.is_some() { "Can’t connect" } else { "Connected" }),
+            Storage::BucketPending { bucket, status, .. } => bucket_info(bucket, status),
         }
     }
 
@@ -219,7 +229,9 @@ impl Storage {
             Storage::Drive(drive) => Arc::ptr_eq(api, &workspace.home.api) && under(&drive.name),
             Storage::ServerDrive { api: server, drive, .. } => Arc::ptr_eq(api, server) && under(&drive.name),
             Storage::GoogleDrive { api: account, .. } | Storage::RcloneDrive { api: account, .. } => Arc::ptr_eq(api, account) && under(MY_DRIVE),
-            Storage::Volume(_) | Storage::Server { .. } | Storage::Remembered { .. } | Storage::GoogleAccount { .. } | Storage::RcloneLocation { .. } => false,
+            // A check makes a new `Api`; panes keep the one they opened with.
+            Storage::Bucket { api: bucket, .. } => api.identity() == bucket.identity() && under(BUCKET_ROOT),
+            Storage::Volume(_) | Storage::Server { .. } | Storage::Remembered { .. } | Storage::GoogleAccount { .. } | Storage::RcloneLocation { .. } | Storage::BucketPending { .. } => false,
         }
     }
 }
@@ -284,6 +296,15 @@ impl Workspace {
             };
             storage.push(Storage::RcloneLocation { location: location.clone(), status, reason });
         }
+        for bucket in &self.desktop_settings.buckets {
+            let pending = |status, reason| Storage::BucketPending { bucket: bucket.clone(), status, reason };
+            storage.push(match self.buckets.state(&bucket.id) {
+                Some(BucketState::Connected(api)) => Storage::Bucket { bucket: bucket.clone(), api: api.clone(), reason: None },
+                Some(BucketState::Unreachable { api, reason }) => Storage::Bucket { bucket: bucket.clone(), api: api.clone(), reason: Some(reason.clone()) },
+                Some(BucketState::Checking(_)) | None => pending("Connecting…", None),
+                Some(BucketState::NoKey(reason)) => pending("Needs its secret access key", Some(reason.clone())),
+            });
+        }
         Some(storage)
     }
 
@@ -301,7 +322,22 @@ impl Workspace {
             Storage::GoogleDrive { api, .. } | Storage::RcloneDrive { api, .. } => self.navigate_to(self.active_pane, api, MY_DRIVE.to_string(), cx),
             Storage::GoogleAccount { account, .. } => self.open_google_drive(account, cx),
             Storage::RcloneLocation { location, .. } => self.open_rclone_drive(location, cx),
+            Storage::Bucket { api, .. } => self.navigate_to(self.active_pane, api, BUCKET_ROOT.to_string(), cx),
+            Storage::BucketPending { bucket, .. } => self.open_bucket(bucket, cx),
         }
+    }
+}
+
+/// A bucket's card: "〈bucket〉 · S3", its provider, and its endpoint.
+fn bucket_info(bucket: &BucketConnection, status: &str) -> DriveInfo {
+    DriveInfo {
+        name: bucket.label().into(),
+        glyph: "database",
+        state: DriveState::Status { status: status.to_string().into(), size: None },
+        read_only: false,
+        origin: Some(bucket.service.kind().name().into()),
+        device: bucket.host(),
+        fs_type: None,
     }
 }
 
