@@ -11,14 +11,28 @@ pub(crate) struct Twin {
     pub owner: Option<String>,
     /// The end of its ID, when time, size and owner all match another's.
     pub id: Option<String>,
+    /// Which of its modified time and size the hint shows first.
+    pub lead: Lead,
+}
+
+/// The one of an item's modified time and size that differs from its
+/// twins', when only one does.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Lead {
+    Time,
+    Size,
 }
 
 impl Twin {
-    /// The small hint beside the name: "2 Jan 2026, 14:03 · 12 KB · Ann · ID …a1b2".
+    /// The small hint beside the name, what tells it apart first, since a
+    /// tile shows only its start: "ID …a1b2 · Ann · 2 Jan 2026, 14:03 · 12 KB".
     pub(crate) fn hint(&self, item: &crate::api::FileInfo) -> String {
-        let mut parts = shown(item.mod_time, (!item.is_dir).then_some(item.size));
-        parts.extend(self.owner.clone());
-        parts.extend(self.id.as_ref().map(|id| format!("ID …{id}")));
+        let mut parts: Vec<String> = self.id.iter().map(|id| format!("ID …{id}")).chain(self.owner.clone()).collect();
+        let mut facts = shown(item.mod_time, (!item.is_dir).then_some(item.size));
+        if self.lead == Lead::Size {
+            facts.reverse();
+        }
+        parts.extend(facts);
         parts.join(" · ")
     }
 }
@@ -64,7 +78,10 @@ pub(super) fn twins(entries: &[Entry<'_>]) -> HashMap<String, Twin> {
                 .collect();
             let owner = owners_differ.then(|| entry.owner.to_string()).filter(|owner| !owner.is_empty());
             let id = (!alike.is_empty()).then(|| short_id(entry.id, &alike));
-            twins.insert(entry.id.to_string(), Twin { owner, id });
+            // The size leads when every twin reads the same time.
+            let same_time = hints.iter().all(|other| other[0] == hint[0]);
+            let lead = if same_time && entry.size.is_some() { Lead::Size } else { Lead::Time };
+            twins.insert(entry.id.to_string(), Twin { owner, id, lead });
         }
     }
     twins
@@ -103,12 +120,12 @@ mod tests {
             entry("gggg9999", "copy.txt", 1, 10, "Ann"),
         ];
         let twins = twins(&entries);
-        assert_eq!(twins["aaaa1111"], Twin { owner: None, id: None }, "the time tells them apart");
+        assert_eq!(twins["aaaa1111"], Twin { owner: None, id: None, lead: Lead::Time }, "the time tells them apart");
         assert!(!twins.contains_key("cccc3333"), "a name of its own needs no hint");
-        assert_eq!(twins["eeee4444"], Twin { owner: Some("Bo".into()), id: None }, "the owner differs");
+        assert_eq!(twins["eeee4444"], Twin { owner: Some("Bo".into()), id: None, lead: Lead::Size }, "the owner differs");
         assert_eq!(twins["dddd4444"].owner.as_deref(), Some("Ann"));
         // Everything matches, and the last four letters too, so the end grows.
-        assert_eq!(twins["ffff9999"], Twin { owner: None, id: Some("f9999".into()) });
+        assert_eq!(twins["ffff9999"], Twin { owner: None, id: Some("f9999".into()), lead: Lead::Size });
         assert_eq!(twins["gggg9999"].id.as_deref(), Some("g9999"));
     }
 
@@ -128,7 +145,7 @@ mod tests {
         let file = |entry: &Entry<'_>| crate::api::FileInfo { name: entry.name.into(), path: format!("my-drive/{}", entry.id), size: entry.size.unwrap(), is_dir: false, hidden: crate::api::Hidden::No, mod_time: entry.modified };
         let hints: Vec<String> = entries.iter().map(|entry| found[entry.id].hint(&file(entry))).collect();
         assert_ne!(hints[0], hints[1]);
-        assert!(hints[0].ends_with("1.91 MB · ID …ad-1") && hints[1].ends_with("1.91 MB · ID …ad-2"), "{hints:?}");
+        assert!(hints[0].starts_with("ID …ad-1 · ") && hints[1].starts_with("ID …ad-2 · "), "{hints:?}");
         // A folder's hint has no size, so a folder and a file of its name differ by that.
         let folder = Entry { id: "folder-1", name: "photo.jpg", modified: Some(MINUTE), size: None, owner: "Ann" };
         let mixed = twins(&[folder, entry("photo-1", "photo.jpg", MINUTE, 0, "Ann")]);
@@ -136,9 +153,17 @@ mod tests {
     }
 
     #[test]
-    fn the_hint_names_time_size_owner_and_id() {
-        let item = crate::api::FileInfo { name: "a".into(), path: "my-drive/x".into(), size: 2048, is_dir: false, hidden: crate::api::Hidden::No, mod_time: None };
-        let twin = Twin { owner: Some("Bo".into()), id: Some("a1b2".into()) };
-        assert_eq!(twin.hint(&item), "— · 2 KB · Bo · ID …a1b2");
+    fn the_hint_leads_with_what_tells_it_apart() {
+        let item = crate::api::FileInfo { name: "a".into(), path: "my-drive/x".into(), size: 2048, is_dir: false, hidden: crate::api::Hidden::No, mod_time: Some(MINUTE) };
+        let twin = |owner: Option<&str>, id: Option<&str>, lead| Twin { owner: owner.map(Into::into), id: id.map(Into::into), lead };
+        let time = crate::format::full_date(Some(MINUTE));
+        assert_eq!(twin(Some("Bo"), Some("a1b2"), Lead::Time).hint(&item), format!("ID …a1b2 · Bo · {time} · 2 KB"));
+        assert_eq!(twin(Some("Bo"), None, Lead::Size).hint(&item), format!("Bo · 2 KB · {time}"));
+        assert_eq!(twin(None, None, Lead::Size).hint(&item), format!("2 KB · {time}"), "the same time: the size first");
+        assert_eq!(twin(None, None, Lead::Time).hint(&item), format!("{time} · 2 KB"));
+
+        // Worked out from the folder: time first where it differs, size where only it does.
+        let found = twins(&[entry("one", "a.pdf", MINUTE, 10, "Ann"), entry("two", "a.pdf", MINUTE, 5_000, "Ann"), entry("three", "b.pdf", MINUTE, 10, "Ann"), entry("four", "b.pdf", MINUTE + 120_000, 10, "Ann")]);
+        assert_eq!((found["one"].lead, found["three"].lead), (Lead::Size, Lead::Time));
     }
 }

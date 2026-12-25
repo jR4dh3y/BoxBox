@@ -24,6 +24,8 @@ mod sidebar;
 pub mod skeleton;
 mod text_field;
 mod tile_label;
+#[cfg(test)]
+pub(crate) use tile_label::fit_start;
 mod toast;
 mod toggle;
 mod tooltip;
