@@ -50,17 +50,12 @@ fn find(path: Option<OsString>, installed: &[PathBuf]) -> Option<PathBuf> {
     candidates.filter(|candidate| runnable(candidate)).find_map(usable)
 }
 
-/// The program to start for what was found, when it is safe to.
+/// The program to start for what was found, when it is safe to: its real
+/// path, which is what was checked.
 fn usable(found: PathBuf) -> Option<PathBuf> {
     #[cfg(windows)]
     let found = unshimmed(found)?;
-    match super::trust::refusal(&found) {
-        None => Some(found),
-        Some(why) => {
-            log::info!("not starting {}: {why}", found.display());
-            None
-        }
-    }
+    super::trust::trusted(&found).map_err(|why| log::info!("not starting {}: {why}", found.display())).ok()
 }
 
 fn runnable(path: &std::path::Path) -> bool {
@@ -102,13 +97,18 @@ fn installed() -> Vec<PathBuf> {
 #[cfg(any(windows, test))]
 fn unshimmed(found: PathBuf) -> Option<PathBuf> {
     let shim = found.with_extension("shim");
-    if shim.exists() {
-        if let Some(why) = super::trust::refusal(&shim) {
-            log::info!("not following {}: {why}", shim.display());
-            return None;
-        }
-    }
-    let scoop = std::fs::read_to_string(&shim).ok().and_then(|text| shim_target(&text));
+    let scoop = if shim.exists() {
+        let trusted_shim = match super::trust::trusted(&shim) {
+            Ok(real) => real,
+            Err(why) => {
+                log::info!("not following {}: {why}", shim.display());
+                return None;
+            }
+        };
+        std::fs::read_to_string(&trusted_shim).ok().and_then(|text| shim_target(&text))
+    } else {
+        None
+    };
     let real = scoop.or_else(|| chocolatey_target(&found)).filter(|path| path.is_absolute() && runnable(path));
     Some(real.unwrap_or(found))
 }

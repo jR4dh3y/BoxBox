@@ -5,7 +5,7 @@
 //! add anything beside it (such as a library it would load), or take away
 //! a folder on the way to it.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 /// What anyone but the system, administrators and this user may do to one
 /// file or folder.
@@ -58,24 +58,41 @@ fn unsafe_folder<'a>(folder: &'a Path, guard: &impl Fn(&Path) -> Option<Guard>) 
     steps.map(|(path, step)| (path, guard(path).is_some_and(|read| safe(step, read)))).find(|(_, safe)| !safe).map(|(path, _)| path)
 }
 
-/// Why the program at `found` must not be started, or `None` when it is
-/// safe. Its real path is checked, and for a link also the folder the link
-/// is in, so nobody else can point it elsewhere.
-pub(super) fn refusal(found: &Path) -> Option<String> {
-    let changeable = |path: &Path| format!("{} can be changed by other users", path.display());
-    let Ok(real) = std::fs::canonicalize(found) else { return Some("it cannot be found".into()) };
-    if let Some(path) = unsafe_step(&real, &guard) {
-        return Some(changeable(path));
+/// The program to start for what was found: its real path, once neither
+/// it nor a folder on the way to it can be changed by anyone else, so it
+/// is still what was checked when it starts; else why not. A link must lead
+/// to a program of its own name, so one that others can point elsewhere
+/// cannot start another program.
+pub(super) fn trusted(found: &Path) -> Result<PathBuf, String> {
+    let real = std::fs::canonicalize(found).map_err(|_| "it cannot be found".to_string())?;
+    let real = launchable(real);
+    let name = |path: &Path| path.file_name().map(|name| name.to_string_lossy().to_lowercase());
+    if name(&real) != name(found) {
+        return Err(format!("it leads to {}", real.display()));
     }
-    let Some(Ok(folder)) = found.parent().map(std::fs::canonicalize) else { return Some("its folder cannot be found".into()) };
-    if real.parent() == Some(folder.as_path()) {
-        return None;
+    match unsafe_step(&real, &guard) {
+        Some(path) => Err(format!("{} can be changed by other users", path.display())),
+        None => Ok(real),
     }
-    unsafe_folder(&folder, &guard).map(changeable)
 }
 
-/// Who may change `path`, from its owner and mode. Group write counts only
-/// for a group other than root's and the owner's own private one.
+/// A real path as Windows starts programs from: without the `\\?\` that
+/// canonical paths carry, which `C:\…` does not need.
+#[cfg(windows)]
+fn launchable(real: PathBuf) -> PathBuf {
+    match real.to_str().and_then(|text| text.strip_prefix(r"\\?\")) {
+        Some(rest) if rest.as_bytes().get(1) == Some(&b':') => PathBuf::from(rest),
+        _ => real,
+    }
+}
+
+#[cfg(not(windows))]
+fn launchable(real: PathBuf) -> PathBuf {
+    real
+}
+
+/// Who may change `path`, from its owner and mode. Group write counts
+/// unless the group is this user's private one.
 #[cfg(unix)]
 fn guard(path: &Path) -> Option<Guard> {
     use std::os::unix::fs::MetadataExt as _;
@@ -83,7 +100,7 @@ fn guard(path: &Path) -> Option<Guard> {
     // SAFETY: geteuid cannot fail and has no side effects.
     let me = unsafe { libc::geteuid() };
     let mode = metadata.mode();
-    let writes = mode & 0o002 != 0 || (mode & 0o020 != 0 && !own_group(metadata.gid(), metadata.uid()));
+    let writes = mode & 0o002 != 0 || (mode & 0o020 != 0 && !accounts::private_group(metadata.gid()));
     let folder = metadata.is_dir();
     // In a sticky folder, such as /tmp, only an entry's owner may remove it.
     let sticky = mode & 0o1000 != 0;
@@ -91,36 +108,90 @@ fn guard(path: &Path) -> Option<Guard> {
     Some(Guard { trusted_owner: metadata.uid() == 0 || metadata.uid() == me, others })
 }
 
-/// Whether `gid` is root's group, or `owner`'s own private group: its
-/// primary group, with no other members, as user private groups are.
+/// Accounts and groups, as the system's user database lists them.
 #[cfg(unix)]
-fn own_group(gid: u32, owner: u32) -> bool {
+mod accounts {
     use std::ffi::CStr;
-    if gid == 0 {
-        return true;
+    use std::sync::Mutex;
+
+    #[derive(Clone, Debug)]
+    pub(super) struct Account {
+        pub name: Vec<u8>,
+        pub uid: u32,
+        /// Its primary group.
+        pub gid: u32,
     }
-    let mut buffer = vec![0u8; 16 * 1024];
-    // SAFETY: both records and their strings live in `buffer`, which outlives every read of them below.
-    unsafe {
-        let mut user: libc::passwd = std::mem::zeroed();
-        let mut found = std::ptr::null_mut();
-        if libc::getpwuid_r(owner, &mut user, buffer.as_mut_ptr().cast(), buffer.len(), &mut found) != 0 || found.is_null() || user.pw_gid != gid {
-            return false;
-        }
-        let name = CStr::from_ptr(user.pw_name).to_owned();
-        let mut group: libc::group = std::mem::zeroed();
-        let mut found = std::ptr::null_mut();
-        if libc::getgrgid_r(gid, &mut group, buffer.as_mut_ptr().cast(), buffer.len(), &mut found) != 0 || found.is_null() {
-            return false;
-        }
-        let mut member = group.gr_mem;
-        while !member.is_null() && !(*member).is_null() {
-            if CStr::from_ptr(*member) != name.as_c_str() {
-                return false;
+
+    pub(super) struct Group {
+        pub name: Vec<u8>,
+        pub members: Vec<Vec<u8>>,
+    }
+
+    /// Whether group `gid` is `me`'s private group, so that only `me` may
+    /// write through it: named after `me`, its primary group, with no
+    /// member but `me`, and no other account's primary group.
+    pub(super) fn is_private(gid: u32, me: &Account, group: &Group, accounts: &[Account]) -> bool {
+        gid == me.gid && group.name == me.name && group.members.iter().all(|member| *member == me.name) && accounts.iter().all(|account| account.gid != gid || account.uid == me.uid)
+    }
+
+    /// `is_private` for this user, from the user database. What cannot be read is not private.
+    pub(super) fn private_group(gid: u32) -> bool {
+        // SAFETY: geteuid cannot fail and has no side effects.
+        let Some(me) = user(unsafe { libc::geteuid() }) else { return false };
+        let Some(group) = group(gid) else { return false };
+        is_private(gid, &me, &group, &every_account())
+    }
+
+    fn user(uid: u32) -> Option<Account> {
+        let mut buffer = vec![0u8; 16 * 1024];
+        // SAFETY: the record's strings live in `buffer`, which outlives their reads here.
+        unsafe {
+            let mut record: libc::passwd = std::mem::zeroed();
+            let mut found = std::ptr::null_mut();
+            if libc::getpwuid_r(uid, &mut record, buffer.as_mut_ptr().cast(), buffer.len(), &mut found) != 0 || found.is_null() {
+                return None;
             }
-            member = member.add(1);
+            Some(Account { name: CStr::from_ptr(record.pw_name).to_bytes().to_vec(), uid: record.pw_uid, gid: record.pw_gid })
         }
-        true
+    }
+
+    fn group(gid: u32) -> Option<Group> {
+        let mut buffer = vec![0u8; 64 * 1024];
+        // SAFETY: as in `user`; the member list ends with a null pointer.
+        unsafe {
+            let mut record: libc::group = std::mem::zeroed();
+            let mut found = std::ptr::null_mut();
+            if libc::getgrgid_r(gid, &mut record, buffer.as_mut_ptr().cast(), buffer.len(), &mut found) != 0 || found.is_null() {
+                return None;
+            }
+            let mut members = Vec::new();
+            let mut member = record.gr_mem;
+            while !member.is_null() && !(*member).is_null() {
+                members.push(CStr::from_ptr(*member).to_bytes().to_vec());
+                member = member.add(1);
+            }
+            Some(Group { name: CStr::from_ptr(record.gr_name).to_bytes().to_vec(), members })
+        }
+    }
+
+    /// Every account, with `getpwent`, which keeps one cursor for the whole process.
+    fn every_account() -> Vec<Account> {
+        static CURSOR: Mutex<()> = Mutex::new(());
+        let _held = CURSOR.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut accounts = Vec::new();
+        // SAFETY: each record is copied out before the next call reuses it, under the lock.
+        unsafe {
+            libc::setpwent();
+            loop {
+                let record = libc::getpwent();
+                if record.is_null() {
+                    break;
+                }
+                accounts.push(Account { name: CStr::from_ptr((*record).pw_name).to_bytes().to_vec(), uid: (*record).pw_uid, gid: (*record).pw_gid });
+            }
+            libc::endpwent();
+        }
+        accounts
     }
 }
 
@@ -297,6 +368,24 @@ mod tests {
         assert_eq!(unsafe_step(Path::new("/a/b/rclone"), &|path: &Path| (path != Path::new("/a/b/rclone")).then_some(SAFE)), Some(Path::new("/a/b/rclone")));
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn group_write_counts_unless_the_group_is_this_users_private_one() {
+        use accounts::{is_private, Account, Group};
+        let account = |name: &str, uid: u32, gid: u32| Account { name: name.into(), uid, gid };
+        let group = |name: &str, members: &[&str]| Group { name: name.into(), members: members.iter().map(|member| member.as_bytes().to_vec()).collect() };
+        let (ann, bob) = (account("ann", 1000, 1000), account("bob", 1001, 1001));
+        let everyone = [ann.clone(), bob.clone()];
+        // ~/.local/bin made 0775 under umask 002, with user private groups.
+        assert!(is_private(1000, &ann, &group("ann", &[]), &everyone));
+        assert!(is_private(1000, &ann, &group("ann", &["ann"]), &everyone), "listed as its own member");
+        assert!(!is_private(1000, &ann, &group("ann", &["ann", "bob"]), &everyone), "another member");
+        assert!(!is_private(1000, &ann, &group("ann", &[]), &[ann.clone(), bob, account("carol", 1002, 1000)]), "another account's primary group");
+        assert!(!is_private(50, &ann, &group("staff", &[]), &everyone), "a shared group, as Debian's staff");
+        assert!(!is_private(1000, &ann, &group("users", &[]), &everyone), "not named after its user");
+        assert!(!is_private(1001, &ann, &group("bob", &[]), &everyone), "someone else's private group");
+    }
+
     #[cfg(target_os = "linux")]
     #[test]
     fn a_program_in_a_folder_everyone_may_write_to_is_refused() {
@@ -306,21 +395,27 @@ mod tests {
         std::fs::write(&program, "#!/bin/sh\n").unwrap();
         std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
         std::fs::set_permissions(&dir.0, std::fs::Permissions::from_mode(0o755)).unwrap();
-        assert_eq!(refusal(&program), None, "a folder of one's own, in the sticky /tmp");
+        let real = std::fs::canonicalize(&program).unwrap();
+        assert_eq!(trusted(&program), Ok(real.clone()), "a folder of one's own, in the sticky /tmp");
         std::fs::set_permissions(&dir.0, std::fs::Permissions::from_mode(0o777)).unwrap();
-        assert!(refusal(&program).is_some_and(|why| why.contains(&dir.0.display().to_string())), "{:?}", refusal(&program));
+        assert!(trusted(&program).is_err_and(|why| why.contains(&real.parent().unwrap().display().to_string())), "{:?}", trusted(&program));
         std::fs::set_permissions(&dir.0, std::fs::Permissions::from_mode(0o755)).unwrap();
         std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o757)).unwrap();
-        assert!(refusal(&program).is_some(), "a program everyone may write");
-        // A link is safe only in a folder nobody else can change.
+        assert!(trusted(&program).is_err(), "a program everyone may write");
         std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        // Through a link to its folder, even one in a folder others may change, the real path
+        // is checked and is what starts, so swapping the link afterwards starts nothing else.
         let links = dir.0.join("links");
         std::fs::create_dir(&links).unwrap();
-        std::os::unix::fs::symlink(&program, links.join("rclone")).unwrap();
-        std::fs::set_permissions(&links, std::fs::Permissions::from_mode(0o755)).unwrap();
-        assert_eq!(refusal(&links.join("rclone")), None);
         std::fs::set_permissions(&links, std::fs::Permissions::from_mode(0o777)).unwrap();
-        assert!(refusal(&links.join("rclone")).is_some());
+        std::os::unix::fs::symlink(&dir.0, links.join("bin")).unwrap();
+        assert_eq!(trusted(&links.join("bin/rclone")), Ok(real.clone()));
+        // A link may lead only to a program of its own name.
+        let other = dir.0.join("python3");
+        std::fs::copy(&program, &other).unwrap();
+        std::os::unix::fs::symlink(&other, links.join("rclone")).unwrap();
+        assert!(trusted(&links.join("rclone")).is_err_and(|why| why.contains("python3")), "{:?}", trusted(&links.join("rclone")));
     }
 
     /// A folder anyone may write to, as another user could make under
@@ -331,10 +426,10 @@ mod tests {
         let dir = crate::api::drive::files_test::Scratch::new();
         let program = dir.0.join("rclone.exe");
         std::fs::write(&program, b"MZ").unwrap();
-        assert_eq!(refusal(&program), None, "a folder of one's own");
+        assert!(trusted(&program).is_ok_and(|real| real.ends_with("rclone.exe") && !real.to_string_lossy().starts_with(r"\\")), "a folder of one's own: {:?}", trusted(&program));
         // Everyone (S-1-1-0) may modify the folder and what is made in it.
         let granted = std::process::Command::new("icacls").arg(&dir.0).args(["/grant", "*S-1-1-0:(OI)(CI)M"]).output().unwrap();
         assert!(granted.status.success(), "{}", String::from_utf8_lossy(&granted.stdout));
-        assert!(refusal(&program).is_some(), "refused once everyone may write to it");
+        assert!(trusted(&program).is_err(), "refused once everyone may write to it");
     }
 }
