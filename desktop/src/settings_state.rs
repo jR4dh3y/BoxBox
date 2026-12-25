@@ -309,6 +309,13 @@ pub(crate) enum BucketTest {
     Failed,
 }
 
+impl BucketTest {
+    /// Whether a Save is under way: it keeps the values it tested.
+    pub(crate) fn saving(&self) -> bool {
+        matches!(self, Self::Running { saving: true, .. })
+    }
+}
+
 /// The Google Drive sign-in dialog.
 pub(crate) enum GoogleSignIn {
     /// Before the browser opens; `advanced` unfolds the own-client fields.

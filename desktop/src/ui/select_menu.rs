@@ -6,6 +6,11 @@ use crate::components::{ContextMenu, MenuItem, Select};
 use crate::workspace::Workspace;
 
 impl Workspace {
+    /// The closed control of `select`, disabled: its value cannot change now.
+    pub(crate) fn locked_select<T: Copy + PartialEq + 'static>(&self, id: &'static str, value: T, options: &'static [(T, &'static str)], width: f32) -> impl IntoElement {
+        div().w(px(width)).debug_selector(move || id.to_string()).child(Select::new(id, label_of(value, options)).disabled(true))
+    }
+
     /// A `width`-wide select over `options`. `on_change` runs with the picked value.
     pub(crate) fn select<T: Copy + PartialEq + 'static>(
         &self,
@@ -16,7 +21,7 @@ impl Workspace {
         cx: &mut Context<Self>,
         on_change: fn(&mut Workspace, T, &mut Context<Workspace>),
     ) -> impl IntoElement {
-        let label = options.iter().find(|(option, _)| *option == value).map_or("", |(_, label)| label);
+        let label = label_of(value, options);
         let open = self.open_select == Some(id);
         div()
             .relative()
@@ -75,4 +80,8 @@ impl Workspace {
                 ))
             })
     }
+}
+
+fn label_of<T: PartialEq>(value: T, options: &[(T, &'static str)]) -> &'static str {
+    options.iter().find(|(option, _)| *option == value).map_or("", |(_, label)| *label)
 }
