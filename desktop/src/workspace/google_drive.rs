@@ -311,10 +311,10 @@ fn sign_in(
     connection: impl FnOnce(&str) -> Option<String>,
 ) -> Result<Option<SignedIn>> {
     let grant = pending.finish(&config.endpoints, &client, cancel, oauth::SIGN_IN_TIMEOUT)?;
-    let wanted = !cancel.load(Ordering::Relaxed) && !signing_in.voided_for(&grant.email);
-    let id = if wanted { connection(&grant.email) } else { None };
-    // Disconnected while it waited its turn, too.
-    let Some(id) = id.filter(|_| !signing_in.voided_for(&grant.email)) else {
+    let still_wanted = || !cancel.load(Ordering::Relaxed) && !signing_in.voided_for(&grant.email);
+    let id = if still_wanted() { connection(&grant.email) } else { None };
+    // Cancelled or disconnected while it waited its turn, too.
+    let Some(id) = id.filter(|_| still_wanted()) else {
         if let Err(revoked) = oauth::revoke(&config.endpoints, &grant.refresh_token) {
             log::info!("Google did not revoke the sign-in nobody wanted any more: {revoked:#}");
         }
