@@ -149,7 +149,7 @@ fn copy_home(view: &Entity<Workspace>, cx: &mut VisualTestContext, api: &Arc<Api
 }
 
 /// Signs the window in to the fake Google, as Add Google Drive does.
-fn connect(view: &Entity<Workspace>, cx: &mut VisualTestContext, google: &FakeServer) -> Arc<Api> {
+pub(super) fn connect(view: &Entity<Workspace>, cx: &mut VisualTestContext, google: &FakeServer) -> Arc<Api> {
     let account = DriveConnection { id: "drive-1".into(), account_email: "ann@example.com".into(), client_id: "id".into() };
     let api = view.update(cx, |workspace, _| {
         workspace.google_drives.config.endpoints = endpoints(google);

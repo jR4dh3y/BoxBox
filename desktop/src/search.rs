@@ -219,6 +219,9 @@ pub struct Run {
     /// The items whose folder this search has read, by ID. A provider's
     /// search places its later pages' results by them.
     placed: Mutex<HashSet<String>>,
+    /// The folders this search looked up that the provider no longer has,
+    /// by ID, so its later pages do not ask for them again.
+    gone: Mutex<HashSet<String>>,
     /// What this search has asked of `BUDGET`, granted or not.
     asked: AtomicUsize,
 }
@@ -234,6 +237,10 @@ impl Run {
 
     pub(crate) fn placed(&self) -> MutexGuard<'_, HashSet<String>> {
         self.placed.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    pub(crate) fn gone(&self) -> MutexGuard<'_, HashSet<String>> {
+        self.gone.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     /// Takes up to `wanted` requests from what is left of the budget, and

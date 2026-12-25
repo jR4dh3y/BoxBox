@@ -1842,3 +1842,5 @@ mod drive_search_test;
 mod google_drive_files_test;
 #[cfg(all(test, target_os = "linux"))]
 mod rclone_drives_test;
+#[cfg(all(test, target_os = "linux"))]
+mod release_check_test;

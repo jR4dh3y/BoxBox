@@ -37,9 +37,10 @@ const MY_DRIVE_LABEL: &str = "My Drive";
 /// it. Search results that are not in My Drive sit below it.
 pub(crate) const SHARED_WITH_ME: &str = "shared-with-me";
 const SHARED_WITH_ME_LABEL: &str = "Shared with me";
-/// The top of search results whose folders a search stopped looking up, for
-/// its budget, before it reached My Drive or Shared with me. Their paths
-/// start at the highest folder it read.
+/// The top of search results whose way up a search did not read to My
+/// Drive or Shared with me: it stopped looking up folders, for its budget,
+/// or a folder on the way is gone. Their paths start at the highest folder
+/// it read.
 const UNKNOWN_FOLDER: &str = "unknown-folder";
 const UNKNOWN_FOLDER_LABEL: &str = "Unknown folder";
 /// Drive's own name for the top of My Drive.
@@ -189,8 +190,8 @@ enum Place {
     MyDrive(Vec<String>),
     /// The same from the highest folder this account can see, outside My Drive.
     Shared(Vec<String>),
-    /// `folder` on the way has not been looked up; `below` are the IDs from
-    /// the folder under it down to the item.
+    /// `folder` on the way has not been read: not looked up, or gone;
+    /// `below` are the IDs from the folder under it down to the item.
     Unknown { folder: String, below: Vec<String> },
 }
 
@@ -355,10 +356,13 @@ impl DriveApi {
     /// on the way that this search has not read are looked up, a round at a
     /// time, while its budget lasts; the first results get it first, as
     /// Drive ranks them. A result whose way up was not all read sits under
-    /// Unknown folder, from the highest folder that was. A result inside a
-    /// dot-named folder below `searched` hides with that folder
-    /// (`Hidden::Inside`), as it does while browsing; a folder shortcut on
-    /// `searched` counts as its target, which browsing opened.
+    /// Unknown folder, from the highest folder that was. So does one below a
+    /// folder Drive no longer has for this account, deleted or unshared since
+    /// the search answered: only its own results move, and the search asks
+    /// for that folder once. A result inside a dot-named folder below
+    /// `searched` hides with that folder (`Hidden::Inside`), as it does while
+    /// browsing; a folder shortcut on `searched` counts as its target, which
+    /// browsing opened.
     fn place(&self, searched: &str, files: Vec<DriveFile>, run: &Run) -> Result<Vec<FileInfo>> {
         if files.is_empty() {
             return Ok(Vec::new());
@@ -372,13 +376,13 @@ impl DriveApi {
         let root = self.root_id()?;
         for _ in 0..=MAX_DEPTH {
             let missing: Vec<String> = {
-                let (known, placed) = (self.known(), run.placed());
+                let (known, placed, gone) = (self.known(), run.placed(), run.gone());
                 let mut seen = HashSet::new();
                 found
                     .iter()
                     .filter_map(|(id, _)| match locate(&known, &placed, &root, id) {
-                        Place::Unknown { folder, .. } => seen.insert(folder.clone()).then_some(folder),
-                        Place::MyDrive(_) | Place::Shared(_) => None,
+                        Place::Unknown { folder, .. } if !gone.contains(&folder) => seen.insert(folder.clone()).then_some(folder),
+                        Place::Unknown { .. } | Place::MyDrive(_) | Place::Shared(_) => None,
                     })
                     .collect()
             };
@@ -444,14 +448,31 @@ impl DriveApi {
         }
     }
 
-    /// Looks up `ids`, a few at once, until `run` is stopped.
+    /// Looks up `ids`, a few at once, until `run` is stopped. One that Drive
+    /// no longer has for this account is kept in `run` as gone, and the rest
+    /// still come back; any other failure fails them all.
     fn fetch(&self, ids: &[String], run: &Run) -> Result<Vec<DriveFile>> {
         let engine = &*self.engine;
         let share = ids.len().div_ceil(LOOKUPS).max(1);
         std::thread::scope(|scope| {
             let workers: Vec<_> = ids
                 .chunks(share)
-                .map(|ids| scope.spawn(move || ids.iter().map(|id| running(run).and_then(|()| engine.get(id))).collect::<Result<Vec<_>>>()))
+                .map(|ids| {
+                    scope.spawn(move || -> Result<Vec<DriveFile>> {
+                        let mut files = Vec::with_capacity(ids.len());
+                        for id in ids {
+                            running(run)?;
+                            match engine.get(id) {
+                                Ok(file) => files.push(file),
+                                Err(error) if error.downcast_ref::<Gone>().is_some() => {
+                                    run.gone().insert(id.clone());
+                                }
+                                Err(error) => return Err(error),
+                            }
+                        }
+                        Ok(files)
+                    })
+                })
                 .collect();
             let mut files = Vec::with_capacity(ids.len());
             for worker in workers {
@@ -749,7 +770,7 @@ fn item_id(path: &str) -> Result<Option<&str>> {
         Some(MY_DRIVE) => Some(ROOT_ID),
         Some(SHARED_WITH_ME) => None,
         Some(UNKNOWN_FOLDER) if path != UNKNOWN_FOLDER => None,
-        Some(UNKNOWN_FOLDER) => anyhow::bail!("BoxBox did not look up which folder this is in"),
+        Some(UNKNOWN_FOLDER) => anyhow::bail!("BoxBox does not know which folder this is in"),
         _ => anyhow::bail!("{path} is not in Google Drive"),
     };
     for segment in segments {
@@ -1292,11 +1313,56 @@ mod tests {
         // A result's own folders open by ID; above them is honestly unknown.
         assert!(api.searches_folder(&format!("{UNKNOWN_FOLDER}/d1-{}", read(1))));
         let error = api.list(UNKNOWN_FOLDER).unwrap_err();
-        assert_eq!(format!("{error:#}"), "BoxBox did not look up which folder this is in");
+        assert_eq!(format!("{error:#}"), "BoxBox does not know which folder this is in");
 
         // A new search has a budget of its own.
         api.search_page(MY_DRIVE, "report", &Filters::default(), chrono::Local::now(), None, &Run::default()).unwrap();
         assert_eq!(lookups(&google), 2 * BUDGET);
+    }
+
+    #[test]
+    fn a_folder_gone_mid_search_moves_only_its_own_results() {
+        // Trip was deleted after Drive answered the search, and Old, above
+        // Photos, stopped being shared; Drive answers 404 for both.
+        let (google, engine) = engine(|request| match (request.path(), request.query("q"), request.query("pageToken").as_deref()) {
+            ("/drive/v3/files", Some(q), _) if q.contains("'broken'") => files(&[child("b1", "broken report.txt", false, Some("busy"))], None),
+            ("/drive/v3/files", _, None) => files(
+                &[
+                    child("r1", "report.txt", false, Some("work")),
+                    child("r2", "trip report.txt", false, Some("trip")),
+                    child("r3", "report.jpg", false, Some("photos")),
+                    child("r4", "old report.txt", false, Some("0Aroot")),
+                ],
+                Some("p2"),
+            ),
+            ("/drive/v3/files", _, Some("p2")) => files(&[child("r5", "trip report 2.txt", false, Some("trip"))], None),
+            ("/drive/v3/files/root", _, _) => Reply::json(child("0Aroot", "My Drive", true, None)),
+            ("/drive/v3/files/work", _, _) => Reply::json(child("work", "Work", true, Some("0Aroot"))),
+            ("/drive/v3/files/photos", _, _) => Reply::json(child("photos", "Photos", true, Some("old"))),
+            ("/drive/v3/files/busy", _, _) => Reply::status(500, r#"{"error":{"code":500,"message":"Backend Error"}}"#),
+            _ => Reply::status(404, r#"{"error":{"code":404,"message":"File not found."}}"#),
+        });
+        let api = crate::api::Api::google_drive("drive-1".into(), "ann@example.com".into(), Box::new(engine));
+        let run = Run::default();
+        let first = api.search_page(MY_DRIVE, "report", &Filters::default(), chrono::Local::now(), None, &run).unwrap();
+        assert_eq!(
+            names(&first.items),
+            [("report.txt", "my-drive/work/r1"), ("trip report.txt", "unknown-folder/r2"), ("report.jpg", "unknown-folder/photos/r3"), ("old report.txt", "my-drive/r4")],
+            "the page shows, and only the results below a gone folder move"
+        );
+        let location = |path: &str| api.result_location(MY_DRIVE, path);
+        assert_eq!((location("unknown-folder/r2"), location("unknown-folder/photos/r3")), ("Unknown folder".to_string(), "Unknown folder/Photos".to_string()));
+        assert!(api.searches_folder("unknown-folder/photos"), "Photos still opens by ID");
+
+        // The next page places its result below Trip without asking for Trip again.
+        let second = api.search_page(MY_DRIVE, "report", &Filters::default(), chrono::Local::now(), first.next.as_deref(), &run).unwrap();
+        assert_eq!(names(&second.items), [("trip report 2.txt", "unknown-folder/r5")]);
+        let asked = |id: &str| google.lines().iter().filter(|line| line.starts_with(&format!("GET /drive/v3/files/{id}?"))).count();
+        assert_eq!((asked("trip"), asked("old")), (1, 1), "a gone folder is asked for once a search");
+
+        // Google failing is not a folder gone: the page still fails, and offers Retry.
+        let error = api.search_page(MY_DRIVE, "broken", &Filters::default(), chrono::Local::now(), None, &Run::default()).map(|_| ()).unwrap_err();
+        assert!(format!("{error:#}").contains("Backend Error"), "{error:#}");
     }
 
     #[test]
