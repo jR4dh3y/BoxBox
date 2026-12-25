@@ -10,7 +10,8 @@ BoxBox is a self-hosted file manager for homelab and NAS servers, paired with a 
 | [Docker deployment](docker.md) | Deploy from GHCR with Compose, update, and check health. |
 | [Docker options](docker-options.md) | Reverse proxy, single-container and source-build setups, volumes, and mount propagation. |
 | [Desktop app](desktop.md) | Download, install, pair, and update the desktop app on Windows and Linux. |
-| [Configuration](configuration.md) | Configure users, upload limits, origins, and ports. |
+| [Configuration](configuration.md) | Configure users, owners, upload limits, origins, and ports. |
+| [People, storage & recovery](people-and-storage.md) | Manage people, folder grants, single-use invites, storage diagnostics, File shelf, and bounded Trash. |
 | [Mount points](mounts.md) | Choose which folders BoxBox shows, and how they map into Docker. |
 | [Share links](share-links.md) | Share files or folders with expiring, revocable links that need no account. |
 | [Share a NAS folder](share-nas-folder.md) | Step by step: share a photo folder for 7 days, view only, then revoke the link. |
