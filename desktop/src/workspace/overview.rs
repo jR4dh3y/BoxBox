@@ -17,6 +17,7 @@ use crate::settings_state::{DriveConnection, RcloneLocation, ServerConnection};
 use crate::workspace::google_drive::{self, DIRECT_LABEL};
 use crate::workspace::rclone_drives::{self, RcloneState};
 use crate::workspace::servers::{RememberedDrive, ServerState};
+use crate::workspace::waiting::Opening;
 use crate::workspace::Workspace;
 
 /// The window's own provider, whose drives and places the sidebar always shows.
@@ -255,7 +256,7 @@ impl Workspace {
             }
             storage.extend(remembered.iter().map(|drive| {
                 // The one the user opened says it is on its way.
-                let status = if self.servers.is_wanted(&server.id, Some(&drive.name)) { "Opening…" } else { status };
+                let status = if self.is_waiting(&Opening::Server { server: server.id.clone(), drive: Some(drive.name.clone()) }) { "Opening…" } else { status };
                 Storage::Remembered { server: server.clone(), drive: drive.clone(), status, reason: reason.clone(), wait }
             }));
         }

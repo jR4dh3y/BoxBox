@@ -19,6 +19,7 @@ use crate::google::session::{Credentials, Session};
 use crate::google::{Client, Endpoints, Refused};
 use crate::secrets::Owner;
 use crate::settings_state::{DriveConnection, GoogleSignIn, SettingsDialog, SignInCancel};
+use crate::workspace::waiting::Opening;
 use crate::workspace::{PaneTarget, SettingsSection, Workspace};
 
 /// The tooltip and detail line of a direct connection.
@@ -92,8 +93,6 @@ pub(crate) struct GoogleDrives {
     /// The accounts Google stopped accepting, by id, from whichever thread heard it.
     refused: (async_channel::Sender<String>, async_channel::Receiver<String>),
     pub(crate) config: OAuthConfig,
-    /// A Drive opened before Google answered, and the pane it opens in.
-    wanted: Option<(String, PaneTarget)>,
     /// Accounts whose space Refresh asked for and has not arrived. One at a
     /// time per account, so an older answer cannot land after a newer one.
     refreshing: HashSet<String>,
@@ -102,7 +101,7 @@ pub(crate) struct GoogleDrives {
 
 impl Default for GoogleDrives {
     fn default() -> Self {
-        Self { states: HashMap::new(), sessions: HashMap::new(), refused: async_channel::unbounded(), config: OAuthConfig::default(), wanted: None, refreshing: HashSet::new(), attempts: 0 }
+        Self { states: HashMap::new(), sessions: HashMap::new(), refused: async_channel::unbounded(), config: OAuthConfig::default(), refreshing: HashSet::new(), attempts: 0 }
     }
 }
 
@@ -114,11 +113,6 @@ impl GoogleDrives {
     /// Whether any account is connecting or reporting its space again.
     pub fn busy(&self) -> bool {
         !self.refreshing.is_empty() || self.states.values().any(|state| matches!(state, DriveState::Connecting(_)))
-    }
-
-    /// Drops a waiting open: the user went elsewhere.
-    pub fn forget_wanted(&mut self) {
-        self.wanted = None;
     }
 
     /// An account's sign-in, made on first use. It tells the window when
@@ -140,7 +134,6 @@ impl GoogleDrives {
     fn end(&mut self, id: &str) -> Option<String> {
         self.states.remove(id);
         self.refreshing.remove(id);
-        self.wanted.take_if(|(wanted, _)| wanted == id);
         self.sessions.remove(id).and_then(|session| session.end()).map(|credentials| credentials.refresh_token)
     }
 
@@ -307,7 +300,7 @@ impl Workspace {
         if !matches!(self.google_drives.states.get(&connection.id), Some(DriveState::Connecting(current)) if *current == attempt) {
             return;
         }
-        let wanted = self.google_drives.wanted.take_if(|(id, _)| *id == connection.id).map(|(_, pane)| pane);
+        let wanted = self.take_waiting(|opening| *opening == Opening::GoogleDrive(connection.id.clone())).map(|waiting| waiting.pane);
         let state = match result {
             Ok(Connected::Ready(credentials, drive)) => {
                 // Every `Api` made for the account before sends with this sign-in too.
@@ -351,9 +344,9 @@ impl Workspace {
                 let reason = reason.clone();
                 self.open_google_sign_in(Some(reason), cx);
             }
-            Some(DriveState::Connecting(_)) => self.google_drives.wanted = Some((connection.id, self.active_pane)),
+            Some(DriveState::Connecting(_)) => self.wait_to_open(Opening::GoogleDrive(connection.id)),
             Some(DriveState::Offline(_)) | None => {
-                self.google_drives.wanted = Some((connection.id.clone(), self.active_pane));
+                self.wait_to_open(Opening::GoogleDrive(connection.id.clone()));
                 self.google_drives.states.remove(&connection.id);
                 self.connect_google_drive(connection, cx);
             }
@@ -504,6 +497,7 @@ impl Workspace {
         let connection = self.desktop_settings.google_drives.remove(index);
         self.save_desktop_settings(cx);
         let held = self.google_drives.end(id);
+        self.take_waiting(|opening| *opening == Opening::GoogleDrive(id.to_string()));
         self.leave_provider(&ProviderId::GoogleDrive { connection: connection.id.clone() }, cx);
         let (endpoints, keyring) = (self.google_drives.config.endpoints.clone(), self.google_drives.config.keyring.clone());
         cx.spawn(async move |this, cx| {

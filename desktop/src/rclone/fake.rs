@@ -5,7 +5,7 @@
 //! files, a Doc, a form, the folder Docs, and shortcuts to Docs, to the
 //! second report and to a deleted file.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
@@ -51,6 +51,8 @@ struct State {
     jobs: HashMap<u64, Arc<Mutex<Job>>>,
     /// How long the copy of each chunk takes, so a test can catch it running.
     chunk_pause: Duration,
+    /// Remotes whose account is slow: their calls wait until released.
+    held: HashSet<String>,
     /// The inode of each file copyid wrote.
     #[cfg(unix)]
     written: Vec<u64>,
@@ -115,6 +117,7 @@ impl FakeRclone {
             files,
             jobs: HashMap::new(),
             chunk_pause: Duration::from_millis(10),
+            held: HashSet::new(),
             #[cfg(unix)]
             written: Vec::new(),
             stopped_on: Vec::new(),
@@ -200,6 +203,15 @@ impl FakeRclone {
         self.state().remotes = remotes.into_iter().map(|(name, section)| (name.to_string(), section)).collect();
     }
 
+    /// Calls on `remote` wait from now on, as a slow or rate-limited account's do; the others go on.
+    pub(crate) fn hold(&self, remote: &str) {
+        self.state().held.insert(remote.to_string());
+    }
+
+    pub(crate) fn release(&self, remote: &str) {
+        self.state().held.remove(remote);
+    }
+
     pub(crate) fn set_chunk_pause(&self, pause: Duration) {
         self.state().chunk_pause = pause;
     }
@@ -241,6 +253,14 @@ impl Launch for FakeLaunch {
             locked.calls.push(Call { path: path.clone(), input: input.clone(), authorized });
             if !authorized {
                 return Reply::status(401, r#"{"error":"Unauthorized"}"#);
+            }
+            while input["fs"].as_str().is_some_and(|fs| locked.held.contains(&parse_fs(fs).0)) {
+                drop(locked);
+                std::thread::sleep(Duration::from_millis(10));
+                locked = state.lock().unwrap();
+                if locked.current != generation || !locked.alive {
+                    return Reply::nothing();
+                }
             }
             answer(&mut locked, &state, generation, &path, &input)
         };

@@ -23,6 +23,7 @@ pub(crate) mod devices;
 pub(crate) mod servers;
 pub(crate) mod google_drive;
 pub(crate) mod rclone_drives;
+pub(crate) mod waiting;
 pub(crate) mod drive_search;
 pub(crate) mod overview;
 pub(crate) mod drag_drop;
@@ -382,6 +383,8 @@ pub struct Workspace {
     pub(crate) servers: servers::Servers,
     pub(crate) google_drives: google_drive::GoogleDrives,
     pub(crate) rclone: rclone_drives::RcloneDrives,
+    /// The location the last click opens once its provider answers.
+    pub(crate) waiting: Option<waiting::Waiting>,
     /// The toolbar Refresh that was pressed last, while its icon turns.
     pub(crate) refreshing: Option<refreshing::Refreshing>,
     /// The active pane's place as last written for "Start location: Last location".
@@ -589,6 +592,7 @@ impl Workspace {
             servers: Default::default(),
             google_drives: Default::default(),
             rclone: Default::default(),
+            waiting: None,
             refreshing: None,
             last_location,
             last_pattern: "*".into(),
@@ -1164,10 +1168,8 @@ impl Workspace {
 
     /// Opens `path` on `api` in a pane, moving it to that provider if it is another.
     pub(crate) fn navigate_to(&mut self, target: PaneTarget, api: Arc<Api>, path: String, cx: &mut Context<Self>) {
-        // Going somewhere drops a drive still waiting for its server, Google or rclone to answer.
-        self.servers.forget_wanted();
-        self.google_drives.forget_wanted();
-        self.rclone.forget_wanted();
+        // Going somewhere drops a location still waiting for its server, Google or rclone to answer.
+        self.waiting = None;
         self.trash_open = false;
         self.trash_error = None;
         if let Some(pane) = self.pane_mut_by_id(target.0) {
