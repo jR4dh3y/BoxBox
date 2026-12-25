@@ -17,6 +17,7 @@ use crate::api::{Api, DriveStats, ProviderId};
 use crate::google::oauth;
 use crate::google::session::{Credentials, Session};
 use crate::google::{Client, Endpoints, Refused};
+use crate::rclone::detect::Remote;
 use crate::secrets::Owner;
 use crate::settings_state::{DriveConnection, GoogleSignIn, SettingsDialog, SignInCancel};
 use crate::workspace::{PaneTarget, SettingsSection, Workspace};
@@ -125,6 +126,13 @@ impl GoogleDrives {
     /// Whether any account is connecting or reporting its space again.
     pub fn busy(&self) -> bool {
         !self.refreshing.is_empty() || self.states.values().any(|state| matches!(state, DriveState::Connecting(_)))
+    }
+
+    /// Whether Connect Google Drive is offered outside Settings: a person can
+    /// finish it with clicks alone, because this build has BoxBox's own
+    /// client or rclone on this computer has `remotes` not in BoxBox yet.
+    pub fn connect_offered(&self, remotes: &[Remote]) -> bool {
+        self.config.built_in.is_some() || !remotes.is_empty()
     }
 
     /// Drops a waiting open: the user went elsewhere.
@@ -383,8 +391,10 @@ impl Workspace {
         }
     }
 
-    /// Settings → Connections, at the Google Drive sign-in.
+    /// Settings → Connections, at the Google Drive sign-in, which also lists
+    /// the Google Drives rclone on this computer has.
     pub(crate) fn open_google_sign_in(&mut self, reason: Option<String>, cx: &mut Context<Self>) {
+        self.look_for_rclone(cx);
         self.settings_open = true;
         self.settings_section = SettingsSection::Connections;
         self.settings_panel.dialog = Some(SettingsDialog::GoogleDrive(GoogleSignIn::Choosing { advanced: false }));
@@ -543,7 +553,7 @@ impl Workspace {
 
     /// Takes a provider out of the window: its panes go to the Overview, its
     /// places leave every pane's Back and Forward, and what shows its items closes.
-    fn leave_provider(&mut self, provider: &ProviderId, cx: &mut Context<Self>) {
+    pub(super) fn leave_provider(&mut self, provider: &ProviderId, cx: &mut Context<Self>) {
         let on = |api: &Api| api.identity() == *provider;
         let inside: Vec<PaneTarget> = self.tabs.iter().chain(self.split_panes.values()).filter(|pane| on(&pane.api)).map(|pane| PaneTarget(pane.id)).collect();
         for target in &inside {

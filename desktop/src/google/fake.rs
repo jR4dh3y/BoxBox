@@ -53,8 +53,8 @@ pub(crate) enum Delivery {
     Cut(usize),
     /// 64 KB at a time with a pause between, as a slow network sends it.
     Trickle,
-    /// Hangs up without answering, as when the network drops after the request arrived.
-    HangUp,
+    /// Hangs up without a word, as a server that died or a dropped network does.
+    Nothing,
 }
 
 impl Reply {
@@ -77,6 +77,10 @@ impl Reply {
     pub fn header(mut self, name: &'static str, value: impl Into<String>) -> Self {
         self.headers.push((name, value.into()));
         self
+    }
+
+    pub fn nothing() -> Self {
+        Self::status(500, "").delivered(Delivery::Nothing)
     }
 }
 
@@ -107,7 +111,7 @@ impl FakeServer {
                 let Ok(mut stream) = stream else { return };
                 let Some(request) = read(&stream, &cut) else { continue };
                 let reply = handler(&request);
-                let hang_up = request.cut || matches!(reply.delivery, Delivery::HangUp);
+                let hang_up = request.cut || matches!(reply.delivery, Delivery::Nothing);
                 log.lock().unwrap().push(request);
                 if hang_up {
                     // Unread bytes make the close a reset, as a dropped network does.
@@ -125,12 +129,13 @@ impl FakeServer {
                     continue;
                 }
                 let _ = match reply.delivery {
-                    Delivery::Whole | Delivery::HangUp => stream.write_all(&reply.body),
+                    Delivery::Whole => stream.write_all(&reply.body),
                     Delivery::Cut(sent) => stream.write_all(&reply.body[..sent.min(reply.body.len())]),
                     Delivery::Trickle => reply.body.chunks(64 << 10).try_for_each(|chunk| {
                         std::thread::sleep(std::time::Duration::from_millis(5));
                         stream.write_all(chunk)
                     }),
+                    Delivery::Nothing => Ok(()),
                 };
             }
         });

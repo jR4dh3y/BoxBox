@@ -10,7 +10,6 @@ use gpui::{
 
 use super::{icon, TextScale};
 use crate::api::Api;
-use crate::pane::Search;
 use crate::theme::*;
 use crate::workspace::operations::PaneTarget;
 use crate::components::{ContextMenu, MenuItem};
@@ -419,7 +418,7 @@ impl Workspace {
         let pane = self.pane_by_id(target.0).unwrap_or_else(|| self.pane());
         let field = self.search_field(target.0).cloned();
         let focused = field.as_ref().is_some_and(|field| field.read(cx).is_focused(window));
-        let loading = matches!(pane.search, Search::Loading);
+        let loading = pane.search_spinner(std::time::Instant::now());
         let glyph: AnyElement = if loading {
             icon("refresh-cw", 16., c(self.accent_hex()))
                 .with_animation(

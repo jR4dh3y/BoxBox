@@ -1,5 +1,6 @@
 //! File-manager operations backed by a native filesystem, a remote BoxBox
-//! HTTP server, or a Google Drive reached directly from this device.
+//! HTTP server, or a Google Drive reached directly from this device, through
+//! Google's API or through rclone.
 
 use std::path::{Path, PathBuf};
 
@@ -251,7 +252,8 @@ pub enum ProviderId {
     Local,
     /// A BoxBox server by its credential-free URL; empty when the URL is invalid.
     Server { url: String },
-    /// A Google Drive connection by its saved id.
+    /// A Google Drive connection by its saved id: an account signed in here,
+    /// or an rclone remote used as a location.
     GoogleDrive { connection: String },
 }
 
@@ -268,11 +270,14 @@ impl ProviderId {
 }
 
 /// Whether `error` says the provider stopped serving this computer: Google
-/// refused its sign-in, or the account was disconnected. Nothing after it
-/// can work, so a transfer ends rather than asking about each item.
-/// A download cut off part way carries it inside its read error.
+/// refused its sign-in, the account was disconnected, or the rclone
+/// location was removed. Nothing after it can work, so a transfer ends
+/// rather than asking about each item. A download cut off part way carries
+/// it inside its read error.
 pub fn stopped(error: &anyhow::Error) -> bool {
-    let ended = |cause: &(dyn std::error::Error + 'static)| cause.is::<crate::google::Refused>() || cause.is::<crate::google::Disconnected>();
+    let ended = |cause: &(dyn std::error::Error + 'static)| {
+        cause.is::<crate::google::Refused>() || cause.is::<crate::google::Disconnected>() || cause.is::<crate::rclone::Removed>()
+    };
     error.chain().any(|cause| ended(cause) || cause.downcast_ref::<std::io::Error>().and_then(std::io::Error::get_ref).is_some_and(|inner| ended(inner)))
 }
 
@@ -292,8 +297,11 @@ pub struct Capabilities {
     pub thumbnails: bool,
     /// Its files' bytes, for copies out, previews and drags to other apps.
     pub download: bool,
-    /// Name search below a folder.
+    /// A search box: by name below a folder, or the provider's own search.
     pub search: bool,
+    /// Searching is the provider's own, a page at a time, with filters for
+    /// contents, type, date and owner.
+    pub filters: bool,
     /// Two items in one folder never share a name. Drive's can, so a copy
     /// out of it walks folders item by item and asks where names meet, and
     /// Keep both for a copy into it keeps the name.
@@ -368,6 +376,14 @@ impl Api {
         }
     }
 
+    /// A Google Drive remote of rclone's, read through `engine`; its top is
+    /// called after the remote.
+    pub(crate) fn rclone_drive(connection: String, remote: String, engine: Box<dyn DriveEngine>) -> Self {
+        Self {
+            provider: Provider::Drive(DriveApi::new(connection, format!("rclone remote “{remote}”"), engine).with_top(remote)),
+        }
+    }
+
     pub fn is_local(&self) -> bool {
         matches!(&self.provider, Provider::Local(_))
     }
@@ -382,20 +398,26 @@ impl Api {
 
     pub fn capabilities(&self) -> Capabilities {
         match &self.provider {
-            Provider::Local(_) => Capabilities { writable: true, upload: Upload::Yes, replace: Replace::Delete, trash: true, shares: false, thumbnails: true, download: true, search: true, unique_names: true },
-            Provider::Remote(_) => Capabilities { writable: true, upload: Upload::Yes, replace: Replace::Delete, trash: false, shares: true, thumbnails: true, download: true, search: true, unique_names: true },
-            // Files are looked at, copied out and copied in; nothing there is renamed or deleted.
-            Provider::Drive(drive) => Capabilities {
-                writable: false,
-                upload: drive.uploads(),
-                replace: Replace::NewVersion,
-                trash: false,
-                shares: false,
-                thumbnails: true,
-                download: true,
-                search: false,
-                unique_names: false,
-            },
+            Provider::Local(_) => Capabilities { writable: true, upload: Upload::Yes, replace: Replace::Delete, trash: true, shares: false, thumbnails: true, download: true, search: true, filters: false, unique_names: true },
+            Provider::Remote(_) => Capabilities { writable: true, upload: Upload::Yes, replace: Replace::Delete, trash: false, shares: true, thumbnails: true, download: true, search: true, filters: false, unique_names: true },
+            // Files are looked at, copied out, copied in where the engine can,
+            // and found by Drive's own search where it can; nothing there is
+            // renamed or deleted.
+            Provider::Drive(drive) => {
+                let offers = drive.offers();
+                Capabilities {
+                    writable: false,
+                    upload: offers.upload,
+                    replace: Replace::NewVersion,
+                    trash: false,
+                    shares: false,
+                    thumbnails: offers.thumbnails,
+                    download: true,
+                    search: offers.search,
+                    filters: offers.search,
+                    unique_names: false,
+                }
+            }
         }
     }
 
@@ -435,6 +457,46 @@ impl Api {
         match &self.provider {
             Provider::Local(_) | Provider::Remote(_) => Ok(()),
             Provider::Drive(drive) => drive.resolve_labels(path),
+        }
+    }
+
+    /// The folder a search result is in, as its row shows it: below the
+    /// searched folder, the way from there; elsewhere, the whole way.
+    pub fn result_location(&self, searched: &str, result: &str) -> String {
+        match &self.provider {
+            Provider::Local(_) | Provider::Remote(_) => crate::search::location(searched, result).to_string(),
+            // Segments are IDs, named one prefix at a time.
+            Provider::Drive(_) => {
+                let Some((parent, _)) = result.rsplit_once('/') else { return String::new() };
+                if parent == searched {
+                    return String::new();
+                }
+                let names = self.display_path(parent);
+                let Some(below) = parent.strip_prefix(searched).and_then(|rest| rest.strip_prefix('/')) else { return names };
+                let skip = names.split('/').count().saturating_sub(below.split('/').count());
+                names.split('/').skip(skip).collect::<Vec<_>>().join("/")
+            }
+        }
+    }
+
+    /// Whether a search can keep to the folder at `path`, for a provider whose
+    /// search covers everything by default.
+    pub fn searches_folder(&self, path: &str) -> bool {
+        match &self.provider {
+            Provider::Local(_) | Provider::Remote(_) => false,
+            Provider::Drive(drive) => drive.searches_folder(path),
+        }
+    }
+
+    /// One page of the provider's own search, as `filters` narrow it, from the
+    /// folder at `path`; `page` is where the last page said to go on. Every
+    /// page of one search shares its `run`, and sends nothing more once it
+    /// is stopped.
+    pub(crate) fn search_page(&self, path: &str, text: &str, filters: &drive::search::Filters, now: chrono::DateTime<chrono::Local>, page: Option<&str>, run: &crate::search::Run) -> Result<drive::search::Results> {
+        let _span = crate::profile::span("api.search_page").with(|| path.to_string());
+        match &self.provider {
+            Provider::Local(_) | Provider::Remote(_) => anyhow::bail!("this location searches by name"),
+            Provider::Drive(drive) => drive.search(path, text, filters, now, page, run),
         }
     }
 
@@ -703,6 +765,7 @@ impl Api {
         match &self.provider {
             Provider::Local(local) => local.search(request, progress),
             Provider::Remote(remote) => remote.search(request),
+            // Google Drive searches a page at a time, through `search_page`.
             Provider::Drive(_) => anyhow::bail!(DRIVE_CANNOT),
         }
     }
@@ -1137,6 +1200,12 @@ mod tests {
         fn list(&self, _: &str) -> Result<Vec<drive::DriveFile>> {
             anyhow::bail!("offline")
         }
+        fn shared_with_me(&self) -> Result<Vec<drive::DriveFile>> {
+            anyhow::bail!("offline")
+        }
+        fn search(&self, _: &drive::search::Query, _: Option<&str>) -> Result<drive::search::Page> {
+            anyhow::bail!("offline")
+        }
         fn get(&self, _: &str) -> Result<drive::DriveFile> {
             anyhow::bail!("offline")
         }
@@ -1148,6 +1217,9 @@ mod tests {
         }
         fn thumbnail(&self, _: &str, _: u32) -> Result<Vec<u8>> {
             anyhow::bail!("offline")
+        }
+        fn offers(&self) -> drive::Offers {
+            drive::Offers { thumbnails: true, search: true, upload: Upload::No }
         }
     }
 
@@ -1178,11 +1250,26 @@ mod tests {
         assert_eq!((local.upload, local.replace, server.upload, server.replace), (Upload::Yes, Replace::Delete, Upload::Yes, Replace::Delete));
         // An engine that cannot ask for more, as an rclone remote, stays read-only.
         let drive = google("a").capabilities();
-        assert!(!drive.writable && !drive.trash && !drive.shares && !drive.search, "nothing there changes");
+        assert!(!drive.writable && !drive.trash && !drive.shares, "nothing there changes");
         assert!(drive.download && drive.thumbnails && !drive.unique_names, "files are looked at and copied out");
         assert_eq!((drive.upload, drive.replace, drive.takes_copies()), (Upload::No, Replace::NewVersion, false));
+        assert!(drive.search && drive.filters, "Drive's own search");
+        assert!(!local.filters && !server.filters, "a search by name");
         assert!(local.unique_names && server.unique_names);
         assert!(google("a").create_directory("my-drive", "x").is_err());
+    }
+
+    #[test]
+    fn a_result_location_names_the_folders_on_the_way() {
+        let local = Api::local_with_root(std::env::temp_dir()).unwrap();
+        assert_eq!(local.result_location("home/docs", "home/docs/tax/2024/a.txt"), "tax/2024");
+        assert_eq!(local.result_location("home/docs", "home/docs/a.txt"), "");
+        let drive = google("a");
+        // Unlisted IDs show as they are; a listing would have named them.
+        assert_eq!(drive.result_location("my-drive/d1", "my-drive/d1/d2/f"), "d2");
+        assert_eq!(drive.result_location("my-drive/d1", "my-drive/d1/f"), "");
+        assert_eq!(drive.result_location("my-drive/d1", "my-drive/d10/f"), "My Drive/d10", "d10 is not below d1");
+        assert_eq!(drive.result_location("my-drive/d1", "shared-with-me/s1/f"), "Shared with me/s1");
     }
 
     #[test]

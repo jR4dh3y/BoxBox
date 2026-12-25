@@ -23,6 +23,8 @@ pub(crate) mod devices;
 pub(crate) mod servers;
 pub(crate) mod google_drive;
 pub(crate) mod drive_uploads;
+pub(crate) mod rclone_drives;
+pub(crate) mod drive_search;
 pub(crate) mod overview;
 pub(crate) mod drag_drop;
 pub(crate) mod jobs;
@@ -45,6 +47,7 @@ pub(crate) mod item_actions;
 pub(crate) mod move_to;
 pub(crate) mod run;
 pub(crate) mod startup;
+pub(crate) mod starting_point;
 pub(crate) mod properties;
 use properties::PropertiesState;
 pub(crate) mod rename;
@@ -206,10 +209,17 @@ impl Preferences {
     }
 
     pub(crate) fn load() -> Self {
-        fs::read(crate::persist::PREFERENCES.path())
-            .ok()
-            .and_then(|bytes| serde_json::from_slice(&bytes).ok())
-            .unwrap_or_default()
+        Self::saved().unwrap_or_default()
+    }
+
+    /// The preferences file, or `None` on a profile that never saved one. A
+    /// file BoxBox cannot read gives the defaults.
+    pub(crate) fn saved() -> Option<Self> {
+        match fs::read(crate::persist::PREFERENCES.path()) {
+            Ok(bytes) => Some(serde_json::from_slice(&bytes).unwrap_or_default()),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+            Err(_) => Some(Self::default()),
+        }
     }
 
     fn encode(&self) -> Result<Vec<u8>, String> {
@@ -323,6 +333,7 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("up", LocationUp, Some("LocationField")),
     ]);
     keyboard::bind_keys(cx);
+    starting_point::bind_keys(cx);
     crate::quick_look::bind_keys(cx);
 }
 
@@ -380,6 +391,7 @@ pub struct Workspace {
     pub(crate) home: overview::Home,
     pub(crate) servers: servers::Servers,
     pub(crate) google_drives: google_drive::GoogleDrives,
+    pub(crate) rclone: rclone_drives::RcloneDrives,
     /// The toolbar Refresh that was pressed last, while its icon turns.
     pub(crate) refreshing: Option<refreshing::Refreshing>,
     /// The active pane's place as last written for "Start location: Last location".
@@ -420,11 +432,14 @@ pub struct Workspace {
     pub(crate) file_clipboard: Option<FileClipboard>,
     system_file_clipboard: Arc<crate::clipboard::Writer>,
     system_file_contents: operations::SystemFileClipboard,
-    pub(crate) transfer_question: Option<transfers::PendingQuestion>,
+    /// Running transfers' questions, each keyed by its job, shown one at a time.
+    pub(crate) transfer_questions: std::collections::VecDeque<transfers::PendingQuestion>,
     pub(crate) confirm: Option<confirm::Confirm>,
     /// The last move to Trash or rename, for Ctrl+Z.
     pub(crate) last_undo: Option<undo::Undo>,
     pub(crate) shortcuts_open: bool,
+    /// "Choose a starting point" or Add location, while it is open.
+    pub(crate) starting_point: Option<starting_point::OpenCard>,
     /// Quick Look over the folder, while it is open.
     pub(crate) quick_look: Option<Entity<crate::quick_look::QuickLook>>,
     /// Square crops of the thumbnails in Quick Look's strip.
@@ -499,6 +514,7 @@ impl Workspace {
         window.focus(&focus_handle, cx);
         let startup::Startup { api, preferences, desktop_settings, folder_views, drive_names, path: initial_path, fallback, prefetch } = start;
         let last_location = Some(initial_path.clone());
+        let first_run = desktop_settings.starting_point == crate::settings_state::StartingPoint::Unanswered;
         let mono = fonts.mono.clone();
         let details_preview = cx.new(|_| crate::quick_look::panel::PanelPreview::new(crate::theme::BORDER_FOCUS, mono));
         cx.subscribe(&details_preview, |_, _, _: &crate::quick_look::panel::LiveChanged, cx| cx.notify()).detach();
@@ -585,6 +601,7 @@ impl Workspace {
             home: overview::Home::new(api.clone()),
             servers: Default::default(),
             google_drives: Default::default(),
+            rclone: Default::default(),
             refreshing: None,
             last_location,
             last_pattern: "*".into(),
@@ -640,10 +657,11 @@ impl Workspace {
             file_clipboard: None,
             system_file_clipboard,
             system_file_contents: operations::SystemFileClipboard::Ready(None),
-            transfer_question: None,
+            transfer_questions: Default::default(),
             confirm: None,
             last_undo: None,
             shortcuts_open: false,
+            starting_point: None,
             quick_look: None,
             strip_tiles: Default::default(),
             details_preview,
@@ -702,6 +720,10 @@ impl Workspace {
         workspace.load_special_folders(cx);
         workspace.connect_servers(cx);
         workspace.connect_google_drives(cx);
+        workspace.connect_rclone_drives(cx);
+        if first_run {
+            workspace.offer_starting_point(cx);
+        }
         workspace.watch_trash(cx);
         workspace.load_bookmarks(cx);
         #[cfg(target_os = "linux")]
@@ -1159,9 +1181,10 @@ impl Workspace {
 
     /// Opens `path` on `api` in a pane, moving it to that provider if it is another.
     pub(crate) fn navigate_to(&mut self, target: PaneTarget, api: Arc<Api>, path: String, cx: &mut Context<Self>) {
-        // Going somewhere drops a drive still waiting for its server or Google to answer.
+        // Going somewhere drops a drive still waiting for its server, Google or rclone to answer.
         self.servers.forget_wanted();
         self.google_drives.forget_wanted();
+        self.rclone.forget_wanted();
         self.trash_open = false;
         self.trash_error = None;
         if let Some(pane) = self.pane_mut_by_id(target.0) {
@@ -1223,9 +1246,10 @@ impl Workspace {
             self.folder_looks.invalidate_paths();
             if self.pane().is_at_root() {
                 self.load_drives(target, cx);
-                // The Overview lists every server's drives and every Google account's space too.
+                // The Overview lists every server's drives and every Google Drive's space too.
                 self.refresh_servers(cx);
                 self.refresh_google_drives(cx);
+                self.refresh_rclone_drives(cx);
             } else {
                 self.load_pane(target, cx);
                 // Now rather than on the next tick, so Refresh's icon sees it start.
@@ -1371,10 +1395,13 @@ impl Workspace {
     }
 
     fn run_search(&mut self, pane_id: usize, cx: &mut Context<Self>) {
+        if self.pane_by_id(pane_id).is_some_and(|pane| pane.api.capabilities().filters) {
+            return self.run_drive_search(pane_id, cx);
+        }
         let Some(pane) = self.pane_mut_by_id(pane_id) else {
             return;
         };
-        let Some((generation, query, cancel)) = pane.begin_search() else {
+        let Some((generation, query, run)) = pane.begin_search() else {
             return;
         };
         let path = pane.path.clone();
@@ -1408,7 +1435,7 @@ impl Workspace {
                 .background_executor()
                 .spawn(async move {
                     let query = search::Query::parse(&query);
-                    let request = search::Request { path: &path, query: &query, hidden: view.show_hidden_files, cancel: &cancel };
+                    let request = search::Request { path: &path, query: &query, hidden: view.show_hidden_files, cancel: &run.cancel };
                     let mut progress = |items| {
                         let _ = partial.send_blocking(crate::pane::arrange(items, view));
                     };
@@ -1541,9 +1568,10 @@ impl Workspace {
         open_with
             || self.confirm.is_some()
             || self.devices.prompt.is_some()
-            || self.transfer_question.is_some()
+            || !self.transfer_questions.is_empty()
             || self.google_drives.adding.is_some()
             || self.shortcuts_open
+            || self.starting_point.is_some()
             || self.settings_open
             || self.properties.is_some()
             || self.operation_dialog.is_some()
@@ -1555,9 +1583,10 @@ impl Workspace {
         // Escape closes the topmost dialog first, as the web Modal does.
         if self.confirm.is_some() { self.answer(false, cx); }
         else if self.devices.prompt.is_some() { self.cancel_credentials(window, cx); }
-        else if self.transfer_question.is_some() { self.answer_transfer(crate::transfer::Answer::Cancel, cx); }
+        else if !self.transfer_questions.is_empty() { self.answer_transfer(crate::transfer::Answer::Cancel, cx); }
         else if self.google_drives.adding.is_some() { self.decline_adding_files(cx); }
         else if self.shortcuts_open { self.shortcuts_open = false; }
+        else if self.starting_point.is_some() { self.close_starting_point(window, cx); }
         else if self.settings_open { self.settings_open = false; self.settings_panel.dialog = None; }
         else if self.customize.take().is_some() {}
         else if self.properties.take().is_some() || self.context_menu.take().is_some() || self.drop_menu.take().is_some() {}
@@ -1696,7 +1725,11 @@ impl Render for Workspace {
                 .child(self.render_browser(PaneTarget(secondary.id), window, cx));
         }
         div()
-            .key_context(if self.dialog_open() { "BrowseWorkspace Dialog" } else { "BrowseWorkspace" })
+            .key_context(match (self.starting_point_on_top(), self.dialog_open()) {
+                (true, _) => "BrowseWorkspace Dialog StartingPoint",
+                (false, true) => "BrowseWorkspace Dialog",
+                (false, false) => "BrowseWorkspace",
+            })
             .track_focus(&self.focus_handle)
             // Selected text lasts until the next press; a key clears it in `new`.
             .capture_any_mouse_down(cx.listener(|this, _, _, cx| this.clear_text_selection(cx)))
@@ -1771,6 +1804,9 @@ impl Render for Workspace {
                 cx.notify();
             }))
             .on_action(cx.listener(Self::operation_escape))
+            .on_action(cx.listener(|this, _: &starting_point::NextChoice, _, cx| this.step_choice(true, cx)))
+            .on_action(cx.listener(|this, _: &starting_point::PreviousChoice, _, cx| this.step_choice(false, cx)))
+            .on_action(cx.listener(|this, _: &starting_point::TakeChoice, window, cx| this.take_choice(window, cx)))
             .relative()
             .size_full()
             .flex()
@@ -1801,13 +1837,14 @@ impl Render for Workspace {
             .when(self.place_menu.is_some(), |root| root.child(self.render_place_menu(cx)))
             .when(self.drop_menu.is_some(), |root| root.child(self.render_drop_menu(cx)))
             .when(self.properties.is_some(), |root| root.child(self.render_properties(cx)))
+            .when(self.starting_point.is_some(), |root| root.child(self.render_starting_point(cx)))
             .child(self.render_notices(window, cx))
             .when(cfg!(target_os = "linux"), |root| {
                 #[cfg(target_os = "linux")]
                 let root = root.when(self.open_with.is_some(), |root| root.child(self.render_open_with(window, cx)));
                 root
             })
-            .when(self.transfer_question.is_some(), |root| root.child(self.render_transfer_question(cx)))
+            .when(!self.transfer_questions.is_empty(), |root| root.child(self.render_transfer_question(cx)))
             .when(self.google_drives.adding.is_some(), |root| root.child(self.render_add_files(cx)))
             .when(self.customize.is_some(), |root| root.child(self.render_customize_folder(window, cx)))
             .when(self.confirm.is_some(), |root| root.child(self.render_confirm(cx)))
@@ -1828,6 +1865,12 @@ mod move_to_test;
 #[cfg(all(test, target_os = "linux"))]
 mod google_drive_test;
 #[cfg(all(test, target_os = "linux"))]
+mod drive_search_test;
+#[cfg(all(test, target_os = "linux"))]
 mod google_drive_files_test;
 #[cfg(all(test, target_os = "linux"))]
 mod drive_uploads_test;
+#[cfg(all(test, target_os = "linux"))]
+mod rclone_drives_test;
+#[cfg(all(test, target_os = "linux"))]
+mod starting_point_test;

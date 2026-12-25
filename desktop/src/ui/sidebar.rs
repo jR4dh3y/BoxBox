@@ -107,7 +107,8 @@ impl Workspace {
     }
 
     /// Each paired server's drives, or one row for a server that has none to
-    /// show yet, then each Google Drive signed in on this computer.
+    /// show yet, then each Google Drive signed in on this computer, then each
+    /// rclone remote used as a location.
     fn server_rows(&self, cx: &mut Context<Self>) -> Vec<gpui::AnyElement> {
         use crate::workspace::google_drive::DIRECT_ROUTE;
         let pane = self.pane();
@@ -125,7 +126,10 @@ impl Workspace {
                         (server.name.clone(), true, reason.clone().or_else(|| entry.route()).unwrap_or_else(|| (*status).to_string()))
                     }
                     Storage::GoogleDrive { account, .. } => (account.account_email.clone(), false, DIRECT_ROUTE.to_string()),
-                    Storage::GoogleAccount { status, reason, .. } => ((*status).to_string(), true, reason.clone().unwrap_or_else(|| DIRECT_ROUTE.to_string())),
+                    Storage::GoogleAccount { status, reason, .. } | Storage::RcloneLocation { status, reason, .. } => {
+                        ((*status).to_string(), true, reason.clone().unwrap_or_else(|| DIRECT_ROUTE.to_string()))
+                    }
+                    Storage::RcloneDrive { .. } => (crate::workspace::rclone_drives::THROUGH.to_string(), false, DIRECT_ROUTE.to_string()),
                     Storage::Drive(_) | Storage::Volume(_) => unreachable!("filtered above"),
                 };
                 let active = entry.holds(self, &pane.api, &pane.path);
@@ -213,6 +217,13 @@ impl Workspace {
             drives.extend(self.device_rows(cx).into_iter().map(IntoElement::into_any_element));
         }
         drives.extend(self.server_rows(cx));
+        // Last, where Nautilus has Other Locations and Thunar Browse Network.
+        drives.push(
+            div()
+                .debug_selector(|| "sidebar-add-location".into())
+                .child(components::NavItem::new("add-location", "Add location", "plus").on_click(cx.listener(|this, _, window, cx| this.open_add_location(window, cx))))
+                .into_any_element(),
+        );
         let places = roots
             .iter()
             .filter(|root| root.kind == RootKind::Place)

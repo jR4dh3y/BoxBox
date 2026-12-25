@@ -238,7 +238,7 @@ fn delivered(state: &mut State, reply: Reply) -> Reply {
     match state.faults.lost_answers > 0 {
         true => {
             state.faults.lost_answers -= 1;
-            reply.delivered(Delivery::HangUp)
+            reply.delivered(Delivery::Nothing)
         }
         false => reply,
     }
