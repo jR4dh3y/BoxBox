@@ -819,8 +819,10 @@ impl Pane {
         }
         match result {
             Ok(page) => {
-                let shown: HashSet<&str> = self.items.iter().map(|item| item.path.as_str()).collect();
-                let fresh: Vec<FileInfo> = page.items.into_iter().filter(|item| !shown.contains(item.path.as_str())).collect();
+                let drive = matches!(self.api.identity(), crate::api::ProviderId::GoogleDrive { .. });
+                let key = |item: &FileInfo| if drive { item.path.rsplit('/').next().unwrap_or(item.path.as_str()) } else { item.path.as_str() };
+                let mut shown: HashSet<String> = self.items.iter().map(|item| key(item).to_string()).collect();
+                let fresh: Vec<FileInfo> = page.items.into_iter().filter(|item| shown.insert(key(item).to_string())).collect();
                 let added = fresh.len();
                 let items = self.items.iter().cloned().chain(fresh).collect();
                 self.replace_items(items);

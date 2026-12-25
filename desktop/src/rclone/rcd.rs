@@ -145,16 +145,26 @@ impl Failed {
     }
 }
 
+enum EndedKind {
+    Running,
+    /// Stopped explicitly through `Rcd::stop`; callers must not restart it.
+    Stopped,
+    /// Ended on its own, with its last stderr words if any.
+    Crashed(Option<String>),
+}
+
 pub(crate) struct Rcd {
     launch: Box<dyn Launch>,
     /// The server in use. Held while one starts, so callers share one start.
     running: Mutex<Option<Running>>,
     starts: AtomicU64,
+    /// Highest `Start` explicitly stopped via `Rcd::stop`.
+    stopped_up_to: AtomicU64,
 }
 
 impl Rcd {
     pub(crate) fn new(launch: Box<dyn Launch>) -> Self {
-        Self { launch, running: Mutex::new(None), starts: AtomicU64::new(0) }
+        Self { launch, running: Mutex::new(None), starts: AtomicU64::new(0), stopped_up_to: AtomicU64::new(0) }
     }
 
     /// The rc call `path` with `input`, starting rclone first if it is not
@@ -167,18 +177,23 @@ impl Rcd {
     pub(crate) fn call_started<T: DeserializeOwned>(&self, path: &str, input: &Value) -> Result<(T, Start)> {
         let address = self.address()?;
         match self.post(&address, path, input) {
-            Err(Failed::Unreachable(error)) if self.ended(&address).is_some() => {
-                log::info!("rclone stopped during {path} ({error:#}); starting it again");
-                let address = self.address()?;
-                match self.post(&address, path, input) {
-                    // It stopped on this call again, as rclone 1.67 does on a config it cannot decrypt: its last words say why.
-                    Err(Failed::Unreachable(error)) => match self.ended(&address) {
-                        Some(Some(why)) => Err(anyhow::Error::from(Refusal { message: why }).context(format!("rclone stopped during {path}"))),
-                        _ => Err(error),
-                    },
-                    result => result.map(|answer| (answer, address.start)).map_err(Failed::into_error),
+            Err(Failed::Unreachable(error)) => match self.ended(&address) {
+                EndedKind::Running => Err(error),
+                EndedKind::Stopped => Err(Ended.into()),
+                EndedKind::Crashed(_) => {
+                    log::info!("rclone stopped during {path} ({error:#}); starting it again");
+                    let address = self.address()?;
+                    match self.post(&address, path, input) {
+                        // It stopped on this call again, as rclone 1.67 does on a config it cannot decrypt: its last words say why.
+                        Err(Failed::Unreachable(error)) => match self.ended(&address) {
+                            EndedKind::Crashed(Some(why)) => Err(anyhow::Error::from(Refusal { message: why }).context(format!("rclone stopped during {path}"))),
+                            EndedKind::Stopped => Err(Ended.into()),
+                            _ => Err(error),
+                        },
+                        result => result.map(|answer| (answer, address.start)).map_err(Failed::into_error),
+                    }
                 }
-            }
+            },
             result => result.map(|answer| (answer, address.start)).map_err(Failed::into_error),
         }
     }
@@ -203,7 +218,15 @@ impl Rcd {
     /// Stops rclone if it runs; the next call starts it again. It waits for
     /// a start in progress, so it is called off the UI thread.
     pub(crate) fn stop(&self) {
-        if let Some(running) = self.lock().take() {
+        let running = {
+            let mut guard = self.lock();
+            let running = guard.take();
+            if let Some(ref current) = running {
+                self.stopped_up_to.fetch_max(current.address.start.0, Ordering::SeqCst);
+            }
+            running
+        };
+        if let Some(running) = running {
             log::info!("stopping rclone");
             end(running);
         }
@@ -237,25 +260,31 @@ impl Rcd {
         Ok(address)
     }
 
-    /// Whether the server at `address` has stopped, with its last words
-    /// when it ended by itself; `None` while it runs. A dying process may
-    /// refuse connections a moment before it can be seen to have ended.
-    fn ended(&self, address: &Address) -> Option<Option<String>> {
+    /// Whether the server at `address` has stopped, distinguishing an
+    /// explicit `stop()` from a crash (with its last words if any). A dying
+    /// process may refuse connections a moment before it can be seen to have ended.
+    fn ended(&self, address: &Address) -> EndedKind {
         let deadline = Instant::now() + Duration::from_millis(500);
         loop {
+            if self.stopped_up_to.load(Ordering::SeqCst) >= address.start.0 {
+                return EndedKind::Stopped;
+            }
             let mut running = self.lock();
+            if self.stopped_up_to.load(Ordering::SeqCst) >= address.start.0 {
+                return EndedKind::Stopped;
+            }
             match running.as_mut() {
                 Some(current) if current.address.start == address.start => {
                     if let Some(why) = current.process.ended() {
-                        return Some(Some(why));
+                        return EndedKind::Crashed(Some(why));
                     }
                 }
-                // Started again meanwhile, or stopped.
-                _ => return Some(None),
+                // Started again meanwhile after a crash.
+                _ => return EndedKind::Crashed(None),
             }
             drop(running);
             if Instant::now() >= deadline {
-                return None;
+                return EndedKind::Running;
             }
             std::thread::sleep(Duration::from_millis(25));
         }
