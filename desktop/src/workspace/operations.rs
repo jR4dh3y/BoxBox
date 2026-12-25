@@ -769,7 +769,19 @@ impl Workspace {
             && clipboard.entries.iter().any(|entry| {
                 !entry.api.capabilities().trash && !same_provider(&entry.api, &destination)
             });
-        if requires_confirmation {
+        // A bucket moves nothing in place: each item is copied, then deleted.
+        let copies_to_move = clipboard.mode == ClipboardMode::Cut
+            && destination.capabilities().copy_then_delete
+            && clipboard.entries.iter().all(|entry| same_provider(&entry.api, &destination));
+        if copies_to_move {
+            let confirm = Confirm::new(
+                "Move by copying?",
+                "Buckets cannot move files in place. BoxBox copies each item to the new folder, then deletes the original.",
+                "Move",
+                move |this, cx| this.run_paste(target, clipboard, destination, parent, cx),
+            );
+            self.ask(confirm, cx);
+        } else if requires_confirmation {
             let confirm = Confirm::new(
                 "Move from a remote provider?",
                 "This copies the items, then permanently deletes the remote originals.",
@@ -843,7 +855,12 @@ impl Workspace {
             self.run_delete(target, api, items, false, cx);
             return;
         }
-        let confirm = Confirm::question(delete_question(items.iter().map(|item| item.name.as_str())), move |this, cx| this.run_delete(target, api, items, permanent, cx));
+        let question = delete_question(items.iter().map(|item| item.name.as_str()));
+        // A bucket says plainly that nothing can be taken back.
+        let confirm = match api.capabilities().copy_then_delete {
+            true => Confirm::new(question, "Buckets have no Trash, so deleted items are gone for good.", "Delete", move |this, cx| this.run_delete(target, api, items, permanent, cx)),
+            false => Confirm::question(question, move |this, cx| this.run_delete(target, api, items, permanent, cx)),
+        };
         self.ask(confirm, cx);
     }
 

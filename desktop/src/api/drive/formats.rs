@@ -57,7 +57,7 @@ pub(super) fn represent(facts: &Facts<'_>, purpose: Purpose) -> Representation {
 /// A display name as a file name that is safe on this computer and on a
 /// BoxBox server, ending in `.extension` when one is given and missing.
 /// The display name already has no slashes or control characters.
-pub(super) fn file_name(display: &str, extension: Option<&str>) -> String {
+pub(in crate::api) fn file_name(display: &str, extension: Option<&str>) -> String {
     let name: String = display.chars().map(|letter| if letter == '\\' { '\u{2216}' } else { letter }).collect();
     #[cfg(windows)]
     let name = windows_safe(&name);

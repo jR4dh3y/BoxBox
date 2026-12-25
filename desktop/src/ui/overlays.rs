@@ -187,16 +187,18 @@ impl Workspace {
                         .shortcut("F2")
                         .disabled(read_only || !single),
                 );
-                let hidden = crate::api::HiddenChange::of(items);
-                let (label, glyph) = match hidden {
-                    crate::api::HiddenChange::Hide(_) => ("Hide", "eye-off"),
-                    crate::api::HiddenChange::Unhide(_) => ("Unhide", "eye"),
-                };
-                entries.push(
-                    self.menu_item("context-hide", label, glyph, |this, _, cx| this.context_change_hidden(cx), cx)
-                        // Unhide is greyed out for a dot name, which only a rename shows again.
-                        .disabled(read_only || hidden.paths().is_empty()),
-                );
+                if can.hide {
+                    let hidden = crate::api::HiddenChange::of(items);
+                    let (label, glyph) = match hidden {
+                        crate::api::HiddenChange::Hide(_) => ("Hide", "eye-off"),
+                        crate::api::HiddenChange::Unhide(_) => ("Unhide", "eye"),
+                    };
+                    entries.push(
+                        self.menu_item("context-hide", label, glyph, |this, _, cx| this.context_change_hidden(cx), cx)
+                            // Unhide is greyed out for a dot name, which only a rename shows again.
+                            .disabled(read_only || hidden.paths().is_empty()),
+                    );
+                }
                 entries.push(
                     self.menu_item(
                         "context-delete",

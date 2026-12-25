@@ -42,7 +42,7 @@ impl Background {
 }
 
 /// Which settings text field a dialog input uses.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum SettingsField {
     /// A connection's name, a share path or an upload limit.
     First,
@@ -54,6 +54,17 @@ pub(crate) enum SettingsField {
     ClientId,
     /// Its secret.
     ClientSecret,
+    /// A bucket's endpoint URL, for MinIO and other servers.
+    BucketEndpoint,
+    /// A Cloudflare account ID.
+    BucketAccount,
+    BucketRegion,
+    BucketName,
+    BucketKeyId,
+    /// The masked secret access key.
+    BucketSecret,
+    /// The folder of the bucket to show.
+    BucketFolder,
 }
 
 #[derive(Clone, Copy)]
@@ -74,7 +85,8 @@ impl Workspace {
                 this.commit_preferences(cx);
                 let connections = std::mem::take(&mut this.desktop_settings.connections);
                 let google_drives = std::mem::take(&mut this.desktop_settings.google_drives);
-                this.desktop_settings = DesktopSettings { connections, google_drives, ..DesktopSettings::default() };
+                let buckets = std::mem::take(&mut this.desktop_settings.buckets);
+                this.desktop_settings = DesktopSettings { connections, google_drives, buckets, ..DesktopSettings::default() };
                 this.favorites.entries.retain(|favorite| favorite.provider == crate::workspace::favorites::FavoriteProvider::Local);
                 this.save_favorites(false, cx);
                 this.reload_wallpaper(cx);
@@ -424,6 +436,13 @@ impl Workspace {
             SettingsField::Code => &self.settings_fields[2],
             SettingsField::ClientId => &self.settings_fields[3],
             SettingsField::ClientSecret => &self.settings_fields[4],
+            SettingsField::BucketEndpoint => &self.settings_fields[5],
+            SettingsField::BucketAccount => &self.settings_fields[6],
+            SettingsField::BucketRegion => &self.settings_fields[7],
+            SettingsField::BucketName => &self.settings_fields[8],
+            SettingsField::BucketKeyId => &self.settings_fields[9],
+            SettingsField::BucketSecret => &self.settings_fields[10],
+            SettingsField::BucketFolder => &self.settings_fields[11],
         }
     }
 
@@ -674,6 +693,7 @@ impl Workspace {
             .child(local)
             .children(connections)
             .child(self.render_google_drives(cx))
+            .child(self.render_buckets(cx))
     }
     fn open_local_provider(&mut self, cx: &mut Context<Self>) {
         match Api::local() {
@@ -860,6 +880,12 @@ impl Workspace {
                 let id = id.clone();
                 self.settings_panel.dialog = None;
                 self.disconnect_google_drive(&id, cx);
+            }
+            Some(SettingsDialog::Bucket(_)) => self.test_bucket(true, cx),
+            Some(SettingsDialog::RemoveBucket { id, .. }) => {
+                let id = id.clone();
+                self.settings_panel.dialog = None;
+                self.remove_bucket(&id, cx);
             }
             _ => {}
         }
@@ -1588,6 +1614,21 @@ impl Workspace {
                     .child(div().text_13().text_color(c(TEXT_SECONDARY)).child("This removes access on this computer. Your files stay in Google Drive."))
                     .into_any_element(),
                 confirm("settings-google-disconnect-confirm", "Disconnect Google Drive", true, ButtonVariant::Danger, cx),
+            ),
+            SettingsDialog::Bucket(dialog) => {
+                let (body, confirm) = self.render_bucket_dialog(dialog, window, cx);
+                ("S3-compatible storage", body, confirm)
+            }
+            SettingsDialog::RemoveBucket { label, .. } => (
+                "Remove from BoxBox",
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(6.))
+                    .child(div().text_13().text_color(c(TEXT_PRIMARY)).child(label.clone()))
+                    .child(div().text_13().text_color(c(TEXT_SECONDARY)).child("BoxBox forgets this bucket and its keys on this computer. Your files stay in the bucket."))
+                    .into_any_element(),
+                confirm("settings-bucket-remove-confirm", "Remove from BoxBox", true, ButtonVariant::Danger, cx),
             ),
         };
         div()

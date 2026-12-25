@@ -1,6 +1,6 @@
 # BoxBox Desktop
 
-A native Windows and Linux file manager with the BoxBox look, written in Rust with [GPUI](https://gpui.rs) 0.3. It replaced the Electrobun/CEF desktop app. Local files use Rust directly; a BoxBox server is browsed through its `/api/v1` endpoints, and Google Drive through Google's own API. [`UI_MAP.md`](UI_MAP.md) lists what exists and what is left.
+A native Windows and Linux file manager with the BoxBox look, written in Rust with [GPUI](https://gpui.rs) 0.3. It replaced the Electrobun/CEF desktop app. Local files use Rust directly; a BoxBox server is browsed through its `/api/v1` endpoints, Google Drive through Google's own API, and an S3-compatible bucket through the S3 API. [`UI_MAP.md`](UI_MAP.md) lists what exists and what is left.
 
 ## Where the look comes from
 
@@ -73,6 +73,16 @@ The sign-in is OAuth for desktop apps: a one-off listener on `127.0.0.1` takes G
 Drive API quota belongs to the Cloud project that owns the client.
 
 Why not rclone: rclone's `lsjson` shows IDs, but its later operations go by path, so two files with the same name are ambiguous; Google Docs export needs extra flags; it is a separate program to install; and its shared OAuth client is heavily rate limited. A live comparison with an rclone remote has not been run.
+
+### S3-compatible storage
+
+Settings → Connections → **S3-compatible storage** → **Add bucket** adds one bucket as a location. Pick the storage provider and the dialog asks only for what it needs to find the bucket: **Amazon S3**, **Backblaze B2** and **Wasabi** a region, **Cloudflare R2** the account ID, and **MinIO or another** its endpoint URL (and a region only if it asks for one). Then the bucket's name, the access key ID and the secret access key ("Find these in your storage provider's dashboard under API keys."), and an optional folder of the bucket to show as its top. **Test connection** lists one key to prove the keys, the bucket, its region and this computer's clock; **Add bucket** runs the same test and keeps the bucket only when it passes. A refusal reads in plain words: wrong keys, no bucket of that name, keys not allowed to see the bucket, the bucket being in another region (named when the provider says which), the endpoint not answering, or this computer's clock being off (by how many minutes).
+
+The bucket sits in the sidebar and on the Overview as **〈bucket〉 · S3**, with its provider and endpoint and the line "This computer connects to your storage provider directly." No request goes through a BoxBox server, so the home server can be offline. The secret access key is kept in the keyring under its own namespace (the Secret Service schema `app.boxbox.S3Bucket`, or `BoxBox/S3Bucket/<id>` in Windows Credential Manager); the rest goes in the settings file's own `buckets` list, which older builds skip. If the keyring no longer holds the secret, opening the bucket asks for it again. **Remove from BoxBox** closes its tabs and history places and forgets it and its secret on this computer; the files stay in the bucket.
+
+Prefixes show as folders and keys are paths (`bucket/2024/beach.jpg`). A key no path can name without doubt, with an empty, `.` or `..` step (`a//b`, `../x`), is left out of listings and stays in the bucket; names are shown with control and direction characters replaced, and a folder hides a file of its own name. Quick Look, the Details panel, opening a file in its app, Copy and Paste, drags and Move To work as for a server's files, in 1 MB chunks that stop on cancel, and the bucket is a Move To and Copy To destination itself. Copying or dropping files in uploads them with progress, Cancel and the usual questions: files up to 8 MB go in one request, larger ones in 8 MB parts, and an upload that fails or is cancelled is aborted so no parts are left behind. New Folder makes an empty object ending in `/`. Buckets cannot rename or move, so Rename and moves inside the bucket copy on the provider (in parts above 5 GB) and then delete the original, and say so first. They have no Trash, so Delete says the items are gone for good. Hide, shared links, search and thumbnails are not offered.
+
+Requests are signed with AWS Signature Version 4 (`s3/sigv4.rs`, checked against AWS's published test vectors, with the `hmac` and `sha2` crates already in the tree). Amazon S3, B2 and Wasabi name the bucket in the host (virtual-hosted style) unless its name has dots; R2, MinIO and other endpoints get path style. Not tested against real providers: everything above runs against a fake S3 server that checks each request's signature.
 
 ## Screenshots
 

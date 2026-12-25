@@ -66,6 +66,31 @@ pub(crate) struct ServerConnection {
     pub(crate) url: String,
 }
 
+/// An S3-compatible bucket added on this computer. Its secret access key is
+/// in the keyring, under this id.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct BucketConnection {
+    pub(crate) id: String,
+    pub(crate) service: crate::s3::Service,
+    pub(crate) bucket: String,
+    /// The folder of the bucket shown as its top; empty for all of it.
+    #[serde(default)]
+    pub(crate) folder: String,
+    pub(crate) access_key_id: String,
+}
+
+impl BucketConnection {
+    /// "〈bucket〉 · S3", as the sidebar and the Overview name it.
+    pub(crate) fn label(&self) -> String {
+        format!("{} · S3", self.bucket)
+    }
+
+    /// The endpoint's host, as the Overview and Settings show it.
+    pub(crate) fn host(&self) -> Option<String> {
+        self.service.bucket(&self.bucket).ok().map(|bucket| bucket.host().to_string())
+    }
+}
+
 /// A Google account signed in on this computer. Its refresh token and client
 /// secret are in the keyring, under this id.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -91,6 +116,8 @@ pub(crate) struct DesktopSettings {
     /// Google accounts signed in on this computer. A field of their own, which
     /// builds without Google Drive skip, so they still read every server.
     pub(crate) google_drives: Vec<DriveConnection>,
+    /// S3-compatible buckets added on this computer, in a field older builds skip.
+    pub(crate) buckets: Vec<BucketConnection>,
     #[serde(skip)]
     pub(crate) load_error: Option<String>,
 }
@@ -106,6 +133,7 @@ impl Default for DesktopSettings {
             accent_from_wallpaper: true,
             connections: Vec::new(),
             google_drives: Vec::new(),
+            buckets: Vec::new(),
             load_error: None,
         }
     }
@@ -135,7 +163,7 @@ impl DesktopSettings {
             }
         };
 
-        let original_len = settings.connections.len() + settings.google_drives.len();
+        let original_len = settings.connections.len() + settings.google_drives.len() + settings.buckets.len();
         settings.connections.retain_mut(|connection| {
             if connection.id.is_empty() {
                 return false;
@@ -151,7 +179,8 @@ impl DesktopSettings {
             true
         });
         settings.google_drives.retain(|drive| validate_drive_connection(drive).is_ok());
-        if settings.connections.len() + settings.google_drives.len() != original_len {
+        settings.buckets.retain(|bucket| validate_bucket_connection(bucket).is_ok());
+        if settings.connections.len() + settings.google_drives.len() + settings.buckets.len() != original_len {
             settings.load_error = Some(
                 "Some saved connections were invalid and have been omitted.".to_string(),
             );
@@ -173,6 +202,9 @@ impl DesktopSettings {
         for drive in &self.google_drives {
             validate_drive_connection(drive).map_err(|error| format!("Could not save desktop settings: {error}"))?;
         }
+        for bucket in &self.buckets {
+            validate_bucket_connection(bucket).map_err(|error| format!("Could not save desktop settings: {error}"))?;
+        }
         serde_json::to_vec_pretty(self).map_err(|error| format!("Could not encode desktop settings: {error}"))
     }
 }
@@ -188,6 +220,34 @@ fn validate_drive_connection(drive: &DriveConnection) -> Result<(), String> {
         return Err("A Google Drive connection has no valid client ID.".into());
     }
     Ok(())
+}
+
+/// A bucket as saved: where it is, which of its folders, and an access key
+/// ID; the error is what the dialog shows.
+pub(crate) fn validate_bucket_connection(bucket: &BucketConnection) -> Result<(), String> {
+    if bucket.id.is_empty() {
+        return Err("A bucket has no id.".into());
+    }
+    bucket.service.bucket(&bucket.bucket)?;
+    if !valid_access_key_id(&bucket.access_key_id) {
+        return Err("Enter the access key ID.".into());
+    }
+    validate_bucket_folder(&bucket.folder)
+}
+
+/// A key ID is one word of letters, digits and the like.
+pub(crate) fn valid_access_key_id(id: &str) -> bool {
+    (1..=128).contains(&id.len()) && !id.chars().any(|letter| letter.is_control() || letter.is_whitespace())
+}
+
+/// A folder of the bucket by its path, such as `photos/2024`: no empty, `.` or `..` step.
+pub(crate) fn validate_bucket_folder(folder: &str) -> Result<(), String> {
+    let folder = folder.trim_matches('/');
+    if folder.is_empty() {
+        return Ok(());
+    }
+    let valid = folder.len() <= 512 && folder.split('/').all(crate::api::bucket::valid_step) && !folder.chars().any(char::is_control);
+    if valid { Ok(()) } else { Err("Enter the folder as a path in the bucket, such as photos/2024, or leave it empty.".into()) }
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -226,6 +286,25 @@ pub(crate) enum SettingsDialog {
     RevokeShare { id: String, label: String },
     GoogleDrive(GoogleSignIn),
     DisconnectGoogleDrive { id: String, account: String },
+    /// Adding an S3-compatible bucket, or giving a saved one its secret again.
+    Bucket(BucketDialog),
+    RemoveBucket { id: String, label: String },
+}
+
+/// The bucket dialog. Its text lives in the bucket settings fields.
+pub(crate) struct BucketDialog {
+    pub(crate) service: crate::s3::service::Kind,
+    /// The saved bucket being set up again, or `None` for a new one.
+    pub(crate) editing: Option<String>,
+    pub(crate) test: BucketTest,
+}
+
+/// Where the dialog's connection test is; a failure's reason is the panel's error.
+pub(crate) enum BucketTest {
+    Idle,
+    Running { attempt: u64 },
+    Passed,
+    Failed,
 }
 
 /// The Google Drive sign-in dialog.
@@ -496,5 +575,39 @@ mod tests {
         assert!(validate_drive_connection(&drive("ann", "id")).is_err());
         assert!(validate_drive_connection(&drive("ann@example.com", "")).is_err());
         assert!(validate_drive_connection(&drive("ann@example.com", "two words")).is_err());
+    }
+
+    fn photos() -> BucketConnection {
+        BucketConnection { id: "b1".into(), service: crate::s3::Service::R2 { account_id: "0123abcd".into() }, bucket: "photos".into(), folder: "2024".into(), access_key_id: "AKID".into() }
+    }
+
+    #[test]
+    fn a_bucket_round_trips_in_its_own_field_that_older_builds_skip() {
+        let settings = DesktopSettings { buckets: vec![photos()], ..with_a_google_drive() };
+        let written = settings.encode().unwrap();
+        let old: OldDesktopSettings = serde_json::from_slice(&written).expect("an older build reads the whole file");
+        assert_eq!(old.connections.len(), 1, "servers stay in the old shape");
+        let json: serde_json::Value = serde_json::from_slice(&written).unwrap();
+        assert_eq!(
+            json["buckets"],
+            serde_json::json!([{"id": "b1", "service": {"kind": "r2", "account_id": "0123abcd"}, "bucket": "photos", "folder": "2024", "access_key_id": "AKID"}]),
+            "no secret is written"
+        );
+        let again: DesktopSettings = serde_json::from_slice(&written).unwrap();
+        assert_eq!(again.buckets, [photos()]);
+    }
+
+    #[test]
+    fn a_bucket_needs_a_place_a_name_and_a_key_id() {
+        assert!(validate_bucket_connection(&photos()).is_ok());
+        for broken in [
+            BucketConnection { bucket: "a/b".into(), ..photos() },
+            BucketConnection { access_key_id: "two words".into(), ..photos() },
+            BucketConnection { folder: "../up".into(), ..photos() },
+            BucketConnection { service: crate::s3::Service::Other { endpoint: "nas".into(), region: String::new() }, ..photos() },
+        ] {
+            assert!(validate_bucket_connection(&broken).is_err(), "{broken:?}");
+        }
+        assert!(validate_bucket_folder("/photos/2024/").is_ok());
     }
 }

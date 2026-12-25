@@ -1,5 +1,6 @@
 //! The item menu's Move To: this computer's places and drives, its mounted
-//! volumes, and every paired server's drives, as Dolphin's Move To lists them.
+//! volumes, every paired server's drives, and every bucket that answered, as
+//! Dolphin's Move To lists them.
 //! Picking one moves the selection there through the normal transfer, so a
 //! taken name asks, the job shows progress, and an original leaves only once
 //! its copy is in place. Items of a read-only provider, such as Google Drive,
@@ -84,12 +85,16 @@ impl Workspace {
             }
         }
         for entry in self.storage().unwrap_or_default() {
-            if let Storage::ServerDrive { server, api, drive } = &entry {
-                if drive.read_only {
-                    continue;
+            match &entry {
+                Storage::ServerDrive { server, api, drive } if !drive.read_only => {
+                    let label = format!("{} on {}", self.drive_info(&entry).name, server.name);
+                    destinations.push(MoveDestination { label, icon: "server", api: api.clone(), folder: drive.name.clone() });
                 }
-                let label = format!("{} on {}", self.drive_info(&entry).name, server.name);
-                destinations.push(MoveDestination { label, icon: "server", api: api.clone(), folder: drive.name.clone() });
+                Storage::Bucket { api, reason: None, .. } => {
+                    let label = self.drive_info(&entry).name.to_string();
+                    destinations.push(MoveDestination { label, icon: "database", api: api.clone(), folder: crate::api::bucket::ROOT.to_string() });
+                }
+                _ => {}
             }
         }
         destinations

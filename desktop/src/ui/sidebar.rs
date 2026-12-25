@@ -107,8 +107,9 @@ impl Workspace {
     }
 
     /// Each paired server's drives, or one row for a server that has none to
-    /// show yet, then each Google Drive signed in on this computer.
+    /// show yet, then each Google Drive signed in on this computer, then each bucket.
     fn server_rows(&self, cx: &mut Context<Self>) -> Vec<gpui::AnyElement> {
+        use crate::workspace::buckets::ROUTE as BUCKET_ROUTE;
         use crate::workspace::google_drive::DIRECT_ROUTE;
         let pane = self.pane();
         let storage = self.storage().unwrap_or_default();
@@ -126,6 +127,8 @@ impl Workspace {
                     }
                     Storage::GoogleDrive { account, .. } => (account.account_email.clone(), false, DIRECT_ROUTE.to_string()),
                     Storage::GoogleAccount { status, reason, .. } => ((*status).to_string(), true, reason.clone().unwrap_or_else(|| DIRECT_ROUTE.to_string())),
+                    Storage::Bucket { bucket, reason, .. } => (bucket.service.kind().name().to_string(), false, reason.clone().unwrap_or_else(|| BUCKET_ROUTE.to_string())),
+                    Storage::BucketPending { status, reason, .. } => ((*status).to_string(), true, reason.clone().unwrap_or_else(|| BUCKET_ROUTE.to_string())),
                     Storage::Drive(_) | Storage::Volume(_) => unreachable!("filtered above"),
                 };
                 let active = entry.holds(self, &pane.api, &pane.path);
@@ -148,6 +151,7 @@ impl Workspace {
                     Storage::ServerDrive { api, drive, .. } if !drive.read_only => {
                         Some(DropTarget::Place { provider: Provider(api.clone()), path: drive.name.clone() })
                     }
+                    Storage::Bucket { api, reason: None, .. } => Some(DropTarget::Place { provider: Provider(api.clone()), path: crate::api::bucket::ROOT.to_string() }),
                     _ => None,
                 };
                 let row = row.on_click(cx.listener(move |this, _, window, cx| this.open_storage(entry.clone(), window, cx)));

@@ -1,0 +1,150 @@
+//! The client against the fake S3 server, which checks every signature
+//! against what arrived: listings across pages, both address styles, a
+//! download's exact bytes, uploads in one request and in parts, aborts on
+//! cancel and failure, copies on the provider, and refusals in plain words.
+
+use std::io::Read as _;
+
+use super::fake::{keys, FakeS3, BUCKET, KEY_ID};
+use super::service::{Bucket, Style};
+use super::{Client, Keys, Problem};
+use crate::progress::Progress;
+
+fn said(error: anyhow::Error) -> String {
+    error.to_string()
+}
+
+#[test]
+fn a_listing_pages_through_continuation_tokens_and_shows_folders() {
+    let fake = FakeS3::start();
+    for key in ["2024/a.jpg", "2024/b.jpg", "2024/c d.jpg", "2024/summer/x.jpg", "2024/winter/y.jpg", "2025/z.jpg", "top.txt"] {
+        fake.put(key, b"bytes");
+    }
+    fake.state().page_size = 2;
+    let page = fake.client(Style::Path).list("2024/", true).unwrap();
+    let keys: Vec<&str> = page.objects.iter().map(|object| object.key.as_str()).collect();
+    assert_eq!(keys, ["2024/a.jpg", "2024/b.jpg", "2024/c d.jpg"]);
+    assert_eq!(page.prefixes, ["2024/summer/", "2024/winter/"]);
+    assert_eq!((page.objects[0].size, page.objects[0].modified), (5, Some(1_767_323_045_000)));
+    let lines = fake.lines();
+    assert_eq!(lines.len(), 3, "five entries two at a time: {lines:?}");
+    assert!(lines[0].starts_with("GET /photos?delimiter=%2F&encoding-type=url&list-type=2&prefix=2024%2F"), "{}", lines[0]);
+    assert!(lines[1].contains("continuation-token=") && lines[2].contains("continuation-token="), "{lines:?}");
+    // Without the delimiter, every key below.
+    let all = fake.client(Style::Path).list("2024/", false).unwrap();
+    assert_eq!(all.objects.len(), 5);
+    assert!(all.prefixes.is_empty());
+}
+
+#[test]
+fn path_style_and_virtual_hosted_requests_are_signed_as_sent() {
+    let fake = FakeS3::start();
+    for style in [Style::Path, Style::VirtualHosted] {
+        let client = fake.client(style);
+        client.put("notes/a b+c.txt", b"hello").unwrap();
+        let mut bytes = Vec::new();
+        client.get("notes/a b+c.txt").unwrap().read_to_end(&mut bytes).unwrap();
+        assert_eq!(bytes, b"hello");
+        assert_eq!(client.head("notes/a b+c.txt").unwrap().map(|head| head.size), Some(5));
+        assert_eq!(client.head("notes/missing").unwrap(), None);
+    }
+    let seen: Vec<(String, String)> = fake.state().requests.iter().map(|seen| (seen.host.clone(), seen.target.clone())).collect();
+    let port = fake.addr.port();
+    assert_eq!(seen[0], (format!("127.0.0.1:{port}"), "/photos/notes/a%20b%2Bc.txt".to_string()), "MinIO's style names the bucket in the path");
+    assert_eq!(seen[4], (format!("photos.s3.test:{port}"), "/notes/a%20b%2Bc.txt".to_string()), "AWS's names it in the host");
+    let named = crate::local::mime::from_name(std::path::Path::new("a b+c.txt")).unwrap_or_else(|| "application/octet-stream".into());
+    assert_eq!(fake.state().types.get("notes/a b+c.txt"), Some(&named), "served as its name says");
+}
+
+#[test]
+fn a_download_streams_its_exact_bytes() {
+    let fake = FakeS3::start();
+    let bytes: Vec<u8> = (0..3 * 1024 * 1024 + 17).map(|index: u32| (index * 31 % 251) as u8).collect();
+    fake.put("big.bin", &bytes);
+    let mut got = Vec::new();
+    fake.client(Style::Path).get("big.bin").unwrap().read_to_end(&mut got).unwrap();
+    assert!(got == bytes, "the bytes arrive as they were kept");
+    let missing = fake.client(Style::Path).get("gone.bin").err().unwrap();
+    assert_eq!(missing.downcast_ref::<Problem>(), Some(&Problem::Gone));
+}
+
+#[test]
+fn small_files_go_in_one_request_and_large_ones_in_parts() {
+    let fake = FakeS3::start();
+    let client = fake.client(Style::Path).with_part_size(4);
+    let progress = Progress::default();
+    progress.scope(|| client.upload("small.txt", &mut &b"abc"[..], 3)).unwrap();
+    assert_eq!(fake.lines(), ["PUT /photos/small.txt"]);
+    progress.scope(|| client.upload("large.bin", &mut &b"0123456789"[..], 10)).unwrap();
+    assert_eq!(fake.object("large.bin").as_deref(), Some(&b"0123456789"[..]));
+    let lines = fake.lines();
+    assert_eq!(lines[1], "POST /photos/large.bin?uploads=");
+    assert_eq!(lines[2..5], ["PUT /photos/large.bin?partNumber=1&uploadId=upload-1", "PUT /photos/large.bin?partNumber=2&uploadId=upload-1", "PUT /photos/large.bin?partNumber=3&uploadId=upload-1"]);
+    assert_eq!(lines[5], "POST /photos/large.bin?uploadId=upload-1");
+    assert_eq!(progress.done(), 13, "every byte counted once");
+    assert!(fake.state().uploads.is_empty());
+    // A file that grew while it was read is not completed.
+    let grown = client.upload("grown.bin", &mut &b"0123456789AB"[..], 10).unwrap_err();
+    assert!(said(grown).contains("changed"));
+    assert!(fake.state().uploads.is_empty() && fake.object("grown.bin").is_none(), "its parts were dropped");
+}
+
+#[test]
+fn a_cancelled_or_failed_upload_is_aborted_and_leaves_no_parts() {
+    let fake = FakeS3::start();
+    let client = fake.client(Style::Path).with_part_size(4);
+    let progress = Progress::default();
+    let cancel = progress.clone();
+    fake.state().on_part = Some(Box::new(move |_| cancel.cancel()));
+    let cancelled = progress.scope(|| client.upload("big.bin", &mut &[7u8; 20][..], 20)).unwrap_err();
+    assert_eq!(said(cancelled), "Cancelled");
+    let lines = fake.lines();
+    assert_eq!(lines.iter().filter(|line| line.contains("partNumber=")).count(), 1, "no part after the cancel: {lines:?}");
+    assert_eq!(lines.last().map(String::as_str), Some("DELETE /photos/big.bin?uploadId=upload-1"));
+    assert!(fake.state().uploads.is_empty() && fake.object("big.bin").is_none());
+
+    fake.state().on_part = None;
+    fake.state().fail_part = Some(2);
+    let failed = client.upload("big.bin", &mut &[7u8; 20][..], 20).unwrap_err();
+    assert!(said(failed).contains("InternalError"), "the provider's own words");
+    assert_eq!(fake.lines().last().map(String::as_str), Some("DELETE /photos/big.bin?uploadId=upload-2"));
+    assert!(fake.state().uploads.is_empty() && fake.object("big.bin").is_none());
+}
+
+#[test]
+fn copies_stay_on_the_provider_and_large_ones_go_in_parts() {
+    let fake = FakeS3::start();
+    fake.put("a.txt", b"0123456789");
+    let client = fake.client(Style::Path).with_copy_parts(8, 4);
+    client.copy("a.txt", "small/a.txt", 8).unwrap();
+    client.copy("a.txt", "large/a b.txt", 10).unwrap();
+    assert_eq!(fake.object("small/a.txt").as_deref(), Some(&b"0123456789"[..]));
+    assert_eq!(fake.object("large/a b.txt").as_deref(), Some(&b"0123456789"[..]));
+    assert_eq!(fake.lines().iter().filter(|line| line.contains("partNumber=")).count(), 3);
+    assert!(fake.state().uploads.is_empty());
+    let missing = client.copy("gone.txt", "b.txt", 1).unwrap_err();
+    assert_eq!(missing.downcast_ref::<Problem>(), Some(&Problem::Gone));
+    client.delete("small/a.txt").unwrap();
+    assert_eq!(fake.keys(), ["a.txt", "large/a b.txt"]);
+}
+
+#[test]
+fn refusals_and_an_unreachable_endpoint_read_in_plain_words() {
+    let fake = FakeS3::start();
+    let with = |keys: Keys| Client::new(fake.bucket(), keys).resolving_to(fake.addr);
+    let wrong = "The access key ID or the secret access key is wrong. Check them in your storage provider’s dashboard.";
+    assert_eq!(said(with(Keys { id: KEY_ID.into(), secret: "not-it".into() }).check("").unwrap_err()), wrong);
+    assert_eq!(said(with(Keys { id: "AKIDOTHER".into(), ..keys() }).check("").unwrap_err()), wrong);
+    let skewed = with(keys()).with_clock(|| chrono::Utc::now() - chrono::Duration::minutes(61));
+    let problem = skewed.check("").unwrap_err();
+    assert!(matches!(problem.downcast_ref::<Problem>(), Some(Problem::ClockSkew { minutes: Some(-62..=-60) })), "{problem:?}");
+    assert!(said(problem).starts_with("This computer’s clock is 6"), "the minutes are named");
+    fake.state().deny_list = true;
+    assert!(said(with(keys()).check("").unwrap_err()).starts_with("These keys are not allowed to see what is in this bucket."));
+    let other = Client::new(Bucket::at(&fake.addr.to_string(), "other", Style::Path), keys()).resolving_to(fake.addr);
+    assert_eq!(said(other.check("").unwrap_err()), "There is no bucket named “other” here. Check the bucket’s name and region.");
+    // Nothing listens on a port just freed.
+    let closed = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap();
+    let unreachable = Client::new(Bucket::at(&closed.to_string(), BUCKET, Style::Path), keys());
+    assert_eq!(said(unreachable.check("").unwrap_err()), format!("BoxBox cannot reach {closed}. Check the address and your internet connection."));
+}

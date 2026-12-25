@@ -162,6 +162,15 @@ threads (`thumbnail_queue.rs`). Installed freedesktop thumbnailers are still to 
 | Route labels | ✓ `workspace/overview.rs`: a paired server's `fuse.rclone` drive is "〈drive〉 · Via 〈server〉" in the sidebar and on the Overview, with "Your files pass through 〈server〉. It needs to be online." as its tooltip and hover card Route; a direct account is "Google Drive · Direct" with "This computer connects to Google. Your home server can be offline." |
 | Provider identity | ✓ `api::ProviderId` (this computer, a server by URL, a Google connection by id) replaces "no server URL means local" in transfers, favorites, folder views, folder looks, drive names, thumbnails, history and drag and drop. Drive folders cannot be favorites yet |
 
+## S3-compatible bucket: reached from this computer
+
+| Behaviour | Local |
+|---|---|
+| Add and remove | ✓ `workspace/buckets.rs`, `ui/bucket.rs`: Settings → Connections → S3-compatible storage → Add bucket. Presets (`s3/service.rs`) fill the endpoint from what each provider asks for: Amazon S3, Backblaze B2 and Wasabi a region, Cloudflare R2 the account ID, MinIO or another its endpoint URL; then the bucket, the access key ID, the secret access key and an optional folder. Test connection, and Add bucket before it keeps anything, list one key; refusals in plain words (`s3/problem.rs`: wrong keys, no such bucket, not allowed, wrong region, unreachable endpoint, clock off by N minutes). The secret in the keyring (`secrets.rs`, `windows/secrets.rs`, its own namespace), the rest in `buckets`, which older builds skip. Each saved bucket is checked at start and on the Overview's Refresh; one whose secret is gone asks for it again when opened. Remove from BoxBox leaves its panes and history and forgets its secret; the files stay |
+| Browse | ✓ `api/bucket.rs`: keys as paths under `bucket/`, prefixes as folders, inside the connection's folder; "〈bucket〉 · S3" in the sidebar, the Overview and Move To, with "This computer connects to your storage provider directly." Keys with an empty, `.` or `..` step are left out; names are made safe to show; a folder hides a file of its name |
+| Files | ✓ previews, opening in an app, Copy and Paste, drags out and Move To through the representation and the transfer, as a server's files. Copying or dropping in uploads with progress, Cancel and conflict questions (`s3/client.rs`: PutObject up to 8 MB, multipart above, aborted on failure or cancel). New Folder is an empty `name/` object; Rename and moves inside the bucket copy on the provider, then delete, and say so first; Delete says there is no Trash. No Hide, shared links, search or thumbnails |
+| Protocol | ✓ `s3/sigv4.rs` (AWS Signature Version 4, AWS's test vectors), `s3/xml.rs` (ListObjectsV2 with a delimiter, continuation tokens and URL-encoded keys; multipart and error answers), virtual-hosted and path-style addresses. Run against a fake S3 server that checks every signature (`s3/fake.rs`); real providers are unverified |
+
 ## Settings
 
 | Svelte | Role | Native scope | PR | Local |

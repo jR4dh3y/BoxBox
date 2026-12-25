@@ -33,6 +33,7 @@ impl Workspace {
     pub(crate) fn travel(&mut self, target: PaneTarget, back: bool, steps: usize, cx: &mut Context<Self>) {
         self.servers.forget_wanted();
         self.google_drives.forget_wanted();
+        self.buckets.forget_wanted();
         let Some(pane) = self.pane_by_id(target.0) else { return };
         let (backward, forward) = pane.history();
         let places = if back { backward } else { forward };

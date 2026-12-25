@@ -5,7 +5,7 @@
 //! shortcuts stand for their targets, Google's own documents are converted
 //! (`formats`), and items that share a name are told apart (`twins`).
 
-mod formats;
+pub(super) mod formats;
 mod twins;
 #[cfg(test)]
 pub(crate) mod files_test;
@@ -470,7 +470,7 @@ fn check(parent: &str, file: DriveFile) -> Result<(String, FileInfo, Known)> {
 /// become U+FFFD and a slash becomes U+2215, so a name cannot break a line,
 /// reorder what follows it, or pass for a path. Names that match stay as
 /// they are; their IDs keep them apart.
-fn display_name(raw: &str) -> String {
+pub(super) fn display_name(raw: &str) -> String {
     let name: String = raw
         .chars()
         .map(|letter| match letter {

@@ -1,5 +1,6 @@
 //! File-manager operations backed by a native filesystem, a remote BoxBox
-//! HTTP server, or a Google Drive reached directly from this device.
+//! HTTP server, or a Google Drive or S3-compatible bucket reached directly
+//! from this device.
 
 use std::path::{Path, PathBuf};
 
@@ -8,9 +9,11 @@ use serde::{Deserialize, Serialize};
 
 use crate::local::LocalFiles;
 
+pub(crate) mod bucket;
 pub(crate) mod drive;
 mod http;
 mod representation;
+use bucket::BucketApi;
 use drive::{DriveApi, DriveEngine};
 use http::RemoteApi;
 pub(crate) use drive::Twin;
@@ -253,6 +256,8 @@ pub enum ProviderId {
     Server { url: String },
     /// A Google Drive connection by its saved id.
     GoogleDrive { connection: String },
+    /// An S3-compatible bucket by its saved connection's id.
+    Bucket { connection: String },
 }
 
 impl ProviderId {
@@ -263,6 +268,7 @@ impl ProviderId {
             Self::Local => path.to_string(),
             Self::Server { url } => format!("{url} {path}"),
             Self::GoogleDrive { connection } => format!("google-drive:{connection} {path}"),
+            Self::Bucket { connection } => format!("bucket:{connection} {path}"),
         }
     }
 }
@@ -293,12 +299,18 @@ pub struct Capabilities {
     /// Two items in one folder never share a name. Drive's can, so a copy
     /// out of it walks folders item by item and asks where names meet.
     pub unique_names: bool,
+    /// Hide and Unhide.
+    pub hide: bool,
+    /// Renames and moves copy each item, then delete the original, as a
+    /// bucket has no rename.
+    pub copy_then_delete: bool,
 }
 
 enum Provider {
     Local(LocalFiles),
     Remote(RemoteApi),
     Drive(DriveApi),
+    Bucket(BucketApi),
 }
 
 pub struct Api {
@@ -308,6 +320,8 @@ pub struct Api {
 /// What a Drive pane never asks for, as its capabilities say.
 const DRIVE_READ_ONLY: &str = "Google Drive is read-only in BoxBox";
 const DRIVE_CANNOT: &str = "BoxBox cannot do this with Google Drive yet";
+/// What a bucket's pane never asks for: buckets have no search, Hide or thumbnails.
+const BUCKET_CANNOT: &str = "BoxBox cannot do this in a bucket";
 
 impl Api {
     /// `base` is the server origin, e.g. `http://127.0.0.1:8080`.
@@ -338,6 +352,13 @@ impl Api {
         }
     }
 
+    /// An S3-compatible bucket, reached through `client`, showing `folder` of it (all of it when empty).
+    pub(crate) fn bucket(connection: String, client: crate::s3::Client, folder: &str) -> Self {
+        Self {
+            provider: Provider::Bucket(BucketApi::new(connection, client, folder)),
+        }
+    }
+
     pub fn is_local(&self) -> bool {
         matches!(&self.provider, Provider::Local(_))
     }
@@ -347,15 +368,18 @@ impl Api {
             Provider::Local(_) => ProviderId::Local,
             Provider::Remote(remote) => ProviderId::Server { url: remote.server_url().unwrap_or_default().to_string() },
             Provider::Drive(drive) => ProviderId::GoogleDrive { connection: drive.connection().to_string() },
+            Provider::Bucket(bucket) => ProviderId::Bucket { connection: bucket.connection().to_string() },
         }
     }
 
     pub fn capabilities(&self) -> Capabilities {
         match &self.provider {
-            Provider::Local(_) => Capabilities { writable: true, trash: true, shares: false, thumbnails: true, download: true, search: true, unique_names: true },
-            Provider::Remote(_) => Capabilities { writable: true, trash: false, shares: true, thumbnails: true, download: true, search: true, unique_names: true },
+            Provider::Local(_) => Capabilities { writable: true, trash: true, shares: false, thumbnails: true, download: true, search: true, unique_names: true, hide: true, copy_then_delete: false },
+            Provider::Remote(_) => Capabilities { writable: true, trash: false, shares: true, thumbnails: true, download: true, search: true, unique_names: true, hide: true, copy_then_delete: false },
             // Read-only: files are looked at and copied out, nothing is changed.
-            Provider::Drive(_) => Capabilities { writable: false, trash: false, shares: false, thumbnails: true, download: true, search: false, unique_names: false },
+            Provider::Drive(_) => Capabilities { writable: false, trash: false, shares: false, thumbnails: true, download: true, search: false, unique_names: false, hide: false, copy_then_delete: false },
+            // Names shown can meet once made safe, so folders are walked item by item.
+            Provider::Bucket(_) => Capabilities { writable: true, trash: false, shares: false, thumbnails: false, download: true, search: false, unique_names: false, hide: false, copy_then_delete: true },
         }
     }
 
@@ -366,6 +390,7 @@ impl Api {
             Provider::Local(_) => None,
             Provider::Remote(remote) => Some(("Server", remote.server_url().unwrap_or_default().to_string())),
             Provider::Drive(drive) => Some(("Account", format!("Google Drive · {}", drive.account()))),
+            Provider::Bucket(bucket) => Some(("Bucket", format!("{} · {}", bucket.name(), bucket.host()))),
         }
     }
 
@@ -375,6 +400,7 @@ impl Api {
         match &self.provider {
             Provider::Local(_) | Provider::Remote(_) => None,
             Provider::Drive(drive) => drive.label(path),
+            Provider::Bucket(bucket) => bucket.label(path),
         }
     }
 
@@ -393,7 +419,7 @@ impl Api {
     /// Blocks on the network, so call it off the UI thread.
     pub fn resolve_labels(&self, path: &str) -> Result<()> {
         match &self.provider {
-            Provider::Local(_) | Provider::Remote(_) => Ok(()),
+            Provider::Local(_) | Provider::Remote(_) | Provider::Bucket(_) => Ok(()),
             Provider::Drive(drive) => drive.resolve_labels(path),
         }
     }
@@ -401,7 +427,7 @@ impl Api {
     /// Where the item opens on the provider's own website.
     pub fn web_link(&self, path: &str) -> Option<String> {
         match &self.provider {
-            Provider::Local(_) | Provider::Remote(_) => None,
+            Provider::Local(_) | Provider::Remote(_) | Provider::Bucket(_) => None,
             Provider::Drive(drive) => drive.web_link(path),
         }
     }
@@ -409,7 +435,7 @@ impl Api {
     /// The provider's own facts about an item, for Properties.
     pub fn facts(&self, path: &str) -> Vec<(&'static str, String)> {
         match &self.provider {
-            Provider::Local(_) | Provider::Remote(_) => Vec::new(),
+            Provider::Local(_) | Provider::Remote(_) | Provider::Bucket(_) => Vec::new(),
             Provider::Drive(drive) => drive.facts(path),
         }
     }
@@ -420,13 +446,14 @@ impl Api {
         match &self.provider {
             Provider::Local(_) | Provider::Remote(_) => Representation::own(&item.name, item.is_dir),
             Provider::Drive(drive) => drive.representation(item, purpose),
+            Provider::Bucket(bucket) => bucket.representation(item),
         }
     }
 
     /// The shortcut `path` is, if it is one.
     pub fn shortcut(&self, path: &str) -> Option<ShortcutTo> {
         match &self.provider {
-            Provider::Local(_) | Provider::Remote(_) => None,
+            Provider::Local(_) | Provider::Remote(_) | Provider::Bucket(_) => None,
             Provider::Drive(drive) => drive.shortcut(path),
         }
     }
@@ -435,7 +462,7 @@ impl Api {
     /// under the shortcut's name. Blocks on the network.
     pub fn resolve(&self, item: &FileInfo) -> Result<FileInfo> {
         match &self.provider {
-            Provider::Local(_) | Provider::Remote(_) => Ok(item.clone()),
+            Provider::Local(_) | Provider::Remote(_) | Provider::Bucket(_) => Ok(item.clone()),
             Provider::Drive(drive) => drive.resolve(item),
         }
     }
@@ -444,7 +471,7 @@ impl Api {
     /// walk that meets it again knows; `None` where paths alone say it.
     pub fn folder_identity(&self, path: &str) -> Option<String> {
         match &self.provider {
-            Provider::Local(_) | Provider::Remote(_) => None,
+            Provider::Local(_) | Provider::Remote(_) | Provider::Bucket(_) => None,
             Provider::Drive(drive) => drive.folder_identity(path),
         }
     }
@@ -452,7 +479,7 @@ impl Api {
     /// What tells the item apart from others with its name in its folder.
     pub(crate) fn twin(&self, path: &str) -> Option<Twin> {
         match &self.provider {
-            Provider::Local(_) | Provider::Remote(_) => None,
+            Provider::Local(_) | Provider::Remote(_) | Provider::Bucket(_) => None,
             Provider::Drive(drive) => drive.twin(path),
         }
     }
@@ -465,7 +492,7 @@ impl Api {
     /// Asks the server to forget this computer's credential.
     pub fn revoke_self(&self) -> Result<()> {
         match &self.provider {
-            Provider::Local(_) | Provider::Drive(_) => Ok(()),
+            Provider::Local(_) | Provider::Drive(_) | Provider::Bucket(_) => Ok(()),
             Provider::Remote(remote) => remote.revoke_self(),
         }
     }
@@ -473,7 +500,7 @@ impl Api {
     /// The configured, credential-free server base URL; local mode has no server URL.
     pub fn server_url(&self) -> Option<&str> {
         match &self.provider {
-            Provider::Local(_) | Provider::Drive(_) => None,
+            Provider::Local(_) | Provider::Drive(_) | Provider::Bucket(_) => None,
             Provider::Remote(remote) => remote.server_url(),
         }
     }
@@ -489,6 +516,7 @@ impl Api {
                 remote.list(parent)?.into_iter().find(|item| item.name == name).with_context(|| format!("{path} does not exist"))
             }
             Provider::Drive(drive) => drive.stat(path),
+            Provider::Bucket(bucket) => bucket.stat(path),
         }
     }
 
@@ -496,7 +524,7 @@ impl Api {
     pub fn virtual_path(&self, real: &std::path::Path) -> Option<String> {
         match &self.provider {
             Provider::Local(local) => local.virtual_path(real),
-            Provider::Remote(_) | Provider::Drive(_) => None,
+            Provider::Remote(_) | Provider::Drive(_) | Provider::Bucket(_) => None,
         }
     }
 
@@ -504,7 +532,7 @@ impl Api {
     pub fn place_parent(&self, name: &str) -> Option<String> {
         match &self.provider {
             Provider::Local(local) => local.place_parent(name),
-            Provider::Remote(_) | Provider::Drive(_) => None,
+            Provider::Remote(_) | Provider::Drive(_) | Provider::Bucket(_) => None,
         }
     }
 
@@ -512,7 +540,7 @@ impl Api {
     pub fn virtual_entry_path(&self, real: &std::path::Path) -> Option<String> {
         match &self.provider {
             Provider::Local(local) => local.virtual_entry_path(real),
-            Provider::Remote(_) | Provider::Drive(_) => None,
+            Provider::Remote(_) | Provider::Drive(_) | Provider::Bucket(_) => None,
         }
     }
 
@@ -521,14 +549,14 @@ impl Api {
     pub fn special_folders(&self) -> Vec<(String, &'static str)> {
         match &self.provider {
             Provider::Local(local) => local.special_folders(),
-            Provider::Remote(_) | Provider::Drive(_) => Vec::new(),
+            Provider::Remote(_) | Provider::Drive(_) | Provider::Bucket(_) => Vec::new(),
         }
     }
 
     pub fn local_path(&self, path: &str) -> Result<Option<PathBuf>> {
         match &self.provider {
             Provider::Local(local) => local.local_path(path).map(Some),
-            Provider::Remote(_) | Provider::Drive(_) => Ok(None),
+            Provider::Remote(_) | Provider::Drive(_) | Provider::Bucket(_) => Ok(None),
         }
     }
 
@@ -536,7 +564,7 @@ impl Api {
     pub fn lexical_path(&self, path: &str) -> Option<PathBuf> {
         match &self.provider {
             Provider::Local(local) => local.lexical_path(path),
-            Provider::Remote(_) | Provider::Drive(_) => None,
+            Provider::Remote(_) | Provider::Drive(_) | Provider::Bucket(_) => None,
         }
     }
 
@@ -544,7 +572,7 @@ impl Api {
     pub fn entry_path(&self, path: &str) -> Result<Option<PathBuf>> {
         match &self.provider {
             Provider::Local(local) => local.entry_path(path).map(Some),
-            Provider::Remote(_) | Provider::Drive(_) => Ok(None),
+            Provider::Remote(_) | Provider::Drive(_) | Provider::Bucket(_) => Ok(None),
         }
     }
 
@@ -554,6 +582,7 @@ impl Api {
             Provider::Local(local) => local.roots(),
             Provider::Remote(remote) => remote.roots(),
             Provider::Drive(drive) => Ok(drive.roots()),
+            Provider::Bucket(bucket) => Ok(bucket.roots()),
         }
     }
 
@@ -563,6 +592,7 @@ impl Api {
             Provider::Local(local) => local.drives(),
             Provider::Remote(remote) => remote.drives(),
             Provider::Drive(drive) => drive.drives(),
+            Provider::Bucket(bucket) => Ok(bucket.drives()),
         }
     }
 
@@ -570,7 +600,7 @@ impl Api {
         let _span = crate::profile::span("api.trash");
         match &self.provider {
             Provider::Local(local) => local.trash(),
-            Provider::Remote(_) | Provider::Drive(_) => anyhow::bail!("Trash is available only in local mode"),
+            Provider::Remote(_) | Provider::Drive(_) | Provider::Bucket(_) => anyhow::bail!("Trash is available only in local mode"),
         }
     }
 
@@ -578,7 +608,7 @@ impl Api {
         let _span = crate::profile::span("api.move_to_trash").with(|| path.to_string());
         match &self.provider {
             Provider::Local(local) => local.move_to_trash(path),
-            Provider::Remote(_) | Provider::Drive(_) => anyhow::bail!("Trash is available only in local mode"),
+            Provider::Remote(_) | Provider::Drive(_) | Provider::Bucket(_) => anyhow::bail!("Trash is available only in local mode"),
         }
     }
 
@@ -586,7 +616,7 @@ impl Api {
         let _span = crate::profile::span("api.compress").with(|| destination.to_string());
         match &self.provider {
             Provider::Local(local) => local.compress(paths, destination),
-            Provider::Remote(_) | Provider::Drive(_) => anyhow::bail!("Compress is available only for local files"),
+            Provider::Remote(_) | Provider::Drive(_) | Provider::Bucket(_) => anyhow::bail!("Compress is available only for local files"),
         }
     }
 
@@ -595,7 +625,7 @@ impl Api {
         let _span = crate::profile::span("api.extract").with(|| path.to_string());
         match &self.provider {
             Provider::Local(local) => local.extract(path, folder),
-            Provider::Remote(_) | Provider::Drive(_) => anyhow::bail!("Extracting is available only for local files"),
+            Provider::Remote(_) | Provider::Drive(_) | Provider::Bucket(_) => anyhow::bail!("Extracting is available only for local files"),
         }
     }
 
@@ -603,7 +633,7 @@ impl Api {
         let _span = crate::profile::span("api.create_link").with(|| link.to_string());
         match &self.provider {
             Provider::Local(local) => local.create_link(target, link),
-            Provider::Remote(_) | Provider::Drive(_) => anyhow::bail!("Links are available only for local files"),
+            Provider::Remote(_) | Provider::Drive(_) | Provider::Bucket(_) => anyhow::bail!("Links are available only for local files"),
         }
     }
 
@@ -611,7 +641,7 @@ impl Api {
         let _span = crate::profile::span("api.trash_has_items");
         match &self.provider {
             Provider::Local(local) => local.trash_has_items(),
-            Provider::Remote(_) | Provider::Drive(_) => false,
+            Provider::Remote(_) | Provider::Drive(_) | Provider::Bucket(_) => false,
         }
     }
 
@@ -620,14 +650,14 @@ impl Api {
         let _span = crate::profile::span("api.empty_trash");
         match &self.provider {
             Provider::Local(local) => local.empty_trash(),
-            Provider::Remote(_) | Provider::Drive(_) => anyhow::bail!("Trash is available only in local mode"),
+            Provider::Remote(_) | Provider::Drive(_) | Provider::Bucket(_) => anyhow::bail!("Trash is available only in local mode"),
         }
     }
 
     pub fn trash_files(&self) -> Option<PathBuf> {
         match &self.provider {
             Provider::Local(local) => Some(local.trash_files()),
-            Provider::Remote(_) | Provider::Drive(_) => None,
+            Provider::Remote(_) | Provider::Drive(_) | Provider::Bucket(_) => None,
         }
     }
 
@@ -635,7 +665,7 @@ impl Api {
         let _span = crate::profile::span("api.restore_trash").with(|| id.to_string());
         match &self.provider {
             Provider::Local(local) => local.restore_trash(id),
-            Provider::Remote(_) | Provider::Drive(_) => anyhow::bail!("Trash is available only in local mode"),
+            Provider::Remote(_) | Provider::Drive(_) | Provider::Bucket(_) => anyhow::bail!("Trash is available only in local mode"),
         }
     }
 
@@ -643,7 +673,7 @@ impl Api {
         let _span = crate::profile::span("api.delete_trash").with(|| id.to_string());
         match &self.provider {
             Provider::Local(local) => local.delete_trash(id),
-            Provider::Remote(_) | Provider::Drive(_) => anyhow::bail!("Trash is available only in local mode"),
+            Provider::Remote(_) | Provider::Drive(_) | Provider::Bucket(_) => anyhow::bail!("Trash is available only in local mode"),
         }
     }
 
@@ -653,6 +683,7 @@ impl Api {
             Provider::Local(local) => local.list(path),
             Provider::Remote(remote) => remote.list(path),
             Provider::Drive(drive) => drive.list(path),
+            Provider::Bucket(bucket) => bucket.list(path),
         }
     }
 
@@ -664,6 +695,7 @@ impl Api {
             Provider::Local(local) => local.search(request, progress),
             Provider::Remote(remote) => remote.search(request),
             Provider::Drive(_) => anyhow::bail!(DRIVE_CANNOT),
+            Provider::Bucket(_) => anyhow::bail!(BUCKET_CANNOT),
         }
     }
 
@@ -673,6 +705,7 @@ impl Api {
             Provider::Local(local) => local.create_directory(parent, name),
             Provider::Remote(remote) => remote.create_directory(parent, name),
             Provider::Drive(_) => anyhow::bail!(DRIVE_READ_ONLY),
+            Provider::Bucket(bucket) => bucket.create_directory(parent, name),
         }
     }
 
@@ -682,6 +715,7 @@ impl Api {
             Provider::Local(local) => local.create_file(parent, name, content),
             Provider::Remote(remote) => remote.create_file(parent, name, content),
             Provider::Drive(_) => anyhow::bail!(DRIVE_READ_ONLY),
+            Provider::Bucket(bucket) => bucket.create_file(parent, name, content),
         }
     }
 
@@ -691,6 +725,7 @@ impl Api {
             Provider::Local(local) => local.rename(old_path, new_path),
             Provider::Remote(remote) => remote.rename(old_path, new_path),
             Provider::Drive(_) => anyhow::bail!(DRIVE_READ_ONLY),
+            Provider::Bucket(bucket) => bucket.rename(old_path, new_path),
         }
     }
 
@@ -702,6 +737,7 @@ impl Api {
             Provider::Local(local) => local.set_hidden(paths, hidden),
             Provider::Remote(remote) => paths.iter().try_for_each(|path| remote.set_hidden(path, hidden)),
             Provider::Drive(_) => anyhow::bail!(DRIVE_READ_ONLY),
+            Provider::Bucket(_) => anyhow::bail!(BUCKET_CANNOT),
         }
     }
 
@@ -711,6 +747,7 @@ impl Api {
             Provider::Local(local) => local.delete(path, confirm),
             Provider::Remote(remote) => remote.delete(path, confirm),
             Provider::Drive(_) => anyhow::bail!(DRIVE_READ_ONLY),
+            Provider::Bucket(bucket) => bucket.delete(path),
         }
     }
 
@@ -719,6 +756,7 @@ impl Api {
             Provider::Local(local) => local.remove_empty_directory(path),
             Provider::Remote(remote) => remote.remove_empty_directory(path),
             Provider::Drive(_) => anyhow::bail!(DRIVE_READ_ONLY),
+            Provider::Bucket(bucket) => bucket.remove_empty_directory(path),
         }
     }
 
@@ -734,6 +772,7 @@ impl Api {
             Provider::Local(local) => local.download(item, dir),
             Provider::Remote(remote) => remote.download(item, dir, limit),
             Provider::Drive(drive) => drive.download(item, purpose, dir, limit),
+            Provider::Bucket(bucket) => bucket.download(item, dir, limit),
         }
     }
 
@@ -744,6 +783,7 @@ impl Api {
             Provider::Local(local) => local.copy(source, destination),
             Provider::Remote(remote) => remote.copy(source, destination),
             Provider::Drive(_) => anyhow::bail!(DRIVE_READ_ONLY),
+            Provider::Bucket(bucket) => bucket.copy(source, destination),
         }
     }
 
@@ -753,6 +793,7 @@ impl Api {
             Provider::Local(local) => local.import_file(source, parent),
             Provider::Remote(remote) => remote.import_file(source, parent),
             Provider::Drive(_) => anyhow::bail!(DRIVE_READ_ONLY),
+            Provider::Bucket(bucket) => bucket.import_file(source, parent),
         }
     }
 
@@ -766,13 +807,14 @@ impl Api {
             }
             Provider::Remote(remote) => remote.thumbnail(path, width, height),
             Provider::Drive(drive) => drive.thumbnail(path, width.max(height)),
+            Provider::Bucket(_) => anyhow::bail!(BUCKET_CANNOT),
         }
     }
 
     pub fn list_shares(&self) -> Result<Vec<ShareSummary>> {
         let _span = crate::profile::span("api.list_shares");
         match &self.provider {
-            Provider::Local(_) | Provider::Drive(_) => {
+            Provider::Local(_) | Provider::Drive(_) | Provider::Bucket(_) => {
                 anyhow::bail!("Public sharing requires a BoxBox server")
             }
             Provider::Remote(remote) => remote.list_shares(),
@@ -787,7 +829,7 @@ impl Api {
     ) -> Result<ShareSummary> {
         let _span = crate::profile::span("api.create_share").with(|| path.to_string());
         match &self.provider {
-            Provider::Local(_) | Provider::Drive(_) => {
+            Provider::Local(_) | Provider::Drive(_) | Provider::Bucket(_) => {
                 anyhow::bail!("Public sharing requires a BoxBox server")
             }
             Provider::Remote(remote) => {
@@ -804,7 +846,7 @@ impl Api {
     ) -> Result<ShareSummary> {
         let _span = crate::profile::span("api.update_share").with(|| id.to_string());
         match &self.provider {
-            Provider::Local(_) | Provider::Drive(_) => {
+            Provider::Local(_) | Provider::Drive(_) | Provider::Bucket(_) => {
                 anyhow::bail!("Public sharing requires a BoxBox server")
             }
             Provider::Remote(remote) => remote.update_share(id, permissions, max_upload_bytes),
@@ -814,7 +856,7 @@ impl Api {
     pub fn revoke_share(&self, id: &str) -> Result<()> {
         let _span = crate::profile::span("api.revoke_share").with(|| id.to_string());
         match &self.provider {
-            Provider::Local(_) | Provider::Drive(_) => {
+            Provider::Local(_) | Provider::Drive(_) | Provider::Bucket(_) => {
                 anyhow::bail!("Public sharing requires a BoxBox server")
             }
             Provider::Remote(remote) => remote.revoke_share(id),
