@@ -82,8 +82,9 @@ impl DriveEngine for RcloneEngine {
         let mut files = Vec::with_capacity(listing.list.len());
         for listed in listing.list {
             let (file, target) = listed.into_files(folder);
+            // What a target's own folder said of it wins over what a shortcut to it says.
             if let Some(target) = target {
-                seen.insert(target.id.clone(), target);
+                seen.entry(target.id.clone()).or_insert(target);
             }
             seen.insert(file.id.clone(), file.clone());
             files.push(file);
@@ -196,7 +197,8 @@ impl Listed {
     /// The item, listed in `folder`, and for a shortcut its target. rclone
     /// lists a shortcut as its target under the shortcut's name, with the ID
     /// `<target>\t<shortcut>`, and one whose target is gone with its own ID
-    /// and a type of its own.
+    /// and a type of its own. Until the target's own folder is listed, its
+    /// type, not that name, says which extension its copy needs.
     fn into_files(self, folder: &str) -> (DriveFile, Option<DriveFile>) {
         let Listed { name, size, mime_type, mod_time, is_dir, id } = self;
         let modified = mod_time.as_deref().and_then(|time| chrono::DateTime::parse_from_rfc3339(time).ok()).map(|time| time.timestamp_millis());
@@ -476,9 +478,39 @@ mod tests {
 
         // A shortcut to it copies its target, by the target's ID.
         let shortcut = item(&api, "my-drive", "sFile1");
+        assert_eq!(shortcut.name, "report link", "shown under its own name");
+        // Copied as Drive's own engine names it: with its target's extension, from the shared representation.
+        assert_eq!(api.representation(&shortcut, Purpose::Copy).name, "report link.txt");
         let path = fetch(&api, &shortcut, Purpose::Copy, &dir.0).unwrap();
-        assert_eq!((path.file_name().unwrap().to_str().unwrap(), std::fs::read(&path).unwrap()), ("report link", SECOND_REPORT.to_vec()));
+        assert_eq!((path.file_name().unwrap().to_str().unwrap(), std::fs::read(&path).unwrap()), ("report link.txt", SECOND_REPORT.to_vec()));
         assert_eq!(inputs(&rclone, "backend/command")[1]["arg"][0], "dupB");
+    }
+
+    #[test]
+    fn a_shortcut_to_a_file_in_a_folder_never_listed_takes_its_targets_extension() {
+        let rclone = FakeRclone::new();
+        // `Paper` leads to paper.pdf in a folder BoxBox has not listed; rclone lists it under the shortcut's name.
+        rclone.set_folder("root", json!([{"Path": "Paper", "Name": "Paper", "Size": 5, "MimeType": "application/pdf", "ModTime": "2026-01-02T03:04:05.000Z", "IsDir": false, "ID": "pdf1\tsPaper"}]));
+        rclone.set_file("pdf1", b"%PDF-");
+        let (api, _) = location(&rclone, personal());
+        let shortcut = item(&api, "my-drive", "sPaper");
+        assert_eq!(shortcut.name, "Paper", "shown under its own name");
+        let dir = Scratch::new();
+        for purpose in [Purpose::Copy, Purpose::Preview] {
+            assert_eq!(api.representation(&shortcut, purpose).name, "Paper.pdf");
+        }
+        // As the callers do: the target, looked up by ID, then the representation.
+        let resolved = api.resolve(&shortcut).unwrap();
+        let path = fetch(&api, &resolved, Purpose::Copy, &dir.0).unwrap();
+        assert_eq!((path.file_name().unwrap().to_str().unwrap(), std::fs::read(&path).unwrap()), ("Paper.pdf", b"%PDF-".to_vec()));
+        assert_eq!(inputs(&rclone, "backend/command")[0]["arg"][0], "pdf1");
+
+        // Once its own folder is listed, its own name stays, whatever a shortcut lists it as.
+        rclone.set_folder("fDocs", json!([{"Path": "paper.pdf", "Name": "paper.pdf", "Size": 5, "MimeType": "application/pdf", "ModTime": "2026-01-02T03:04:05.000Z", "IsDir": false, "ID": "pdf1"}]));
+        let engine = RcloneEngine::new(Arc::new(rclone.rcd()), personal(), Arc::new(AtomicBool::new(false)));
+        engine.list("fDocs").unwrap();
+        engine.list("root").unwrap();
+        assert_eq!(engine.get("pdf1").unwrap().name, "paper.pdf");
     }
 
     #[test]

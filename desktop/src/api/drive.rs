@@ -553,11 +553,15 @@ impl DriveApi {
         };
         let Some(shortcut) = &known.shortcut else { return formats::represent(&known.facts(), purpose) };
         match self.known().get(&shortcut.target_id) {
-            // Under its own name, with its target's extension, so its app opens it.
-            Some(target) => formats::represent(&formats::Facts { name: &known.name, extension: formats::extension_of(&target.name), ..target.facts() }, purpose),
+            // Under its own name, with its target's extension, so its app opens it: from the
+            // target's name, or from its type where its name has none or is not known.
+            Some(target) => {
+                let extension = formats::extension_of(&target.name).or_else(|| formats::type_extension(&target.mime_type));
+                formats::represent(&formats::Facts { name: &known.name, extension, ..target.facts() }, purpose)
+            }
             None => {
                 let mime_type = shortcut.target_mime_type.as_deref().unwrap_or("application/octet-stream");
-                formats::represent(&formats::Facts { name: &known.name, extension: None, mime_type, can_download: true, too_large: &[] }, purpose)
+                formats::represent(&formats::Facts { name: &known.name, extension: formats::type_extension(mime_type), mime_type, can_download: true, too_large: &[] }, purpose)
             }
         }
     }

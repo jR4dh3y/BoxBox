@@ -213,12 +213,23 @@ impl FakeRclone {
     }
 
     /// Calls on `remote` wait from now on, as a slow or rate-limited account's do; the others go on.
+    #[cfg(target_os = "linux")]
     pub(crate) fn hold(&self, remote: &str) {
         self.state().held.insert(remote.to_string());
     }
 
+    #[cfg(target_os = "linux")]
     pub(crate) fn release(&self, remote: &str) {
         self.state().held.remove(remote);
+    }
+
+    /// What listing the folder `id` gives, as rclone's `operations/list` answers.
+    pub(crate) fn set_folder(&self, id: &str, listing: Value) {
+        self.state().folders.insert(id.to_string(), listing);
+    }
+
+    pub(crate) fn set_file(&self, id: &str, bytes: &[u8]) {
+        self.state().files.insert(id.to_string(), bytes.to_vec());
     }
 
     pub(crate) fn set_chunk_pause(&self, pause: Duration) {
