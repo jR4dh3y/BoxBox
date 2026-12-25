@@ -491,6 +491,7 @@ impl Workspace {
             self.connect_location(target, path, cx);
             return;
         }
+        let path = super::location_completion::submitted(&path).to_string();
         if path.contains('\0') || path.split('/').any(|part| part == "..") {
             self.set_operation_error("Enter a valid provider path.", cx);
             return;

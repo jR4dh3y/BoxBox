@@ -39,9 +39,10 @@ const MY_DRIVE_LABEL: &str = "My Drive";
 /// it. Search results that are not in My Drive sit below it.
 pub(crate) const SHARED_WITH_ME: &str = "shared-with-me";
 const SHARED_WITH_ME_LABEL: &str = "Shared with me";
-/// The top of search results whose folders a search stopped looking up, for
-/// its budget, before it reached My Drive or Shared with me. Their paths
-/// start at the highest folder it read.
+/// The top of search results whose way up a search did not read to My
+/// Drive or Shared with me: it stopped looking up folders, for its budget,
+/// or a folder on the way is gone. Their paths start at the highest folder
+/// it read.
 const UNKNOWN_FOLDER: &str = "unknown-folder";
 const UNKNOWN_FOLDER_LABEL: &str = "Unknown folder";
 /// Drive's own name for the top of My Drive.
@@ -52,6 +53,10 @@ const MAX_DEPTH: usize = 100;
 const LOOKUPS: usize = 8;
 /// Bytes are read in chunks this large, so memory stays flat and a cancel lands between chunks.
 const CHUNK: usize = 1024 * 1024;
+/// The most shortcut targets one listing reads again. The listing waits for
+/// each, and twenty `files.get` cost Google's quota what one `files.list`
+/// page does; a target past them is read again when its shortcut is used.
+const TARGET_REFRESHES: usize = 20;
 
 /// What BoxBox asks of a Drive engine, by Drive ID.
 pub(crate) trait DriveEngine: Send + Sync {
@@ -64,10 +69,10 @@ pub(crate) trait DriveEngine: Send + Sync {
     /// One item. One that is gone, or not shared with this account, fails with `Gone`.
     fn get(&self, id: &str) -> Result<DriveFile>;
     fn quota(&self) -> Result<Quota>;
-    /// The item's bytes as they stream in: its own, or converted to the
-    /// `export` type. A refusal that a retry does not change is an
+    /// The item's bytes: its own, or converted to the `export` type, for a
+    /// file in `dir`. A refusal that a retry does not change is an
     /// `Unavailable`; an item Drive no longer has fails with `Gone`.
-    fn open(&self, id: &str, export: Option<&str>) -> Result<Box<dyn Read + Send>>;
+    fn open(&self, id: &str, export: Option<&str>, dir: &Path) -> Result<Bytes>;
     /// The picture Drive keeps of an item at its thumbnail link, about `edge` pixels across.
     fn thumbnail(&self, link: &str, edge: u32) -> Result<Vec<u8>>;
     /// What it can do beyond listing and fetching bytes, so the window offers only that.
@@ -94,6 +99,23 @@ pub(crate) enum UploadTo<'a> {
     New { parent: &'a str, name: &'a str },
     /// The next version of the file `id`, which keeps its ID and name.
     Version { id: &'a str },
+}
+
+/// How an engine gives an item's bytes.
+pub(crate) enum Bytes {
+    /// As they stream in, for BoxBox to write.
+    Stream(Box<dyn Read + Send>),
+    /// In a file the engine writes itself, in the folder they are for, so
+    /// the finished file is moved into place instead of copied.
+    File(Box<dyn Filling>),
+}
+
+/// A file an engine is writing.
+pub(crate) trait Filling: Send {
+    /// Waits until the file has grown, and says by how many bytes: 0 once it is complete.
+    fn grow(&mut self) -> Result<u64>;
+    /// Moves the complete file to `target`, in place of what is there.
+    fn keep(self: Box<Self>, target: &Path) -> Result<()>;
 }
 
 /// What an engine can do beyond listing and fetching bytes.
@@ -170,6 +192,9 @@ struct Known {
     too_large: Vec<String>,
     /// Set when another item in its folder has its name.
     twin: Option<Twin>,
+    /// Set from when a listing finds a shortcut to it until it is read
+    /// again: a refusal it holds may be out of date.
+    unchecked: bool,
 }
 
 impl Known {
@@ -199,8 +224,8 @@ enum Place {
     MyDrive(Vec<String>),
     /// The same from the highest folder this account can see, outside My Drive.
     Shared(Vec<String>),
-    /// `folder` on the way has not been looked up; `below` are the IDs from
-    /// the folder under it down to the item.
+    /// `folder` on the way has not been read: not looked up, or gone;
+    /// `below` are the IDs from the folder under it down to the item.
     Unknown { folder: String, below: Vec<String> },
 }
 
@@ -334,11 +359,13 @@ impl DriveApi {
         }
         let entries: Vec<twins::Entry<'_>> = known.iter().map(|(id, entry)| entry.twin_entry(id)).collect();
         let mut twins = twins::twins(&entries);
-        let listed: Vec<&str> = known.iter().map(|(id, _)| id.as_str()).collect();
-        let targets: Vec<String> = known
+        let listed: HashSet<&str> = known.iter().map(|(id, _)| id.as_str()).collect();
+        let mut seen = HashSet::new();
+        let mut targets: Vec<String> = known
             .iter()
             .filter_map(|(_, entry)| entry.shortcut.as_ref())
-            .filter(|shortcut| shortcut.target_mime_type.as_deref() != Some(FOLDER) && !listed.contains(&shortcut.target_id.as_str()))
+            .filter(|shortcut| shortcut.target_mime_type.as_deref() != Some(FOLDER) && !listed.contains(shortcut.target_id.as_str()))
+            .filter(|shortcut| seen.insert(shortcut.target_id.as_str()))
             .map(|shortcut| shortcut.target_id.clone())
             .collect();
         {
@@ -347,6 +374,14 @@ impl DriveApi {
                 entry.twin = twins.remove(&id);
                 remember(&mut cache, id, entry);
             }
+            // Only targets BoxBox holds are read again; each stays unchecked until it is.
+            targets.retain(|id| match cache.get_mut(id) {
+                Some(held) => {
+                    held.unchecked = true;
+                    true
+                }
+                None => false,
+            });
         }
         self.refresh_targets(targets);
         Ok(items)
@@ -355,22 +390,38 @@ impl DriveApi {
     /// Reads again the file shortcuts' targets BoxBox already holds, so a
     /// refresh sees an owner turn downloading back on. A remembered export
     /// refusal lasts while the target is unchanged. One that is gone is
-    /// forgotten, so using its shortcut explains it.
+    /// forgotten, so using its shortcut explains it. At most
+    /// `TARGET_REFRESHES` are read, and none after a cancel or a failure.
     fn refresh_targets(&self, targets: Vec<String>) {
-        for id in targets {
-            let Some(twin) = self.known().get(&id).map(|held| held.twin.clone()) else { continue };
-            match self.engine.get(&id).and_then(|file| check("", file)) {
-                Ok((fresh, _, mut entry)) if fresh == id => {
-                    entry.twin = twin;
-                    remember(&mut self.known(), fresh, entry);
+        for id in targets.into_iter().take(TARGET_REFRESHES) {
+            if crate::progress::check().is_err() {
+                return;
+            }
+            match self.reread(&id) {
+                Ok(_) => {}
+                Err(error) if error.downcast_ref::<Gone>().is_some() => {}
+                Err(error) => {
+                    log::debug!("cannot refresh the shortcut target {id}: {error:#}");
+                    return;
                 }
-                Err(error) if error.downcast_ref::<Gone>().is_some() => {
-                    self.known().remove(&id);
-                }
-                Ok(_) => log::debug!("Google Drive answered for {id} with another item"),
-                Err(error) => log::debug!("cannot refresh the shortcut target {id}: {error:#}"),
             }
         }
+    }
+
+    /// Fetches an item BoxBox holds again, keeping its duplicate-name hint,
+    /// which only its own folder's listing knows. One that is gone is forgotten.
+    fn reread(&self, id: &str) -> Result<Known> {
+        let twin = self.known().get(id).and_then(|held| held.twin.clone());
+        let file = self.engine.get(id).inspect_err(|error| {
+            if error.downcast_ref::<Gone>().is_some() {
+                self.known().remove(id);
+            }
+        })?;
+        let (fresh, _, mut entry) = check("", file)?;
+        anyhow::ensure!(fresh == id, "Google Drive answered for {id} with another item");
+        entry.twin = twin;
+        remember(&mut self.known(), fresh, entry.clone());
+        Ok(entry)
     }
 
     pub(super) fn stat(&self, path: &str) -> Result<FileInfo> {
@@ -391,9 +442,10 @@ impl DriveApi {
     /// Shared with me, through its folders, so it opens as it does from its
     /// folder; a folder-only search's results sit in `path`, as a listing's
     /// do. `run` is this search's own, from its first page on: it is read
-    /// before every request, keeps which folders the search has read, and
-    /// holds what is left of its budget for folder lookups. A page Drive
-    /// sends empty comes back as it is, with its token. Blocks on the network.
+    /// before every request, keeps which items the search has read, and
+    /// holds what is left of its budget for folder and shortcut target
+    /// lookups. A page Drive sends empty comes back as it is, with its
+    /// token. Blocks on the network.
     pub(super) fn search(&self, path: &str, text: &str, filters: &Filters, now: chrono::DateTime<chrono::Local>, page: Option<&str>, run: &Run) -> Result<Results> {
         let folder = match filters.scope {
             Scope::Everywhere => None,
@@ -418,18 +470,61 @@ impl DriveApi {
             }
             None => self.place(path, found.files, run)?,
         };
+        self.refresh_result_targets(&items, run)?;
         self.tell_apart(run);
         Ok(Results { items, next: found.next })
+    }
+
+    /// Reads again the targets BoxBox holds of file shortcuts among `items`,
+    /// as a listing does, so a result whose target's owner turned
+    /// downloading back on opens. The first results go first, from what is
+    /// left of `run`'s budget. A target the budget does not reach, or that
+    /// Google does not answer, is forgotten, so opening its shortcut asks.
+    fn refresh_result_targets(&self, items: &[FileInfo], run: &Run) -> Result<()> {
+        let targets: Vec<String> = {
+            let (known, placed) = (self.known(), run.placed());
+            let mut seen = HashSet::new();
+            items
+                .iter()
+                .filter_map(|item| known.get(last_id(&item.path)?)?.shortcut.as_ref())
+                .map(|shortcut| shortcut.target_id.as_str())
+                .filter(|target| known.get(*target).is_some_and(|held| held.mime_type != FOLDER) && !placed.contains(*target) && seen.insert(*target))
+                .map(str::to_string)
+                .collect()
+        };
+        let allowed = run.spend(targets.len());
+        let read = match self.fetch(&targets[..allowed], run) {
+            Ok(read) => read,
+            // The results stand without fresh targets, but not past a stop or a refused sign-in.
+            Err(error) if !run.stopped() && !super::stopped(&error) => {
+                log::debug!("cannot refresh the shortcut targets of search results: {error:#}");
+                Vec::new()
+            }
+            Err(error) => return Err(error),
+        };
+        for (id, _, entry) in read.into_iter().filter_map(|file| check("", file).ok()) {
+            if targets.contains(&id) {
+                self.learn_placed(run, id, entry);
+            }
+        }
+        let (mut known, placed) = (self.known(), run.placed());
+        for id in targets.iter().filter(|id| !placed.contains(*id)) {
+            known.remove(id);
+        }
+        Ok(())
     }
 
     /// Search results with their paths, from the parents Drive gave. Folders
     /// on the way that this search has not read are looked up, a round at a
     /// time, while its budget lasts; the first results get it first, as
     /// Drive ranks them. A result whose way up was not all read sits under
-    /// Unknown folder, from the highest folder that was. A result inside a
-    /// dot-named folder below `searched` hides with that folder
-    /// (`Hidden::Inside`), as it does while browsing; a folder shortcut on
-    /// `searched` counts as its target, which browsing opened.
+    /// Unknown folder, from the highest folder that was. So does one below a
+    /// folder Drive no longer has for this account, deleted or unshared since
+    /// the search answered: only its own results move, and the search asks
+    /// for that folder once. A result inside a dot-named folder below
+    /// `searched` hides with that folder (`Hidden::Inside`), as it does while
+    /// browsing; a folder shortcut on `searched` counts as its target, which
+    /// browsing opened.
     fn place(&self, searched: &str, files: Vec<DriveFile>, run: &Run) -> Result<Vec<FileInfo>> {
         if files.is_empty() {
             return Ok(Vec::new());
@@ -443,13 +538,13 @@ impl DriveApi {
         let root = self.root_id()?;
         for _ in 0..=MAX_DEPTH {
             let missing: Vec<String> = {
-                let (known, placed) = (self.known(), run.placed());
+                let (known, placed, gone) = (self.known(), run.placed(), run.gone());
                 let mut seen = HashSet::new();
                 found
                     .iter()
                     .filter_map(|(id, _)| match locate(&known, &placed, &root, id) {
-                        Place::Unknown { folder, .. } => seen.insert(folder.clone()).then_some(folder),
-                        Place::MyDrive(_) | Place::Shared(_) => None,
+                        Place::Unknown { folder, .. } if !gone.contains(&folder) => seen.insert(folder.clone()).then_some(folder),
+                        Place::Unknown { .. } | Place::MyDrive(_) | Place::Shared(_) => None,
                     })
                     .collect()
             };
@@ -515,14 +610,31 @@ impl DriveApi {
         }
     }
 
-    /// Looks up `ids`, a few at once, until `run` is stopped.
+    /// Looks up `ids`, a few at once, until `run` is stopped. One that Drive
+    /// no longer has for this account is kept in `run` as gone, and the rest
+    /// still come back; any other failure fails them all.
     fn fetch(&self, ids: &[String], run: &Run) -> Result<Vec<DriveFile>> {
         let engine = &*self.engine;
         let share = ids.len().div_ceil(LOOKUPS).max(1);
         std::thread::scope(|scope| {
             let workers: Vec<_> = ids
                 .chunks(share)
-                .map(|ids| scope.spawn(move || ids.iter().map(|id| running(run).and_then(|()| engine.get(id))).collect::<Result<Vec<_>>>()))
+                .map(|ids| {
+                    scope.spawn(move || -> Result<Vec<DriveFile>> {
+                        let mut files = Vec::with_capacity(ids.len());
+                        for id in ids {
+                            running(run)?;
+                            match engine.get(id) {
+                                Ok(file) => files.push(file),
+                                Err(error) if error.downcast_ref::<Gone>().is_some() => {
+                                    run.gone().insert(id.clone());
+                                }
+                                Err(error) => return Err(error),
+                            }
+                        }
+                        Ok(files)
+                    })
+                })
                 .collect();
             let mut files = Vec::with_capacity(ids.len());
             for worker in workers {
@@ -555,14 +667,33 @@ impl DriveApi {
     /// Looks up the folders on `path` whose names no listing brought, as when
     /// a typed path opens. Blocks on the network.
     pub(super) fn resolve_labels(&self, path: &str) -> Result<()> {
-        let Some(below) = below_top(path) else { return Ok(()) };
-        for id in below.split('/').filter(|id| valid_id(id)) {
-            if self.known().contains_key(id) {
-                continue;
+        self.look_up_labels(path, |id| !self.known().contains_key(id)).map(|_| ())
+    }
+
+    /// Looks up every folder on `path` again, as Refresh asks: a listing
+    /// brings only a folder's items, so one renamed since would keep its old
+    /// name. Returns whether a name changed. Blocks on the network.
+    pub(super) fn refresh_labels(&self, path: &str) -> Result<bool> {
+        self.look_up_labels(path, |_| true)
+    }
+
+    /// Looks up the folders on `path` that `wanted` picks, and returns whether a name changed.
+    fn look_up_labels(&self, path: &str, wanted: impl Fn(&str) -> bool) -> Result<bool> {
+        let Some(below) = below_top(path) else { return Ok(false) };
+        let mut changed = false;
+        for id in below.split('/').filter(|id| valid_id(id) && wanted(id)) {
+            let previous = self.known().get(id).map(|known| (known.name.clone(), known.twin.clone()));
+            let (id, _, mut entry) = check("", self.engine.get(id)?)?;
+            let name = entry.name.clone();
+            if let Some((old_name, twin)) = previous {
+                entry.twin = twin;
+                changed |= old_name != name;
+            } else {
+                changed = true;
             }
-            self.lookup(id)?;
+            remember(&mut self.known(), id, entry);
         }
-        Ok(())
+        Ok(changed)
     }
 
     /// Where the item opens in Google Drive.
@@ -603,11 +734,18 @@ impl DriveApi {
         };
         let Some(shortcut) = &known.shortcut else { return formats::represent(&known.facts(), purpose) };
         match self.known().get(&shortcut.target_id) {
-            // Under its own name, with its target's extension, so its app opens it.
-            Some(target) => formats::represent(&formats::Facts { name: &known.name, extension: formats::extension_of(&target.name), ..target.facts() }, purpose),
+            // Under its own name, with its target's extension, so its app opens it: from the
+            // target's name, or from its type where its name has none or is not known.
+            Some(target) => {
+                let extension = formats::extension_of(&target.name).or_else(|| formats::type_extension(&target.mime_type));
+                let facts = formats::Facts { name: &known.name, extension, ..target.facts() };
+                // Using it reads the target again (`source`), which then decides.
+                let facts = if target.unchecked { formats::Facts { can_download: true, too_large: &[], ..facts } } else { facts };
+                formats::represent(&facts, purpose)
+            }
             None => {
                 let mime_type = shortcut.target_mime_type.as_deref().unwrap_or("application/octet-stream");
-                formats::represent(&formats::Facts { name: &known.name, extension: None, mime_type, can_download: true, too_large: &[] }, purpose)
+                formats::represent(&formats::Facts { name: &known.name, extension: formats::type_extension(mime_type), mime_type, can_download: true, too_large: &[] }, purpose)
             }
         }
     }
@@ -655,8 +793,13 @@ impl DriveApi {
             Form::Export => representation.mime_type.as_deref(),
             Form::WebOnly(reason) => return Err(Unavailable::WebOnly(reason).into()),
         };
-        let mut reader = match self.engine.open(&id, export) {
-            Ok(reader) => reader,
+        // A conversion's size is known only as it arrives, so the transfer
+        // shows its bytes so far, from the request on: Google may take a while.
+        if export.is_some() {
+            crate::progress::arriving();
+        }
+        let mut bytes = match self.engine.open(&id, export, dir) {
+            Ok(bytes) => bytes,
             Err(error) => {
                 if super::unavailable(&error) == Some(Unavailable::WebOnly(super::WebOnly::TooLargeToExport)) {
                     if let (Some(known), Some(refused)) = (self.known().get_mut(&id), export) {
@@ -679,42 +822,65 @@ impl DriveApi {
         #[cfg(unix)]
         std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
         let mut file = options.open(&target).with_context(|| format!("cannot create {} without overwriting an existing file", target.display()))?;
-        // A conversion's size is known only as it arrives, so it is counted as it comes.
         let converted = export.is_some();
         let copied = crate::progress::attempt(|| -> Result<()> {
-            let mut buffer = vec![0u8; CHUNK];
+            let mut buffer = match bytes {
+                Bytes::Stream(_) => vec![0u8; CHUNK],
+                Bytes::File(_) => Vec::new(),
+            };
             let mut written = 0u64;
             loop {
                 crate::progress::check()?;
-                let read = reader.read(&mut buffer).context("the download from Google Drive stopped")?;
+                let read = match &mut bytes {
+                    Bytes::Stream(reader) => reader.read(&mut buffer).map(|read| read as u64).map_err(anyhow::Error::from),
+                    Bytes::File(filling) => filling.grow(),
+                }
+                .context("the download from Google Drive stopped")?;
                 if read == 0 {
                     return Ok(());
                 }
-                written += read as u64;
+                written += read;
                 if let Some(limit) = limit.filter(|limit| written > *limit) {
                     anyhow::bail!("the file is larger than {}", crate::format::file_size(limit));
                 }
-                file.write_all(&buffer[..read])?;
-                if converted {
-                    crate::progress::add_total(read as u64);
+                if let Bytes::Stream(_) = bytes {
+                    file.write_all(&buffer[..read as usize])?;
                 }
-                crate::progress::advance(read as u64);
+                match converted {
+                    true => crate::progress::arrived(read),
+                    false => crate::progress::advance(read),
+                }
             }
         });
-        if let Err(error) = copied {
-            drop(file);
+        drop(file);
+        // The engine's own file takes the place kept for it.
+        let placed = copied.and_then(|()| match bytes {
+            Bytes::Stream(_) => Ok(()),
+            Bytes::File(filling) => filling.keep(&target),
+        });
+        if let Err(error) = placed {
             let _ = fs::remove_file(&target);
             return Err(error).with_context(|| format!("cannot download {}", item.name));
         }
         Ok(target)
     }
 
-    /// The thumbnail Drive made of the item, or of a shortcut's target.
+    /// The thumbnail Drive made of the item. A shortcut shows its own when
+    /// Drive has one, else its target's, which is looked up by ID when no
+    /// listing brought it: one request for a tile on screen, as the
+    /// thumbnail itself is.
     pub(super) fn thumbnail(&self, path: &str, edge: u32) -> Result<Vec<u8>> {
         let known = self.known_at(path).context("Google Drive has not listed this item")?;
-        let link = match &known.shortcut {
-            Some(shortcut) => self.known().get(&shortcut.target_id).and_then(|target| target.thumbnail_link.clone()),
-            None => known.thumbnail_link,
+        let link = match (&known.shortcut, known.thumbnail_link) {
+            (Some(shortcut), None) => {
+                // Not in the match: its lock would be held while the lookup takes it again.
+                let held = self.known().get(&shortcut.target_id).cloned();
+                match held {
+                    Some(target) => target.thumbnail_link,
+                    None => self.reread(&shortcut.target_id)?.thumbnail_link,
+                }
+            }
+            (_, link) => link,
         };
         self.engine.thumbnail(&link.context("Google Drive has no thumbnail of this item")?, edge)
     }
@@ -750,16 +916,11 @@ impl DriveApi {
             return Ok((id.to_string(), known));
         }
         let Some(shortcut) = known.shortcut else { return Err(Unavailable::BrokenShortcut.into()) };
-        if let Some(target) = self.known().get(&shortcut.target_id).cloned() {
+        if let Some(target) = self.known().get(&shortcut.target_id).filter(|target| !target.unchecked).cloned() {
             return Ok((shortcut.target_id, target));
         }
-        match self.engine.get(&shortcut.target_id) {
-            Ok(file) => {
-                let (target_id, _, target) = check("", file)?;
-                anyhow::ensure!(target_id == shortcut.target_id, "Google Drive answered with another item");
-                remember(&mut self.known(), target_id.clone(), target.clone());
-                Ok((target_id, target))
-            }
+        match self.reread(&shortcut.target_id) {
+            Ok(target) => Ok((shortcut.target_id, target)),
             Err(error) if error.downcast_ref::<Gone>().is_some() => Err(Unavailable::BrokenShortcut.into()),
             Err(error) => Err(error),
         }
@@ -818,7 +979,7 @@ fn item_id(path: &str) -> Result<Option<&str>> {
         Some(MY_DRIVE) => Some(ROOT_ID),
         Some(SHARED_WITH_ME) => None,
         Some(UNKNOWN_FOLDER) if path != UNKNOWN_FOLDER => None,
-        Some(UNKNOWN_FOLDER) => anyhow::bail!("BoxBox did not look up which folder this is in"),
+        Some(UNKNOWN_FOLDER) => anyhow::bail!("BoxBox does not know which folder this is in"),
         _ => anyhow::bail!("{path} is not in Google Drive"),
     };
     for segment in segments {
@@ -893,6 +1054,7 @@ fn check(parent: &str, file: DriveFile) -> Result<(String, FileInfo, Known)> {
         parent: file.parent.filter(|parent| valid_id(parent)),
         too_large: Vec::new(),
         twin: None,
+        unchecked: false,
         mime_type: file.mime_type,
     };
     Ok((file.id, item, known))
@@ -1013,6 +1175,41 @@ mod tests {
         assert_eq!(google.lines().iter().filter(|line| line.starts_with("GET /drive/v3/files/d9?")).count(), 1, "looked up once");
         let error = drive.resolve_labels("my-drive/gone").unwrap_err();
         assert!(format!("{error:#}").contains("File not found"), "{error:#}");
+    }
+
+    #[test]
+    fn refresh_reads_every_folder_name_on_the_path_again() {
+        let renamed = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let name = renamed.clone();
+        let (google, drive) = drive(move |request| {
+            let docs = if name.load(std::sync::atomic::Ordering::SeqCst) { "Papers" } else { "Docs" };
+            match request.path() {
+                "/drive/v3/files" => match request.query("q").as_deref() {
+                    Some("'root' in parents and trashed = false") => Reply::json(format!(r#"{{"files":[{}]}}"#, file("d1", docs, true))),
+                    Some("'d1' in parents and trashed = false") => Reply::json(format!(r#"{{"files":[{}]}}"#, file("d2", "Inner", true))),
+                    _ => Reply::json(r#"{"files":[]}"#),
+                },
+                "/drive/v3/files/d1" => Reply::json(file("d1", docs, true)),
+                "/drive/v3/files/d2" => Reply::json(file("d2", "Inner", true)),
+                _ => Reply::status(404, r#"{"error":{"code":404,"message":"File not found: x."}}"#),
+            }
+        });
+        drive.list(MY_DRIVE).unwrap();
+        drive.list("my-drive/d1").unwrap();
+        renamed.store(true, std::sync::atomic::Ordering::SeqCst);
+        // Opening the folders again keeps the names listings brought.
+        drive.resolve_labels("my-drive/d1/d2").unwrap();
+        drive.list("my-drive/d1/d2").unwrap();
+        assert_eq!(drive.label("my-drive/d1").as_deref(), Some("Docs"));
+        let asked = google.lines().len();
+        assert!(drive.refresh_labels("my-drive/d1/d2").unwrap(), "a name changed");
+        assert_eq!(drive.label("my-drive/d1").as_deref(), Some("Papers"));
+        assert_eq!(drive.label("my-drive/d1/d2").as_deref(), Some("Inner"));
+        let lines: Vec<_> = google.lines()[asked..].iter().map(|line| line.split('?').next().unwrap().to_string()).collect();
+        assert_eq!(lines, ["GET /drive/v3/files/d1", "GET /drive/v3/files/d2"], "one lookup per folder");
+        assert!(!drive.refresh_labels("my-drive/d1/d2").unwrap(), "no name changed");
+        assert!(!drive.refresh_labels(MY_DRIVE).unwrap());
+        assert_eq!(google.lines().len(), asked + 4, "My Drive's own name is not asked for");
     }
 
     #[test]
@@ -1362,11 +1559,56 @@ mod tests {
         // A result's own folders open by ID; above them is honestly unknown.
         assert!(api.searches_folder(&format!("{UNKNOWN_FOLDER}/d1-{}", read(1))));
         let error = api.list(UNKNOWN_FOLDER).unwrap_err();
-        assert_eq!(format!("{error:#}"), "BoxBox did not look up which folder this is in");
+        assert_eq!(format!("{error:#}"), "BoxBox does not know which folder this is in");
 
         // A new search has a budget of its own.
         api.search_page(MY_DRIVE, "report", &Filters::default(), chrono::Local::now(), None, &Run::default()).unwrap();
         assert_eq!(lookups(&google), 2 * BUDGET);
+    }
+
+    #[test]
+    fn a_folder_gone_mid_search_moves_only_its_own_results() {
+        // Trip was deleted after Drive answered the search, and Old, above
+        // Photos, stopped being shared; Drive answers 404 for both.
+        let (google, engine) = engine(|request| match (request.path(), request.query("q"), request.query("pageToken").as_deref()) {
+            ("/drive/v3/files", Some(q), _) if q.contains("'broken'") => files(&[child("b1", "broken report.txt", false, Some("busy"))], None),
+            ("/drive/v3/files", _, None) => files(
+                &[
+                    child("r1", "report.txt", false, Some("work")),
+                    child("r2", "trip report.txt", false, Some("trip")),
+                    child("r3", "report.jpg", false, Some("photos")),
+                    child("r4", "old report.txt", false, Some("0Aroot")),
+                ],
+                Some("p2"),
+            ),
+            ("/drive/v3/files", _, Some("p2")) => files(&[child("r5", "trip report 2.txt", false, Some("trip"))], None),
+            ("/drive/v3/files/root", _, _) => Reply::json(child("0Aroot", "My Drive", true, None)),
+            ("/drive/v3/files/work", _, _) => Reply::json(child("work", "Work", true, Some("0Aroot"))),
+            ("/drive/v3/files/photos", _, _) => Reply::json(child("photos", "Photos", true, Some("old"))),
+            ("/drive/v3/files/busy", _, _) => Reply::status(500, r#"{"error":{"code":500,"message":"Backend Error"}}"#),
+            _ => Reply::status(404, r#"{"error":{"code":404,"message":"File not found."}}"#),
+        });
+        let api = crate::api::Api::google_drive("drive-1".into(), "ann@example.com".into(), Box::new(engine));
+        let run = Run::default();
+        let first = api.search_page(MY_DRIVE, "report", &Filters::default(), chrono::Local::now(), None, &run).unwrap();
+        assert_eq!(
+            names(&first.items),
+            [("report.txt", "my-drive/work/r1"), ("trip report.txt", "unknown-folder/r2"), ("report.jpg", "unknown-folder/photos/r3"), ("old report.txt", "my-drive/r4")],
+            "the page shows, and only the results below a gone folder move"
+        );
+        let location = |path: &str| api.result_location(MY_DRIVE, path);
+        assert_eq!((location("unknown-folder/r2"), location("unknown-folder/photos/r3")), ("Unknown folder".to_string(), "Unknown folder/Photos".to_string()));
+        assert!(api.searches_folder("unknown-folder/photos"), "Photos still opens by ID");
+
+        // The next page places its result below Trip without asking for Trip again.
+        let second = api.search_page(MY_DRIVE, "report", &Filters::default(), chrono::Local::now(), first.next.as_deref(), &run).unwrap();
+        assert_eq!(names(&second.items), [("trip report 2.txt", "unknown-folder/r5")]);
+        let asked = |id: &str| google.lines().iter().filter(|line| line.starts_with(&format!("GET /drive/v3/files/{id}?"))).count();
+        assert_eq!((asked("trip"), asked("old")), (1, 1), "a gone folder is asked for once a search");
+
+        // Google failing is not a folder gone: the page still fails, and offers Retry.
+        let error = api.search_page(MY_DRIVE, "broken", &Filters::default(), chrono::Local::now(), None, &Run::default()).map(|_| ()).unwrap_err();
+        assert!(format!("{error:#}").contains("Backend Error"), "{error:#}");
     }
 
     #[test]

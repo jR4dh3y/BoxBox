@@ -98,7 +98,7 @@ fn my_drive<'a>(cx: &'a mut TestAppContext, google: &FakeServer, boxbox: &BoxBox
 }
 
 /// Types `text` in the search field and sends it at once with Enter.
-fn search_for(cx: &mut VisualTestContext, text: &str) {
+pub(super) fn search_for(cx: &mut VisualTestContext, text: &str) {
     let letters: Vec<String> = text.chars().map(String::from).collect();
     cx.simulate_keystrokes(&format!("ctrl-f {} enter", letters.join(" ")));
     settle(cx);
@@ -201,8 +201,8 @@ fn a_search_result_previews_opens_and_copies_out_as_from_its_folder(cx: &mut Tes
         let pane = workspace.pane();
         pane.items.iter().map(|item| pane.item_note(item).unwrap_or_default()).collect()
     });
-    assert!(notes[0].starts_with("Docs · ") && notes[0].ends_with("ID …rt-a"), "{notes:?}");
-    assert!(notes[1].starts_with("Docs · ") && notes[1].ends_with("ID …rt-b"), "{notes:?}");
+    assert!(notes[0].starts_with("Docs · ID …rt-a · "), "{notes:?}");
+    assert!(notes[1].starts_with("Docs · ID …rt-b · "), "{notes:?}");
     assert_eq!(notes[2..], ["", ""], "Plan and Reports are in the folder searched, and their names are their own");
 
     // Quick Look draws the Doc as a PDF Google made.

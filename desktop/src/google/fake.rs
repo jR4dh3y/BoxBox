@@ -1,7 +1,7 @@
 //! A loopback HTTP server for tests that stands in for Google: it records
 //! every request and answers each with the handler's reply.
 
-use std::io::{BufRead as _, BufReader, Read as _, Write as _};
+use std::io::{BufRead as _, BufReader, Read, Write};
 use std::net::TcpListener;
 use std::sync::{Arc, Mutex};
 
@@ -108,38 +108,28 @@ impl FakeServer {
         let cut: Box<Cutter> = Box::new(cut);
         std::thread::spawn(move || {
             for stream in listener.incoming() {
-                let Ok(mut stream) = stream else { return };
-                let Some(request) = read(&stream, &cut) else { continue };
-                let reply = handler(&request);
-                let hang_up = request.cut || matches!(reply.delivery, Delivery::Nothing);
-                log.lock().unwrap().push(request);
-                if hang_up {
-                    // Unread bytes make the close a reset, as a dropped network does.
-                    drop(stream);
-                    continue;
-                }
-                let extra: String = reply.headers.iter().map(|(name, value)| format!("{name}: {value}\r\n")).collect();
-                let head = format!(
-                    "HTTP/1.1 {} Fake\r\nContent-Type: {}\r\nContent-Length: {}\r\n{extra}Connection: close\r\n\r\n",
-                    reply.status,
-                    reply.content_type,
-                    reply.body.len()
-                );
-                if stream.write_all(head.as_bytes()).is_err() {
-                    continue;
-                }
-                let _ = match reply.delivery {
-                    Delivery::Whole => stream.write_all(&reply.body),
-                    Delivery::Cut(sent) => stream.write_all(&reply.body[..sent.min(reply.body.len())]),
-                    Delivery::Trickle => reply.body.chunks(64 << 10).try_for_each(|chunk| {
-                        std::thread::sleep(std::time::Duration::from_millis(5));
-                        stream.write_all(chunk)
-                    }),
-                    Delivery::Nothing => Ok(()),
-                };
+                let Ok(stream) = stream else { return };
+                answer(stream, &*cut, &handler, &log);
             }
         });
         Self { url, requests }
+    }
+
+    /// The same on a Unix socket at `socket`, answering each connection on
+    /// a thread of its own, as a server that takes calls at once does.
+    #[cfg(unix)]
+    pub fn start_unix(socket: &std::path::Path, handler: impl Fn(&Request) -> Reply + Send + Sync + 'static) -> Self {
+        let listener = std::os::unix::net::UnixListener::bind(socket).unwrap();
+        let (handler, requests) = (Arc::new(handler), Arc::new(Mutex::new(Vec::new())));
+        let log = requests.clone();
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let Ok(stream) = stream else { return };
+                let (handler, log) = (handler.clone(), log.clone());
+                std::thread::spawn(move || answer(stream, &|_| None, &*handler, &log));
+            }
+        });
+        Self { url: format!("unix://{}", socket.display()), requests }
     }
 
     /// Every request so far, oldest first, as `METHOD target`.
@@ -153,8 +143,40 @@ impl FakeServer {
     }
 }
 
-fn read(stream: &std::net::TcpStream, cut: &Cutter) -> Option<Request> {
-    let mut reader = BufReader::new(stream.try_clone().ok()?);
+/// Reads one request from `stream` and sends the handler's reply.
+fn answer(mut stream: impl Read + Write, cut: &Cutter, handler: &dyn Fn(&Request) -> Reply, log: &Mutex<Vec<Request>>) {
+    let Some(request) = read(&mut stream, cut) else { return };
+    let reply = handler(&request);
+    let hang_up = request.cut || matches!(reply.delivery, Delivery::Nothing);
+    log.lock().unwrap().push(request);
+    if hang_up {
+        // Unread bytes make the close a reset, as a dropped network does.
+        drop(stream);
+        return;
+    }
+    let extra: String = reply.headers.iter().map(|(name, value)| format!("{name}: {value}\r\n")).collect();
+    let head = format!(
+        "HTTP/1.1 {} Fake\r\nContent-Type: {}\r\nContent-Length: {}\r\n{extra}Connection: close\r\n\r\n",
+        reply.status,
+        reply.content_type,
+        reply.body.len()
+    );
+    if stream.write_all(head.as_bytes()).is_err() {
+        return;
+    }
+    let _ = match reply.delivery {
+        Delivery::Whole => stream.write_all(&reply.body),
+        Delivery::Cut(sent) => stream.write_all(&reply.body[..sent.min(reply.body.len())]),
+        Delivery::Trickle => reply.body.chunks(64 << 10).try_for_each(|chunk| {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+            stream.write_all(chunk)
+        }),
+        Delivery::Nothing => Ok(()),
+    };
+}
+
+fn read(stream: impl Read, cut: &Cutter) -> Option<Request> {
+    let mut reader = BufReader::new(stream);
     let mut line = String::new();
     reader.read_line(&mut line).ok()?;
     let mut parts = line.split_whitespace();

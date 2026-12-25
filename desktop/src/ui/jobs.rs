@@ -5,26 +5,56 @@ use gpui::{div, prelude::*, px, AnyElement, Context, FontWeight, SharedString};
 use super::{icon, TextScale};
 use crate::components::{ProgressBar, ProgressSize, ProgressVariant};
 use crate::format::file_size;
+use crate::progress::Reading;
 use crate::theme::*;
 use crate::workspace::jobs::{Job, JobState};
 use crate::workspace::Workspace;
 
-/// `jobProgressLabel` and the bar's value; `None` hides the bar for ended jobs.
-fn job_status(job: &Job) -> (String, Option<f32>, u32) {
+/// The bar under a job.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Bar {
+    /// The job ended without finishing.
+    Hidden,
+    /// 0–100.
+    Share(f32),
+    /// Only items of unknown size are under way, such as a Google Doc being converted.
+    Unknown,
+}
+
+/// `jobProgressLabel` and the bar.
+fn job_status(job: &Job) -> (String, Bar, u32) {
     match &job.state {
         JobState::Running => {
-            let (done, total) = (job.progress.done(), job.progress.total());
-            if total == 0 {
-                (if job.moving { "Moving…" } else { "Copying…" }.into(), Some(0.), TEXT_MUTED)
-            } else {
-                let percent = (done as f64 / total as f64 * 100.).min(100.);
-                (format!("{}% of {}", percent.floor(), file_size(total)), Some(percent as f32), TEXT_MUTED)
-            }
+            let (label, bar) = running_status(job.progress.reading(), job.moving);
+            (label, bar, TEXT_MUTED)
         }
-        JobState::Done => ("Done".into(), Some(100.), SUCCESS),
-        JobState::Failed(message) => (message.clone(), None, DANGER),
-        JobState::Cancelled => ("Cancelled".into(), None, TEXT_MUTED),
+        JobState::Done => ("Done".into(), Bar::Share(100.), SUCCESS),
+        JobState::Failed(message) => (message.clone(), Bar::Hidden, DANGER),
+        JobState::Cancelled => ("Cancelled".into(), Bar::Hidden, TEXT_MUTED),
     }
+}
+
+/// A running job's line: a share of the bytes known ahead, and how many of
+/// unknown size arrived so far, which have no share to show.
+fn running_status(reading: Reading, moving: bool) -> (String, Bar) {
+    match reading {
+        Reading::Starting => (verb(moving).into(), Bar::Share(0.)),
+        Reading::SoFar(0) => (verb(moving).into(), Bar::Unknown),
+        Reading::SoFar(so_far) => (format!("{} so far", file_size(so_far)), Bar::Unknown),
+        Reading::Measured { total, so_far, .. } => {
+            let percent = reading.percent().unwrap_or_default();
+            let label = format!("{}% of {}", percent.floor(), file_size(total));
+            let label = match so_far.filter(|bytes| *bytes > 0) {
+                Some(so_far) => format!("{label} · {} so far", file_size(so_far)),
+                None => label,
+            };
+            (label, Bar::Share(percent as f32))
+        }
+    }
+}
+
+fn verb(moving: bool) -> &'static str {
+    if moving { "Moving…" } else { "Copying…" }
 }
 
 /// `transferSummary`.
@@ -33,8 +63,12 @@ fn summary(jobs: &[Job]) -> String {
     let plural = |count: usize| if count == 1 { "" } else { "s" };
     if !running.is_empty() {
         let (done, total) = running.iter().fold((0, 0), |(done, total), job| (done + job.progress.done(), total + job.progress.total()));
+        let so_far = running.iter().filter_map(|job| job.progress.so_far()).reduce(|sum, bytes| sum + bytes);
         let noun = format!("{} transfer{}", running.len(), plural(running.len()));
-        return if total == 0 { format!("{noun} in progress") } else { format!("{noun} · {}%", (done * 100 / total).min(100)) };
+        return match Reading::new(done, total, so_far).percent() {
+            Some(percent) => format!("{noun} · {}%", percent.floor()),
+            None => format!("{noun} in progress"),
+        };
     }
     let failed = jobs.iter().filter(|job| matches!(job.state, JobState::Failed(_))).count();
     if failed > 0 {
@@ -56,6 +90,12 @@ impl Workspace {
                 let (status, bar, status_color) = job_status(job);
                 let running = matches!(job.state, JobState::Running);
                 let id = job.id;
+                let bar = match bar {
+                    Bar::Hidden => None,
+                    Bar::Share(value) => Some(ProgressBar::new(value)),
+                    Bar::Unknown => Some(ProgressBar::unknown(SharedString::from(format!("job-sweep-{id}")))),
+                };
+                let shows_bar = bar.is_some();
                 let group = SharedString::from(format!("job-{id}"));
                 let glyph = if job.moving { "folder-input" } else { "copy" };
                 // flex gap-3 border-b px-3 py-2; the type icon doubles as cancel or dismiss
@@ -103,17 +143,13 @@ impl Workspace {
                                     .flex()
                                     .items_center()
                                     .gap(px(12.))
-                                    .when_some(bar, |line, value| {
-                                        line.child(div().flex_1().child(ProgressBar::new(value).size(ProgressSize::Sm).variant(if running {
-                                            ProgressVariant::Default
-                                        } else {
-                                            ProgressVariant::Success
-                                        })))
+                                    .when_some(bar, |line, bar| {
+                                        line.child(div().flex_1().child(bar.size(ProgressSize::Sm).variant(if running { ProgressVariant::Default } else { ProgressVariant::Success })))
                                     })
                                     .child(
                                         div()
-                                            .when(bar.is_none(), |label| label.flex_1().min_w_0())
-                                            .when(bar.is_some(), |label| label.flex_none())
+                                            .when(!shows_bar, |label| label.flex_1().min_w_0())
+                                            .when(shows_bar, |label| label.flex_none())
                                             .truncate()
                                             .text_size(px(11.))
                                             .text_color(c(status_color))
@@ -165,5 +201,21 @@ impl Workspace {
             )
             .child(div().id("jobs-list").max_h(px(256.)).overflow_y_scroll().children(rows))
             .into_any_element()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_job_of_unknown_size_sweeps_and_counts_its_bytes_so_far() {
+        let mib = 1 << 20;
+        assert_eq!(running_status(Reading::Starting, false), ("Copying…".into(), Bar::Share(0.)));
+        assert_eq!(running_status(Reading::SoFar(0), true), ("Moving…".into(), Bar::Unknown), "a conversion asked for, before its first byte");
+        assert_eq!(running_status(Reading::SoFar(3 * mib), false), ("3 MB so far".into(), Bar::Unknown));
+        assert_eq!(running_status(Reading::Measured { done: 5, total: 10, so_far: None }, false), ("50% of 10 B".into(), Bar::Share(50.)));
+        assert_eq!(running_status(Reading::Measured { done: 10, total: 10, so_far: Some(0) }, false), ("99% of 10 B".into(), Bar::Share(99.)));
+        assert_eq!(running_status(Reading::Measured { done: 10, total: 10, so_far: Some(3 * mib) }, false), ("99% of 10 B · 3 MB so far".into(), Bar::Share(99.)));
     }
 }

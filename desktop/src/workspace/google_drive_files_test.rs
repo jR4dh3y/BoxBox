@@ -149,7 +149,7 @@ fn copy_home(view: &Entity<Workspace>, cx: &mut VisualTestContext, api: &Arc<Api
 }
 
 /// Signs the window in to the fake Google, as Add Google Drive does.
-fn connect(view: &Entity<Workspace>, cx: &mut VisualTestContext, google: &FakeServer) -> Arc<Api> {
+pub(super) fn connect(view: &Entity<Workspace>, cx: &mut VisualTestContext, google: &FakeServer) -> Arc<Api> {
     let account = DriveConnection { id: "drive-1".into(), account_email: "ann@example.com".into(), client_id: "id".into() };
     let api = view.update(cx, |workspace, _| {
         workspace.google_drives.config.endpoints = endpoints(google);
@@ -190,8 +190,25 @@ fn journey(cx: &mut TestAppContext, boxbox: Option<&BoxBoxServer>) {
             pane.api.twin(path).expect("a twin").hint(item)
         }).collect()
     });
-    assert!(hints[0].ends_with("ID …rt-a") && hints[1].ends_with("ID …rt-b"), "{hints:?}");
+    assert!(hints[0].starts_with("ID …rt-a · ") && hints[1].starts_with("ID …rt-b · "), "{hints:?}");
     assert!(hints[0].contains("7 B"), "{hints:?}");
+    // A tile cuts its hint to fit and keeps the start, so even the default
+    // zoom's 144 px tiles show what sets the two apart.
+    click(cx, "view-grid");
+    settle(cx);
+    for (path, (hint, id)) in ["my-drive/report-a", "my-drive/report-b"].into_iter().zip(hints.iter().zip(["ID …rt-a", "ID …rt-b"])) {
+        let index = view.read_with(cx, |workspace, _| workspace.pane().items.iter().position(|item| item.path == path).unwrap());
+        let selector: &'static str = Box::leak(format!("file-tile-tile-{index}-detail").into_boxed_str());
+        let line = cx.debug_bounds(selector).expect("the tile's hint line");
+        let (drawn, narrowest) = cx.update(|window, cx| {
+            let font = cx.try_global::<crate::components::UiFont>().map_or_else(|| window.text_style().font(), |ui| gpui::font(ui.0.clone()));
+            let fit = |width: f32| crate::components::fit_start(hint, width, &font, 11., window).to_string();
+            (fit(f32::from(line.size.width)), fit(144. - 18.))
+        });
+        assert!(drawn.starts_with(id) && narrowest.starts_with(id), "{drawn:?} and {narrowest:?} in {:?}", line.size.width);
+    }
+    click(cx, "view-list");
+    settle(cx);
 
     // Quick Look draws the picture, and the Doc as a PDF.
     assert_eq!(quick_look(&view, cx, "my-drive/photo"), "picture photo.png: 3x2");
