@@ -214,6 +214,13 @@ impl Workspace {
             drives.extend(self.device_rows(cx).into_iter().map(IntoElement::into_any_element));
         }
         drives.extend(self.server_rows(cx));
+        // Last, where Nautilus has Other Locations and Thunar Browse Network.
+        drives.push(
+            div()
+                .debug_selector(|| "sidebar-add-location".into())
+                .child(components::NavItem::new("add-location", "Add location", "plus").on_click(cx.listener(|this, _, window, cx| this.open_add_location(window, cx))))
+                .into_any_element(),
+        );
         let places = roots
             .iter()
             .filter(|root| root.kind == RootKind::Place)
