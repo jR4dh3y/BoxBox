@@ -264,23 +264,6 @@ func (t *TrashService) MoveToTrash(ctx context.Context, username string, paths [
 		}
 
 		t.mu.Lock()
-		purged, _ := t.purgeExpiredLocked()
-		evicted, hasRoom, _ := t.enforceMountBudgetLocked(mp.Name, policy, size, "")
-		if purged || evicted {
-			if preSaveErr := t.saveIndexLocked(); preSaveErr != nil {
-				log.Warn().Err(preSaveErr).Str("mount", mp.Name).Msg("Could not persist Trash index after pre-move cleanup")
-			}
-		}
-		if !hasRoom {
-			t.mu.Unlock()
-			res.RecoveryUnavailable = append(res.RecoveryUnavailable, model.TrashUnavailableOp{
-				Path:   clean,
-				Size:   size,
-				Reason: fmt.Sprintf("Older Trash items on %s could not be evicted to free %s within the %s budget. Confirm permanent deletion to remove this item.", mp.Name, formatHumanBytes(size), formatHumanBytes(policy.MaxBytes)),
-			})
-			continue
-		}
-
 		id := uuid.New().String()
 		payloadDir := filepath.Join(mountRoot, model.TrashStorageDirName)
 		payloadFS := ufs
@@ -328,8 +311,8 @@ func (t *TrashService) MoveToTrash(ctx context.Context, username string, paths [
 			PayloadPath:     payloadPath,
 			StoredInDataDir: storedInDataDir,
 		}
-		// Persist the new index record; if persistence fails, roll back the move so the
-		// original file is never stranded.
+		// Persist the new index record BEFORE deleting any older items so a failed save never
+		// erases older recoverable Trash items; roll back the new move on save failure.
 		if saveErr := t.saveIndexLocked(); saveErr != nil {
 			delete(t.items, id)
 			if rollbackErr := movePathAcrossFS(payloadFS, ufs, payloadPath, realPath); rollbackErr != nil {
@@ -337,6 +320,31 @@ func (t *TrashService) MoveToTrash(ctx context.Context, username string, paths [
 			}
 			t.mu.Unlock()
 			return nil, saveErr
+		}
+		purged, _ := t.purgeExpiredLocked()
+		evicted, withinBudget, _ := t.enforceMountBudgetLocked(mp.Name, policy, 0, id)
+		if !withinBudget {
+			// Older items could not be evicted to make room; roll back the new move and report
+			// RecoveryUnavailable rather than silently losing the newly trashed item.
+			delete(t.items, id)
+			if rollbackErr := movePathAcrossFS(payloadFS, ufs, payloadPath, realPath); rollbackErr != nil {
+				log.Error().Err(rollbackErr).Str("path", clean).Msg("Failed to roll back Trash move after budget eviction failure")
+			}
+			if rbSaveErr := t.saveIndexLocked(); rbSaveErr != nil {
+				log.Warn().Err(rbSaveErr).Str("mount", mp.Name).Msg("Could not persist Trash index after budget rollback")
+			}
+			t.mu.Unlock()
+			res.RecoveryUnavailable = append(res.RecoveryUnavailable, model.TrashUnavailableOp{
+				Path:   clean,
+				Size:   size,
+				Reason: fmt.Sprintf("Older Trash items on %s could not be evicted to free %s within the %s budget. Confirm permanent deletion to remove this item.", mp.Name, formatHumanBytes(size), formatHumanBytes(policy.MaxBytes)),
+			})
+			continue
+		}
+		if purged || evicted {
+			if evictSaveErr := t.saveIndexLocked(); evictSaveErr != nil {
+				log.Warn().Err(evictSaveErr).Str("mount", mp.Name).Msg("Could not persist post-eviction Trash index")
+			}
 		}
 		t.mu.Unlock()
 		res.Items = append(res.Items, item)
