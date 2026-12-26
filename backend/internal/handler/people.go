@@ -151,27 +151,13 @@ func (h *PeopleHandler) RevokeSession(w http.ResponseWriter, r *http.Request) {
 // ListPeople lists all accounts, invites, migration status, and config conflicts (owner only).
 func (h *PeopleHandler) ListPeople(w http.ResponseWriter, r *http.Request) {
 	actor := authcontext.Username(r.Context())
-	people, invites, migration, conflicts, err := h.people.ListPeople(actor)
+	overview, err := h.people.ListPeople(actor)
 	if err != nil {
 		HandleServiceError(w, err)
 		return
 	}
-	if people == nil {
-		people = []model.PersonSummary{}
-	}
-	if invites == nil {
-		invites = []model.InviteSummary{}
-	}
-	if conflicts == nil {
-		conflicts = []model.ConfigConflict{}
-	}
 	w.Header().Set("Cache-Control", "no-store")
-	writeJSON(w, map[string]any{
-		"people":         people,
-		"invites":        invites,
-		"ownerMigration": migration,
-		"conflicts":      conflicts,
-	}, http.StatusOK)
+	writeJSON(w, overview, http.StatusOK)
 }
 
 // ListShareRecipients returns people available for Share -> People.

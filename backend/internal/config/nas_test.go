@@ -27,8 +27,7 @@ nas:
 		t.Fatal(err)
 	}
 	t.Setenv("BOXBOX_JWT_SECRET", "unit-test-secret-at-least-thirty-two-bytes")
-	t.Setenv("BOXBOX_USERS_alice", testHashA)
-	t.Setenv("BOXBOX_USERS_bob", testHashB)
+	t.Setenv("BOXBOX_USERS_admin", testHashA)
 	t.Setenv("BOXBOX_NAS_IDENTITY_bob", "3001:3001:3000,3002")
 
 	cfg, err := Load(configPath)
@@ -55,7 +54,7 @@ func TestLoadRejectsUnsafeNASIdentities(t *testing.T) {
 	}{
 		{"root uid", map[string]string{"BOXBOX_NAS_IDENTITY_admin": "0:3000"}, "must not be 0"},
 		{"root group", map[string]string{"BOXBOX_NAS_IDENTITY_admin": "3000:3000:0"}, "groups must not include 0"},
-		{"unknown user", map[string]string{"BOXBOX_NAS_IDENTITY_mallory": "3000:3000"}, "does not match a configured user"},
+		{"invalid name", map[string]string{"BOXBOX_NAS_IDENTITY_ mallory": "3000:3000"}, "invalid username"},
 		{"malformed", map[string]string{"BOXBOX_NAS_IDENTITY_admin": "alice"}, "uid:gid"},
 		{"root service", map[string]string{"BOXBOX_NAS_IDENTITY_admin": "3000:3000", "BOXBOX_NAS_SERVICE_UID": "0"}, "service_uid"},
 	} {

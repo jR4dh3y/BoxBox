@@ -187,6 +187,20 @@ type InvitePreview struct {
 	Message     string        `json:"message,omitempty"`
 }
 
+// NASMapping is an identity reserved for a future login. Numeric IDs stay on the server.
+type NASMapping struct {
+	Username string `json:"username"`
+	Role     Role   `json:"role"`
+}
+
+type PeopleOverview struct {
+	People           []PersonSummary      `json:"people"`
+	UnprovisionedNAS []NASMapping         `json:"unprovisionedNas"`
+	Invites          []InviteSummary      `json:"invites"`
+	OwnerMigration   OwnerMigrationStatus `json:"ownerMigration"`
+	Conflicts        []ConfigConflict     `json:"conflicts"`
+}
+
 // PersonSummary describes a BoxBox user for owners in Settings -> Account -> People.
 type PersonSummary struct {
 	Username      string         `json:"username"`

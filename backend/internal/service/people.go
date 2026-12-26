@@ -371,14 +371,14 @@ func (s *PeopleService) RequireOwner(username string) error {
 }
 
 // ListPeople returns all configured + GUI people, pending invites, owner migration status, and config conflicts.
-func (s *PeopleService) ListPeople(actor string) ([]model.PersonSummary, []model.InviteSummary, model.OwnerMigrationStatus, []model.ConfigConflict, error) {
+func (s *PeopleService) ListPeople(actor string) (model.PeopleOverview, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	if !s.isOwnerLocked(actor) {
 		if st := s.ownerMigrationLocked(); st.Required {
-			return nil, nil, st, nil, ErrOwnerMigrationRequired
+			return model.PeopleOverview{}, ErrOwnerMigrationRequired
 		}
-		return nil, nil, model.OwnerMigrationStatus{}, nil, ErrOwnerRequired
+		return model.PeopleOverview{}, ErrOwnerRequired
 	}
 
 	now := s.now().UTC()
@@ -396,7 +396,7 @@ func (s *PeopleService) ListPeople(actor string) ([]model.PersonSummary, []model
 		return b.CreatedAt.Compare(a.CreatedAt)
 	})
 
-	conflicts := slices.Clone(s.baseConflicts)
+	conflicts := append([]model.ConfigConflict{}, s.baseConflicts...)
 	names := s.allAccountNamesLocked()
 	people := make([]model.PersonSummary, 0, len(names))
 
@@ -458,7 +458,17 @@ func (s *PeopleService) ListPeople(actor string) ([]model.PersonSummary, []model
 			CreatedAt:     guiRec.CreatedAt,
 		})
 	}
-	return people, invites, s.ownerMigrationLocked(), conflicts, nil
+	// A mapping alone cannot receive shares or take part in owner migration.
+	unprovisioned := []model.NASMapping{}
+	for _, name := range slices.Sorted(maps.Keys(s.nasIdentities)) {
+		if !s.accountExistsLocked(name) {
+			unprovisioned = append(unprovisioned, model.NASMapping{Username: name, Role: s.roleLocked(name)})
+		}
+	}
+	return model.PeopleOverview{
+		People: people, UnprovisionedNAS: unprovisioned, Invites: invites,
+		OwnerMigration: s.ownerMigrationLocked(), Conflicts: conflicts,
+	}, nil
 }
 
 // ListShareRecipients returns minimal person info for the Share -> People picker.
@@ -847,7 +857,7 @@ func (s *PeopleService) CreateInvite(ctx context.Context, actor string, req Crea
 		}
 		if (req.ReplaceID != "" && id == req.ReplaceID) ||
 			(req.Username != "" && existing.Username == req.Username) ||
-			(req.ReplaceID == "" && req.Username == "" && strings.EqualFold(existing.DisplayName, req.DisplayName)) {
+			(req.ReplaceID == "" && req.Username == "" && existing.Username == "" && strings.EqualFold(existing.DisplayName, req.DisplayName)) {
 			existing.Status = model.InviteStatusReplaced
 			s.store.Invites[id] = existing
 		}
@@ -987,11 +997,13 @@ func (s *PeopleService) RedeemInvite(ctx context.Context, token, username, passw
 		s.mu.Unlock()
 		return nil, nil, ErrInviteUnavailable
 	}
-	if inv.Username != "" && username != inv.Username {
-		// Honor locked username if owner set one, or allow choosing when unset.
+	if inv.Username != "" {
 		username = inv.Username
 	}
-	if s.accountExistsLocked(username) {
+	// Only an owner-bound invitation can claim a configured identity.
+	_, mapped := s.nasIdentities[username]
+	_, owner := s.declarativeOwner[username]
+	if s.accountExistsLocked(username) || (inv.Username == "" && (mapped || owner)) {
 		s.mu.Unlock()
 		return nil, nil, ErrPersonAlreadyExists
 	}
