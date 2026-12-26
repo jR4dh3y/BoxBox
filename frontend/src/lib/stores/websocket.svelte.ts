@@ -28,6 +28,9 @@ function webSocketUrl(): string {
 class WebSocketStore {
 	connectionState = $state<ConnectionState>('disconnected');
 	error = $state<string | null>(null);
+	onStorageChanged?: (version: number) => void;
+	onAccessChanged?: (username: string) => void;
+	onSessionRevoked?: (reason: string) => void;
 
 	private socket: WebSocket | null = null;
 	private reconnectTimeout: ReturnType<typeof setTimeout> | null = null;
@@ -170,6 +173,16 @@ class WebSocketStore {
 			case 'job_update':
 			case 'job_complete':
 				jobsStore.updateFromWebSocket(message.payload);
+				break;
+			case 'storage_changed':
+				this.onStorageChanged?.(message.payload.version);
+				break;
+			case 'access_changed':
+				this.onAccessChanged?.(message.payload.username);
+				break;
+			case 'session_revoked':
+				this.disconnect();
+				this.onSessionRevoked?.(message.payload.reason);
 				break;
 			case 'error':
 				this.error = message.payload.message;

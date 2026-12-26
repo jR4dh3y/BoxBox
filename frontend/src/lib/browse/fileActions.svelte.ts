@@ -8,10 +8,10 @@ import { toastStore } from '#lib/stores/toast.svelte.js';
 import type { BrowseActions } from './actions.svelte';
 import type { BrowseData } from './data.svelte';
 import type { BrowseLocation } from './location.svelte';
-import { useBrowsePaste } from './paste.svelte';
+import type { useBrowsePaste } from './paste.svelte';
 import { browseRequests } from './requests.svelte';
 import type { BrowseSelection } from './selection.svelte';
-import type { TransferSource } from './transfers';
+import type { TransferOperation, TransferSource } from './transfers';
 import { opensAsFolder } from './links';
 
 /** Keep folder navigation and row decoration available before the first file command. */
@@ -20,7 +20,25 @@ export function useFileActions(
 	data: BrowseData,
 	selection: BrowseSelection
 ) {
-	const paste = useBrowsePaste(location, data);
+	let pasteController: ReturnType<typeof useBrowsePaste> | null = null;
+	let pasteLoading: Promise<ReturnType<typeof useBrowsePaste>> | undefined;
+	const loadPaste = () =>
+		pasteController
+			? Promise.resolve(pasteController)
+			: (pasteLoading ??= import('./paste.svelte.js').then(
+					({ useBrowsePaste: create }) => (pasteController = create(location, data))
+				));
+	const paste: ReturnType<typeof useBrowsePaste> = {
+		get busy() {
+			return pasteController?.busy ?? false;
+		},
+		async paste(into?: string) {
+			return (await loadPaste()).paste(into);
+		},
+		async transfer(operation: TransferOperation, items: TransferSource[], destination: string) {
+			return (await loadPaste()).transfer(operation, items, destination);
+		}
+	};
 	let controller = $state.raw<BrowseActions | null>(null);
 	let loading: Promise<BrowseActions> | undefined;
 	let active = true;

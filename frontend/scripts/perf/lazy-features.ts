@@ -32,6 +32,7 @@ export async function verifyLazyFeatures(
 		const share = page.getByRole('dialog').filter({
 			has: page.getByRole('heading', { name: 'Share 00-preview.ts', exact: true })
 		});
+		await share.getByRole('tab', { name: 'Link', exact: true }).click();
 		await share.getByRole('button', { name: 'Create link', exact: true }).click();
 		await share.getByRole('button', { name: 'Revoke link', exact: true }).waitFor();
 		await share.getByRole('button', { name: 'Close', exact: true }).click();

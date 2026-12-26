@@ -58,6 +58,9 @@ func fixedMounts(list []model.MountPoint) func() []model.MountPoint {
 // A path outside every mount returns an error that matches both
 // ErrMountPointNotFound and the validator's cause.
 func (m *mounts) resolve(path string, access pathAccess) (*model.MountPoint, string, error) {
+	if IsTrashReservedPath(path) {
+		return nil, "", ErrPathNotFound
+	}
 	mount, fsPath, err := validator.ValidatePathAgainstMounts(path, m.list())
 	if err != nil {
 		if errors.Is(err, validator.ErrOutsideMountPoint) || errors.Is(err, validator.ErrMountPointNotFound) {
@@ -84,12 +87,37 @@ func (m *mounts) resolve(path string, access pathAccess) (*model.MountPoint, str
 	if err != nil {
 		return nil, "", err
 	}
+	if IsTrashReservedPath(fsPath) {
+		return nil, "", ErrPathNotFound
+	}
 	if access.writes() {
 		if err := m.requireWritablePath(fsPath, false); err != nil {
 			return nil, "", err
 		}
 	}
 	return mount, fsPath, nil
+}
+
+// resolveGrantBoundary returns the confined absolute real path of a granted folder or file.
+// When the granted root itself was deleted or moved to Trash, it falls back to resolving the
+// existing parent so restore checks can still validate against the exact saved grant boundary.
+func (m *mounts) resolveGrantBoundary(grantPath string) (string, bool) {
+	if _, existing, err := m.resolve(grantPath, readExisting); err == nil {
+		abs, err := filepath.Abs(existing)
+		return abs, err == nil
+	} else if !errors.Is(err, ErrPathNotFound) {
+		return "", false
+	}
+	mount, candidate, err := validator.ValidatePathAgainstMounts(grantPath, m.list())
+	if err != nil {
+		return "", false
+	}
+	resolved, err := resolveWritableEntryWithinMount(m.fs, mount, candidate)
+	if err != nil {
+		return "", false
+	}
+	abs, err := filepath.Abs(resolved)
+	return abs, err == nil
 }
 
 // isMalformedPath reports whether err means the path text itself is invalid.

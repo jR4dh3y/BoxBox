@@ -175,10 +175,16 @@ type RecentFiles struct {
 	store  *RecentStore
 	fs     filesystem.FS
 	mounts *mounts
+	authz  Authorizer
 }
 
 func NewRecentFiles(store *RecentStore, fsys filesystem.FS, mountPoints []model.MountPoint) *RecentFiles {
 	return &RecentFiles{store: store, fs: fsys, mounts: newMounts(fsys, fixedMounts(mountPoints))}
+}
+
+// NewRecentFilesWithAuth constructs RecentFiles backed by a dynamic mount provider and Authorizer.
+func NewRecentFilesWithAuth(store *RecentStore, fsys filesystem.FS, mountList func() []model.MountPoint, authz Authorizer) *RecentFiles {
+	return &RecentFiles{store: store, fs: fsys, mounts: newMounts(fsys, mountList), authz: authz}
 }
 
 // List returns the readable files, newest first. Only an entry whose file was
@@ -195,6 +201,12 @@ func (r *RecentFiles) List(ctx context.Context, username string) ([]model.Recent
 	for _, record := range records {
 		if err := ctx.Err(); err != nil {
 			return nil, err
+		}
+		if IsTrashReservedPath(record.Path) {
+			continue
+		}
+		if r.authz != nil && !r.authz.CanSeePath(username, record.Path) {
+			continue
 		}
 		info, err := r.regularFile(record.Path)
 		if err == nil {
@@ -241,6 +253,12 @@ func (r *RecentFiles) Record(ctx context.Context, username string, paths []strin
 	for _, path := range paths {
 		if err := ctx.Err(); err != nil {
 			return err
+		}
+		if IsTrashReservedPath(path) {
+			return ErrPathNotFound
+		}
+		if r.authz != nil && !r.authz.CanSeePath(username, path) {
+			return ErrPermissionDenied
 		}
 		info, err := r.regularFile(path)
 		if errors.Is(err, errNotRecordable) {

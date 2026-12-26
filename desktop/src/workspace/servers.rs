@@ -11,7 +11,7 @@ use std::time::Instant;
 use anyhow::Result;
 use gpui::Context;
 
-use crate::api::{Api, DriveStats, ProviderId, Unauthorized};
+use crate::api::{Api, DriveStats, ProviderId, RemoteIdentity, Unauthorized};
 use crate::secrets::Owner;
 use crate::settings_state::{ServerConnection, SettingsDialog};
 use crate::ui::SettingsField;
@@ -65,11 +65,23 @@ pub(crate) struct Servers {
     /// Servers whose drive list Refresh asked for and has not arrived. One at a
     /// time per server, so an older answer cannot land after a newer one.
     refreshing: HashSet<String>,
+    /// Signed-in remote account identity per server connection id (v0.7+).
+    identities: HashMap<String, RemoteIdentity>,
+    /// Effective access and direct share counts per server connection id (v0.7+).
+    access_counts: HashMap<String, (usize, usize)>,
 }
 
 impl Servers {
     pub fn state(&self, id: &str) -> Option<&ServerState> {
         self.states.get(id)
+    }
+
+    pub fn identity(&self, id: &str) -> Option<&RemoteIdentity> {
+        self.identities.get(id)
+    }
+
+    pub fn access_counts(&self, id: &str) -> Option<(usize, usize)> {
+        self.access_counts.get(id).copied()
     }
 
     /// The drives a server had when last seen; empty when none are known.
@@ -208,6 +220,11 @@ impl Workspace {
                 ServerState::Ready { api, drives }
             }
             Ok(Connected::NeedsPairing(reason)) => {
+                // Immediately drop any open panes and shelved items for this revoked server
+                // while leaving local OS and independent cloud connections intact.
+                self.servers.identities.remove(&connection.id);
+                self.servers.access_counts.remove(&connection.id);
+                self.leave_server(&connection, cx);
                 if !waiting.is_empty() {
                     self.ask_to_pair(connection.clone(), reason.clone(), cx);
                 }
@@ -311,15 +328,19 @@ impl Workspace {
         self.open_settings_dialog(SettingsDialog::Pair { connection, reason }, &[(SettingsField::Code, String::new())], cx);
     }
 
-    /// Drops a removed server: its panes go back to the Overview, and the
-    /// server and the keyring forget this computer.
-    /// Sends every pane on this server back to the Overview. By address, not by
-    /// `Api`: after a failed refresh or a new pairing, open panes hold an `Api`
-    /// the server's state no longer has.
+    /// Sends every pane on this server back to the Overview and clears its shelved items.
+    /// By address, not by `Api`: after a failed refresh or a new pairing, open panes hold an `Api`
+    /// the server's state no longer has. Local OS and independent cloud credentials stay untouched.
     pub(crate) fn leave_server(&mut self, connection: &ServerConnection, cx: &mut Context<Self>) {
         let server = Api::new(&connection.url, None).identity();
         if server == (ProviderId::Server { url: String::new() }) {
             return;
+        }
+        self.shelf.clear_provider(&server);
+        if self.trash_provider.as_ref().is_some_and(|api| api.identity() == server) {
+            self.trash_open = false;
+            self.trash_provider = None;
+            self.trash = super::Load::Loading;
         }
         let inside: Vec<_> = self.tabs.iter().chain(self.split_panes.values()).filter(|pane| pane.api.identity() == server).map(|pane| super::PaneTarget(pane.id)).collect();
         for target in inside {
@@ -327,11 +348,70 @@ impl Workspace {
         }
     }
 
+    /// Loads signed-in identity and access counts for one explicitly chosen ready server.
+    pub(crate) fn check_server_identity(&mut self, connection: ServerConnection, cx: &mut Context<Self>) {
+        let Some(ServerState::Ready { api, .. }) = self.servers.states.get(&connection.id) else {
+            return;
+        };
+        let api = api.clone();
+        self.load_server_identity(connection.id, api, cx);
+    }
+
+    /// Opportunistically loads the signed-in identity, effective access count, and
+    /// Shared-with-me count from a connected v0.7+ BoxBox server off the UI thread.
+    fn load_server_identity(&mut self, connection_id: String, api: Arc<Api>, cx: &mut Context<Self>) {
+        cx.spawn(async move |this, cx| {
+            let fetched = cx
+                .background_executor()
+                .spawn(async move {
+                    let identity = api.remote_identity().ok().flatten();
+                    let access_len = api.my_access().map(|v| v.len()).unwrap_or(0);
+                    let shared_len = api.shared_with_me().map(|v| v.len()).unwrap_or(0);
+                    (identity, (access_len, shared_len))
+                })
+                .await;
+            this.update(cx, |this, cx| {
+                if let Some(identity) = fetched.0 {
+                    this.servers.identities.insert(connection_id.clone(), identity);
+                    this.servers.access_counts.insert(connection_id, fetched.1);
+                    cx.notify();
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Triggers an atomic storage rescan on a connected BoxBox server (owner only) and refreshes its drives.
+    pub(crate) fn rescan_server(&mut self, connection: ServerConnection, cx: &mut Context<Self>) {
+        let Some(ServerState::Ready { api, .. }) = self.servers.states.get(&connection.id) else {
+            return;
+        };
+        let api = api.clone();
+        let name = connection.name.clone();
+        cx.spawn(async move |this, cx| {
+            let result = cx.background_executor().spawn(async move { api.rescan_storage() }).await;
+            this.update(cx, |this, cx| match result {
+                Ok(()) => {
+                    this.notify(crate::components::ToastKind::Success, format!("Rescanned storage on {name}"), cx);
+                    this.refresh_servers(cx);
+                }
+                Err(error) => {
+                    this.report(Err(format!("Could not rescan {name}: {error:#}")), cx);
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
     pub(crate) fn forget_server(&mut self, connection: ServerConnection, cx: &mut Context<Self>) {
         if self.servers.remembered.remove(&connection.id).is_some() {
             self.save_remembered(cx);
         }
         self.servers.states.remove(&connection.id);
+        self.servers.identities.remove(&connection.id);
+        self.servers.access_counts.remove(&connection.id);
         self.pending_opens.take_server_drives(&connection.id);
         self.leave_server(&connection, cx);
         cx.spawn(async move |this, cx| {

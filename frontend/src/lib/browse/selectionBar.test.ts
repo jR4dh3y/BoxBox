@@ -8,12 +8,23 @@ const enabled = (items: { path: string }[], readOnly = false) =>
 		.map((button) => button.id);
 
 test('one item can be shared; several cannot', () => {
-	assert.deepEqual(enabled([{ path: 'media/a' }]), ['share', 'copy', 'cut', 'delete']);
-	assert.deepEqual(enabled([{ path: 'media/a' }, { path: 'media/b' }]), ['copy', 'cut', 'delete']);
+	assert.deepEqual(enabled([{ path: 'media/a' }]), [
+		'share',
+		'add-to-shelf',
+		'copy',
+		'cut',
+		'delete'
+	]);
+	assert.deepEqual(enabled([{ path: 'media/a' }, { path: 'media/b' }]), [
+		'add-to-shelf',
+		'copy',
+		'cut',
+		'delete'
+	]);
 });
 
-test('a read-only location still copies and shares', () => {
-	assert.deepEqual(enabled([{ path: 'media/a' }], true), ['share', 'copy']);
+test('a read-only location still copies, shelves and shares', () => {
+	assert.deepEqual(enabled([{ path: 'media/a' }], true), ['share', 'add-to-shelf', 'copy']);
 });
 
 test('the clipboard hint counts the items', () => {

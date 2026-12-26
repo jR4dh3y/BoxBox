@@ -33,16 +33,17 @@ type fileStack struct {
 
 // identity is the NAS worker's behind fsys, or nil when fsys is this process's.
 // archiveTemps is shared by every stack and the share service.
-func newFileStack(fsys filesystem.FS, identity *service.Identity, archiveTemps *service.ArchiveTemps, mountPoints []model.MountPoint, hub *websocket.Hub, cfg *model.ServerConfig, desktopMode bool, thumbnailLimit *service.ThumbnailLimit, recent *service.RecentStore) (*fileStack, error) {
-	fileConfig := service.FileServiceConfig{MountPoints: mountPoints, Identity: identity, ArchiveTemps: archiveTemps}
+func newFileStack(fsys filesystem.FS, identity *service.Identity, archiveTemps *service.ArchiveTemps, mountList func() []model.MountPoint, authz service.Authorizer, hub *websocket.Hub, cfg *model.ServerConfig, desktopMode bool, thumbnailLimit *service.ThumbnailLimit, recent *service.RecentStore) (*fileStack, error) {
+	fileConfig := service.FileServiceConfig{Mounts: mountList, Authorizer: authz, Identity: identity, ArchiveTemps: archiveTemps}
 	if desktopMode {
 		fileConfig.DirectoryEntryLimit = -1
 	}
 	fileService := service.NewFileService(fsys, fileConfig)
-	searchService := service.NewSearchService(fsys, service.SearchServiceConfig{MountPoints: mountPoints})
+	searchService := service.NewSearchService(fsys, service.SearchServiceConfig{Mounts: mountList, Authorizer: authz})
 	jobService := service.NewJobService(fsys, hub, service.JobServiceConfig{
 		Workers:      config.DefaultJobWorkers,
-		MountPoints:  mountPoints,
+		Mounts:       mountList,
+		Authorizer:   authz,
 		Identity:     identity,
 		ArchiveTemps: archiveTemps,
 	})
@@ -57,7 +58,7 @@ func newFileStack(fsys filesystem.FS, identity *service.Identity, archiveTemps *
 	streamHandler := handler.NewStreamHandlerWithThumbnails(fileService, cfg.MaxUploadMB, thumbnails)
 	guarded := func(register func(chi.Router)) http.Handler {
 		r := chi.NewRouter()
-		r.Use(middleware.MountPointGuard(mountPoints))
+		r.Use(middleware.MountPointGuardFunc(mountList))
 		register(r)
 		return r
 	}
@@ -75,7 +76,7 @@ func newFileStack(fsys filesystem.FS, identity *service.Identity, archiveTemps *
 		stream:           guarded(streamHandler.RegisterRoutes),
 		search:           plain(handler.NewSearchHandler(searchService).RegisterRoutes),
 		job:              plain(handler.NewJobHandler(jobService).RegisterRoutes),
-		recent:           plain(handler.NewRecentHandler(service.NewRecentFiles(recent, fsys, mountPoints)).RegisterRoutes),
+		recent:           plain(handler.NewRecentHandler(service.NewRecentFilesWithAuth(recent, fsys, mountList, authz)).RegisterRoutes),
 	}, nil
 }
 

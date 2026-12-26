@@ -67,7 +67,7 @@ export class RubberBand {
 		};
 	}
 
-	private press(event: PointerEvent, viewport: HTMLElement): void {
+	press(event: PointerEvent, viewport: HTMLElement): void {
 		if (event.button !== 0 || event.pointerType === 'touch' || this.cancelGesture) return;
 		const target = event.target instanceof Element ? event.target : null;
 		// Items, headers and controls keep their own presses.

@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/jR4dh3y/BoxBox/backend/internal/model"
 	"github.com/jR4dh3y/BoxBox/backend/internal/pkg/filesystem"
 )
 
@@ -112,6 +113,10 @@ func (w *filesystemWalker) Walk(
 		for _, entry := range entries {
 			if err := ctx.Err(); err != nil {
 				return err
+			}
+			// Never expose or traverse the internal server Trash directory during archives, jobs, or properties walks.
+			if entry.Name() == model.TrashStorageDirName {
+				continue
 			}
 			if !opts.IncludeHidden && strings.HasPrefix(entry.Name(), ".") {
 				continue

@@ -61,7 +61,7 @@ func (s *fileService) SetHidden(ctx context.Context, path string, hidden bool) (
 		return nil, err
 	}
 	// The entry itself, so hiding a link hides the link.
-	mount, fsPath, err := s.mounts.resolve(path, writeEntry)
+	mount, fsPath, err := s.resolveAuth(ctx, path, writeEntry, ActionEdit)
 	if err != nil {
 		return nil, err
 	}

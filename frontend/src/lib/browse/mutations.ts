@@ -58,6 +58,30 @@ export async function deleteItems(items: readonly FileInfo[], signal: AbortSigna
 	}
 }
 
+/** Moves server items to bounded Trash; returns counts plus items requiring permanent confirmation. */
+export async function trashServerItems(
+	items: readonly FileInfo[],
+	signal: AbortSignal
+): Promise<{ moved: number; failedItems: FileInfo[]; reasons: string[] }> {
+	signal.throwIfAborted();
+	const { moveToServerTrash } = await import('#lib/api/trash.js');
+	signal.throwIfAborted();
+	const res = await moveToServerTrash(
+		items.map((item) => item.path),
+		signal
+	);
+	const byPath: Record<string, FileInfo> = {};
+	for (const item of items) byPath[item.path] = item;
+	const failedItems: FileInfo[] = [];
+	const reasons: string[] = [];
+	for (const entry of res.recoveryUnavailable ?? []) {
+		const found = byPath[entry.path];
+		if (found) failedItems.push(found);
+		reasons.push(entry.reason);
+	}
+	return { moved: res.items.length, failedItems, reasons };
+}
+
 /**
  * Starts the job that gives everything inside `folder` its permission bits `mode`. `session`
  * is the sign-in the click belongs to; once it ends the job is neither sent nor resent.

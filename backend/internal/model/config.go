@@ -45,7 +45,7 @@ func ClassifyMountPoints(mounts []MountPoint) []MountPoint {
 			continue
 		}
 		for j, other := range mounts {
-			if i != j && !resolvesToFilesystemRoot(other.Path) && isNestedPath(other.Path, classified[i].Path) {
+			if i != j && !ResolvesToFilesystemRoot(other.Path) && isNestedPath(other.Path, classified[i].Path) {
 				classified[i].Kind = MountKindPlace
 				break
 			}
@@ -64,6 +64,7 @@ func isNestedPath(parent, child string) bool {
 type ServerConfig struct {
 	Port           int          `mapstructure:"port"`
 	Host           string       `mapstructure:"host"`
+	ServerName     string       `mapstructure:"server_name"`
 	MountPoints    []MountPoint `mapstructure:"mount_points"`
 	JWTSecret      string       `mapstructure:"jwt_secret"`
 	MaxUploadMB    int          `mapstructure:"max_upload_mb"`
@@ -73,6 +74,7 @@ type ServerConfig struct {
 
 	// Security settings
 	Users          map[string]string `mapstructure:"users"`           // username -> bcrypt password hash
+	Owners         []string          `mapstructure:"owners"`          // explicit declarative owner usernames
 	AllowedOrigins []string          `mapstructure:"allowed_origins"` // WebSocket/CORS allowed origins
 	TrustedProxies []string          `mapstructure:"trusted_proxies"` // CIDRs allowed to supply forwarding headers
 	RateLimitRPS   float64           `mapstructure:"rate_limit_rps"`  // Auth endpoint rate limit (requests per second)
@@ -207,7 +209,7 @@ func (c *ServerConfig) Validate() error {
 		if mp.Kind != "" && mp.Kind != MountKindDrive && mp.Kind != MountKindPlace {
 			return fmt.Errorf("mount_point[%d].kind must be %q or %q", i, MountKindDrive, MountKindPlace)
 		}
-		if !c.AllowRootMount && resolvesToFilesystemRoot(mp.Path) {
+		if !c.AllowRootMount && ResolvesToFilesystemRoot(mp.Path) {
 			return fmt.Errorf("mount_point[%d] resolves to filesystem root; set allow_root_mount only after reviewing the security risk", i)
 		}
 	}
@@ -225,6 +227,11 @@ func (c *ServerConfig) Validate() error {
 	}
 	if err := c.NAS.validate(c.Accounts()); err != nil {
 		return err
+	}
+	for _, owner := range c.Owners {
+		if strings.TrimSpace(owner) == "" {
+			return fmt.Errorf("owners cannot contain an empty username")
+		}
 	}
 	for _, trustedProxy := range c.TrustedProxies {
 		if _, err := netip.ParsePrefix(trustedProxy); err != nil {
@@ -248,7 +255,8 @@ func isBcryptHash(value string) bool {
 	return err == nil && cost >= bcrypt.DefaultCost
 }
 
-func resolvesToFilesystemRoot(path string) bool {
+// ResolvesToFilesystemRoot reports whether path (after resolving symlinks) is the filesystem root.
+func ResolvesToFilesystemRoot(path string) bool {
 	absolute, err := filepath.Abs(path)
 	if err != nil {
 		return false

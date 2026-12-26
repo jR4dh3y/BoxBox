@@ -144,6 +144,12 @@ func (p *archivePlan) addFolder(ctx context.Context, allocator *archiveNameAlloc
 		if !pathWithinRoot(root, entry.Path) {
 			return ErrPermissionDenied
 		}
+		if IsTrashReservedPath(entry.Path) || IsTrashReservedPath(entry.RelativePath) {
+			if entry.Metadata != nil && entry.Metadata.IsDir() {
+				return fs.SkipDir
+			}
+			return nil
+		}
 		if p.temps.live(entry.Path, entry.Metadata) {
 			return nil
 		}

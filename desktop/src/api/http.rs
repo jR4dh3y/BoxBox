@@ -18,7 +18,9 @@ use sha2::{Digest, Sha256};
 
 use super::{
     encode_component, encode_path, parse_directory, parse_search, DriveStats, DriveStatsResponse,
-    FileInfo, FileList, MountPoint, RootsResponse, SearchResponse, SharePermissions, ShareSummary,
+    FileInfo, FileList, MountPoint, RemoteAccessEntry, RemoteDirectShare, RemoteIdentity,
+    RemoteTrashRestoreConflict, RootsResponse, SearchResponse, SharePermissions, ShareSummary,
+    TrashItem,
 };
 
 const MAX_JSON_BYTES: usize = 8 * 1024 * 1024;
@@ -74,6 +76,146 @@ impl RemoteApi {
     /// `DELETE /connect/client`: the server forgets this computer.
     pub(super) fn revoke_self(&self) -> Result<()> {
         self.mutate_empty("DELETE", "/connect/client", None)
+    }
+
+    /// `GET /auth/me`: returns the paired account identity and role on this server.
+    pub(super) fn me(&self) -> Result<RemoteIdentity> {
+        self.get("/auth/me")
+    }
+
+    /// `GET /people/my-access`: lists effective folder/file rights for this paired account.
+    pub(super) fn my_access(&self) -> Result<Vec<RemoteAccessEntry>> {
+        #[derive(Deserialize)]
+        struct Response {
+            entries: Vec<RemoteAccessEntry>,
+        }
+        Ok(self.get::<Response>("/people/my-access")?.entries)
+    }
+
+    /// `GET /shares/with-me`: lists items directly shared with this paired account.
+    pub(super) fn shared_with_me(&self) -> Result<Vec<RemoteDirectShare>> {
+        #[derive(Deserialize)]
+        struct Response {
+            items: Vec<RemoteDirectShare>,
+        }
+        Ok(self.get::<Response>("/shares/with-me")?.items)
+    }
+
+    /// `POST /storage/rescan`: atomically rescans authorized storage roots (owner only).
+    pub(super) fn rescan_storage(&self) -> Result<()> {
+        self.mutate_empty("POST", "/storage/rescan", Some(json!({})))
+    }
+
+    /// `GET /trash`: lists bounded server Trash items visible to this paired account.
+    pub(super) fn trash(&self) -> Result<Vec<TrashItem>> {
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct WireTrashItem {
+            id: String,
+            name: String,
+            original_path: String,
+            deleted_at: String,
+            is_dir: bool,
+        }
+        #[derive(Deserialize)]
+        struct Response {
+            items: Vec<WireTrashItem>,
+        }
+        let items = self.get::<Response>("/trash")?.items;
+        Ok(items
+            .into_iter()
+            .map(|item| TrashItem {
+                id: item.id,
+                name: item.name,
+                original_path: item.original_path,
+                deleted_at: item.deleted_at,
+                is_dir: item.is_dir,
+                can_restore: true,
+            })
+            .collect())
+    }
+
+    pub(super) fn trash_has_items(&self) -> bool {
+        self.trash().map(|items| !items.is_empty()).unwrap_or(false)
+    }
+
+    /// `POST /trash`: moves a server path into bounded server Trash.
+    pub(super) fn move_to_trash(&self, path: &str) -> Result<TrashItem> {
+        validate_remote_path(path)?;
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct WireTrashItem {
+            id: String,
+            name: String,
+            original_path: String,
+            deleted_at: String,
+            is_dir: bool,
+        }
+        #[derive(Deserialize)]
+        struct Unavailable {
+            reason: String,
+        }
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct MoveResponse {
+            #[serde(default)]
+            items: Vec<WireTrashItem>,
+            #[serde(default)]
+            recovery_unavailable: Vec<Unavailable>,
+        }
+        let resp: MoveResponse =
+            self.mutate_json("POST", "/trash", json!({ "paths": [path] }))?;
+        if let Some(item) = resp.items.into_iter().next() {
+            return Ok(TrashItem {
+                id: item.id,
+                name: item.name,
+                original_path: item.original_path,
+                deleted_at: item.deleted_at,
+                is_dir: item.is_dir,
+                can_restore: true,
+            });
+        }
+        if let Some(unavail) = resp.recovery_unavailable.into_iter().next() {
+            return Err(anyhow::Error::new(crate::api::RecoveryUnavailable {
+                reason: unavail.reason,
+            }));
+        }
+        bail!("Could not move item to server Trash")
+    }
+
+    /// `POST /trash/restore`: restores an item from server Trash with explicit conflict mode.
+    pub(super) fn restore_trash(
+        &self,
+        id: &str,
+        conflict: RemoteTrashRestoreConflict,
+    ) -> Result<()> {
+        let mode = match conflict {
+            RemoteTrashRestoreConflict::Fail => "fail",
+            RemoteTrashRestoreConflict::KeepBoth => "keep_both",
+            RemoteTrashRestoreConflict::Replace => "replace",
+        };
+        self.mutate_empty(
+            "POST",
+            "/trash/restore",
+            Some(json!({ "id": id, "conflict": mode })),
+        )
+    }
+
+    /// `DELETE /trash/{id}`: permanently deletes one server Trash item.
+    pub(super) fn delete_trash(&self, id: &str) -> Result<()> {
+        let endpoint = format!("/trash/{}", encode_component(id));
+        self.mutate_empty("DELETE", &endpoint, None)
+    }
+
+    /// `POST /trash/empty`: permanently deletes all server Trash items visible to this account.
+    pub(super) fn empty_trash(&self) -> Result<usize> {
+        #[derive(Deserialize)]
+        struct EmptyResponse {
+            removed: usize,
+        }
+        Ok(self
+            .mutate_json::<EmptyResponse>("POST", "/trash/empty", json!({}))?
+            .removed)
     }
 
     pub(super) fn roots(&self) -> Result<Vec<MountPoint>> {
@@ -823,5 +965,65 @@ mod tests {
         assert_eq!(error.to_string(), "Cancelled");
         let asked: Vec<String> = requests.try_iter().collect();
         assert!(asked.iter().any(|line| line.starts_with("DELETE /api/v1/jobs/j1 ")), "the server's job was cancelled: {asked:?}");
+    }
+
+    #[test]
+    fn remote_v07_identity_access_shared_and_trash_roundtrip() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let handle = thread::spawn(move || {
+            for _ in 0..7 {
+                let (mut stream, _) = listener.accept().unwrap();
+                let mut reader = BufReader::new(stream.try_clone().unwrap());
+                let mut req_line = String::new();
+                reader.read_line(&mut req_line).unwrap();
+                let mut length = 0;
+                let mut header = String::new();
+                while reader.read_line(&mut header).is_ok_and(|read| read > 2) {
+                    if let Some(value) = header.to_ascii_lowercase().strip_prefix("content-length:") {
+                        length = value.trim().parse().unwrap_or(0);
+                    }
+                    header.clear();
+                }
+                let mut req_body = vec![0u8; length];
+                if length > 0 {
+                    reader.read_exact(&mut req_body).unwrap();
+                }
+                let (status, body) = if req_line.starts_with("GET /api/v1/auth/me ") {
+                    ("200 OK", r#"{"username":"sam","displayName":"Sam Patel","role":"member","serverName":"Home Lab"}"#)
+                } else if req_line.starts_with("GET /api/v1/people/my-access ") {
+                    ("200 OK", r#"{"username":"sam","role":"member","entries":[{"path":"Media/Photos","mountName":"Media","name":"Photos","isDir":true,"level":"view","source":"Folder grant","available":true}]}"#)
+                } else if req_line.starts_with("GET /api/v1/shares/with-me ") {
+                    ("200 OK", r#"{"items":[{"id":"ds1","path":"Media/Photos","name":"Photos","isDir":true,"recipient":"sam","grantedBy":"mira","level":"view","available":true}]}"#)
+                } else if req_line.starts_with("POST /api/v1/trash ") || req_line.starts_with("GET /api/v1/trash ") {
+                    ("200 OK", r#"{"items":[{"id":"t1","mountName":"Media","originalPath":"Media/Photos/beach.jpg","name":"beach.jpg","isDir":false,"size":17,"deletedBy":"sam","deletedAt":"2026-12-25T10:00:00Z","expiresAt":"2027-01-24T10:00:00Z"}]}"#)
+                } else if req_line.starts_with("POST /api/v1/trash/restore ") {
+                    ("409 Conflict", r#"{"error":"An item already exists at the original location.","code":"TRASH_CONFLICT"}"#)
+                } else if req_line.starts_with("POST /api/v1/trash/empty ") {
+                    ("200 OK", r#"{"removed":1}"#)
+                } else {
+                    ("404 Not Found", r#"{"error":"not found"}"#)
+                };
+                write!(
+                    stream,
+                    "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                )
+                .unwrap();
+            }
+        });
+
+        let api = crate::api::Api::new(&url, Some("boxbox_client_test".into()));
+        let me = api.remote_identity().unwrap().unwrap();
+        assert_eq!(me.username, "sam");
+        assert_eq!(me.role, "member");
+        assert_eq!(api.my_access().unwrap().len(), 1);
+        assert_eq!(api.shared_with_me().unwrap().len(), 1);
+        let moved = api.move_to_trash("Media/Photos/beach.jpg").unwrap();
+        assert_eq!(moved.id, "t1");
+        assert_eq!(api.trash().unwrap().len(), 1);
+        assert!(api.restore_trash("t1").is_err(), "conflict must never silently overwrite");
+        assert_eq!(api.empty_trash().unwrap(), 1);
+        handle.join().unwrap();
     }
 }
