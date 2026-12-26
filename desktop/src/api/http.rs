@@ -993,9 +993,7 @@ mod tests {
                     ("200 OK", r#"{"username":"sam","role":"member","entries":[{"path":"Media/Photos","mountName":"Media","name":"Photos","isDir":true,"level":"view","source":"Folder grant","available":true}]}"#)
                 } else if req_line.starts_with("GET /api/v1/shares/with-me ") {
                     ("200 OK", r#"{"items":[{"id":"ds1","path":"Media/Photos","name":"Photos","isDir":true,"recipient":"sam","grantedBy":"mira","level":"view","available":true}]}"#)
-                } else if req_line.starts_with("POST /api/v1/trash ") {
-                    ("200 OK", r#"{"items":[{"id":"t1","mountName":"Media","originalPath":"Media/Photos/beach.jpg","name":"beach.jpg","isDir":false,"size":17,"deletedBy":"sam","deletedAt":"2026-12-25T10:00:00Z","expiresAt":"2027-01-24T10:00:00Z"}]}"#)
-                } else if req_line.starts_with("GET /api/v1/trash ") {
+                } else if req_line.starts_with("POST /api/v1/trash ") || req_line.starts_with("GET /api/v1/trash ") {
                     ("200 OK", r#"{"items":[{"id":"t1","mountName":"Media","originalPath":"Media/Photos/beach.jpg","name":"beach.jpg","isDir":false,"size":17,"deletedBy":"sam","deletedAt":"2026-12-25T10:00:00Z","expiresAt":"2027-01-24T10:00:00Z"}]}"#)
                 } else if req_line.starts_with("POST /api/v1/trash/restore ") {
                     ("409 Conflict", r#"{"error":"An item already exists at the original location.","code":"TRASH_CONFLICT"}"#)

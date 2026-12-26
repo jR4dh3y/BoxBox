@@ -818,7 +818,7 @@ impl Workspace {
     ) {
         let requires_confirmation = clipboard.mode == ClipboardMode::Cut
             && clipboard.entries.iter().any(|entry| {
-                !entry.api.capabilities().trash && !same_provider(&entry.api, &destination)
+                (!entry.api.is_local() || !entry.api.capabilities().trash) && !same_provider(&entry.api, &destination)
             });
         // A bucket moves nothing in place: each item is copied, then deleted.
         let copies_to_move = clipboard.mode == ClipboardMode::Cut

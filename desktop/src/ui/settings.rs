@@ -608,6 +608,21 @@ impl Workspace {
                 let connection_id = connection.id.clone();
                 let name = connection.name.clone();
                 let url = connection.url.clone();
+                let identity = self.servers.identity(&connection_id).cloned();
+                let counts = self.servers.access_counts(&connection_id);
+                let is_ready = matches!(self.servers.state(&connection_id), Some(crate::workspace::servers::ServerState::Ready { .. }));
+                let is_owner = identity.as_ref().is_some_and(|id| id.role == "owner");
+                let identity_line = identity.as_ref().map(|id| {
+                    let who = if id.display_name.is_empty() { id.username.as_str() } else { id.display_name.as_str() };
+                    let role = if id.role == "owner" { "Owner" } else { "Member" };
+                    match counts {
+                        Some((access, shared)) if shared > 0 => format!("{who} · {role} · {access} access · {shared} shared"),
+                        Some((access, _)) if access > 0 => format!("{who} · {role} · {access} access"),
+                        _ => format!("{who} · {role}"),
+                    }
+                });
+                let account_conn = connection.clone();
+                let rescan_conn = connection.clone();
                 div()
                     .w_full()
                     .flex()
@@ -630,13 +645,36 @@ impl Workspace {
                                     .text_color(c(TEXT_MUTED))
                                     .truncate()
                                     .child(url),
-                            ),
+                            )
+                            .when_some(identity_line, |col, line| {
+                                col.child(div().text_xs_tw().text_color(c(TEXT_SECONDARY)).truncate().child(line))
+                            }),
                     )
                     .child(
                         div()
                             .flex()
                             .items_center()
                             .gap(px(5.))
+                            .when(is_ready && identity.is_none(), |row| {
+                                let conn = account_conn.clone();
+                                row.child(self.settings_button(
+                                    format!("connection-account-{connection_id}"),
+                                    "Account".to_string(),
+                                    true,
+                                    cx,
+                                    move |this, cx| this.check_server_identity(conn.clone(), cx),
+                                ))
+                            })
+                            .when(is_owner, |row| {
+                                let conn = rescan_conn.clone();
+                                row.child(self.settings_button(
+                                    format!("connection-rescan-{connection_id}"),
+                                    "Rescan".to_string(),
+                                    true,
+                                    cx,
+                                    move |this, cx| this.rescan_server(conn.clone(), cx),
+                                ))
+                            })
                             .child(self.settings_button(
                                 format!("connection-open-{connection_id}"),
                                 "Open".to_string(),

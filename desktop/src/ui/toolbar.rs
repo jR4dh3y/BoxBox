@@ -641,6 +641,27 @@ impl Workspace {
                             .tooltip(crate::components::Tooltip::text("Details (F11)"))
                             .on_click(cx.listener(|this, _, window, cx| this.toggle_details(&ToggleDetails, window, cx))),
                     ))
+                    .when(!self.shelf.is_empty(), |row| {
+                        let count = self.shelf.len();
+                        row.child(
+                            div()
+                                .id("toolbar-shelf")
+                                .h(px(28.))
+                                .px(px(8.))
+                                .flex()
+                                .items_center()
+                                .rounded(px(4.))
+                                .border_1()
+                                .border_color(c(BORDER_PRIMARY))
+                                .bg(c(if self.shelf_open { SURFACE_ELEVATED } else { SURFACE_SECONDARY }))
+                                .text_xs_tw()
+                                .text_color(c(TEXT_PRIMARY))
+                                .cursor_pointer()
+                                .hover(|style| style.bg(c(SURFACE_ELEVATED)))
+                                .on_click(cx.listener(|this, _, _, cx| this.toggle_shelf(cx)))
+                                .child(format!("Shelf ({count})")),
+                        )
+                    })
                     .child(pressable(
                         "settings",
                         true,

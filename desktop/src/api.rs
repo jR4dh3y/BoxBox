@@ -1595,7 +1595,7 @@ mod tests {
         let local = Api::local_with_root(std::env::temp_dir()).unwrap().capabilities();
         assert!(local.writable && local.trash && local.download && !local.shares);
         let server = Api::new("http://nas:8080", None).capabilities();
-        assert!(server.writable && !server.trash && server.shares && server.download);
+        assert!(server.writable && server.trash && server.shares && server.download);
         assert_eq!((local.upload, local.replace, server.upload, server.replace), (Upload::Yes, Replace::Delete, Upload::Yes, Replace::Delete));
         // An engine that cannot ask for more, as an rclone remote, stays read-only.
         let drive = google("a").capabilities();
