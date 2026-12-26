@@ -7,99 +7,334 @@
 		<link rel="icon" type="image/svg+xml" href="/logo-boxbox-3d.svg" />
 		<link rel="icon" type="image/png" sizes="32x32" href="/favicon-32x32.png" />
 		<link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png" />
-		<title>Set up BoxBox</title>
+		<title>Welcome to BoxBox</title>
 		<style>
 			:root {
-				color-scheme: dark;
-				--bg: #1e1e1e;
-				--card: #252525;
-				--line: #2a2a2a;
+				color-scheme: dark light;
+				--bg: #171717;
+				--surface: #212121;
+				--surface-field: #1a1a1a;
+				--border: #303030;
+				--border-subtle: #272727;
 				--focus: #4a9eff;
-				--text: #e0e0e0;
-				--muted: #8c8c8c;
-				--danger: #dc3545;
-				--button: #2f6fcf;
+				--text: #ededed;
+				--text-secondary: #a1a1a1;
+				--text-muted: #787878;
+				--danger: #ef4444;
+				--accent: #2f6fcf;
+				--accent-hover: #3b7de0;
 			}
-			* { box-sizing: border-box; }
+			@media (prefers-color-scheme: light) {
+				:root {
+					--bg: #f5f5f5;
+					--surface: #ffffff;
+					--surface-field: #fafafa;
+					--border: #e0e0e0;
+					--border-subtle: #ececec;
+					--focus: #2563eb;
+					--text: #171717;
+					--text-secondary: #525252;
+					--text-muted: #737373;
+					--danger: #dc2626;
+					--accent: #2563eb;
+					--accent-hover: #1d4ed8;
+				}
+			}
+			* {
+				box-sizing: border-box;
+			}
 			body {
 				margin: 0;
-				min-height: 100vh;
+				min-height: 100dvh;
 				display: flex;
 				align-items: center;
 				justify-content: center;
+				padding: 24px 16px;
 				background: var(--bg);
 				color: var(--text);
-				font: 13px/1.4 ui-sans-serif, system-ui, sans-serif;
+				font:
+					14px/1.5 ui-sans-serif,
+					system-ui,
+					-apple-system,
+					BlinkMacSystemFont,
+					'Segoe UI',
+					sans-serif;
 			}
-			form { width: 300px; display: flex; flex-direction: column; align-items: center; }
-			img { width: 132px; height: auto; margin-bottom: 32px; }
-			.fields {
+			.shell {
 				width: 100%;
-				border: 1px solid #333;
-				border-radius: 4px;
-				background: var(--card);
-				overflow: hidden;
+				max-width: 440px;
+				border: 1px solid var(--border);
+				border-radius: 12px;
+				background: var(--surface);
+				padding: 32px 28px 28px;
+				box-shadow: 0 20px 50px rgba(0, 0, 0, 0.25);
 			}
-			.fields:focus-within { border-color: var(--focus); }
-			.fields.bad { border-color: var(--danger); }
+			.logo {
+				width: 48px;
+				height: 48px;
+				display: block;
+			}
+			.steps {
+				display: flex;
+				align-items: center;
+				gap: 6px;
+				margin-bottom: 20px;
+			}
+			.dot {
+				height: 4px;
+				flex: 1;
+				border-radius: 999px;
+				background: var(--border);
+			}
+			.dot.active {
+				background: var(--accent);
+			}
+			.step-label {
+				font-size: 12px;
+				color: var(--text-muted);
+				margin: 0 0 6px;
+			}
+			h1 {
+				margin: 0;
+				font-size: 22px;
+				line-height: 1.25;
+				font-weight: 600;
+				letter-spacing: -0.01em;
+			}
+			.subtitle {
+				margin: 8px 0 0;
+				font-size: 13px;
+				color: var(--text-secondary);
+			}
+			.intro-head {
+				display: flex;
+				flex-direction: column;
+				align-items: flex-start;
+				gap: 14px;
+				margin-bottom: 24px;
+			}
+			.list {
+				margin: 0 0 24px;
+				padding: 14px 16px;
+				list-style: none;
+				border: 1px solid var(--border-subtle);
+				border-radius: 8px;
+				background: var(--surface-field);
+				display: flex;
+				flex-direction: column;
+				gap: 8px;
+				font-size: 13px;
+				color: var(--text-secondary);
+			}
+			.list li {
+				display: flex;
+				align-items: center;
+				gap: 10px;
+			}
+			.num {
+				width: 20px;
+				height: 20px;
+				border-radius: 999px;
+				border: 1px solid var(--border);
+				display: inline-flex;
+				align-items: center;
+				justify-content: center;
+				font-size: 11px;
+				font-weight: 600;
+				color: var(--text);
+				flex-shrink: 0;
+			}
+			.fields {
+				margin-top: 20px;
+				display: flex;
+				flex-direction: column;
+				gap: 12px;
+			}
+			.field {
+				display: flex;
+				flex-direction: column;
+				gap: 5px;
+			}
+			.field[hidden] {
+				display: none;
+			}
+			label {
+				font-size: 12px;
+				font-weight: 500;
+				color: var(--text-secondary);
+			}
 			input {
 				width: 100%;
-				height: 36px;
-				border: 0;
-				border-top: 1px solid var(--line);
-				background: transparent;
+				height: 38px;
+				border: 1px solid var(--border);
+				border-radius: 6px;
+				background: var(--surface-field);
 				color: var(--text);
 				padding: 0 12px;
 				font: inherit;
+				font-size: 13px;
 			}
-			.fields > input:first-of-type { border-top: 0; }
-			input:focus { outline: none; }
+			input:focus {
+				outline: none;
+				border-color: var(--focus);
+			}
+			.fields.bad input {
+				border-color: var(--danger);
+			}
+			.hint {
+				margin: 0;
+				font-size: 11px;
+				color: var(--text-muted);
+			}
+			.alert {
+				min-height: 18px;
+				margin: 12px 0 0;
+				font-size: 12px;
+				color: var(--danger);
+			}
+			.actions {
+				margin-top: 16px;
+				display: flex;
+				align-items: center;
+				justify-content: flex-end;
+				gap: 8px;
+			}
+			.actions.spread {
+				justify-content: space-between;
+			}
 			button {
-				width: 100%;
 				height: 36px;
-				margin-top: 12px;
-				border: 0;
-				border-radius: 4px;
-				background: var(--button);
-				color: white;
+				padding: 0 16px;
+				border-radius: 6px;
+				border: 1px solid transparent;
 				font: inherit;
+				font-size: 13px;
+				font-weight: 500;
 				cursor: pointer;
+				transition:
+					background 120ms ease,
+					opacity 120ms ease;
 			}
-			button:disabled { opacity: 0.6; cursor: default; }
-			.note { margin: 12px 0 0; color: var(--muted); font-size: 12px; text-align: center; }
-			.alert { min-height: 20px; margin: 12px 0 0; color: var(--danger); text-align: center; }
-			.sr {
-				position: absolute;
-				width: 1px;
-				height: 1px;
-				padding: 0;
-				margin: -1px;
-				overflow: hidden;
-				clip: rect(0, 0, 0, 0);
-				border: 0;
+			button.primary {
+				background: var(--accent);
+				color: #ffffff;
+			}
+			button.primary:hover:not(:disabled) {
+				background: var(--accent-hover);
+			}
+			button.secondary {
+				background: transparent;
+				border-color: var(--border);
+				color: var(--text-secondary);
+			}
+			button.secondary:hover:not(:disabled) {
+				color: var(--text);
+			}
+			button:disabled {
+				opacity: 0.55;
+				cursor: default;
+			}
+			[hidden] {
+				display: none !important;
 			}
 		</style>
 	</head>
 	<body>
-		<form id="setup" method="post">
-			<img src="/logo-boxbox-3d.svg" alt="BoxBox" />
-			<div class="fields" id="fields">
-				<label class="sr" for="username">Username</label>
-				<input id="username" name="username" autocomplete="username" autocapitalize="none" spellcheck="false" placeholder="Username" required />
-				<label class="sr" for="password">Password</label>
-				<input id="password" name="password" type="password" autocomplete="new-password" placeholder="Password" required />
-				<label class="sr" for="confirm">Confirm password</label>
-				<input id="confirm" name="confirm" type="password" autocomplete="new-password" placeholder="Confirm password" required />
-				<label class="sr" for="token">Setup token</label>
-				<input id="token" name="token" autocomplete="one-time-code" spellcheck="false" placeholder="Setup token" hidden />
-			</div>
-			<button type="submit" id="save" disabled>Save and sign in</button>
-			<p class="note">The setup token is the <code>setup_token</code> value in the BoxBox server log, or BOXBOX_SETUP_TOKEN if you set it.</p>
-			<p class="alert" id="alert" role="alert"></p>
-		</form>
+		<main class="shell">
+			<section id="intro">
+				<div class="intro-head">
+					<img class="logo" src="/logo-boxbox-3d.svg" alt="BoxBox" />
+					<div>
+						<h1>Welcome to BoxBox</h1>
+						<p class="subtitle">Set up your server in a few quick steps.</p>
+					</div>
+				</div>
+				<ul class="list">
+					<li><span class="num">1</span>Create your owner account</li>
+					<li><span class="num">2</span>Review or add server storage</li>
+					<li><span class="num">3</span>Invite people (optional)</li>
+					<li><span class="num">4</span>Download the desktop app (optional)</li>
+				</ul>
+				<div class="actions">
+					<button type="button" class="primary" id="start" disabled>Get started</button>
+				</div>
+			</section>
+
+			<form id="setup" method="post" hidden>
+				<div class="steps" aria-hidden="true">
+					<span class="dot active"></span>
+					<span class="dot"></span>
+					<span class="dot"></span>
+					<span class="dot"></span>
+				</div>
+				<p class="step-label">Step 1 of 4</p>
+				<h1>Create owner account</h1>
+				<p class="subtitle">This account manages storage and people on this server.</p>
+
+				<div class="fields" id="fields">
+					<div class="field">
+						<label for="username">Username</label>
+						<input
+							id="username"
+							name="username"
+							autocomplete="username"
+							autocapitalize="none"
+							spellcheck="false"
+							placeholder="admin"
+							required
+						/>
+					</div>
+					<div class="field">
+						<label for="password">Password</label>
+						<input
+							id="password"
+							name="password"
+							type="password"
+							autocomplete="new-password"
+							placeholder="At least 8 characters"
+							required
+						/>
+					</div>
+					<div class="field">
+						<label for="confirm">Confirm password</label>
+						<input
+							id="confirm"
+							name="confirm"
+							type="password"
+							autocomplete="new-password"
+							placeholder="Repeat password"
+							required
+						/>
+					</div>
+					<div class="field" id="token-row" hidden>
+						<label for="token">Setup token</label>
+						<input
+							id="token"
+							name="token"
+							autocomplete="one-time-code"
+							spellcheck="false"
+							placeholder="From server log or BOXBOX_SETUP_TOKEN"
+						/>
+						<p class="hint">Found as <code>setup_token</code> in the BoxBox server log.</p>
+					</div>
+				</div>
+
+				<p class="alert" id="alert" role="alert"></p>
+
+				<div class="actions spread">
+					<button type="button" class="secondary" id="back">Back</button>
+					<button type="submit" class="primary" id="save" disabled>Continue</button>
+				</div>
+			</form>
+		</main>
 		<script>
+			const intro = document.getElementById('intro');
+			const setupForm = document.getElementById('setup');
+			const startBtn = document.getElementById('start');
+			const backBtn = document.getElementById('back');
 			const alertBox = document.getElementById('alert');
 			const fields = document.getElementById('fields');
+			const tokenRow = document.getElementById('token-row');
 			const token = document.getElementById('token');
 			const save = document.getElementById('save');
 			let tokenRequired = false;
@@ -129,9 +364,22 @@
 					return 'Password must be at least 8 characters and at most 72 bytes';
 				}
 				if (password !== confirm) return 'Passwords do not match';
-				if (tokenRequired && tokenValue.trim() === '') return 'Enter the setup token from the server log.';
+				if (tokenRequired && tokenValue.trim() === '')
+					return 'Enter the setup token from the server log.';
 				return '';
 			}
+
+			startBtn.addEventListener('click', () => {
+				intro.hidden = true;
+				setupForm.hidden = false;
+				document.getElementById('username').focus();
+			});
+
+			backBtn.addEventListener('click', () => {
+				setupForm.hidden = true;
+				intro.hidden = false;
+				startBtn.focus();
+			});
 
 			fetch('/api/v1/auth/config', { credentials: 'same-origin' })
 				.then((response) => response.json())
@@ -141,14 +389,18 @@
 						return;
 					}
 					tokenRequired = config.setup.tokenRequired === true;
-					if (tokenRequired) token.hidden = false;
-					// Saving waits for the options, so a required token field is never missing.
+					if (tokenRequired) tokenRow.hidden = false;
+					startBtn.disabled = false;
 					save.disabled = false;
-					document.getElementById('username').focus();
+					startBtn.focus();
 				})
-				.catch(() => show('Could not load setup. Reload the page to try again.'));
+				.catch(() => {
+					intro.hidden = true;
+					setupForm.hidden = false;
+					show('Could not load setup. Reload the page to try again.');
+				});
 
-			document.getElementById('setup').addEventListener('submit', (event) => {
+			setupForm.addEventListener('submit', (event) => {
 				event.preventDefault();
 				const username = document.getElementById('username').value;
 				const password = document.getElementById('password').value;
@@ -174,11 +426,10 @@
 				})
 					.then(async (response) => {
 						if (response.ok) {
-							location.replace('/');
+							location.replace('/welcome?from=setup');
 							return;
 						}
 						const body = await response.json().catch(() => null);
-						// The account exists, perhaps from an attempt whose response was lost.
 						if (body && body.code === 'SETUP_COMPLETE') {
 							location.replace('/login');
 							return;

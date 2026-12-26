@@ -269,7 +269,7 @@ impl Workspace {
             .child(
                 Modal::new()
                     .title("Allow BoxBox to add files to your Google Drive?")
-                    .close_selector("drive-consent-close")
+                    .without_close_button()
                     .on_close(cx.listener(|this, _, _, cx| this.decline_adding_files(cx)))
                     .body(div().flex().flex_col().gap(px(6.)).children(body))
                     .footer(div().flex().gap(px(8.)).children(buttons)),

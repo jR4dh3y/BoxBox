@@ -1,6 +1,6 @@
 /**
- * The "Choose a starting point" card on the Overview. Each person sees it once: picking an option
- * or skipping it puts it away for good, and Add location brings it back.
+ * First-run Welcome & Setup wizard state. Each account sees the full-screen wizard once
+ * (picking options or skipping puts it away), and "+ -> Add location" opens it again on demand.
  */
 import { settingsStore } from '#lib/stores/settings.svelte.js';
 import { storage } from '#lib/utils/storage.js';
@@ -9,7 +9,24 @@ import { startingPointRequest } from './request.svelte';
 
 export type StartingPointView = 'hidden' | 'choices' | 'desktop';
 
-/** Who has put the card away. */
+export type WelcomeStep = 'welcome' | 'storage' | 'people' | 'desktop';
+
+/** Ordered wizard steps based on role and how the person entered `/welcome`. */
+export function welcomeStepsForRole(
+	isOwner: boolean,
+	fromSetup: boolean,
+	addMode: boolean
+): WelcomeStep[] {
+	if (addMode) {
+		return isOwner ? ['storage', 'desktop'] : ['desktop'];
+	}
+	if (!isOwner) {
+		return ['welcome', 'desktop'];
+	}
+	return fromSetup ? ['storage', 'people', 'desktop'] : ['welcome', 'storage', 'people', 'desktop'];
+}
+
+/** Who has put the wizard away. */
 export interface Dismissals {
 	has(user: string): boolean;
 	add(user: string): void;
@@ -30,7 +47,7 @@ export const savedDismissals: Dismissals = {
 		try {
 			storage.setString(key(user), 'dismissed');
 		} catch {
-			// The card shows again on the next visit.
+			// The wizard shows again on the next visit.
 		}
 	}
 };
@@ -70,22 +87,27 @@ export class StartingPoint {
 		return this.#dismissals.has(user) ? 'hidden' : 'choices';
 	}
 
-	/** Add location or Back to choices asked for the choices during this sign-in. */
+	/** Whether a fresh sign-in should open the full-screen Welcome wizard automatically. */
+	get shouldAutoOpen(): boolean {
+		const { user, signal } = this.#session();
+		if (this.#chosen?.signal === signal) return false;
+		return !this.#dismissals.has(user);
+	}
+
+	/** Add location asked to open onboarding during this sign-in. */
 	get requested(): boolean {
 		return this.#request.session === this.#session().signal;
 	}
 
-	/** Back to choices on the desktop screen; Add location asks the same way. */
 	reopen = (): void => {
 		this.#request.session = this.#session().signal;
 	};
 
-	/** Browse server files, Skip for now, or Done. */
+	/** Finish or skip onboarding for the current account. */
 	dismiss = (): void => {
 		this.#settle('hidden');
 	};
 
-	/** Connect Google Drive on your computer. Choosing it counts as having seen the card. */
 	connectOnComputer = (): void => {
 		this.#settle('desktop');
 	};
