@@ -27,8 +27,7 @@ pub(super) fn open<'a>(cx: &'a mut TestAppContext, files: &[&str]) -> (Entity<Wo
     open_on(cx, files, TestConfig::new)
 }
 
-/// `open` on the settings `profile` starts with: `TestConfig::fresh` is a
-/// first launch.
+/// Open a folder with a custom settings profile.
 pub(super) fn open_on<'a>(cx: &'a mut TestAppContext, files: &[&str], profile: fn(PathBuf) -> TestConfig) -> (Entity<Workspace>, &'a mut VisualTestContext, Fixture) {
     let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
     let root = std::env::temp_dir().join(format!("boxbox-features-{}-{stamp}", std::process::id()));
