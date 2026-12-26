@@ -436,6 +436,7 @@ func initializeServerWithResult(loadResult *config.LoadResult, devMode, desktopM
 			return nil, service.ErrNoFileAccess
 		}
 		trashService.SetUserFiles(userFiles)
+		trashService.SetNASAccounts(workers.Accounts)
 	}
 
 	systemService := service.NewSystemService()

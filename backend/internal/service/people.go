@@ -1208,7 +1208,7 @@ func (s *PeopleService) ListSharedWithMe(ctx context.Context, username string) [
 	out := make([]model.DirectShareRecord, 0, len(raw))
 	for _, rec := range raw {
 		mp, realPath, err := m.resolve(rec.Path, readExisting)
-		senderCaps, senderOK := s.effectiveCapabilitiesInternal(rec.GrantedBy, model.NormalizeGrantPath(rec.Path), realPath, false, map[string]struct{}{username: {}})
+		senderCaps, senderOK := s.effectiveCapabilitiesWithRealPathForSender(rec.GrantedBy, rec.Path, realPath, username)
 		if !senderOK {
 			continue
 		}
@@ -1306,7 +1306,7 @@ func (s *PeopleService) MyAccess(ctx context.Context, username string) []model.E
 	}
 	for _, ds := range direct {
 		mp, realPath, err := m.resolve(ds.Path, readExisting)
-		senderCaps, senderOK := s.effectiveCapabilitiesInternal(ds.GrantedBy, model.NormalizeGrantPath(ds.Path), realPath, false, map[string]struct{}{username: {}})
+		senderCaps, senderOK := s.effectiveCapabilitiesWithRealPathForSender(ds.GrantedBy, ds.Path, realPath, username)
 		if !senderOK {
 			continue
 		}
@@ -1481,20 +1481,87 @@ func (s *PeopleService) EffectiveCapabilities(username, virtualPath string, read
 	return s.effectiveCapabilitiesWithRealPath(username, virtualPath, "", readOnly)
 }
 
-func (s *PeopleService) effectiveCapabilitiesWithRealPath(username, virtualPath, realPath string, readOnly bool) (model.GrantCapabilities, bool) {
-	clean := model.NormalizeGrantPath(virtualPath)
-	absTarget := ""
-	if realPath != "" {
-		var err error
-		absTarget, err = filepath.Abs(realPath)
-		if err != nil {
-			return model.GrantCapabilities{}, false
-		}
-	}
-	return s.effectiveCapabilitiesInternal(username, clean, absTarget, readOnly, nil)
+type resolvedBoundary struct {
+	realPath string
+	ok       bool
 }
 
-func (s *PeopleService) effectiveCapabilitiesInternal(username, clean, absTarget string, readOnly bool, visited map[string]struct{}) (model.GrantCapabilities, bool) {
+type memoCapResult struct {
+	caps model.GrantCapabilities
+	ok   bool
+}
+
+// capCheckState snapshots grants and direct shares once per authorization check and memoizes
+// resolved grant boundaries and sender capability evaluations so reshare DAGs stay linear.
+type capCheckState struct {
+	clean       string
+	absTarget   string
+	m           *mounts
+	mig         model.OwnerMigrationStatus
+	grantsByUsr map[string][]model.FolderGrant
+	directByRec map[string][]model.DirectShareRecord
+	accounts    map[string]struct{}
+	owners      map[string]struct{}
+	resolved    map[string]resolvedBoundary
+	memo        map[string]memoCapResult
+}
+
+func (s *PeopleService) newCapCheckState(clean, absTarget string) *capCheckState {
+	s.mu.RLock()
+	mig := s.ownerMigrationLocked()
+	accounts := make(map[string]struct{}, len(s.declarativeUsers)+len(s.ssoUsers)+len(s.store.People))
+	for u := range s.declarativeUsers {
+		accounts[u] = struct{}{}
+	}
+	for u := range s.ssoUsers {
+		accounts[u] = struct{}{}
+	}
+	for u := range s.store.People {
+		accounts[u] = struct{}{}
+	}
+	owners := make(map[string]struct{})
+	for u := range accounts {
+		if s.isOwnerLocked(u) {
+			owners[u] = struct{}{}
+		}
+	}
+	grantsByUsr := make(map[string][]model.FolderGrant, len(s.store.People))
+	for u, rec := range s.store.People {
+		if len(rec.Grants) > 0 {
+			grantsByUsr[u] = model.CloneGrants(rec.Grants)
+		}
+	}
+	directByRec := make(map[string][]model.DirectShareRecord)
+	for _, ds := range s.store.DirectShares {
+		directByRec[ds.Recipient] = append(directByRec[ds.Recipient], ds)
+	}
+	s.mu.RUnlock()
+
+	return &capCheckState{
+		clean:       clean,
+		absTarget:   absTarget,
+		m:           newMounts(s.fs, s.mounts.EffectiveMounts),
+		mig:         mig,
+		grantsByUsr: grantsByUsr,
+		directByRec: directByRec,
+		accounts:    accounts,
+		owners:      owners,
+		resolved:    make(map[string]resolvedBoundary),
+		memo:        make(map[string]memoCapResult),
+	}
+}
+
+func (st *capCheckState) resolveBoundary(grantPath string) (string, bool) {
+	if cached, ok := st.resolved[grantPath]; ok {
+		return cached.realPath, cached.ok
+	}
+	realPath, ok := st.m.resolveGrantBoundary(grantPath)
+	st.resolved[grantPath] = resolvedBoundary{realPath: realPath, ok: ok}
+	return realPath, ok
+}
+
+func (s *PeopleService) effectiveCapabilitiesWithRealPath(username, virtualPath, realPath string, readOnly bool) (model.GrantCapabilities, bool) {
+	clean := model.NormalizeGrantPath(virtualPath)
 	if username == "" {
 		return model.GrantCapabilities{}, false
 	}
@@ -1508,88 +1575,134 @@ func (s *PeopleService) effectiveCapabilitiesInternal(username, clean, absTarget
 	if clean == "" {
 		return model.GrantCapabilities{}, false
 	}
-
-	s.mu.RLock()
-	mig := s.ownerMigrationLocked()
-	if mig.Required && (mig.VerifiedOwner == username || slices.Contains(mig.Candidates, username)) {
-		s.mu.RUnlock()
-		caps := model.CapabilitiesForLevel(model.GrantLevelEdit)
-		if readOnly {
-			caps = caps.CapReadOnly()
+	absTarget := ""
+	if realPath != "" {
+		var err error
+		absTarget, err = filepath.Abs(realPath)
+		if err != nil {
+			return model.GrantCapabilities{}, false
 		}
-		return caps, true
 	}
-	if !s.accountExistsLocked(username) {
-		s.mu.RUnlock()
+	st := s.newCapCheckState(clean, absTarget)
+	caps, ok, _ := s.evalCapabilities(st, username, nil)
+	if !ok {
 		return model.GrantCapabilities{}, false
 	}
-	rec := s.store.People[username]
-	grants := model.CloneGrants(rec.Grants)
-	direct := make([]model.DirectShareRecord, 0)
-	for _, ds := range s.store.DirectShares {
-		if ds.Recipient == username {
-			direct = append(direct, ds)
+	if readOnly {
+		caps = caps.CapReadOnly()
+	}
+	return caps, true
+}
+
+func (s *PeopleService) effectiveCapabilitiesWithRealPathForSender(sender, virtualPath, realPath, excludeRecipient string) (model.GrantCapabilities, bool) {
+	clean := model.NormalizeGrantPath(virtualPath)
+	if sender == "" || clean == "" {
+		return model.GrantCapabilities{}, false
+	}
+	absTarget := ""
+	if realPath != "" {
+		var err error
+		absTarget, err = filepath.Abs(realPath)
+		if err != nil {
+			return model.GrantCapabilities{}, false
 		}
 	}
-	s.mu.RUnlock()
+	st := s.newCapCheckState(clean, absTarget)
+	visited := map[string]struct{}{excludeRecipient: {}}
+	caps, ok, _ := s.evalCapabilities(st, sender, visited)
+	return caps, ok
+}
 
-	m := newMounts(s.fs, s.mounts.EffectiveMounts)
+func (s *PeopleService) evalCapabilities(st *capCheckState, username string, visited map[string]struct{}) (model.GrantCapabilities, bool, bool) {
+	if username == "" {
+		return model.GrantCapabilities{}, false, false
+	}
+	if s.devMode {
+		return model.CapabilitiesForLevel(model.GrantLevelEdit), true, false
+	}
+	if _, isOwner := st.owners[username]; isOwner {
+		return model.CapabilitiesForLevel(model.GrantLevelEdit), true, false
+	}
+	if st.mig.Required && (st.mig.VerifiedOwner == username || slices.Contains(st.mig.Candidates, username)) {
+		return model.CapabilitiesForLevel(model.GrantLevelEdit), true, false
+	}
+	if _, exists := st.accounts[username]; !exists {
+		return model.GrantCapabilities{}, false, false
+	}
+	if cached, ok := st.memo[username]; ok {
+		return cached.caps, cached.ok, false
+	}
+
 	var merged model.GrantCapabilities
 	matched := false
+	hitCycle := false
 
 	// Check folder grants (covering self + descendants). When absTarget is supplied,
 	// capabilities from a grant apply only when absTarget truly lives inside that same grant's root.
-	for _, g := range grants {
-		if !model.PathCovers(g.Path, clean) {
+	for _, g := range st.grantsByUsr[username] {
+		if !model.PathCovers(g.Path, st.clean) {
 			continue
 		}
-		if absTarget != "" {
-			grantReal, ok := m.resolveGrantBoundary(g.Path)
-			if !ok || !pathWithinRoot(grantReal, absTarget) {
+		if st.absTarget != "" {
+			grantReal, ok := st.resolveBoundary(g.Path)
+			if !ok || !pathWithinRoot(grantReal, st.absTarget) {
 				continue
 			}
 		}
 		merged = merged.Merge(g.Capabilities)
 		matched = true
 	}
-	// Check direct shares, re-checking the sender's current rights transitively (with cycle protection)
-	// and matching each share's capabilities against that share's own resolved boundary.
-	for _, ds := range direct {
+
+	// Check direct shares, re-checking each distinct sender at most once per evaluation.
+	var nextVisited map[string]struct{}
+	localSenders := make(map[string]memoCapResult)
+	for _, ds := range st.directByRec[username] {
 		if ds.IsDir {
-			if !model.PathCovers(ds.Path, clean) {
+			if !model.PathCovers(ds.Path, st.clean) {
 				continue
 			}
-		} else if model.NormalizeGrantPath(ds.Path) != clean {
+		} else if model.NormalizeGrantPath(ds.Path) != st.clean {
 			continue
 		}
-		if absTarget != "" {
-			shareReal, ok := m.resolveGrantBoundary(ds.Path)
+		if st.absTarget != "" {
+			shareReal, ok := st.resolveBoundary(ds.Path)
 			if !ok {
 				continue
 			}
-			if ds.IsDir && !pathWithinRoot(shareReal, absTarget) {
+			if ds.IsDir && !pathWithinRoot(shareReal, st.absTarget) {
 				continue
 			}
-			if !ds.IsDir && shareReal != absTarget {
+			if !ds.IsDir && shareReal != st.absTarget {
 				continue
 			}
 		}
 		if ds.GrantedBy == "" {
 			continue
 		}
-		if _, seen := visited[ds.GrantedBy]; seen {
+		if _, seen := visited[ds.GrantedBy]; seen || ds.GrantedBy == username {
+			hitCycle = true
 			continue
 		}
-		nextVisited := make(map[string]struct{}, len(visited)+1)
-		for k := range visited {
-			nextVisited[k] = struct{}{}
+		senderRes, evaluated := localSenders[ds.GrantedBy]
+		if !evaluated {
+			if nextVisited == nil {
+				nextVisited = make(map[string]struct{}, len(visited)+1)
+				for k := range visited {
+					nextVisited[k] = struct{}{}
+				}
+				nextVisited[username] = struct{}{}
+			}
+			sc, sok, scycle := s.evalCapabilities(st, ds.GrantedBy, nextVisited)
+			if scycle {
+				hitCycle = true
+			}
+			senderRes = memoCapResult{caps: sc, ok: sok}
+			localSenders[ds.GrantedBy] = senderRes
 		}
-		nextVisited[username] = struct{}{}
-		senderCaps, senderOK := s.effectiveCapabilitiesInternal(ds.GrantedBy, clean, absTarget, false, nextVisited)
-		if !senderOK {
+		if !senderRes.ok {
 			continue
 		}
-		effectiveDS := intersectCaps(ds.Capabilities, senderCaps)
+		effectiveDS := intersectCaps(ds.Capabilities, senderRes.caps)
 		if !effectiveDS.View && !effectiveDS.Download && !effectiveDS.CanWrite() {
 			continue
 		}
@@ -1597,13 +1710,10 @@ func (s *PeopleService) effectiveCapabilitiesInternal(username, clean, absTarget
 		matched = true
 	}
 
-	if !matched {
-		return model.GrantCapabilities{}, false
+	if !hitCycle {
+		st.memo[username] = memoCapResult{caps: merged, ok: matched}
 	}
-	if readOnly {
-		merged = merged.CapReadOnly()
-	}
-	return merged, true
+	return merged, matched, hitCycle
 }
 
 func intersectCaps(a, b model.GrantCapabilities) model.GrantCapabilities {

@@ -814,4 +814,82 @@ func TestV07ReviewSecurityFixes(t *testing.T) {
 	if got := model.NormalizeGrantPath("Media/report "); got != "Media/report " {
 		t.Fatalf("NormalizeGrantPath stripped whitespace: got %q", got)
 	}
+
+	// 7. Removed NAS mapping must NOT block a mapped owner from restoring a departed user's Trash item.
+	departedFile := filepath.Join(mediaDir, "departed.txt")
+	if err := os.WriteFile(departedFile, []byte("from departed"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	nasMapped := map[string]bool{"owner": true, "alice": true}
+	trashSvc.SetUserFiles(func(account string) (filesystem.FS, error) {
+		if nasMapped[account] {
+			return fsys, nil
+		}
+		return nil, ErrNoFileAccess
+	})
+	trashSvc.SetNASAccounts(func() []string {
+		out := make([]string, 0, len(nasMapped))
+		for u, ok := range nasMapped {
+			if ok {
+				out = append(out, u)
+			}
+		}
+		return out
+	})
+	depMoved, err := trashSvc.MoveToTrash(ctx, "owner", []string{"Media/departed.txt"})
+	if err != nil || len(depMoved.Items) != 1 {
+		t.Fatalf("MoveToTrash departed.txt: %+v %v", depMoved, err)
+	}
+	// Simulate the item having been deleted by a former user whose NAS mapping is now removed.
+	trashSvc.mu.Lock()
+	rec := trashSvc.items[depMoved.Items[0].ID]
+	rec.DeletedBy = "former-user"
+	trashSvc.items[depMoved.Items[0].ID] = rec
+	trashSvc.mu.Unlock()
+	if _, err := trashSvc.Restore(ctx, "owner", depMoved.Items[0].ID, model.TrashConflictFail); err != nil {
+		t.Fatalf("mapped owner must be able to restore a former unmapped user's Trash item, got %v", err)
+	}
+
+	// 8. Undeletable older Trash item occupying budget must NOT evict the brand-new item.
+	if _, err := reg.UpdateTrashPolicy("Media", model.TrashPolicy{Enabled: true, MaxBytes: 100, RetentionDays: 30}); err != nil {
+		t.Fatal(err)
+	}
+	trashSvc.SetUserFiles(nil)
+	trashSvc.SetNASAccounts(nil)
+	blockerDir := filepath.Join(mediaDir, "blocker-dir")
+	if err := os.MkdirAll(blockerDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(blockerDir, "pad.bin"), make([]byte, 100), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	newKeepFile := filepath.Join(mediaDir, "keep-me.txt")
+	if err := os.WriteFile(newKeepFile, []byte("0123456789"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	// Put an older 100-byte item into Trash whose payload directory is locked against removal.
+	oldMoved, err := trashSvc.MoveToTrash(ctx, "owner", []string{"Media/blocker-dir"})
+	if err != nil || len(oldMoved.Items) != 1 {
+		t.Fatalf("MoveToTrash blocker-dir: %+v %v", oldMoved, err)
+	}
+	trashSvc.mu.Lock()
+	oldPayload := trashSvc.items[oldMoved.Items[0].ID].PayloadPath
+	trashSvc.mu.Unlock()
+	// Make payload unremovable by non-root (if running as non-root) and verify new file stays intact.
+	if os.Geteuid() != 0 {
+		if err := os.Chmod(oldPayload, 0o500); err != nil {
+			t.Fatal(err)
+		}
+		defer os.Chmod(oldPayload, 0o700)
+		keepRes, err := trashSvc.MoveToTrash(ctx, "owner", []string{"Media/keep-me.txt"})
+		if err != nil {
+			t.Fatalf("MoveToTrash keep-me.txt returned error: %v", err)
+		}
+		if len(keepRes.Items) != 0 || len(keepRes.RecoveryUnavailable) != 1 {
+			t.Fatalf("expected RecoveryUnavailable when older Trash item cannot be evicted, got %+v", keepRes)
+		}
+		if _, err := os.Stat(newKeepFile); err != nil {
+			t.Fatalf("new file must remain intact on disk when eviction fails: %v", err)
+		}
+	}
 }

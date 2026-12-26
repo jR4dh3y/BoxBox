@@ -39,13 +39,14 @@ type trashIndexData struct {
 // TrashService manages bounded per-mount server Trash with expiry, byte budgets,
 // non-overwriting restore, and strict isolation from normal listings/search/shares.
 type TrashService struct {
-	fs        filesystem.FS
-	userFiles func(account string) (filesystem.FS, error)
-	dataDir   string
-	indexPath string
-	mounts    *MountRegistry
-	authz     Authorizer
-	now       func() time.Time
+	fs          filesystem.FS
+	userFiles   func(account string) (filesystem.FS, error)
+	nasAccounts func() []string
+	dataDir     string
+	indexPath   string
+	mounts      *MountRegistry
+	authz       Authorizer
+	now         func() time.Time
 
 	mu     sync.Mutex
 	items  map[string]trashRecord
@@ -61,6 +62,14 @@ func (t *TrashService) SetUserFiles(fn func(account string) (filesystem.FS, erro
 	t.userFiles = fn
 }
 
+// SetNASAccounts supplies the currently mapped NAS account names so background Trash cleanup
+// can fall back to a mapped owner worker when a former user's NAS mapping has been removed.
+func (t *TrashService) SetNASAccounts(fn func() []string) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.nasAccounts = fn
+}
+
 func (t *TrashService) userFS(username string) (filesystem.FS, error) {
 	if t.userFiles == nil {
 		return t.fs, nil
@@ -68,11 +77,38 @@ func (t *TrashService) userFS(username string) (filesystem.FS, error) {
 	return t.userFiles(username)
 }
 
-func (t *TrashService) payloadFSForRecord(rec trashRecord) (filesystem.FS, error) {
-	if rec.StoredInDataDir || pathWithinRoot(filepath.Join(t.dataDir, "trash"), rec.PayloadPath) {
+func (t *TrashService) payloadFSForRecord(rec trashRecord, actor string) (filesystem.FS, error) {
+	if rec.StoredInDataDir ||
+		pathWithinRoot(filepath.Join(t.dataDir, "trash"), rec.PayloadPath) ||
+		pathWithinRoot(filepath.Join(resolveMountRealRoot(t.fs, t.dataDir), "trash"), rec.PayloadPath) {
 		return t.fs, nil
 	}
-	return t.userFS(rec.DeletedBy)
+	if t.userFiles == nil {
+		return t.fs, nil
+	}
+	if rec.DeletedBy != "" {
+		if fsys, err := t.userFiles(rec.DeletedBy); err == nil {
+			return fsys, nil
+		}
+	}
+	// If the original deleter's NAS mapping was removed, let the authorized actor (e.g. a mapped owner)
+	// or a mapped owner worker during background cleanup access the mount-stored payload.
+	if actor != "" && actor != rec.DeletedBy {
+		if fsys, err := t.userFiles(actor); err == nil {
+			return fsys, nil
+		}
+	}
+	if t.nasAccounts != nil {
+		for _, acct := range t.nasAccounts() {
+			if t.authz != nil && !t.authz.IsOwner(acct) {
+				continue
+			}
+			if fsys, err := t.userFiles(acct); err == nil {
+				return fsys, nil
+			}
+		}
+	}
+	return nil, ErrNoFileAccess
 }
 
 // NewTrashService initializes bounded server Trash and loads its index.
@@ -228,7 +264,23 @@ func (t *TrashService) MoveToTrash(ctx context.Context, username string, paths [
 		}
 
 		t.mu.Lock()
-		t.purgeExpiredLocked()
+		purged, _ := t.purgeExpiredLocked()
+		evicted, hasRoom, _ := t.enforceMountBudgetLocked(mp.Name, policy, size, "")
+		if purged || evicted {
+			if preSaveErr := t.saveIndexLocked(); preSaveErr != nil {
+				log.Warn().Err(preSaveErr).Str("mount", mp.Name).Msg("Could not persist Trash index after pre-move cleanup")
+			}
+		}
+		if !hasRoom {
+			t.mu.Unlock()
+			res.RecoveryUnavailable = append(res.RecoveryUnavailable, model.TrashUnavailableOp{
+				Path:   clean,
+				Size:   size,
+				Reason: fmt.Sprintf("Older Trash items on %s could not be evicted to free %s within the %s budget. Confirm permanent deletion to remove this item.", mp.Name, formatHumanBytes(size), formatHumanBytes(policy.MaxBytes)),
+			})
+			continue
+		}
+
 		id := uuid.New().String()
 		payloadDir := filepath.Join(mountRoot, model.TrashStorageDirName)
 		payloadFS := ufs
@@ -276,8 +328,8 @@ func (t *TrashService) MoveToTrash(ctx context.Context, username string, paths [
 			PayloadPath:     payloadPath,
 			StoredInDataDir: storedInDataDir,
 		}
-		// Persist the new index record BEFORE evicting older items; if persistence fails,
-		// roll back the move so the original file is never stranded.
+		// Persist the new index record; if persistence fails, roll back the move so the
+		// original file is never stranded.
 		if saveErr := t.saveIndexLocked(); saveErr != nil {
 			delete(t.items, id)
 			if rollbackErr := movePathAcrossFS(payloadFS, ufs, payloadPath, realPath); rollbackErr != nil {
@@ -285,11 +337,6 @@ func (t *TrashService) MoveToTrash(ctx context.Context, username string, paths [
 			}
 			t.mu.Unlock()
 			return nil, saveErr
-		}
-		if changed, _ := t.enforceMountBudgetLocked(mp.Name, policy); changed {
-			if evictSaveErr := t.saveIndexLocked(); evictSaveErr != nil {
-				log.Warn().Err(evictSaveErr).Str("mount", mp.Name).Msg("Could not persist post-eviction Trash index")
-			}
 		}
 		t.mu.Unlock()
 		res.Items = append(res.Items, item)
@@ -362,7 +409,7 @@ func (t *TrashService) Restore(ctx context.Context, username, id string, conflic
 	if !pathWithinRoot(mountRoot, destReal) {
 		return nil, ErrPermissionDenied
 	}
-	payloadFS, err := t.payloadFSForRecord(rec)
+	payloadFS, err := t.payloadFSForRecord(rec, username)
 	if err != nil {
 		return nil, err
 	}
@@ -394,7 +441,7 @@ func (t *TrashService) DeletePermanent(ctx context.Context, username, id string)
 	if t.authz != nil && !t.authz.IsOwner(username) && rec.DeletedBy != username {
 		return ErrPermissionDenied
 	}
-	payloadFS, err := t.payloadFSForRecord(rec)
+	payloadFS, err := t.payloadFSForRecord(rec, username)
 	if err != nil {
 		return err
 	}
@@ -419,7 +466,7 @@ func (t *TrashService) Empty(ctx context.Context, username string) (int, error) 
 		if !isOwner && rec.DeletedBy != username {
 			continue
 		}
-		payloadFS, err := t.payloadFSForRecord(rec)
+		payloadFS, err := t.payloadFSForRecord(rec, username)
 		if err != nil {
 			if firstErr == nil {
 				firstErr = err
@@ -512,7 +559,7 @@ func (t *TrashService) EnforcePolicy(mountName string, policy model.TrashPolicy)
 		t.items[id] = rec
 	}
 	_, purgeErr := t.purgeExpiredLocked()
-	_, evictErr := t.enforceMountBudgetLocked(mountName, policy)
+	_, _, evictErr := t.enforceMountBudgetLocked(mountName, policy, 0, "")
 	saveErr := t.saveIndexLocked()
 	if saveErr != nil {
 		return saveErr
@@ -539,7 +586,7 @@ func (t *TrashService) purgeExpiredLocked() (bool, error) {
 	var firstErr error
 	for id, rec := range t.items {
 		if !now.Before(rec.ExpiresAt) {
-			payloadFS, err := t.payloadFSForRecord(rec)
+			payloadFS, err := t.payloadFSForRecord(rec, "")
 			if err != nil {
 				log.Warn().Err(err).Str("id", id).Msg("Could not select filesystem for expired Trash item")
 				if firstErr == nil {
@@ -561,7 +608,9 @@ func (t *TrashService) purgeExpiredLocked() (bool, error) {
 	return changed, firstErr
 }
 
-func (t *TrashService) enforceMountBudgetLocked(mountName string, policy model.TrashPolicy) (bool, error) {
+// enforceMountBudgetLocked evicts oldest items on mountName until totalBytes + reserveBytes <= policy.MaxBytes.
+// It never evicts protectID and reports whether sufficient budget capacity is available after eviction.
+func (t *TrashService) enforceMountBudgetLocked(mountName string, policy model.TrashPolicy, reserveBytes int64, protectID string) (bool, bool, error) {
 	mountItems := make([]trashRecord, 0)
 	var totalBytes int64
 	for _, rec := range t.items {
@@ -574,7 +623,10 @@ func (t *TrashService) enforceMountBudgetLocked(mountName string, policy model.T
 	var firstErr error
 	if !policy.Enabled || policy.MaxBytes <= 0 {
 		for _, rec := range mountItems {
-			payloadFS, err := t.payloadFSForRecord(rec)
+			if rec.ID == protectID {
+				continue
+			}
+			payloadFS, err := t.payloadFSForRecord(rec, "")
 			if err != nil {
 				log.Warn().Err(err).Str("id", rec.ID).Msg("Could not select filesystem for Trash eviction")
 				if firstErr == nil {
@@ -590,21 +642,29 @@ func (t *TrashService) enforceMountBudgetLocked(mountName string, policy model.T
 				continue
 			}
 			delete(t.items, rec.ID)
+			totalBytes -= rec.Size
 			changed = true
 		}
-		return changed, firstErr
+		return changed, false, firstErr
 	}
-	if totalBytes <= policy.MaxBytes {
-		return false, nil
+	targetMax := policy.MaxBytes - reserveBytes
+	if targetMax < 0 {
+		return false, false, nil
+	}
+	if totalBytes <= targetMax {
+		return false, true, nil
 	}
 	slices.SortFunc(mountItems, func(a, b trashRecord) int {
 		return a.DeletedAt.Compare(b.DeletedAt)
 	})
 	for _, rec := range mountItems {
-		if totalBytes <= policy.MaxBytes {
+		if totalBytes <= targetMax {
 			break
 		}
-		payloadFS, err := t.payloadFSForRecord(rec)
+		if rec.ID == protectID {
+			continue
+		}
+		payloadFS, err := t.payloadFSForRecord(rec, "")
 		if err != nil {
 			log.Warn().Err(err).Str("id", rec.ID).Msg("Could not select filesystem for Trash budget eviction")
 			if firstErr == nil {
@@ -623,7 +683,7 @@ func (t *TrashService) enforceMountBudgetLocked(mountName string, policy model.T
 		totalBytes -= rec.Size
 		changed = true
 	}
-	return changed, firstErr
+	return changed, totalBytes <= targetMax, firstErr
 }
 
 func removeTrashPayload(fsys filesystem.FS, payloadPath string) error {
