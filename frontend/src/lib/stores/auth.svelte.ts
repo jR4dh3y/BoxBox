@@ -13,6 +13,7 @@ import { ApiRequestError, AuthSessionClosedError } from '#lib/api/client.js';
 import { browseRequests } from '#lib/browse/requests.svelte.js';
 import { CONFIG } from '#lib/config.js';
 import { settingsStore } from './settings.svelte';
+import { resetShareWallpaperLoginSync } from '#lib/utils/wallpaperSync.js';
 
 type AuthAlert =
 	| { kind: 'transient'; source: 'restore' | 'refresh' | 'logout'; message: string }
@@ -180,7 +181,7 @@ class AuthStore {
 	}
 
 	private reset(): void {
-		void import('#lib/utils/wallpaperSync.js').then((m) => m.resetShareWallpaperLoginSync());
+		resetShareWallpaperLoginSync();
 		browseRequests.reset();
 		settingsStore.clearSession();
 		this.isAuthenticated = false;

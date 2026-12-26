@@ -31,7 +31,7 @@
 	import { createDelayedFlag } from '#lib/utils/delayedFlag.svelte.js';
 	import { createFixedRowWindow } from '#lib/utils/fixedRowWindow.svelte.js';
 	import { ViewCursor } from '#lib/browse/viewCursor.svelte.js';
-	import { RubberBand } from '#lib/browse/rubberBand.svelte.js';
+	import { LazyRubberBand } from '#lib/browse/lazyRubberBand.svelte.js';
 	import { isMiddleButton, openInNewTab } from '#lib/browse/newTab.js';
 	import { opensAsFolder } from '#lib/browse/links.js';
 	// A hidden item's picture and name are greyed, not its tile, so its selection shows as strongly.
@@ -134,7 +134,7 @@
 	}));
 	const activeItemIndex = $derived(cursor.activeIndex);
 	$effect(() => cursor.follow(selectedPaths));
-	const band = new RubberBand(() => ({
+	const band = new LazyRubberBand(() => ({
 		itemsTop: 0,
 		layout: () => ({ kind: 'grid', metrics, columns: rowWindow.columnCount }),
 		items: () => items,

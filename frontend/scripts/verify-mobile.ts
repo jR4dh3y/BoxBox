@@ -99,6 +99,7 @@ try {
 		await page.getByRole('menuitem', { name: 'Select' }).tap();
 		await page.getByText('1 selected').waitFor();
 		await page.getByRole('toolbar', { name: 'Selected items' }).getByText('Share').tap();
+		await page.getByRole('tab', { name: 'Link', exact: true }).tap();
 		await page.getByRole('button', { name: 'Create link', exact: true }).tap();
 		await page.getByRole('button', { name: 'Copy link' }).first().waitFor();
 		await page.getByRole('dialog').getByRole('button', { name: 'Close' }).tap();

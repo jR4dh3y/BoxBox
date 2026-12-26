@@ -6,7 +6,6 @@
 	import {
 		ChevronLeft,
 		ChevronRight,
-		Inbox,
 		PanelLeft,
 		PanelRight,
 		Plus,
@@ -242,7 +241,6 @@
 				aria-label={`Open file shelf with ${shelfStore.count} items`}
 				onclick={() => shelfStore.toggle()}
 			>
-				<Inbox size={14} />
 				<span>Shelf ({shelfStore.count})</span>
 			</button>
 		{/if}

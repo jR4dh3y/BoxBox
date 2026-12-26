@@ -293,7 +293,9 @@
 					role,
 					grants: role === 'owner' ? [] : selectedGrants
 				});
+				ondirtychange?.(false);
 				onsaved();
+				onback();
 			} else {
 				const created = await createInvite({
 					...(username.trim() ? { username: username.trim() } : {}),

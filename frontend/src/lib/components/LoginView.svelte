@@ -10,10 +10,13 @@
 	import { LoginMethodsStore } from '#lib/auth/loginMethods.svelte.js';
 	import { ssoErrorMessage } from '#lib/auth/ssoError.js';
 
+	let { loginMethods: initialLoginMethods }: { loginMethods?: LoginMethodsStore } = $props();
+
 	let username = $state('');
 	let password = $state('');
 	let passwordInput = $state<HTMLInputElement>();
-	const loginMethods = new LoginMethodsStore();
+	const fallbackLoginMethods = new LoginMethodsStore();
+	const loginMethods = $derived(initialLoginMethods ?? fallbackLoginMethods);
 	const methods = $derived(loginMethods.state.kind === 'ready' ? loginMethods.state.methods : null);
 	const providerName = $derived(methods && 'providerName' in methods ? methods.providerName : null);
 	// Read once: a failed single sign-on lands here with a code, which a reload should not replay.
@@ -21,7 +24,7 @@
 	const error = $derived(authStore.error ?? ssoError);
 
 	onMount(() => {
-		void loginMethods.load();
+		if (!initialLoginMethods) void loginMethods.load();
 		if (page.url.searchParams.has('sso_error')) replaceState(resolve('login'), {});
 	});
 	const authBusy = $derived(authStore.isLoading || authStore.isRestoringSession);

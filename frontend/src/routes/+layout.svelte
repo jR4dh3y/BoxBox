@@ -21,6 +21,8 @@
 		getWallpaperBackgroundStyle,
 		normalizeBackgroundImageMode
 	} from '#lib/utils/wallpaper.js';
+	import { preloadLogin } from '#lib/auth/loginLoader.js';
+	import { syncShareWallpaperOnLogin } from '#lib/utils/wallpaperSync.js';
 
 	let { children } = $props();
 	let initialized = $state(false);
@@ -104,7 +106,9 @@
 		const currentPath = page.url.pathname;
 
 		if (!authStore.isAuthenticated && !isPublicRoute) {
-			goto(resolve('login'));
+			void preloadLogin().finally(() => {
+				if (!authStore.isAuthenticated) void goto(resolve('login'));
+			});
 		} else if (authStore.isAuthenticated && currentPath.startsWith('/login')) {
 			goto(resolve('browse'));
 		}
@@ -161,9 +165,7 @@
 	});
 
 	$effect(() => {
-		if (initialized && authStore.isAuthenticated && !isSharePage) {
-			void import('#lib/utils/wallpaperSync.js').then((m) => m.syncShareWallpaperOnLogin());
-		}
+		if (initialized && authStore.isAuthenticated && !isSharePage) syncShareWallpaperOnLogin();
 	});
 
 	function handleAuthRefresh(event: Event): void {

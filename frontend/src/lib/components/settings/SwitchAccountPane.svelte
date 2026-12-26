@@ -5,6 +5,8 @@
 	import { Button, Spinner } from '#lib/components/ui/index.js';
 	import { accountStore } from '#lib/stores/account.svelte.js';
 	import { authStore } from '#lib/stores/auth.svelte.js';
+	import { jobsStore } from '#lib/stores/jobs.svelte.js';
+	import { uploadQueue } from '#lib/stores/uploadQueue.svelte.js';
 	import {
 		currentOrigin,
 		forgetRememberedIdentity,
@@ -31,7 +33,9 @@
 
 	const currentUser = $derived(accountStore.me?.username ?? '');
 	let remembered = $state<RememberedIdentity[]>(rememberedForCurrentServer());
-	const activeTransfers = $derived(accountStore.activeTransferCount);
+	const activeTransfers = $derived(
+		jobsStore.active.length + (uploadQueue.store?.hasUploads ? 1 : 0)
+	);
 
 	$effect(() => {
 		const me = accountStore.me;
