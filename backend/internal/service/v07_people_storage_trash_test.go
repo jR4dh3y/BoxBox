@@ -892,4 +892,15 @@ func TestV07ReviewSecurityFixes(t *testing.T) {
 			t.Fatalf("new file must remain intact on disk when eviction fails: %v", err)
 		}
 	}
+
+	// 9. Directory archives of a mount root must never include retained .boxbox-trash payloads.
+	archive, err := prepareDirectoryArchive(ctx, fsys, mediaDir, mediaDir, NewArchiveTemps())
+	if err != nil {
+		t.Fatalf("prepareDirectoryArchive: %v", err)
+	}
+	for _, entry := range archive.plan.entries {
+		if IsTrashReservedPath(entry.path) || IsTrashReservedPath(entry.archiveName) {
+			t.Fatalf("archive leaked reserved Trash path: %+v", entry)
+		}
+	}
 }
