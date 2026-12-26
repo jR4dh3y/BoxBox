@@ -6,6 +6,7 @@ import { requestStartingPoint, startingPointRequest } from './request.svelte';
 import {
 	StartingPoint,
 	savedDismissals,
+	welcomeStepsForRole,
 	type Dismissals,
 	type Session
 } from './startingPoint.svelte';
@@ -127,5 +128,31 @@ describe('Choose a starting point', () => {
 		} finally {
 			Object.assign(globalThis, previous);
 		}
+	});
+
+	test('selects role-appropriate Welcome wizard steps and avoids auto-open loops on Add location', () => {
+		assert.deepEqual(welcomeStepsForRole(true, false, false), [
+			'welcome',
+			'storage',
+			'people',
+			'desktop'
+		]);
+		assert.deepEqual(welcomeStepsForRole(true, true, false), ['storage', 'people', 'desktop']);
+		assert.deepEqual(welcomeStepsForRole(true, false, true), ['storage', 'desktop']);
+		assert.deepEqual(welcomeStepsForRole(false, false, false), ['welcome', 'desktop']);
+		assert.deepEqual(welcomeStepsForRole(false, false, true), ['desktop']);
+
+		const dismissals = memoryDismissals();
+		dismissals.add('alice');
+		const alice = signIn('alice');
+		const state = cardFor(dismissals, () => alice);
+		assert.equal(state.shouldAutoOpen, false);
+		state.reopen();
+		assert.equal(state.requested, true);
+		assert.equal(
+			state.shouldAutoOpen,
+			false,
+			're-opening via Add location must not cause /browse to auto-redirect on browser Back'
+		);
 	});
 });

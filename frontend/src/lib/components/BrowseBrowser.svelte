@@ -3,6 +3,8 @@
 	 * Browse page - the file browser. The logic lives in `#lib/browse`; this page wires it to the UI.
 	 */
 	import { flushSync, onMount, untrack, type Snippet } from 'svelte';
+	import { goto } from '$app/navigation';
+	import { resolve } from '$app/paths';
 	import { createDropZone } from '#lib/browse/dropZone.svelte.js';
 	import type { DropQuestion } from '#lib/browse/fileDrop.js';
 	import type { FileDropHandler } from '#lib/browse/fileDrag.js';
@@ -18,6 +20,9 @@
 	import LoadError from '#lib/components/LoadError.svelte';
 	import Notifications from '#lib/components/Notifications.svelte';
 	import { shelfStore } from '#lib/stores/shelf.svelte.js';
+	import { authStore } from '#lib/stores/auth.svelte.js';
+	import { accountStore } from '#lib/stores/account.svelte.js';
+	import { startingPoint } from '#lib/onboarding/startingPoint.svelte.js';
 	import { isLocalDesktop } from '#lib/api/desktop.js';
 	import { settingsStore } from '#lib/stores/settings.svelte.js';
 	import { uploadQueue } from '#lib/stores/uploadQueue.svelte.js';
@@ -110,10 +115,25 @@
 		if (action === 'upload-files') uploads.openPicker();
 		else if (action === 'upload-folder') uploads.openFolderPicker();
 		else if (action === 'paste') void files.paste.paste();
-		// The menu has already asked for the card; it shows on the Overview.
-		else if (action === 'add-location') location.navigate('');
+		else if (action === 'add-location') void goto(`${resolve('welcome')}?mode=add`);
 		else void files.handleContextMenuAction(action, []);
 	}
+
+	// Open the full-screen Welcome & Setup wizard once per fresh non-dev web account.
+	$effect(() => {
+		if (
+			isLocalDesktop() ||
+			!authStore.isAuthenticated ||
+			authStore.isDevelopment ||
+			!accountStore.me ||
+			accountStore.me.isDevelopment
+		) {
+			return;
+		}
+		if (startingPoint.shouldAutoOpen) {
+			void goto(resolve('welcome'), { replaceState: true });
+		}
+	});
 	// Places are the special folders, such as Downloads, whose folders carry an emblem.
 	const places = $derived(
 		new Set(data.roots.filter((root) => root.kind === 'place').map((root) => root.name))

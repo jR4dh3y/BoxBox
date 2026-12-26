@@ -79,6 +79,7 @@ impl Workspace {
                 Modal::new()
                     .title(if first_run { "Choose a starting point" } else { "Add location" })
                     .seamless()
+                    .without_close_button()
                     .on_close(cx.listener(|this, _, window, cx| this.close_starting_point(window, cx)))
                     .body(body)
                     .footer(close),

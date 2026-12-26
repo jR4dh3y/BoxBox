@@ -11,7 +11,7 @@ Accounts have one of two roles:
 
 ### Upgrading from Pre-v0.7 Deployments
 
-- **First-run setup**: Completing first-run setup automatically marks that account as an owner.
+- **First-run setup**: Completing first-run setup on `/setup.html` marks that account as an owner and transitions directly into the full-screen `/welcome` wizard to review or add server storage, optionally invite people, and download the desktop app. Reopen storage and desktop downloads anytime from **+ → Add location**.
 - **Single legacy account**: When one legacy account exists with no `owners` configured, BoxBox asks that verified account in **Settings → Account** to confirm owner migration explicitly (`POST /api/v1/people/migrate-owner`).
 - **Multiple legacy accounts (ambiguous)**: BoxBox never silently promotes an account to owner. Set `owners` in `config.yaml` or `BOXBOX_OWNERS` in the environment and restart:
 
