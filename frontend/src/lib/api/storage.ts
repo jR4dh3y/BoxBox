@@ -190,3 +190,16 @@ export function updateTrashPolicy(
 		{ method: 'PUT', body: policy }
 	);
 }
+
+export function statusLabel(status: MountStatus): string {
+	switch (status) {
+		case 'available':
+			return 'Available';
+		case 'read_only':
+			return 'Read only';
+		case 'permission_denied':
+			return 'Permission denied';
+		default:
+			return 'Unavailable';
+	}
+}

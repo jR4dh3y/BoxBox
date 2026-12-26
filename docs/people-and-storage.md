@@ -11,7 +11,7 @@ Accounts have one of two roles:
 
 ### Upgrading from Pre-v0.7 Deployments
 
-- **First-run setup**: Completing first-run setup on `/setup.html` marks that account as an owner and transitions directly into the full-screen `/welcome` wizard to review or add server storage, optionally invite people, and download the desktop app. Reopen storage and desktop downloads anytime from **+ → Add location**.
+- **First-run setup** creates the owner and opens `/welcome`. Review detected mounts, use **Rescan** or **Missing a drive?** for live diagnostics, invite people and optionally download the desktop app. **Finish** opens Drives. Each browser remembers completion per account.
 - **Single legacy account**: When one legacy account exists with no `owners` configured, BoxBox asks that verified account in **Settings → Account** to confirm owner migration explicitly (`POST /api/v1/people/migrate-owner`).
 - **Multiple legacy accounts (ambiguous)**: BoxBox never silently promotes an account to owner. Set `owners` in `config.yaml` or `BOXBOX_OWNERS` in the environment and restart:
 
@@ -37,6 +37,8 @@ BoxBox reconciles YAML (`config.yaml`), environment variables (`BOXBOX_*`), and 
 
 ## Adding People and Single-Use Invitations
 
+During setup, **Invite people** lists existing accounts and marks configured Linux/NAS mappings. Choose **Invite** beside an unprovisioned mapping to create a link locked to that username. The name and role fields create an invitation for someone new. Copy the links before finishing. A member invited here starts without folder grants. Add grants in **Settings → Account → People**.
+
 Owners open **Settings → Account → People → + Add person** (or use the toolbar **Profile** shortcut):
 
 1. Choose **Name**, **Role**, and expand authorized storage roots to pick folders. Expanding a folder never grants access. Checking a folder covers its descendants; expand and check narrower subfolders to isolate siblings.
@@ -53,6 +55,8 @@ Owners open **Settings → Account → People → + Add person** (or use the too
 - **Sessions and paired devices** lists active browser sessions (highlighting **This device** with last activity) and paired desktop clients. Revoking another session or paired device takes effect immediately and disconnects its live socket.
 
 ## Server Storage, Atomic Rescan & Missing a Drive?
+
+On the desktop, **Add location** in the sidebar connects a server, Google Drive or S3 storage on demand. The web **+** menu contains folder actions only.
 
 Owners open **Settings → Account → Server storage**:
 

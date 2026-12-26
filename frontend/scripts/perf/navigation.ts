@@ -26,6 +26,8 @@ export async function verifyNavigation(
 			(response) => new URL(response.url()).pathname === '/api/v1/auth/login'
 		);
 		await page.getByRole('button', { name: 'Sign in', exact: true }).click();
+		await page.waitForURL('**/welcome');
+		await page.getByRole('button', { name: 'Skip setup', exact: true }).click();
 		await page.waitForURL('**/browse');
 		const session: unknown = await (await loginResponse).json();
 		assert.ok(

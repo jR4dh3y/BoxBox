@@ -1,176 +1,124 @@
 <script lang="ts">
-	/** Step: optionally invite someone to this BoxBox server during first-run setup. */
 	import { onMount } from 'svelte';
-	import { Check, Copy, UserPlus } from 'lucide-svelte';
-	import { Button, Spinner } from '#lib/components/ui/index.js';
-	import {
-		createInvite,
-		listPeople,
-		type CreatedInvite,
-		type PeopleOverviewResponse,
-		type UserRole
-	} from '#lib/api/people.js';
+	import { Check, Copy } from 'lucide-svelte';
+	import { Button } from '#lib/components/ui/index.js';
+	import type { WelcomeInvites } from '#lib/onboarding/invites.svelte.js';
 
-	let overview = $state<PeopleOverviewResponse | null>(null);
-	let loading = $state(true);
-	let loadError = $state<string | null>(null);
-
-	let displayName = $state('');
-	let role = $state<UserRole>('member');
-	let submitting = $state(false);
-	let formError = $state<string | null>(null);
-	let created = $state<CreatedInvite | null>(null);
-	let copied = $state(false);
-
-	async function load() {
-		loading = true;
-		loadError = null;
-		try {
-			overview = await listPeople();
-		} catch (err) {
-			loadError = err instanceof Error ? err.message : 'Unable to load people.';
-		} finally {
-			loading = false;
-		}
-	}
-
-	async function handleInvite(event: SubmitEvent) {
-		event.preventDefault();
-		if (submitting) return;
-		formError = null;
-		const cleanName = displayName.trim();
-		if (!cleanName) {
-			formError = 'Enter a name for the person you want to invite.';
-			return;
-		}
-		submitting = true;
-		try {
-			created = await createInvite({
-				displayName: cleanName,
-				role,
-				grants: [],
-				expiresInHours: 72
-			});
-			displayName = '';
-			copied = false;
-			await load();
-		} catch (err) {
-			formError = err instanceof Error ? err.message : 'Unable to create invitation.';
-		} finally {
-			submitting = false;
-		}
-	}
-
-	function inviteUrl(invite: CreatedInvite): string {
-		if (typeof window === 'undefined') return invite.path;
-		return new URL(invite.path, window.location.origin).toString();
-	}
-
-	async function copyLink() {
-		if (!created) return;
-		try {
-			await navigator.clipboard.writeText(inviteUrl(created));
-			copied = true;
-		} catch {
-			copied = false;
-		}
-	}
+	let { invitations }: { invitations: WelcomeInvites } = $props();
+	const directory = $derived(invitations.directory);
+	let copied = $state('');
+	let copyError = $state('');
 
 	onMount(() => {
-		void load();
+		const controller = new AbortController();
+		void invitations.load(controller.signal);
+		return () => controller.abort();
 	});
+
+	async function copy(id: string, url: string) {
+		copyError = '';
+		try {
+			await navigator.clipboard.writeText(url);
+			copied = id;
+		} catch {
+			copyError = 'Select the link and copy it manually.';
+		}
+	}
 </script>
 
-<div class="flex flex-col gap-4">
-	<div>
-		<h2 class="m-0 text-lg font-semibold text-text-primary">Invite people</h2>
-		<p class="mt-1 mb-0 text-[13px] text-text-secondary">
-			Create a single-use invite link, or skip this step if only you use this server.
-		</p>
-	</div>
-
-	{#if loading}
-		<div class="flex justify-center py-6"><Spinner /></div>
-	{:else if loadError}
-		<p
-			class="m-0 rounded border border-danger/30 bg-danger/10 p-3 text-xs text-danger"
-			role="alert"
-		>
-			{loadError}
-		</p>
-	{:else}
-		<form
-			onsubmit={handleInvite}
-			class="flex flex-col gap-3 rounded-lg border border-border-primary bg-surface-primary p-3.5"
-		>
-			<div class="grid gap-2.5 sm:grid-cols-2">
-				<label class="flex flex-col gap-1 text-xs text-text-secondary">
-					<span>Name</span>
-					<input
-						type="text"
-						bind:value={displayName}
-						placeholder="Sam Patel"
-						class="h-8 rounded border border-border-primary bg-surface-secondary px-2.5 text-[13px] text-text-primary focus:border-accent focus:outline-none"
-					/>
-				</label>
-				<label class="flex flex-col gap-1 text-xs text-text-secondary">
-					<span>Role</span>
-					<select
-						bind:value={role}
-						class="h-8 rounded border border-border-primary bg-surface-secondary px-2 text-[13px] text-text-primary focus:border-accent focus:outline-none"
-					>
-						<option value="member">Member</option>
-						<option value="owner">Owner</option>
-					</select>
-				</label>
-			</div>
-			<div class="flex items-center justify-between gap-2">
-				<span class="text-xs text-text-muted">
-					{#if overview}
-						{overview.people.length}
-						{overview.people.length === 1 ? 'account' : 'accounts'} on this server
-					{/if}
+<h1 tabindex="-1">Invite people</h1>
+{#if directory.kind === 'ready'}
+	<ul
+		class="mb-4 max-h-52 list-none divide-y divide-border-secondary overflow-y-auto rounded-lg border border-border-primary p-0 text-[13px]"
+	>
+		{#each directory.overview.people as person (person.username)}
+			<li class="flex min-h-11 items-center gap-2 px-3">
+				<span class="flex-1 truncate font-medium" title={person.username}>
+					{person.displayName}
 				</span>
-				<Button type="submit" size="sm" disabled={submitting}>
-					<UserPlus size={14} />
-					{submitting ? 'Creating…' : 'Create invite'}
-				</Button>
-			</div>
-			{#if formError}
-				<p class="m-0 text-xs text-danger" role="alert">{formError}</p>
-			{/if}
-		</form>
-
-		{#if created}
-			<div
-				class="flex flex-col gap-2 rounded-lg border border-border-primary bg-surface-primary p-3"
-			>
-				<div class="text-xs font-medium text-text-primary">
-					Invite link for {created.invite.displayName} (expires in 72 hours)
-				</div>
-				<div class="flex items-center gap-2">
-					<input
-						type="text"
-						readonly
-						value={inviteUrl(created)}
-						aria-label="Invitation link"
-						class="h-8 min-w-0 flex-1 rounded border border-border-secondary bg-surface-secondary px-2 text-xs text-text-secondary"
-					/>
-					<Button variant="secondary" size="sm" onclick={copyLink}>
-						{#if copied}
-							<Check size={14} />
-							Copied
-						{:else}
-							<Copy size={14} />
-							Copy
-						{/if}
+				{#if person.nasMapped}<span class="text-xs text-text-muted">NAS</span>{/if}
+				<span class="text-xs text-text-secondary">
+					{person.role === 'owner' ? 'Owner' : 'Member'}
+				</span>
+			</li>
+		{/each}
+		{#each directory.overview.unprovisionedNas as mapping (mapping.username)}
+			{@const pending =
+				directory.overview.invites.some(
+					(i) => i.username === mapping.username && i.status === 'pending'
+				) || invitations.created.some((i) => i.invite.username === mapping.username)}
+			<li class="flex min-h-11 items-center gap-2 px-3">
+				<span class="flex-1 truncate font-medium" title={mapping.username}>{mapping.username}</span>
+				<span class="text-xs text-text-muted">NAS{mapping.role === 'owner' ? ' · Owner' : ''}</span>
+				{#if pending}
+					<span class="text-xs text-text-secondary">Invited</span>
+				{:else}
+					<Button
+						size="sm"
+						variant="secondary"
+						disabled={invitations.busy}
+						onclick={() => invitations.invite(mapping)}
+					>
+						Invite
 					</Button>
-				</div>
-			</div>
-		{/if}
-	{/if}
+				{/if}
+			</li>
+		{/each}
+	</ul>
+{:else if directory.kind === 'error'}
+	<div class="mb-3 flex items-center justify-between gap-2">
+		<p role="alert" class="text-sm text-danger">{directory.message}</p>
+		<Button variant="secondary" size="sm" onclick={() => invitations.load()}>Retry</Button>
+	</div>
+{/if}
 
-	<p class="m-0 text-xs text-text-muted">
-		Folder-level permissions and accounts can be configured anytime in Settings → Account → People.
-	</p>
+<form
+	class="flex items-center gap-2"
+	onsubmit={(event) => {
+		event.preventDefault();
+		void invitations.invite();
+	}}
+>
+	<input
+		aria-label="Name"
+		placeholder="Name"
+		required
+		bind:value={invitations.name}
+		disabled={invitations.busy}
+		class="h-8 min-w-0 flex-1 rounded border border-border-primary bg-surface-primary px-2.5 text-[13px] focus:border-accent focus:outline-none"
+	/>
+	<select
+		aria-label="Role"
+		bind:value={invitations.role}
+		disabled={invitations.busy}
+		class="h-8 rounded border border-border-primary bg-surface-primary px-2 text-[13px]"
+	>
+		<option value="member">Member</option>
+		<option value="owner">Owner</option>
+	</select>
+	<Button type="submit" disabled={invitations.busy || !invitations.name.trim()}>Invite</Button>
+</form>
+{#if invitations.error || copyError}
+	<p class="mt-2 text-xs text-danger" role="alert">{invitations.error || copyError}</p>
+{/if}
+
+<div aria-live="polite">
+	{#each invitations.created as { invite, path } (invite.id)}
+		{@const url = new URL(path, window.location.origin).href}
+		<div class="mt-3 flex items-center gap-2 rounded-lg border border-border-primary px-3 py-2">
+			<label class="min-w-0 flex-1">
+				<span class="block truncate text-[13px] font-medium">{invite.displayName}</span>
+				<input
+					readonly
+					value={url}
+					onfocus={(event) => event.currentTarget.select()}
+					aria-label="Invitation link for {invite.displayName}"
+					class="block h-5 w-full min-w-0 bg-transparent text-xs text-text-muted"
+				/>
+			</label>
+			<Button variant="secondary" size="sm" onclick={() => copy(invite.id, url)}>
+				{#if copied === invite.id}<Check size={14} /> Copied{:else}<Copy size={14} /> Copy{/if}
+			</Button>
+		</div>
+	{/each}
 </div>

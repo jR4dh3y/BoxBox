@@ -198,11 +198,10 @@
 		{#if actions}
 			{@render actions()}
 		{:else}
-			<!-- On the web, + always offers Add location; a desktop window has none. -->
 			<button
 				type="button"
 				class={navBtnClass}
-				disabled={!canCreate && uploadDisabled && isLocalDesktop()}
+				disabled={!canCreate && uploadDisabled}
 				onclick={openAddMenu}
 				title="New or upload"
 				aria-haspopup="menu"

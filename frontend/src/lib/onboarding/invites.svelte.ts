@@ -1,0 +1,71 @@
+import {
+	createInvite,
+	listPeople,
+	type CreatedInvite,
+	type NASMapping,
+	type PeopleOverviewResponse,
+	type UserRole
+} from '#lib/api/people.js';
+
+type Directory =
+	| { kind: 'loading' }
+	| { kind: 'error'; message: string }
+	| { kind: 'ready'; overview: PeopleOverviewResponse };
+
+// The server returns a link only once. Keep links in memory for the life of this wizard.
+export class WelcomeInvites {
+	directory = $state<Directory>({ kind: 'loading' });
+	created = $state<CreatedInvite[]>([]);
+	busy = $state(false);
+	error = $state('');
+	name = $state('');
+	role = $state<UserRole>('member');
+
+	async load(signal?: AbortSignal) {
+		this.directory = { kind: 'loading' };
+		try {
+			const overview = await listPeople(signal);
+			if (!signal?.aborted) this.directory = { kind: 'ready', overview };
+		} catch (err) {
+			if (!signal?.aborted)
+				this.directory = {
+					kind: 'error',
+					message: err instanceof Error ? err.message : 'Unable to load people.'
+				};
+		}
+	}
+
+	async invite(mapping?: NASMapping) {
+		if (this.busy) return;
+		const displayName = mapping?.username ?? this.name.trim();
+		if (!displayName) return;
+		this.busy = true;
+		this.error = '';
+		try {
+			const link = await createInvite({
+				username: mapping?.username,
+				displayName,
+				role: mapping?.role ?? this.role,
+				grants: [],
+				expiresInHours: 72
+			});
+			// The API replaces a pending link for the same recipient.
+			this.created = [
+				...this.created.filter(({ invite }) =>
+					mapping
+						? invite.username !== mapping.username
+						: invite.username || invite.displayName.toLowerCase() !== displayName.toLowerCase()
+				),
+				link
+			];
+			if (!mapping) {
+				this.name = '';
+				this.role = 'member';
+			}
+		} catch (err) {
+			this.error = err instanceof Error ? err.message : 'Unable to create invitation.';
+		} finally {
+			this.busy = false;
+		}
+	}
+}

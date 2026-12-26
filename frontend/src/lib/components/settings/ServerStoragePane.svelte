@@ -22,7 +22,7 @@
 		removeStorageMount,
 		rescanStorage,
 		updateTrashPolicy,
-		type MountStatus,
+		statusLabel,
 		type StorageOverview,
 		type StorageRootInfo,
 		type StorageSubfolderEntry,
@@ -189,19 +189,6 @@
 			actionError = err instanceof Error ? err.message : 'Unable to save Trash policy.';
 		} finally {
 			savingPolicy = false;
-		}
-	}
-
-	function statusLabel(status: MountStatus): string {
-		switch (status) {
-			case 'available':
-				return 'Available';
-			case 'read_only':
-				return 'Read only';
-			case 'permission_denied':
-				return 'Permission denied';
-			default:
-				return 'Unavailable';
 		}
 	}
 

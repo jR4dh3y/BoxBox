@@ -4,7 +4,6 @@
 	import { resolve } from '$app/paths';
 	import { Folder } from 'lucide-svelte';
 	import { Button, Spinner } from '#lib/components/ui/index.js';
-	import PicoLogo from '#lib/components/PicoLogo.svelte';
 	import { inspectInvite, redeemInvite, type InvitePreview } from '#lib/api/people.js';
 	import { authStore } from '#lib/stores/auth.svelte.js';
 	import { accountStore } from '#lib/stores/account.svelte.js';
@@ -62,8 +61,7 @@
 			});
 			accountStore.teardownClientState();
 			authStore.adoptActiveSession();
-			await accountStore.load();
-			await goto(resolve('browse'));
+			await goto(resolve('welcome'), { replace: true });
 		} catch (err) {
 			submitError = err instanceof Error ? err.message : 'Unable to complete invitation.';
 		} finally {
@@ -77,7 +75,7 @@
 		class="w-full max-w-md rounded-lg border border-border-secondary bg-surface-secondary p-6 shadow-sm"
 	>
 		<div class="mb-4 flex items-center gap-2.5">
-			<PicoLogo size="sm" />
+			<img src="/logo-boxbox-3d.svg" alt="" width="42" height="30" />
 			<div>
 				<h1 class="m-0 text-base font-semibold text-text-primary">BoxBox invitation</h1>
 				{#if view.kind === 'ready'}

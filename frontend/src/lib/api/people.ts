@@ -179,7 +179,13 @@ export interface ConfigConflict {
 	message: string;
 }
 
+export interface NASMapping {
+	username: string;
+	role: UserRole;
+}
+
 export interface PeopleOverviewResponse {
+	unprovisionedNas: NASMapping[];
 	people: PersonSummary[];
 	invites: InviteSummary[];
 	ownerMigration: OwnerMigrationStatus;
@@ -213,6 +219,7 @@ export async function listPeople(signal?: AbortSignal): Promise<PeopleOverviewRe
 	const raw = await apiRequest<PeopleOverviewResponse>('/people', { signal });
 	return {
 		...raw,
+		unprovisionedNas: Array.isArray(raw.unprovisionedNas) ? raw.unprovisionedNas : [],
 		people: Array.isArray(raw.people)
 			? raw.people.map((p) => ({ ...p, grants: Array.isArray(p.grants) ? p.grants : [] }))
 			: [],
@@ -322,7 +329,9 @@ export async function listShareRecipients(
 	const raw = await apiRequest<{ people: ShareRecipientOption[] }>('/people/recipients', {
 		signal
 	});
-	return { people: Array.isArray(raw.people) ? raw.people : [] };
+	return {
+		people: Array.isArray(raw.people) ? raw.people : []
+	};
 }
 
 export async function listSharedWithMe(

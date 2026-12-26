@@ -1,9 +1,13 @@
 <script lang="ts">
-	import { ChevronLeft, Copy, RefreshCw } from 'lucide-svelte';
+	import { ChevronLeft, Copy } from 'lucide-svelte';
 	import { Button, Spinner } from '#lib/components/ui/index.js';
-	import { diagnoseMissingDrive, type MissingDriveDiagnostic } from '#lib/api/storage.js';
+	import {
+		diagnoseMissingDrive,
+		statusLabel,
+		type MissingDriveDiagnostic
+	} from '#lib/api/storage.js';
 
-	let { onback }: { onback: () => void } = $props();
+	let { onback }: { onback?: () => void } = $props();
 
 	let expectedPath = $state('/media/drive');
 	let hostPath = $state('');
@@ -43,40 +47,28 @@
 			// Ignore clipboard failures in restricted environments.
 		}
 	}
-
-	function statusBadge(status: MissingDriveDiagnostic['pathStatus']): string {
-		switch (status) {
-			case 'available':
-				return 'Available';
-			case 'read_only':
-				return 'Read only';
-			case 'permission_denied':
-				return 'Permission denied';
-			default:
-				return 'Unavailable';
-		}
-	}
 </script>
 
-<div class="flex flex-col gap-3 py-1">
-	<div class="flex items-center gap-2 border-b border-border-secondary pb-2">
-		<button
-			type="button"
-			class="flex h-7 w-7 cursor-pointer items-center justify-center rounded text-text-secondary hover:bg-surface-elevated hover:text-text-primary focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none"
-			aria-label="Back to Server storage"
-			onclick={onback}
-		>
-			<ChevronLeft size={16} />
-		</button>
-		<h3 class="m-0 text-sm font-medium text-text-primary">Missing a drive?</h3>
-	</div>
+<div class="flex min-w-0 flex-col gap-3 py-1 wrap-anywhere">
+	{#if onback}
+		<div class="flex items-center gap-2 border-b border-border-secondary pb-2">
+			<button
+				type="button"
+				class="flex h-7 w-7 cursor-pointer items-center justify-center rounded text-text-secondary hover:bg-surface-elevated hover:text-text-primary focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none"
+				aria-label="Back to Server storage"
+				onclick={onback}
+			>
+				<ChevronLeft size={16} />
+			</button>
+			<h3 class="m-0 text-sm font-medium text-text-primary">Missing a drive?</h3>
+		</div>
 
-	<p class="m-0 text-xs text-text-secondary">
-		Tell BoxBox where you expect the folder to appear. BoxBox checks permissions and mount
-		visibility as its own runtime identity and never modifies host files or asks for privileged
-		credentials or a Docker socket.
-	</p>
-
+		<p class="m-0 text-xs text-text-secondary">
+			Tell BoxBox where you expect the folder to appear. BoxBox checks permissions and mount
+			visibility as its own runtime identity and never modifies host files or asks for privileged
+			credentials or a Docker socket.
+		</p>
+	{/if}
 	<form
 		class="flex flex-col gap-2.5 rounded border border-border-secondary p-3"
 		onsubmit={(event) => {
@@ -84,33 +76,33 @@
 			void runCheck();
 		}}
 	>
-		<label class="flex flex-col gap-1 text-xs text-text-secondary">
+		<label class="flex min-w-0 flex-col gap-1 text-xs text-text-secondary">
 			<span>Where do you expect this folder inside BoxBox?</span>
 			<input
 				type="text"
 				required
 				placeholder="/media/external-drive"
 				bind:value={expectedPath}
-				class="h-8 rounded border border-border-primary bg-surface-secondary px-2.5 text-[13px] text-text-primary focus:border-accent focus:outline-none"
+				class="h-8 min-w-0 rounded border border-border-primary bg-surface-secondary px-2.5 text-[13px] text-text-primary focus:border-accent focus:outline-none"
 			/>
 		</label>
 		<div class="grid gap-2.5 sm:grid-cols-2">
-			<label class="flex flex-col gap-1 text-xs text-text-secondary">
+			<label class="flex min-w-0 flex-col gap-1 text-xs text-text-secondary">
 				<span>Host path (optional, if different)</span>
 				<input
 					type="text"
 					placeholder="/mnt/storage/photos"
 					bind:value={hostPath}
-					class="h-8 rounded border border-border-primary bg-surface-secondary px-2.5 text-[13px] text-text-primary focus:border-accent focus:outline-none"
+					class="h-8 min-w-0 rounded border border-border-primary bg-surface-secondary px-2.5 text-[13px] text-text-primary focus:border-accent focus:outline-none"
 				/>
 			</label>
-			<label class="flex flex-col gap-1 text-xs text-text-secondary">
+			<label class="flex min-w-0 flex-col gap-1 text-xs text-text-secondary">
 				<span>Display name (optional)</span>
 				<input
 					type="text"
 					placeholder="Photos"
 					bind:value={mountName}
-					class="h-8 rounded border border-border-primary bg-surface-secondary px-2.5 text-[13px] text-text-primary focus:border-accent focus:outline-none"
+					class="h-8 min-w-0 rounded border border-border-primary bg-surface-secondary px-2.5 text-[13px] text-text-primary focus:border-accent focus:outline-none"
 				/>
 			</label>
 		</div>
@@ -131,17 +123,11 @@
 
 	{#if result}
 		<div class="flex flex-col gap-3 rounded border border-border-secondary p-3">
-			<div class="flex flex-wrap items-center justify-between gap-2">
-				<div>
-					<div class="text-[13px] font-medium text-text-primary">
-						{result.expectedPath} · {statusBadge(result.pathStatus)}
-					</div>
-					<div class="text-xs text-text-secondary">Checked as {result.checkedAs}</div>
+			<div>
+				<div class="text-[13px] font-medium text-text-primary">
+					{result.expectedPath} · {statusLabel(result.pathStatus)}
 				</div>
-				<Button variant="secondary" size="sm" disabled={loading} onclick={() => void runCheck()}>
-					<RefreshCw size={13} />
-					Recheck
-				</Button>
+				<div class="text-xs text-text-secondary">Checked as {result.checkedAs}</div>
 			</div>
 
 			<div class="flex flex-col gap-2">

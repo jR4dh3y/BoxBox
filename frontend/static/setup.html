@@ -8,268 +8,167 @@
 		<link rel="icon" type="image/png" sizes="32x32" href="/favicon-32x32.png" />
 		<link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png" />
 		<title>Welcome to BoxBox</title>
+		<link rel="stylesheet" href="/welcome.css" />
 		<style>
-			:root {
-				color-scheme: dark light;
-				--bg: #171717;
-				--surface: #212121;
-				--surface-field: #1a1a1a;
-				--border: #303030;
-				--border-subtle: #272727;
-				--focus: #4a9eff;
-				--text: #ededed;
-				--text-secondary: #a1a1a1;
-				--text-muted: #787878;
-				--danger: #ef4444;
-				--accent: #2f6fcf;
-				--accent-hover: #3b7de0;
-			}
-			@media (prefers-color-scheme: light) {
-				:root {
-					--bg: #f5f5f5;
-					--surface: #ffffff;
-					--surface-field: #fafafa;
-					--border: #e0e0e0;
-					--border-subtle: #ececec;
-					--focus: #2563eb;
-					--text: #171717;
-					--text-secondary: #525252;
-					--text-muted: #737373;
-					--danger: #dc2626;
-					--accent: #2563eb;
-					--accent-hover: #1d4ed8;
-				}
-			}
 			* {
 				box-sizing: border-box;
 			}
-			body {
-				margin: 0;
-				min-height: 100dvh;
-				display: flex;
-				align-items: center;
-				justify-content: center;
-				padding: 24px 16px;
-				background: var(--bg);
-				color: var(--text);
-				font:
-					14px/1.5 ui-sans-serif,
-					system-ui,
-					-apple-system,
-					BlinkMacSystemFont,
-					'Segoe UI',
-					sans-serif;
+			.welcome:has(#intro:not([hidden])) {
+				display: grid;
+				place-items: center;
+				padding-block: 24px;
 			}
-			.shell {
-				width: 100%;
-				max-width: 440px;
-				border: 1px solid var(--border);
-				border-radius: 12px;
-				background: var(--surface);
-				padding: 32px 28px 28px;
-				box-shadow: 0 20px 50px rgba(0, 0, 0, 0.25);
+			#intro {
+				position: relative;
+				isolation: isolate;
+				text-align: center;
+				--direction: -18px;
 			}
-			.logo {
-				width: 48px;
-				height: 48px;
+			#intro::before {
+				content: '';
+				position: absolute;
+				inset: -120px 0 -40px;
+				z-index: -1;
+				background: radial-gradient(ellipse, rgb(60 140 255 / 18%), transparent 69%);
+				filter: blur(28px);
+				animation: breathe 5s ease-in-out infinite alternate;
+			}
+			#intro img {
+				width: 124px;
 				display: block;
+				margin: auto;
+				animation: float 5s ease-in-out infinite;
 			}
-			.steps {
-				display: flex;
-				align-items: center;
-				gap: 6px;
-				margin-bottom: 20px;
-			}
-			.dot {
-				height: 4px;
-				flex: 1;
-				border-radius: 999px;
-				background: var(--border);
-			}
-			.dot.active {
-				background: var(--accent);
-			}
-			.step-label {
-				font-size: 12px;
-				color: var(--text-muted);
-				margin: 0 0 6px;
-			}
-			h1 {
-				margin: 0;
-				font-size: 22px;
-				line-height: 1.25;
+			#intro h1 {
+				margin: 22px 0 30px;
+				font-size: clamp(24px, 7vw, 32px);
+				line-height: 1.2;
+				letter-spacing: -0.04em;
 				font-weight: 600;
-				letter-spacing: -0.01em;
 			}
-			.subtitle {
-				margin: 8px 0 0;
-				font-size: 13px;
-				color: var(--text-secondary);
+			#start {
+				height: 40px;
+				padding: 0 28px;
+				font-size: 14px;
+				box-shadow:
+					0 4px 14px rgb(31 100 220 / 20%),
+					inset 0 1px rgb(255 255 255 / 16%);
 			}
-			.intro-head {
-				display: flex;
-				flex-direction: column;
-				align-items: flex-start;
-				gap: 14px;
-				margin-bottom: 24px;
+			@keyframes float {
+				50% {
+					transform: perspective(500px) translateY(-6px) rotateY(-8deg);
+				}
 			}
-			.list {
-				margin: 0 0 24px;
-				padding: 14px 16px;
-				list-style: none;
-				border: 1px solid var(--border-subtle);
-				border-radius: 8px;
-				background: var(--surface-field);
-				display: flex;
-				flex-direction: column;
-				gap: 8px;
-				font-size: 13px;
-				color: var(--text-secondary);
+			@keyframes breathe {
+				from {
+					opacity: 0.5;
+				}
 			}
-			.list li {
-				display: flex;
-				align-items: center;
-				gap: 10px;
-			}
-			.num {
-				width: 20px;
-				height: 20px;
-				border-radius: 999px;
-				border: 1px solid var(--border);
-				display: inline-flex;
-				align-items: center;
-				justify-content: center;
-				font-size: 11px;
-				font-weight: 600;
-				color: var(--text);
-				flex-shrink: 0;
-			}
-			.fields {
-				margin-top: 20px;
+			.fields,
+			.field {
 				display: flex;
 				flex-direction: column;
 				gap: 12px;
 			}
 			.field {
-				display: flex;
-				flex-direction: column;
 				gap: 5px;
 			}
-			.field[hidden] {
-				display: none;
-			}
 			label {
-				font-size: 12px;
+				font-size: 13px;
 				font-weight: 500;
-				color: var(--text-secondary);
+				color: var(--color-text-secondary);
 			}
 			input {
 				width: 100%;
 				height: 38px;
-				border: 1px solid var(--border);
-				border-radius: 6px;
-				background: var(--surface-field);
-				color: var(--text);
+				border: 1px solid var(--color-border-primary);
+				border-radius: 7px;
+				background: var(--color-surface-primary);
+				color: inherit;
 				padding: 0 12px;
 				font: inherit;
-				font-size: 13px;
+				transition:
+					border-color 150ms,
+					box-shadow 150ms;
 			}
 			input:focus {
 				outline: none;
-				border-color: var(--focus);
+				border-color: var(--color-accent);
+				box-shadow: 0 0 0 3px rgb(60 140 255 / 15%);
 			}
 			.fields.bad input {
-				border-color: var(--danger);
+				border-color: var(--color-danger);
 			}
 			.hint {
 				margin: 0;
-				font-size: 11px;
-				color: var(--text-muted);
+				font-size: 12px;
+				color: var(--color-text-muted);
 			}
 			.alert {
-				min-height: 18px;
 				margin: 12px 0 0;
-				font-size: 12px;
-				color: var(--danger);
+				font-size: 13px;
+				color: var(--color-danger);
 			}
-			.actions {
-				margin-top: 16px;
-				display: flex;
-				align-items: center;
-				justify-content: flex-end;
-				gap: 8px;
-			}
-			.actions.spread {
-				justify-content: space-between;
+			.alert:empty,
+			[hidden] {
+				display: none !important;
 			}
 			button {
-				height: 36px;
-				padding: 0 16px;
-				border-radius: 6px;
 				border: 1px solid transparent;
-				font: inherit;
-				font-size: 13px;
-				font-weight: 500;
+				border-radius: 8px;
+				font:
+					500 13px system-ui,
+					sans-serif;
 				cursor: pointer;
 				transition:
-					background 120ms ease,
-					opacity 120ms ease;
+					background 150ms,
+					transform 150ms;
 			}
 			button.primary {
-				background: var(--accent);
-				color: #ffffff;
+				background: var(--color-accent-solid);
+				color: white;
 			}
-			button.primary:hover:not(:disabled) {
-				background: var(--accent-hover);
+			button.primary:enabled:hover {
+				background: var(--color-accent-solid-hover);
+				transform: translateY(-1px);
 			}
 			button.secondary {
 				background: transparent;
-				border-color: var(--border);
-				color: var(--text-secondary);
+				border-color: var(--color-border-primary);
+				color: var(--color-text-secondary);
 			}
-			button.secondary:hover:not(:disabled) {
-				color: var(--text);
+			button.secondary:enabled:hover {
+				background: var(--color-surface-tertiary);
 			}
 			button:disabled {
 				opacity: 0.55;
 				cursor: default;
 			}
-			[hidden] {
-				display: none !important;
-			}
 		</style>
 	</head>
-	<body>
-		<main class="shell">
-			<section id="intro">
-				<div class="intro-head">
-					<img class="logo" src="/logo-boxbox-3d.svg" alt="BoxBox" />
-					<div>
-						<h1>Welcome to BoxBox</h1>
-						<p class="subtitle">Set up your server in a few quick steps.</p>
-					</div>
-				</div>
-				<ul class="list">
-					<li><span class="num">1</span>Create your owner account</li>
-					<li><span class="num">2</span>Review or add server storage</li>
-					<li><span class="num">3</span>Invite people (optional)</li>
-					<li><span class="num">4</span>Download the desktop app (optional)</li>
-				</ul>
-				<div class="actions">
-					<button type="button" class="primary" id="start" disabled>Get started</button>
-				</div>
+	<body class="welcome">
+		<main>
+			<section id="intro" class="welcome-slide">
+				<img src="/logo-boxbox-3d.svg" alt="" />
+				<h1>Welcome to BoxBox</h1>
+				<button type="button" class="primary" id="start" disabled>Get started</button>
 			</section>
 
-			<form id="setup" method="post" hidden>
-				<div class="steps" aria-hidden="true">
-					<span class="dot active"></span>
-					<span class="dot"></span>
-					<span class="dot"></span>
-					<span class="dot"></span>
+			<form id="setup" class="welcome-card welcome-slide" method="post" hidden>
+				<div
+					class="welcome-progress"
+					role="progressbar"
+					aria-label="Setup"
+					aria-valuenow="1"
+					aria-valuemin="0"
+					aria-valuemax="4"
+				>
+					<span class="active current"></span>
+					<span></span>
+					<span></span>
+					<span></span>
 				</div>
-				<p class="step-label">Step 1 of 4</p>
 				<h1>Create owner account</h1>
-				<p class="subtitle">This account manages storage and people on this server.</p>
 
 				<div class="fields" id="fields">
 					<div class="field">
@@ -313,18 +212,20 @@
 							name="token"
 							autocomplete="one-time-code"
 							spellcheck="false"
-							placeholder="From server log or BOXBOX_SETUP_TOKEN"
+							aria-describedby="token-hint"
 						/>
-						<p class="hint">Found as <code>setup_token</code> in the BoxBox server log.</p>
+						<p class="hint" id="token-hint">
+							Found as <code>setup_token</code> in the BoxBox server log.
+						</p>
 					</div>
 				</div>
 
 				<p class="alert" id="alert" role="alert"></p>
 
-				<div class="actions spread">
+				<footer>
 					<button type="button" class="secondary" id="back">Back</button>
 					<button type="submit" class="primary" id="save" disabled>Continue</button>
-				</div>
+				</footer>
 			</form>
 		</main>
 		<script>
@@ -391,8 +292,7 @@
 					tokenRequired = config.setup.tokenRequired === true;
 					if (tokenRequired) tokenRow.hidden = false;
 					startBtn.disabled = false;
-					save.disabled = false;
-					startBtn.focus();
+					backBtn.disabled = save.disabled = false;
 				})
 				.catch(() => {
 					intro.hidden = true;
@@ -411,7 +311,7 @@
 					show(problem);
 					return;
 				}
-				save.disabled = true;
+				backBtn.disabled = save.disabled = true;
 				show('');
 				fetch('/api/v1/auth/setup', {
 					method: 'POST',
@@ -435,11 +335,11 @@
 							return;
 						}
 						show(body && body.error ? body.error : 'Setup failed');
-						save.disabled = false;
+						backBtn.disabled = save.disabled = false;
 					})
 					.catch(() => {
 						show('Setup failed');
-						save.disabled = false;
+						backBtn.disabled = save.disabled = false;
 					});
 			});
 		</script>
