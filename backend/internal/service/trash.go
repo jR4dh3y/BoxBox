@@ -312,10 +312,11 @@ func (t *TrashService) MoveToTrash(ctx context.Context, username string, paths [
 			StoredInDataDir: storedInDataDir,
 		}
 		// Persist the new index record BEFORE deleting any older items so a failed save never
-		// erases older recoverable Trash items; roll back the new move on save failure.
+		// erases older recoverable Trash items; roll back the new move on save failure without
+		// replacing any concurrently recreated file.
 		if saveErr := t.saveIndexLocked(); saveErr != nil {
 			delete(t.items, id)
-			if rollbackErr := movePathAcrossFS(payloadFS, ufs, payloadPath, realPath); rollbackErr != nil {
+			if rollbackErr := movePathNoReplace(payloadFS, ufs, payloadPath, realPath); rollbackErr != nil {
 				log.Error().Err(rollbackErr).Str("path", clean).Msg("Failed to roll back Trash move after index save error")
 			}
 			t.mu.Unlock()
@@ -324,22 +325,23 @@ func (t *TrashService) MoveToTrash(ctx context.Context, username string, paths [
 		purged, _ := t.purgeExpiredLocked()
 		evicted, withinBudget, _ := t.enforceMountBudgetLocked(mp.Name, policy, 0, id)
 		if !withinBudget {
-			// Older items could not be evicted to make room; roll back the new move and report
-			// RecoveryUnavailable rather than silently losing the newly trashed item.
-			delete(t.items, id)
-			if rollbackErr := movePathAcrossFS(payloadFS, ufs, payloadPath, realPath); rollbackErr != nil {
-				log.Error().Err(rollbackErr).Str("path", clean).Msg("Failed to roll back Trash move after budget eviction failure")
+			// Older items could not be evicted to make room; roll back without replacing any
+			// concurrently recreated path, and keep the recovery entry indexed if rollback fails.
+			if rollbackErr := movePathNoReplace(payloadFS, ufs, payloadPath, realPath); rollbackErr == nil {
+				delete(t.items, id)
+				if rbSaveErr := t.saveIndexLocked(); rbSaveErr != nil {
+					log.Warn().Err(rbSaveErr).Str("mount", mp.Name).Msg("Could not persist Trash index after budget rollback")
+				}
+				t.mu.Unlock()
+				res.RecoveryUnavailable = append(res.RecoveryUnavailable, model.TrashUnavailableOp{
+					Path:   clean,
+					Size:   size,
+					Reason: fmt.Sprintf("Older Trash items on %s could not be evicted to free %s within the %s budget. Confirm permanent deletion to remove this item.", mp.Name, formatHumanBytes(size), formatHumanBytes(policy.MaxBytes)),
+				})
+				continue
+			} else {
+				log.Warn().Err(rollbackErr).Str("path", clean).Msg("Could not roll back Trash move after budget eviction failure; keeping Trash record")
 			}
-			if rbSaveErr := t.saveIndexLocked(); rbSaveErr != nil {
-				log.Warn().Err(rbSaveErr).Str("mount", mp.Name).Msg("Could not persist Trash index after budget rollback")
-			}
-			t.mu.Unlock()
-			res.RecoveryUnavailable = append(res.RecoveryUnavailable, model.TrashUnavailableOp{
-				Path:   clean,
-				Size:   size,
-				Reason: fmt.Sprintf("Older Trash items on %s could not be evicted to free %s within the %s budget. Confirm permanent deletion to remove this item.", mp.Name, formatHumanBytes(size), formatHumanBytes(policy.MaxBytes)),
-			})
-			continue
 		}
 		if purged || evicted {
 			if evictSaveErr := t.saveIndexLocked(); evictSaveErr != nil {
@@ -789,7 +791,7 @@ func movePathAcrossFS(srcFS, dstFS filesystem.FS, src, dst string) error {
 	if err != nil {
 		return err
 	}
-	if err := copyEntryPreservingLinks(srcFS, dstFS, src, dst, info); err != nil {
+	if err := copyEntryPreservingLinks(srcFS, dstFS, src, dst, info, false); err != nil {
 		_ = dstFS.RemoveAll(dst)
 		return err
 	}
@@ -799,7 +801,32 @@ func movePathAcrossFS(srcFS, dstFS filesystem.FS, src, dst string) error {
 	return srcFS.Remove(src)
 }
 
-func copyEntryPreservingLinks(srcFS, dstFS filesystem.FS, src, dst string, info fs.FileInfo) error {
+// movePathNoReplace moves src back to dst without ever overwriting an existing entry at dst.
+// Unlike movePathAcrossFS, it never removes a pre-existing dst on failure.
+func movePathNoReplace(srcFS, dstFS filesystem.FS, src, dst string) error {
+	if srcFS == dstFS {
+		err := srcFS.RenameNoReplace(src, dst)
+		if err == nil {
+			return nil
+		}
+		if errors.Is(err, fs.ErrExist) || errors.Is(err, os.ErrExist) {
+			return err
+		}
+	}
+	info, err := srcFS.Lstat(src)
+	if err != nil {
+		return err
+	}
+	if err := copyEntryPreservingLinks(srcFS, dstFS, src, dst, info, true); err != nil {
+		return err
+	}
+	if info.IsDir() {
+		return srcFS.RemoveAll(src)
+	}
+	return srcFS.Remove(src)
+}
+
+func copyEntryPreservingLinks(srcFS, dstFS filesystem.FS, src, dst string, info fs.FileInfo, noReplace bool) error {
 	mode := info.Mode()
 	switch {
 	case mode&os.ModeSymlink != 0:
@@ -809,38 +836,60 @@ func copyEntryPreservingLinks(srcFS, dstFS filesystem.FS, src, dst string, info 
 		}
 		return dstFS.Symlink(target, dst)
 	case info.IsDir():
-		return copyDirRecursive(srcFS, dstFS, src, dst, mode)
+		return copyDirRecursive(srcFS, dstFS, src, dst, mode, noReplace)
 	case mode.IsRegular():
-		return copySingleFile(srcFS, dstFS, src, dst, mode)
+		return copySingleFile(srcFS, dstFS, src, dst, mode, noReplace)
 	default:
 		return ErrInvalidOperation
 	}
 }
 
-func copySingleFile(srcFS, dstFS filesystem.FS, src, dst string, mode fs.FileMode) error {
+func copySingleFile(srcFS, dstFS filesystem.FS, src, dst string, mode fs.FileMode, noReplace bool) error {
 	in, err := srcFS.Open(src)
 	if err != nil {
 		return err
 	}
 	defer in.Close()
-	out, err := dstFS.OpenFile(dst, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, mode.Perm())
+	flags := os.O_WRONLY | os.O_CREATE | os.O_TRUNC
+	if noReplace {
+		flags = os.O_WRONLY | os.O_CREATE | os.O_EXCL
+	}
+	out, err := dstFS.OpenFile(dst, flags, mode.Perm())
 	if err != nil {
 		return err
 	}
 	_, copyErr := io.Copy(out, in)
 	closeErr := out.Close()
 	if copyErr != nil {
+		if noReplace {
+			_ = dstFS.Remove(dst)
+		}
 		return copyErr
 	}
-	return closeErr
+	if closeErr != nil {
+		if noReplace {
+			_ = dstFS.Remove(dst)
+		}
+		return closeErr
+	}
+	return nil
 }
 
-func copyDirRecursive(srcFS, dstFS filesystem.FS, src, dst string, mode fs.FileMode) error {
-	if err := dstFS.MkdirAll(dst, mode.Perm()|0o700); err != nil {
-		return err
+func copyDirRecursive(srcFS, dstFS filesystem.FS, src, dst string, mode fs.FileMode, noReplace bool) error {
+	if noReplace {
+		if err := dstFS.Mkdir(dst, mode.Perm()|0o700); err != nil {
+			return err
+		}
+	} else {
+		if err := dstFS.MkdirAll(dst, mode.Perm()|0o700); err != nil {
+			return err
+		}
 	}
 	entries, err := srcFS.ReadDir(src)
 	if err != nil {
+		if noReplace {
+			_ = dstFS.RemoveAll(dst)
+		}
 		return err
 	}
 	for _, entry := range entries {
@@ -848,9 +897,15 @@ func copyDirRecursive(srcFS, dstFS filesystem.FS, src, dst string, mode fs.FileM
 		d := filepath.Join(dst, entry.Name())
 		childInfo, err := srcFS.Lstat(s)
 		if err != nil {
+			if noReplace {
+				_ = dstFS.RemoveAll(dst)
+			}
 			return err
 		}
-		if err := copyEntryPreservingLinks(srcFS, dstFS, s, d, childInfo); err != nil {
+		if err := copyEntryPreservingLinks(srcFS, dstFS, s, d, childInfo, noReplace); err != nil {
+			if noReplace {
+				_ = dstFS.RemoveAll(dst)
+			}
 			return err
 		}
 	}
