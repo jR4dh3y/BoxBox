@@ -191,7 +191,7 @@ func main() {
 	log.Info().Msg("Share expiry cleanup started")
 	// Accounts change only with the configuration, so removed ones show at start.
 	// The local identity of dev and desktop mode is not an account.
-	if !localIdentity && !cfg.NeedsSetup() {
+	if !localIdentity && (!cfg.NeedsSetup() || app.auth.HasAccounts()) {
 		if err := app.recent.Prune(func(username string) bool {
 			return !configuredName(cfg, username) && (app.people == nil || !app.people.AccountExists(username))
 		}); err != nil {
@@ -392,7 +392,7 @@ func initializeServerWithResult(loadResult *config.LoadResult, devMode, desktopM
 	}
 
 	var setup *service.Setup
-	if cfg.NeedsSetup() && !devMode {
+	if cfg.NeedsSetup() && !authService.HasAccounts() && !devMode {
 		token, generated, err := service.SetupTokenFromEnvironment()
 		if err != nil {
 			return nil, err
@@ -435,6 +435,7 @@ func initializeServerWithResult(loadResult *config.LoadResult, devMode, desktopM
 			}
 			return nil, service.ErrNoFileAccess
 		}
+		trashService.SetUserFiles(userFiles)
 	}
 
 	systemService := service.NewSystemService()

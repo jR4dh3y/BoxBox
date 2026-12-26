@@ -1,10 +1,12 @@
 import { describe, it, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
 import { shelfStore } from './shelf.svelte.js';
+import { browseRequests } from '#lib/browse/requests.svelte.js';
 import { executeShelfTransfer } from '#lib/browse/shelfTransfer.js';
 
 describe('shelfStore', () => {
 	beforeEach(() => {
+		browseRequests.startSession();
 		shelfStore.resetForIdentitySwitch();
 	});
 

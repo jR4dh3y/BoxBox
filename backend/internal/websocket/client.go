@@ -171,6 +171,9 @@ func (c *Client) UserID() string {
 
 // Send sends a message to the client
 func (c *Client) Send(message []byte) bool {
+	if c.hub != nil {
+		return c.hub.sendToClient(c, message)
+	}
 	select {
 	case c.send <- message:
 		return true

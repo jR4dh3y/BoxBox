@@ -940,26 +940,43 @@ impl Workspace {
                 .background_executor()
                 .spawn(async move {
                     let mut trashed = Vec::new();
+                    let mut unavailable = Vec::new();
                     for item in &items {
                         if to_trash {
-                            trashed.push(api.move_to_trash(&item.path)?.id);
+                            match api.move_to_trash(&item.path) {
+                                Ok(entry) => trashed.push(entry.id),
+                                Err(err) => {
+                                    if let Some(unavail) = err.downcast_ref::<crate::api::RecoveryUnavailable>() {
+                                        unavailable.push((item.clone(), unavail.reason.clone()));
+                                    } else {
+                                        return Err(err);
+                                    }
+                                }
+                            }
                         } else {
                             api.delete(&item.path, true)?;
                         }
                     }
-                    Ok(trashed)
+                    Ok((trashed, unavailable))
                 })
                 .await;
 
             let _ = this.update(cx, |this, cx| {
-                let result = result.map(|trashed| {
+                let mut unavailable_for_confirm = Vec::new();
+                let result = result.map(|(trashed, unavailable)| {
                     if !trashed.is_empty() {
                         this.last_undo = Some(Undo::Trash { api: refresh_api.clone(), ids: trashed.clone() });
                         // The items leave the view, so say where they went and offer them back.
-                        let message = if count == 1 { "Moved 1 item to Trash".to_string() } else { format!("Moved {count} items to Trash") };
+                        let trashed_count = trashed.len();
+                        let message = if trashed_count == 1 {
+                            "Moved 1 item to Trash".to_string()
+                        } else {
+                            format!("Moved {trashed_count} items to Trash")
+                        };
                         let api = refresh_api.clone();
                         this.notify_with_action(crate::components::ToastKind::Success, message, "Undo", move |this, cx| this.undo_trash(api.clone(), trashed.clone(), cx), cx);
                     }
+                    unavailable_for_confirm = unavailable;
                 });
                 this.refresh_provider(refresh_api.clone(), cx);
                 if has_trash {
@@ -970,6 +987,20 @@ impl Workspace {
                     cx.notify();
                 } else {
                     this.finish_operation(generation, result, cx);
+                }
+                if !unavailable_for_confirm.is_empty() {
+                    let confirm_items: Vec<FileInfo> = unavailable_for_confirm.iter().map(|(item, _)| item.clone()).collect();
+                    let question = delete_question(confirm_items.iter().map(|item| item.name.as_str()));
+                    let body = unavailable_for_confirm
+                        .iter()
+                        .map(|(_, reason)| reason.as_str())
+                        .collect::<Vec<_>>()
+                        .join("\n");
+                    let confirm_api = refresh_api.clone();
+                    let confirm = Confirm::new(question, body, "Delete permanently", move |this, cx| {
+                        this.run_delete(target, confirm_api.clone(), confirm_items.clone(), true, cx);
+                    });
+                    this.ask(confirm, cx);
                 }
             });
         })

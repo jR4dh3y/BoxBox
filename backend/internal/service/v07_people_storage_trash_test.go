@@ -648,3 +648,170 @@ func TestV07OverlappingMountsConfigConflictsAndRescan(t *testing.T) {
 		t.Fatalf("sam must be denied ungranted parent mount AllStorage, got %v", err)
 	}
 }
+
+func TestV07ReviewSecurityFixes(t *testing.T) {
+	ctx := context.Background()
+	tmp := t.TempDir()
+	dataDir := filepath.Join(tmp, "data")
+	mediaDir := filepath.Join(tmp, "media")
+	publicDir := filepath.Join(mediaDir, "Public")
+	privateDir := filepath.Join(mediaDir, "Private")
+	teamDir := filepath.Join(mediaDir, "Team")
+	for _, d := range []string{dataDir, publicDir, privateDir, teamDir} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(privateDir, "secret.txt"), []byte("secret"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(teamDir, "doc.txt"), []byte("team"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	// Symlink inside editable Public pointing into view-only Private.
+	if err := os.Symlink(filepath.Join(privateDir, "secret.txt"), filepath.Join(publicDir, "jump.txt")); err != nil {
+		t.Fatal(err)
+	}
+	// Symlink pointing to filesystem root.
+	rootLink := filepath.Join(tmp, "root-link")
+	if err := os.Symlink(string(filepath.Separator), rootLink); err != nil {
+		t.Fatal(err)
+	}
+
+	fsys := filesystem.NewOsFS()
+	hash, err := bcrypt.GenerateFromPassword([]byte("owner-pass-123"), bcrypt.MinCost)
+	if err != nil {
+		t.Fatal(err)
+	}
+	users := map[string]string{"owner": string(hash)}
+	hub := websocket.NewHub()
+	reg, err := NewMountRegistry(fsys, MountRegistryConfig{
+		DataDir:        dataDir,
+		AllowRootMount: false,
+		DeclarativeMounts: []model.MountPoint{
+			{Name: "Media", Path: mediaDir, Kind: model.MountKindDrive},
+		},
+		MountSources: map[string]model.ConfigSource{"Media": model.ConfigSourceYAML},
+		Hub:          hub,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// 1. GUI mount via symlink resolving to "/" must be rejected.
+	if _, err := reg.AddGUIMount(ctx, model.MountPoint{Name: "RootEscape", Path: rootLink}); !errors.Is(err, ErrInvalidMountInput) {
+		t.Fatalf("expected ErrInvalidMountInput for symlink to /, got %v", err)
+	}
+
+	authSvc, err := NewAuthService(fsys, AuthServiceConfig{
+		Users:     users,
+		JWTSecret: "0123456789abcdef0123456789abcdef",
+		DataDir:   dataDir,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	peopleSvc, err := NewPeopleService(fsys, PeopleServiceConfig{
+		DataDir:          dataDir,
+		ServerName:       "Security Fixes",
+		DeclarativeUsers: users,
+		DeclarativeSrc:   map[string]model.ConfigSource{"owner": model.ConfigSourceYAML},
+		DeclarativeOwner: []string{"owner"},
+		OwnerSource:      model.ConfigSourceYAML,
+		Auth:             authSvc,
+		Mounts:           reg,
+		Hub:              hub,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	shareSvc := NewShareService(fsys, ShareServiceConfig{
+		DataDir:        dataDir,
+		MaxUploadBytes: 1024 * 1024,
+		Mounts:         reg.ShareMounts,
+		Authorizer:     peopleSvc,
+	})
+	trashSvc, err := NewTrashService(fsys, dataDir, reg, peopleSvc)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Create alice (edit Public & Team, view Private) and bob (no initial grants).
+	if _, err := peopleSvc.CreatePerson(ctx, "owner", CreatePersonRequest{
+		Username: "alice",
+		Password: "alice-password-123",
+		Confirm:  "alice-password-123",
+		Role:     model.RoleMember,
+		Grants: []model.GrantInput{
+			{Path: "Media/Public", Level: model.GrantLevelEdit},
+			{Path: "Media/Team", Level: model.GrantLevelEdit},
+			{Path: "Media/Private", Level: model.GrantLevelView},
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := peopleSvc.CreatePerson(ctx, "owner", CreatePersonRequest{
+		Username: "bob",
+		Password: "bob-password-123",
+		Confirm:  "bob-password-123",
+		Role:     model.RoleMember,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// 2. Symlink in editable Public pointing to view-only Private must NOT borrow edit rights.
+	if err := peopleSvc.CheckPath(ctx, "alice", "Media/Public/jump.txt", filepath.Join(privateDir, "secret.txt"), ActionEdit); !errors.Is(err, ErrPermissionDenied) {
+		t.Fatalf("expected ErrPermissionDenied writing through symlink to view-only Private, got %v", err)
+	}
+
+	// 3. View-only member cannot escalate a share link via Update or schedule DeleteOnExpiry.
+	if _, err := shareSvc.Create(ctx, "alice", "Media/Private/secret.txt", ShareSettings{DeleteOnExpiry: true}, time.Now().Add(time.Hour)); !errors.Is(err, ErrPermissionDenied) {
+		t.Fatalf("expected ErrPermissionDenied for DeleteOnExpiry on view-only file, got %v", err)
+	}
+	privLink, err := shareSvc.Create(ctx, "alice", "Media/Private", ShareSettings{
+		Permissions: model.SharePermissions{View: true, Download: true},
+	}, time.Time{})
+	if err != nil {
+		t.Fatalf("create view-only share: %v", err)
+	}
+	if _, err := shareSvc.Update("alice", privLink.ID, ShareUpdateSettings{
+		Permissions: model.SharePermissions{View: true, Download: true, Upload: true, Delete: true, Manage: true},
+	}); !errors.Is(err, ErrPermissionDenied) {
+		t.Fatalf("expected ErrPermissionDenied escalating view-only link via Update, got %v", err)
+	}
+
+	// 4. Direct reshare loses access immediately when sender loses access.
+	if _, err := peopleSvc.ShareWithPerson(ctx, "alice", "Media/Team", "bob", model.GrantLevelEdit, nil); err != nil {
+		t.Fatalf("ShareWithPerson: %v", err)
+	}
+	if err := peopleSvc.CheckPath(ctx, "bob", "Media/Team/doc.txt", filepath.Join(teamDir, "doc.txt"), ActionEdit); err != nil {
+		t.Fatalf("bob should have edit access while alice has it: %v", err)
+	}
+	// Downgrade/remove alice's Team grant.
+	if _, err := peopleSvc.UpdatePerson(ctx, "owner", "alice", UpdatePersonRequest{
+		DisplayName: "alice",
+		Role:        model.RoleMember,
+		Grants: []model.GrantInput{
+			{Path: "Media/Public", Level: model.GrantLevelEdit},
+			{Path: "Media/Private", Level: model.GrantLevelView},
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := peopleSvc.CheckPath(ctx, "bob", "Media/Team/doc.txt", filepath.Join(teamDir, "doc.txt"), ActionView); !errors.Is(err, ErrPermissionDenied) {
+		t.Fatalf("bob must lose reshared access once alice loses Media/Team, got %v", err)
+	}
+
+	// 5. Member can restore a trashed granted folder root itself.
+	moved, err := trashSvc.MoveToTrash(ctx, "alice", []string{"Media/Public"})
+	if err != nil || len(moved.Items) != 1 {
+		t.Fatalf("MoveToTrash Media/Public: items=%+v err=%v", moved, err)
+	}
+	if _, err := trashSvc.Restore(ctx, "alice", moved.Items[0].ID, model.TrashConflictFail); err != nil {
+		t.Fatalf("alice must be able to restore her trashed granted folder root, got %v", err)
+	}
+
+	// 6. NormalizeGrantPath preserves meaningful trailing filename whitespace.
+	if got := model.NormalizeGrantPath("Media/report "); got != "Media/report " {
+		t.Fatalf("NormalizeGrantPath stripped whitespace: got %q", got)
+	}
+}

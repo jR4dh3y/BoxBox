@@ -42,16 +42,26 @@ impl Workspace {
         self.refresh_trash_state(cx);
     }
 
-    /// Reads whether Trash holds anything, and reloads the Trash page if it is open.
+    /// Reads whether Trash holds anything, and reloads the currently open Trash provider if open.
     pub(crate) fn refresh_trash_state(&mut self, cx: &mut Context<Self>) {
-        let Some(api) = self.local_api() else { return };
         if self.trash_open {
-            self.load_trash(api.clone(), cx);
+            if let Some(open_api) = self
+                .trash_provider
+                .clone()
+                .filter(|api| api.capabilities().trash)
+                .or_else(|| self.local_api())
+            {
+                self.load_trash(open_api, cx);
+            }
         }
+        let Some(local_api) = self.local_api() else { return };
         cx.spawn(async move |this, cx| {
-            let full = cx.background_executor().spawn(async move { api.trash_has_items() }).await;
+            let full = cx.background_executor().spawn(async move { local_api.trash_has_items() }).await;
             this.update(cx, |this, cx| {
-                if this.trash_full != full {
+                // Only apply the local Trash indicator when Trash is closed or viewing local Trash.
+                let viewing_remote = this.trash_open
+                    && this.trash_provider.as_ref().is_some_and(|provider| !provider.is_local());
+                if !viewing_remote && this.trash_full != full {
                     this.trash_full = full;
                     cx.notify();
                 }

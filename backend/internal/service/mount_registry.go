@@ -333,12 +333,15 @@ func (r *MountRegistry) Subfolders(ctx context.Context, virtualPath string) ([]m
 		readOnly := mp.ReadOnly || status == model.MountStatusReadOnly
 		hasChildren := false
 		if status != model.MountStatusPermissionDenied && status != model.MountStatusUnavailable {
-			if sub, _, err := r.fs.ReadDirLimit(childReal, 32); err == nil {
+			if sub, truncated, err := r.fs.ReadDirLimit(childReal, 32); err == nil {
 				for _, se := range sub {
 					if se.IsDir() && se.Name() != model.TrashStorageDirName {
 						hasChildren = true
 						break
 					}
+				}
+				if !hasChildren && truncated {
+					hasChildren = true
 				}
 			}
 		}
@@ -368,7 +371,7 @@ func (r *MountRegistry) AddGUIMount(ctx context.Context, mp model.MountPoint) (*
 	if !filepath.IsAbs(mp.Path) {
 		return nil, ErrInvalidMountInput
 	}
-	if !r.allowRootMount && filepath.Clean(mp.Path) == string(filepath.Separator) {
+	if !r.allowRootMount && model.ResolvesToFilesystemRoot(mp.Path) {
 		return nil, ErrInvalidMountInput
 	}
 	if mp.Kind == "" {

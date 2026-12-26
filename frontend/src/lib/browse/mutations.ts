@@ -60,10 +60,16 @@ export async function deleteItems(items: readonly FileInfo[], signal: AbortSigna
 
 /** Moves server items to bounded Trash; returns counts plus items requiring permanent confirmation. */
 export async function trashServerItems(
-	items: readonly FileInfo[]
+	items: readonly FileInfo[],
+	signal: AbortSignal
 ): Promise<{ moved: number; failedItems: FileInfo[]; reasons: string[] }> {
+	signal.throwIfAborted();
 	const { moveToServerTrash } = await import('#lib/api/trash.js');
-	const res = await moveToServerTrash(items.map((item) => item.path));
+	signal.throwIfAborted();
+	const res = await moveToServerTrash(
+		items.map((item) => item.path),
+		signal
+	);
 	const byPath: Record<string, FileInfo> = {};
 	for (const item of items) byPath[item.path] = item;
 	const failedItems: FileInfo[] = [];

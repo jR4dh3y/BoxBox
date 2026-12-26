@@ -2,9 +2,12 @@
 //! deduplicates by `(ProviderId, path)`, rechecks at execution, retains failures for retry,
 //! and clears a server's entries immediately when that server's paired identity is revoked or disconnected.
 
-use std::collections::HashSet;
+use std::cell::RefCell;
+use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
 
 use crate::api::{Api, FileInfo, ProviderId};
+use crate::transfer::{self, Answer, Mode, Question};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ShelfItem {
@@ -30,7 +33,14 @@ pub struct ShelfExecutionSummary {
     pub errors: Vec<String>,
 }
 
-#[derive(Default)]
+#[derive(Clone, Debug, Default)]
+pub struct ShelfExecutionResult {
+    pub summary: ShelfExecutionSummary,
+    pub succeeded_keys: HashSet<(ProviderId, String)>,
+    pub failed_errors: HashMap<(ProviderId, String), String>,
+}
+
+#[derive(Clone, Default)]
 pub struct Shelf {
     items: Vec<ShelfItem>,
 }
@@ -104,37 +114,57 @@ impl Shelf {
         self.items.retain(|item| &item.provider != provider);
     }
 
-    /// Executes copy or move for shelved items on `dest_api` into `dest_folder`.
-    /// Rechecks each item via `dest_api.stat`, explains unsupported combinations, removes
-    /// succeeded items, and retains failures with their reason for retry.
+    /// Merges transfer results by `(provider, path)` so items added while a background
+    /// transfer ran are never erased.
+    pub fn apply_execution_result(&mut self, result: &ShelfExecutionResult) {
+        self.items.retain(|item| {
+            !result
+                .succeeded_keys
+                .contains(&(item.provider.clone(), item.path.clone()))
+        });
+        for item in &mut self.items {
+            if let Some(reason) = result
+                .failed_errors
+                .get(&(item.provider.clone(), item.path.clone()))
+            {
+                item.error = Some(reason.clone());
+            }
+        }
+    }
+
+    /// Executes copy or move for a snapshot of shelved items on `dest_api` into `dest_folder`.
+    /// Routes through `transfer::run` so cross-device moves copy-then-delete cleanly, rechecks
+    /// each item via `dest_api.stat`, and returns keyed results for safe merging.
     pub fn execute_on_provider(
         &mut self,
-        dest_api: &Api,
+        dest_api: &Arc<Api>,
         mode: ShelfTransferMode,
         dest_folder: &str,
-    ) -> ShelfExecutionSummary {
+    ) -> ShelfExecutionResult {
         let dest_provider = dest_api.identity();
-        let mut summary = ShelfExecutionSummary::default();
-        let mut retained = Vec::with_capacity(self.items.len());
+        let mut result = ShelfExecutionResult::default();
+        let transfer_mode = match mode {
+            ShelfTransferMode::Copy => Mode::Copy,
+            ShelfTransferMode::Move => Mode::Move,
+        };
 
-        for mut item in std::mem::take(&mut self.items) {
+        for item in &self.items {
+            let key = (item.provider.clone(), item.path.clone());
             if item.provider != dest_provider {
                 let reason = format!(
                     "“{}” belongs to another location; copy or move it within its own server or use cross-provider transfer.",
                     item.name
                 );
-                item.error = Some(reason.clone());
-                summary.failed += 1;
-                summary.errors.push(reason);
-                retained.push(item);
+                result.summary.failed += 1;
+                result.summary.errors.push(reason.clone());
+                result.failed_errors.insert(key, reason);
                 continue;
             }
             if dest_folder.is_empty() {
                 let reason = "Open a destination folder before running shelf transfer.".to_string();
-                item.error = Some(reason.clone());
-                summary.failed += 1;
-                summary.errors.push(reason);
-                retained.push(item);
+                result.summary.failed += 1;
+                result.summary.errors.push(reason.clone());
+                result.failed_errors.insert(key, reason);
                 continue;
             }
             if item.is_dir && is_descendant_or_self(&item.path, dest_folder) {
@@ -143,50 +173,84 @@ impl Shelf {
                     if mode == ShelfTransferMode::Move { "move" } else { "copy" },
                     item.name
                 );
-                item.error = Some(reason.clone());
-                summary.failed += 1;
-                summary.errors.push(reason);
-                retained.push(item);
+                result.summary.failed += 1;
+                result.summary.errors.push(reason.clone());
+                result.failed_errors.insert(key, reason);
                 continue;
             }
             if mode == ShelfTransferMode::Move && item.source_folder == dest_folder {
                 let reason = format!("“{}” is already in this folder.", item.name);
-                item.error = Some(reason.clone());
-                summary.failed += 1;
-                summary.errors.push(reason);
-                retained.push(item);
+                result.summary.failed += 1;
+                result.summary.errors.push(reason.clone());
+                result.failed_errors.insert(key, reason);
                 continue;
             }
 
             // Recheck live existence & access right before execution.
-            if let Err(err) = dest_api.stat(&item.path) {
-                let reason = format!("{err:#}");
-                item.error = Some(reason.clone());
-                summary.failed += 1;
-                summary.errors.push(reason);
-                retained.push(item);
-                continue;
-            }
-
-            let target_path = format!("{}/{}", dest_folder.trim_end_matches('/'), item.name);
-            let result = match mode {
-                ShelfTransferMode::Copy => dest_api.copy(&item.path, &target_path),
-                ShelfTransferMode::Move => dest_api.rename(&item.path, &target_path).map(|_| ()),
-            };
-            match result {
-                Ok(()) => summary.succeeded += 1,
+            let live_item = match dest_api.stat(&item.path) {
+                Ok(info) => info,
                 Err(err) => {
                     let reason = format!("{err:#}");
-                    item.error = Some(reason.clone());
-                    summary.failed += 1;
-                    summary.errors.push(reason);
-                    retained.push(item);
+                    result.summary.failed += 1;
+                    result.summary.errors.push(reason.clone());
+                    result.failed_errors.insert(key, reason);
+                    continue;
+                }
+            };
+
+            let job = transfer::Job {
+                mode: transfer_mode,
+                items: vec![(Arc::clone(dest_api), live_item)],
+                destination: Arc::clone(dest_api),
+                parent: dest_folder.trim_end_matches('/').to_string(),
+            };
+            let failure_reason: RefCell<Option<String>> = RefCell::new(None);
+            let answer = |question: Question, _| {
+                let msg = match question {
+                    Question::Conflict { name, .. } => {
+                        format!("“{name}” already exists in the destination folder.")
+                    }
+                    Question::Failed { name, error } => format!("“{name}” failed: {error}"),
+                    Question::Shortcut { name, .. } => {
+                        format!("“{name}” is a folder shortcut and was kept on the Shelf.")
+                    }
+                    Question::Unavailable { name, reason } => format!("“{name}”: {reason}"),
+                    Question::NoSpace { needed, free } => format!(
+                        "Not enough free space (needs {}, {} free).",
+                        crate::format::file_size(needed),
+                        crate::format::file_size(free)
+                    ),
+                };
+                *failure_reason.borrow_mut() = Some(msg);
+                (Answer::Cancel, false)
+            };
+
+            match transfer::run(&job, &answer) {
+                Ok(outcome) if outcome.done > 0 && failure_reason.borrow().is_none() => {
+                    result.summary.succeeded += 1;
+                    result.succeeded_keys.insert(key);
+                }
+                Ok(_) => {
+                    let reason = failure_reason
+                        .into_inner()
+                        .unwrap_or_else(|| format!("“{}” was not transferred.", item.name));
+                    result.summary.failed += 1;
+                    result.summary.errors.push(reason.clone());
+                    result.failed_errors.insert(key, reason);
+                }
+                Err(err) => {
+                    let reason = failure_reason
+                        .into_inner()
+                        .unwrap_or_else(|| format!("{err:#}"));
+                    result.summary.failed += 1;
+                    result.summary.errors.push(reason.clone());
+                    result.failed_errors.insert(key, reason);
                 }
             }
         }
 
-        self.items = retained;
-        summary
+        self.apply_execution_result(&result);
+        result
     }
 }
 
@@ -237,16 +301,29 @@ mod tests {
         let root = std::env::temp_dir().join(format!("boxbox-shelf-test-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         std::fs::create_dir_all(root.join("Photos/Sub")).unwrap();
-        let api = Api::local_with_root(root.clone()).unwrap();
+        let api = Arc::new(Api::local_with_root(root.clone()).unwrap());
         let mut shelf = Shelf::default();
         shelf.add(ProviderId::Local, &[sample("Photos", "Photos", true)]);
 
         let res = shelf.execute_on_provider(&api, ShelfTransferMode::Move, "Photos/Sub");
-        assert_eq!(res.succeeded, 0);
-        assert_eq!(res.failed, 1);
+        assert_eq!(res.summary.succeeded, 0);
+        assert_eq!(res.summary.failed, 1);
         assert_eq!(shelf.len(), 1);
         assert!(shelf.items()[0].error.as_deref().unwrap_or("").contains("into itself"));
 
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn merging_execution_result_preserves_items_added_during_transfer() {
+        let mut live_shelf = Shelf::default();
+        live_shelf.add(ProviderId::Local, &[sample("a.txt", "home/a.txt", false)]);
+        let mut result = ShelfExecutionResult::default();
+        result.succeeded_keys.insert((ProviderId::Local, "home/a.txt".into()));
+        // Simulate an item added while the transfer was in flight.
+        live_shelf.add(ProviderId::Local, &[sample("b.txt", "home/b.txt", false)]);
+        live_shelf.apply_execution_result(&result);
+        assert_eq!(live_shelf.len(), 1);
+        assert_eq!(live_shelf.items()[0].path, "home/b.txt");
     }
 }

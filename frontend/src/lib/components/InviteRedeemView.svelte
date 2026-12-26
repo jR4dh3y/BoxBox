@@ -60,6 +60,7 @@
 				password,
 				confirm
 			});
+			accountStore.teardownClientState();
 			authStore.adoptActiveSession();
 			await accountStore.load();
 			await goto(resolve('browse'));

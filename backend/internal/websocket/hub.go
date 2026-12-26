@@ -123,6 +123,9 @@ func (h *Hub) SubscribeToJob(client *Client, jobID string) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 
+	if !h.clients[client] {
+		return
+	}
 	if h.jobSubscriptions[jobID] == nil {
 		h.jobSubscriptions[jobID] = make(map[*Client]bool)
 	}
@@ -212,6 +215,22 @@ func (h *Hub) SendJobUpdateToSubscribers(job *model.Job) {
 	}
 }
 
+// sendToClient delivers data only while client is still registered, preventing sends on a closed channel.
+func (h *Hub) sendToClient(client *Client, data []byte) bool {
+	h.mu.RLock()
+	defer h.mu.RUnlock()
+
+	if !h.clients[client] {
+		return false
+	}
+	select {
+	case client.send <- data:
+		return true
+	default:
+		return false
+	}
+}
+
 // SendError sends an error message to a specific client
 func (h *Hub) SendError(client *Client, message string) {
 	msg := ServerMessage{
@@ -226,11 +245,7 @@ func (h *Hub) SendError(client *Client, message string) {
 		return
 	}
 
-	select {
-	case client.send <- data:
-	default:
-		// Client buffer full
-	}
+	h.sendToClient(client, data)
 }
 
 // SendPong sends a pong response to a client
@@ -245,11 +260,7 @@ func (h *Hub) SendPong(client *Client) {
 		return
 	}
 
-	select {
-	case client.send <- data:
-	default:
-		// Client buffer full
-	}
+	h.sendToClient(client, data)
 }
 
 // ClientCount returns the number of connected clients

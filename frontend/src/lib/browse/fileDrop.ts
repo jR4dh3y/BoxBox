@@ -1,6 +1,7 @@
 import { isLocalDesktop } from '#lib/api/desktop.js';
 import { queueUploads } from '#lib/stores/uploadQueue.svelte.js';
 import { toastStore } from '#lib/stores/toast.svelte.js';
+import { browseRequests } from './requests.svelte';
 import {
 	canDropInto,
 	draggedSources,
@@ -79,11 +80,23 @@ export function useFileDrop(
 				void paste.transfer(operation, items, destination);
 				return;
 			}
-			if (kind === 'external')
+			if (kind === 'external') {
+				// Capture drop entries synchronously before the drop event closes DataTransfer access.
+				const roots = Array.from(transfer.items ?? [])
+					.filter((item) => item.kind === 'file')
+					.map((item) => item.webkitGetAsEntry?.())
+					.filter((entry): entry is FileSystemEntry => Boolean(entry));
+				const files = roots.length === 0 ? Array.from(transfer.files ?? []) : [];
+				const signal = browseRequests.sessionSignal;
 				void import('#lib/utils/uploadEntries.js')
-					.then(({ entriesFromDataTransfer }) => entriesFromDataTransfer(transfer))
-					.then((entries) => queueUploads(entries, destination))
-					.catch(() => toastStore.error('Unable to read the dropped items'));
+					.then(({ entriesFromCapturedDrop }) => entriesFromCapturedDrop(roots, files))
+					.then((entries) => {
+						if (!signal.aborted && entries.length > 0) return queueUploads(entries, destination);
+					})
+					.catch(() => {
+						if (!signal.aborted) toastStore.error('Unable to read the dropped items');
+					});
+			}
 		}
 	};
 }

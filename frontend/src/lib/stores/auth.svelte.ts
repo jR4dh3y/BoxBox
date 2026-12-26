@@ -21,6 +21,8 @@ type AuthAlert =
 
 class AuthStore {
 	isAuthenticated = $state(false);
+	/** Increments whenever a new authenticated session is started or adopted (login, switch, invite). */
+	sessionRevision = $state(0);
 	/** True when the server runs with the --dev authentication bypass. */
 	isDevelopment = $state(false);
 	isLoading = $state(false);
@@ -53,7 +55,10 @@ class AuthStore {
 
 			if (isDevelopment || isAuthenticated) void settingsStore.initialize();
 			this.isDevelopment = isDevelopment;
-			if (isDevelopment || isAuthenticated) browseRequests.startSession();
+			if (isDevelopment || isAuthenticated) {
+				browseRequests.startSession();
+				this.sessionRevision += 1;
+			}
 			this.isAuthenticated = isDevelopment || isAuthenticated;
 
 			if (!isDevelopment && isAuthenticated) this.startTokenRefresh();
@@ -194,6 +199,7 @@ class AuthStore {
 		browseRequests.reset();
 		browseRequests.startSession();
 		void settingsStore.initialize();
+		this.sessionRevision += 1;
 		this.isAuthenticated = true;
 		this.isLoading = false;
 		this.authAlert = null;

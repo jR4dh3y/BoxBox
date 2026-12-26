@@ -98,6 +98,28 @@ func (m *mounts) resolve(path string, access pathAccess) (*model.MountPoint, str
 	return mount, fsPath, nil
 }
 
+// resolveGrantBoundary returns the confined absolute real path of a granted folder or file.
+// When the granted root itself was deleted or moved to Trash, it falls back to resolving the
+// existing parent so restore checks can still validate against the exact saved grant boundary.
+func (m *mounts) resolveGrantBoundary(grantPath string) (string, bool) {
+	if _, existing, err := m.resolve(grantPath, readExisting); err == nil {
+		abs, err := filepath.Abs(existing)
+		return abs, err == nil
+	} else if !errors.Is(err, ErrPathNotFound) {
+		return "", false
+	}
+	mount, candidate, err := validator.ValidatePathAgainstMounts(grantPath, m.list())
+	if err != nil {
+		return "", false
+	}
+	resolved, err := resolveWritableEntryWithinMount(m.fs, mount, candidate)
+	if err != nil {
+		return "", false
+	}
+	abs, err := filepath.Abs(resolved)
+	return abs, err == nil
+}
+
 // isMalformedPath reports whether err means the path text itself is invalid.
 func isMalformedPath(err error) bool {
 	return errors.Is(err, validator.ErrPathTraversal) ||

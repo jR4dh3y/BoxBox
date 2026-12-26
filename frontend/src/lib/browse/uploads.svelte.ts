@@ -1,3 +1,4 @@
+import { browseRequests } from './requests.svelte';
 import { toastStore } from '#lib/stores/toast.svelte.js';
 import { queueUploads, uploadQueue } from '#lib/stores/uploadQueue.svelte.js';
 import type { UploadEntry } from '#lib/utils/uploadEntries.js';
@@ -58,9 +59,13 @@ export function useBrowseUploads(location: BrowseLocation, data: BrowseData) {
 			const input = event.currentTarget;
 			if (input.files && input.files.length > 0) {
 				const files = Array.from(input.files);
-				void import('#lib/utils/uploadEntries.js').then(({ entriesFromFiles }) =>
-					start(entriesFromFiles(files))
-				);
+				const destination = uploadDestination();
+				const signal = browseRequests.sessionSignal;
+				if (destination !== null) {
+					void import('#lib/utils/uploadEntries.js').then(({ entriesFromFiles }) => {
+						if (!signal.aborted) start(entriesFromFiles(files), destination);
+					});
+				}
 			}
 			// Reset so the same file can be picked again
 			input.value = '';

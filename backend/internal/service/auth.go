@@ -78,6 +78,8 @@ type AuthService interface {
 	AdoptPasswordUser(username, passwordHash string) error
 	// RemoveUser removes a GUI account and immediately revokes all its active sessions.
 	RemoveUser(username string) error
+	// HasAccounts reports whether at least one signable account (declarative, SSO, or GUI) is loaded.
+	HasAccounts() bool
 	// ListSessions returns active sessions belonging to username.
 	ListSessions(username, currentSessionID string) []model.SessionInfo
 	// RevokeSession immediately terminates one session belonging to username.
@@ -255,6 +257,13 @@ func (s *authService) AdoptPasswordUser(username, passwordHash string) error {
 	s.users = users
 	s.accounts = accounts
 	return nil
+}
+
+// HasAccounts reports whether at least one signable account is currently loaded.
+func (s *authService) HasAccounts() bool {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return len(s.accounts) > 0
 }
 
 // RemoveUser removes a GUI user and revokes all their active sessions.

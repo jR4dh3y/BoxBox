@@ -136,9 +136,9 @@ export function useBrowseData(
 	});
 
 	const currentMount = $derived(location.path ? mountOf(roots, location.path) : undefined);
-	// Recent is no folder: nothing is made, pasted or moved in it.
+	// Special pages (Recent, Trash, Shared with me) are not writable folders: nothing is created, pasted or uploaded in them.
 	const isReadOnly = $derived(
-		inRecent ||
+		isSpecialPage ||
 			isDeploymentRoot ||
 			(source.kind === 'remote' && !currentMount) ||
 			(currentMount?.readOnly ?? false)

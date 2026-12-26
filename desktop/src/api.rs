@@ -20,6 +20,21 @@ pub(crate) use drive::Twin;
 pub(crate) use crate::s3::client::Version;
 pub use representation::{unavailable, Form, Purpose, Representation, ShortcutTo, Unavailable, WebOnly};
 
+/// Returned by `Api::move_to_trash` when the server refuses Trash recovery (disabled policy or
+/// item exceeds Trash byte budget) and requires explicit permanent-delete confirmation.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RecoveryUnavailable {
+    pub reason: String,
+}
+
+impl std::fmt::Display for RecoveryUnavailable {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.reason)
+    }
+}
+
+impl std::error::Error for RecoveryUnavailable {}
+
 #[derive(Clone, Debug, Deserialize)]
 #[serde(from = "WireFileInfo")]
 pub struct FileInfo {

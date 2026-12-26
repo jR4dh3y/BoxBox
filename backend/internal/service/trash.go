@@ -27,7 +27,8 @@ var (
 
 type trashRecord struct {
 	model.TrashItem
-	PayloadPath string `json:"payloadPath"`
+	PayloadPath     string `json:"payloadPath"`
+	StoredInDataDir bool   `json:"storedInDataDir,omitempty"`
 }
 
 type trashIndexData struct {
@@ -39,6 +40,7 @@ type trashIndexData struct {
 // non-overwriting restore, and strict isolation from normal listings/search/shares.
 type TrashService struct {
 	fs        filesystem.FS
+	userFiles func(account string) (filesystem.FS, error)
 	dataDir   string
 	indexPath string
 	mounts    *MountRegistry
@@ -49,6 +51,28 @@ type TrashService struct {
 	items  map[string]trashRecord
 	stopCh chan struct{}
 	wg     sync.WaitGroup
+}
+
+// SetUserFiles configures per-account filesystem access (e.g., NAS workers) for user file
+// operations while keeping Trash index metadata server-owned on t.fs.
+func (t *TrashService) SetUserFiles(fn func(account string) (filesystem.FS, error)) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.userFiles = fn
+}
+
+func (t *TrashService) userFS(username string) (filesystem.FS, error) {
+	if t.userFiles == nil {
+		return t.fs, nil
+	}
+	return t.userFiles(username)
+}
+
+func (t *TrashService) payloadFSForRecord(rec trashRecord) (filesystem.FS, error) {
+	if rec.StoredInDataDir || pathWithinRoot(filepath.Join(t.dataDir, "trash"), rec.PayloadPath) {
+		return t.fs, nil
+	}
+	return t.userFS(rec.DeletedBy)
 }
 
 // NewTrashService initializes bounded server Trash and loads its index.
@@ -105,6 +129,9 @@ func (t *TrashService) StopCleanup() {
 
 // List returns non-expired Trash items visible to username, newest first.
 func (t *TrashService) List(ctx context.Context, username string) ([]model.TrashItem, error) {
+	if _, err := t.userFS(username); err != nil {
+		return nil, err
+	}
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	t.purgeExpiredLocked()
@@ -135,7 +162,11 @@ func (t *TrashService) MoveToTrash(ctx context.Context, username string, paths [
 	if len(paths) == 0 {
 		return nil, ErrInvalidOperation
 	}
-	m := newMounts(t.fs, t.mounts.EffectiveMounts)
+	ufs, err := t.userFS(username)
+	if err != nil {
+		return nil, err
+	}
+	m := newMounts(ufs, t.mounts.EffectiveMounts)
 	res := &model.TrashMoveResult{
 		Items:               make([]model.TrashItem, 0, len(paths)),
 		RecoveryUnavailable: make([]model.TrashUnavailableOp, 0),
@@ -150,19 +181,27 @@ func (t *TrashService) MoveToTrash(ctx context.Context, username string, paths [
 		if err != nil {
 			return nil, err
 		}
+		if err := m.requireWritablePath(realPath, true); err != nil {
+			return nil, err
+		}
 		if t.authz != nil {
 			if err := t.authz.CheckPath(ctx, username, clean, realPath, ActionDelete); err != nil {
 				return nil, err
 			}
 		}
-		info, err := t.fs.Lstat(realPath)
+		info, err := ufs.Lstat(realPath)
 		if err != nil {
 			if errors.Is(err, fs.ErrNotExist) {
 				return nil, ErrPathNotFound
 			}
 			return nil, err
 		}
-		if realPath == mp.Path {
+		mountRoot := resolveMountRealRoot(ufs, mp.Path)
+		absReal, err := filepath.Abs(realPath)
+		if err != nil {
+			return nil, err
+		}
+		if absReal == mountRoot {
 			return nil, ErrInvalidOperation
 		}
 
@@ -175,7 +214,7 @@ func (t *TrashService) MoveToTrash(ctx context.Context, username string, paths [
 			continue
 		}
 
-		size, err := computeEntrySize(t.fs, realPath, info)
+		size, err := computeEntrySize(ufs, realPath, info)
 		if err != nil {
 			return nil, err
 		}
@@ -191,18 +230,31 @@ func (t *TrashService) MoveToTrash(ctx context.Context, username string, paths [
 		t.mu.Lock()
 		t.purgeExpiredLocked()
 		id := uuid.New().String()
-		payloadDir := filepath.Join(mp.Path, model.TrashStorageDirName)
-		payloadPath := filepath.Join(payloadDir, id)
-		if err := t.fs.MkdirAll(payloadDir, 0o700); err != nil {
-			// Fallback into server data dir when the mount root forbids creating .boxbox-trash.
-			payloadDir = filepath.Join(t.dataDir, "trash", "blobs")
-			payloadPath = filepath.Join(payloadDir, id)
+		payloadDir := filepath.Join(mountRoot, model.TrashStorageDirName)
+		payloadFS := ufs
+		storedInDataDir := false
+		if err := ensureConfinedRealDir(ufs, mountRoot, payloadDir); err != nil {
+			// Fallback into server data dir when the mount root forbids creating a safe .boxbox-trash.
+			resolvedDataDir := resolveMountRealRoot(t.fs, t.dataDir)
+			payloadDir = filepath.Join(resolvedDataDir, "trash", "blobs")
 			if err2 := t.fs.MkdirAll(payloadDir, 0o700); err2 != nil {
 				t.mu.Unlock()
 				return nil, err2
 			}
+			if err2 := ensureConfinedRealDir(t.fs, resolvedDataDir, payloadDir); err2 != nil {
+				t.mu.Unlock()
+				return nil, err2
+			}
+			payloadFS = t.fs
+			storedInDataDir = true
 		}
-		if err := movePathAcrossFS(t.fs, realPath, payloadPath); err != nil {
+		payloadPath := filepath.Join(payloadDir, id)
+		absPayload, err := filepath.Abs(payloadPath)
+		if err != nil || pathWithinRoot(absReal, absPayload) {
+			t.mu.Unlock()
+			return nil, ErrInvalidOperation
+		}
+		if err := movePathAcrossFS(ufs, payloadFS, realPath, payloadPath); err != nil {
 			t.mu.Unlock()
 			return nil, err
 		}
@@ -220,15 +272,26 @@ func (t *TrashService) MoveToTrash(ctx context.Context, username string, paths [
 			ExpiresAt:    now.Add(time.Duration(policy.RetentionDays) * 24 * time.Hour),
 		}
 		t.items[id] = trashRecord{
-			TrashItem:   item,
-			PayloadPath: payloadPath,
+			TrashItem:       item,
+			PayloadPath:     payloadPath,
+			StoredInDataDir: storedInDataDir,
 		}
-		t.enforceMountBudgetLocked(mp.Name, policy)
-		saveErr := t.saveIndexLocked()
-		t.mu.Unlock()
-		if saveErr != nil {
+		// Persist the new index record BEFORE evicting older items; if persistence fails,
+		// roll back the move so the original file is never stranded.
+		if saveErr := t.saveIndexLocked(); saveErr != nil {
+			delete(t.items, id)
+			if rollbackErr := movePathAcrossFS(payloadFS, ufs, payloadPath, realPath); rollbackErr != nil {
+				log.Error().Err(rollbackErr).Str("path", clean).Msg("Failed to roll back Trash move after index save error")
+			}
+			t.mu.Unlock()
 			return nil, saveErr
 		}
+		if changed, _ := t.enforceMountBudgetLocked(mp.Name, policy); changed {
+			if evictSaveErr := t.saveIndexLocked(); evictSaveErr != nil {
+				log.Warn().Err(evictSaveErr).Str("mount", mp.Name).Msg("Could not persist post-eviction Trash index")
+			}
+		}
+		t.mu.Unlock()
 		res.Items = append(res.Items, item)
 	}
 	return res, nil
@@ -238,6 +301,10 @@ func (t *TrashService) MoveToTrash(ctx context.Context, username string, paths [
 func (t *TrashService) Restore(ctx context.Context, username, id string, conflict model.TrashRestoreConflict) (*model.TrashRestoreResult, error) {
 	if conflict == "" {
 		conflict = model.TrashConflictFail
+	}
+	ufs, err := t.userFS(username)
+	if err != nil {
+		return nil, err
 	}
 	t.mu.Lock()
 	defer t.mu.Unlock()
@@ -252,7 +319,7 @@ func (t *TrashService) Restore(ctx context.Context, username, id string, conflic
 		return nil, ErrPermissionDenied
 	}
 
-	m := newMounts(t.fs, t.mounts.EffectiveMounts)
+	m := newMounts(ufs, t.mounts.EffectiveMounts)
 	mp, destReal, err := m.resolve(rec.OriginalPath, writeMaybeMissingEntry)
 	if err != nil {
 		return nil, err
@@ -265,21 +332,24 @@ func (t *TrashService) Restore(ctx context.Context, username, id string, conflic
 
 	// Ensure parent directory exists inside the mount.
 	parentDir := filepath.Dir(destReal)
-	if err := t.fs.MkdirAll(parentDir, 0o755); err != nil {
+	if err := ufs.MkdirAll(parentDir, 0o755); err != nil {
 		return nil, err
 	}
 
 	restoredVirtual := rec.OriginalPath
 	renamed := false
-	if _, statErr := t.fs.Lstat(destReal); statErr == nil {
+	if _, statErr := ufs.Lstat(destReal); statErr == nil {
 		switch conflict {
 		case model.TrashConflictFail:
 			return nil, ErrTrashConflict
 		case model.TrashConflictKeepBoth:
-			destReal, restoredVirtual = nextAvailableRestorePath(t.fs, destReal, rec.OriginalPath)
+			destReal, restoredVirtual = nextAvailableRestorePath(ufs, destReal, rec.OriginalPath)
 			renamed = true
 		case model.TrashConflictReplace:
-			if err := t.fs.RemoveAll(destReal); err != nil {
+			if err := m.requireWritablePath(destReal, true); err != nil {
+				return nil, err
+			}
+			if err := ufs.RemoveAll(destReal); err != nil {
 				return nil, err
 			}
 		default:
@@ -287,11 +357,16 @@ func (t *TrashService) Restore(ctx context.Context, username, id string, conflic
 		}
 	}
 
-	// Re-verify confinement before moving payload back.
-	if !pathWithinRoot(mp.Path, destReal) {
+	// Re-verify confinement against the resolved mount root before moving payload back.
+	mountRoot := resolveMountRealRoot(ufs, mp.Path)
+	if !pathWithinRoot(mountRoot, destReal) {
 		return nil, ErrPermissionDenied
 	}
-	if err := movePathAcrossFS(t.fs, rec.PayloadPath, destReal); err != nil {
+	payloadFS, err := t.payloadFSForRecord(rec)
+	if err != nil {
+		return nil, err
+	}
+	if err := movePathAcrossFS(payloadFS, ufs, rec.PayloadPath, destReal); err != nil {
 		return nil, err
 	}
 	delete(t.items, id)
@@ -307,6 +382,9 @@ func (t *TrashService) Restore(ctx context.Context, username, id string, conflic
 
 // DeletePermanent permanently removes one item from server Trash.
 func (t *TrashService) DeletePermanent(ctx context.Context, username, id string) error {
+	if _, err := t.userFS(username); err != nil {
+		return err
+	}
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	rec, ok := t.items[id]
@@ -316,29 +394,53 @@ func (t *TrashService) DeletePermanent(ctx context.Context, username, id string)
 	if t.authz != nil && !t.authz.IsOwner(username) && rec.DeletedBy != username {
 		return ErrPermissionDenied
 	}
-	_ = t.fs.RemoveAll(rec.PayloadPath)
+	payloadFS, err := t.payloadFSForRecord(rec)
+	if err != nil {
+		return err
+	}
+	if err := removeTrashPayload(payloadFS, rec.PayloadPath); err != nil {
+		return err
+	}
 	delete(t.items, id)
 	return t.saveIndexLocked()
 }
 
 // Empty permanently removes all Trash items visible to username.
 func (t *TrashService) Empty(ctx context.Context, username string) (int, error) {
+	if _, err := t.userFS(username); err != nil {
+		return 0, err
+	}
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	isOwner := t.authz == nil || t.authz.IsOwner(username)
 	removed := 0
+	var firstErr error
 	for id, rec := range t.items {
 		if !isOwner && rec.DeletedBy != username {
 			continue
 		}
-		_ = t.fs.RemoveAll(rec.PayloadPath)
+		payloadFS, err := t.payloadFSForRecord(rec)
+		if err != nil {
+			if firstErr == nil {
+				firstErr = err
+			}
+			continue
+		}
+		if err := removeTrashPayload(payloadFS, rec.PayloadPath); err != nil {
+			if firstErr == nil {
+				firstErr = err
+			}
+			continue
+		}
 		delete(t.items, id)
 		removed++
 	}
-	if err := t.saveIndexLocked(); err != nil {
-		return removed, err
+	if removed > 0 {
+		if err := t.saveIndexLocked(); err != nil {
+			return removed, err
+		}
 	}
-	return removed, nil
+	return removed, firstErr
 }
 
 // PreviewPolicy simulates how a proposed Trash policy would affect currently retained items on a mount.
@@ -409,35 +511,57 @@ func (t *TrashService) EnforcePolicy(mountName string, policy model.TrashPolicy)
 		rec.ExpiresAt = rec.DeletedAt.Add(time.Duration(policy.RetentionDays) * 24 * time.Hour)
 		t.items[id] = rec
 	}
-	t.purgeExpiredLocked()
-	t.enforceMountBudgetLocked(mountName, policy)
-	return t.saveIndexLocked()
+	_, purgeErr := t.purgeExpiredLocked()
+	_, evictErr := t.enforceMountBudgetLocked(mountName, policy)
+	saveErr := t.saveIndexLocked()
+	if saveErr != nil {
+		return saveErr
+	}
+	if purgeErr != nil {
+		return purgeErr
+	}
+	return evictErr
 }
 
 func (t *TrashService) purgeExpired() {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	if t.purgeExpiredLocked() {
+	if changed, _ := t.purgeExpiredLocked(); changed {
 		if err := t.saveIndexLocked(); err != nil {
 			log.Warn().Err(err).Msg("Could not persist Trash expiry cleanup")
 		}
 	}
 }
 
-func (t *TrashService) purgeExpiredLocked() bool {
+func (t *TrashService) purgeExpiredLocked() (bool, error) {
 	now := t.now().UTC()
 	changed := false
+	var firstErr error
 	for id, rec := range t.items {
 		if !now.Before(rec.ExpiresAt) {
-			_ = t.fs.RemoveAll(rec.PayloadPath)
+			payloadFS, err := t.payloadFSForRecord(rec)
+			if err != nil {
+				log.Warn().Err(err).Str("id", id).Msg("Could not select filesystem for expired Trash item")
+				if firstErr == nil {
+					firstErr = err
+				}
+				continue
+			}
+			if err := removeTrashPayload(payloadFS, rec.PayloadPath); err != nil {
+				log.Warn().Err(err).Str("id", id).Msg("Could not remove expired Trash payload; keeping record for retry")
+				if firstErr == nil {
+					firstErr = err
+				}
+				continue
+			}
 			delete(t.items, id)
 			changed = true
 		}
 	}
-	return changed
+	return changed, firstErr
 }
 
-func (t *TrashService) enforceMountBudgetLocked(mountName string, policy model.TrashPolicy) {
+func (t *TrashService) enforceMountBudgetLocked(mountName string, policy model.TrashPolicy) (bool, error) {
 	mountItems := make([]trashRecord, 0)
 	var totalBytes int64
 	for _, rec := range t.items {
@@ -446,15 +570,32 @@ func (t *TrashService) enforceMountBudgetLocked(mountName string, policy model.T
 			totalBytes += rec.Size
 		}
 	}
+	changed := false
+	var firstErr error
 	if !policy.Enabled || policy.MaxBytes <= 0 {
 		for _, rec := range mountItems {
-			_ = t.fs.RemoveAll(rec.PayloadPath)
+			payloadFS, err := t.payloadFSForRecord(rec)
+			if err != nil {
+				log.Warn().Err(err).Str("id", rec.ID).Msg("Could not select filesystem for Trash eviction")
+				if firstErr == nil {
+					firstErr = err
+				}
+				continue
+			}
+			if err := removeTrashPayload(payloadFS, rec.PayloadPath); err != nil {
+				log.Warn().Err(err).Str("id", rec.ID).Msg("Could not remove Trash payload during policy eviction; keeping record")
+				if firstErr == nil {
+					firstErr = err
+				}
+				continue
+			}
 			delete(t.items, rec.ID)
+			changed = true
 		}
-		return
+		return changed, firstErr
 	}
 	if totalBytes <= policy.MaxBytes {
-		return
+		return false, nil
 	}
 	slices.SortFunc(mountItems, func(a, b trashRecord) int {
 		return a.DeletedAt.Compare(b.DeletedAt)
@@ -463,63 +604,158 @@ func (t *TrashService) enforceMountBudgetLocked(mountName string, policy model.T
 		if totalBytes <= policy.MaxBytes {
 			break
 		}
-		_ = t.fs.RemoveAll(rec.PayloadPath)
+		payloadFS, err := t.payloadFSForRecord(rec)
+		if err != nil {
+			log.Warn().Err(err).Str("id", rec.ID).Msg("Could not select filesystem for Trash budget eviction")
+			if firstErr == nil {
+				firstErr = err
+			}
+			continue
+		}
+		if err := removeTrashPayload(payloadFS, rec.PayloadPath); err != nil {
+			log.Warn().Err(err).Str("id", rec.ID).Msg("Could not evict Trash payload; keeping record and byte count")
+			if firstErr == nil {
+				firstErr = err
+			}
+			continue
+		}
 		delete(t.items, rec.ID)
 		totalBytes -= rec.Size
+		changed = true
 	}
+	return changed, firstErr
+}
+
+func removeTrashPayload(fsys filesystem.FS, payloadPath string) error {
+	err := fsys.RemoveAll(payloadPath)
+	if err == nil || errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	if _, statErr := fsys.Lstat(payloadPath); errors.Is(statErr, fs.ErrNotExist) {
+		return nil
+	}
+	return err
+}
+
+func resolveMountRealRoot(fsys filesystem.FS, mountPath string) string {
+	cleaned := filepath.Clean(mountPath)
+	if resolved, err := fsys.EvalSymlinks(cleaned); err == nil {
+		if abs, err := filepath.Abs(resolved); err == nil {
+			return abs
+		}
+		return filepath.Clean(resolved)
+	}
+	if abs, err := filepath.Abs(cleaned); err == nil {
+		return abs
+	}
+	return cleaned
+}
+
+// ensureConfinedRealDir ensures dir exists as a real (non-symlink) directory confined inside root.
+func ensureConfinedRealDir(fsys filesystem.FS, root, dir string) error {
+	info, err := fsys.Lstat(dir)
+	if errors.Is(err, fs.ErrNotExist) {
+		if mkErr := fsys.Mkdir(dir, 0o700); mkErr != nil && !errors.Is(mkErr, fs.ErrExist) {
+			return mkErr
+		}
+		info, err = fsys.Lstat(dir)
+	}
+	if err != nil {
+		return err
+	}
+	if info.Mode()&os.ModeSymlink != 0 || !info.IsDir() {
+		return ErrPermissionDenied
+	}
+	resolved, err := fsys.EvalSymlinks(dir)
+	if err != nil {
+		return err
+	}
+	absResolved, err := filepath.Abs(resolved)
+	if err != nil {
+		return err
+	}
+	absDir, err := filepath.Abs(dir)
+	if err != nil {
+		return err
+	}
+	if absResolved != absDir || !pathWithinRoot(root, absResolved) {
+		return ErrPermissionDenied
+	}
+	return nil
 }
 
 func computeEntrySize(fsys filesystem.FS, rootPath string, info fs.FileInfo) (int64, error) {
+	if info.Mode()&os.ModeSymlink != 0 {
+		return info.Size(), nil
+	}
 	if !info.IsDir() {
 		return info.Size(), nil
 	}
 	var total int64
-	err := filepath.WalkDir(rootPath, func(p string, d fs.DirEntry, err error) error {
+	entries, err := fsys.ReadDir(rootPath)
+	if err != nil {
+		return 0, err
+	}
+	for _, entry := range entries {
+		childPath := filepath.Join(rootPath, entry.Name())
+		childInfo, err := fsys.Lstat(childPath)
 		if err != nil {
-			return nil
+			return 0, err
 		}
-		if d.IsDir() {
-			return nil
-		}
-		fi, err := d.Info()
+		childSize, err := computeEntrySize(fsys, childPath, childInfo)
 		if err != nil {
-			return nil
+			return 0, err
 		}
-		total += fi.Size()
-		return nil
-	})
-	return total, err
+		total += childSize
+	}
+	return total, nil
 }
 
-func movePathAcrossFS(fsys filesystem.FS, src, dst string) error {
-	if err := fsys.Rename(src, dst); err == nil {
-		return nil
+func movePathAcrossFS(srcFS, dstFS filesystem.FS, src, dst string) error {
+	if srcFS == dstFS {
+		if err := srcFS.Rename(src, dst); err == nil {
+			return nil
+		}
 	}
-	info, err := fsys.Lstat(src)
+	info, err := srcFS.Lstat(src)
 	if err != nil {
 		return err
 	}
-	if info.IsDir() {
-		if err := copyDirRecursive(fsys, src, dst); err != nil {
-			_ = fsys.RemoveAll(dst)
-			return err
-		}
-		return fsys.RemoveAll(src)
-	}
-	if err := copySingleFile(fsys, src, dst, info.Mode()); err != nil {
-		_ = fsys.Remove(dst)
+	if err := copyEntryPreservingLinks(srcFS, dstFS, src, dst, info); err != nil {
+		_ = dstFS.RemoveAll(dst)
 		return err
 	}
-	return fsys.Remove(src)
+	if info.IsDir() {
+		return srcFS.RemoveAll(src)
+	}
+	return srcFS.Remove(src)
 }
 
-func copySingleFile(fsys filesystem.FS, src, dst string, mode fs.FileMode) error {
-	in, err := fsys.Open(src)
+func copyEntryPreservingLinks(srcFS, dstFS filesystem.FS, src, dst string, info fs.FileInfo) error {
+	mode := info.Mode()
+	switch {
+	case mode&os.ModeSymlink != 0:
+		target, err := srcFS.Readlink(src)
+		if err != nil {
+			return err
+		}
+		return dstFS.Symlink(target, dst)
+	case info.IsDir():
+		return copyDirRecursive(srcFS, dstFS, src, dst, mode)
+	case mode.IsRegular():
+		return copySingleFile(srcFS, dstFS, src, dst, mode)
+	default:
+		return ErrInvalidOperation
+	}
+}
+
+func copySingleFile(srcFS, dstFS filesystem.FS, src, dst string, mode fs.FileMode) error {
+	in, err := srcFS.Open(src)
 	if err != nil {
 		return err
 	}
 	defer in.Close()
-	out, err := fsys.OpenFile(dst, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, mode.Perm())
+	out, err := dstFS.OpenFile(dst, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, mode.Perm())
 	if err != nil {
 		return err
 	}
@@ -531,28 +767,22 @@ func copySingleFile(fsys filesystem.FS, src, dst string, mode fs.FileMode) error
 	return closeErr
 }
 
-func copyDirRecursive(fsys filesystem.FS, src, dst string) error {
-	if err := fsys.MkdirAll(dst, 0o755); err != nil {
+func copyDirRecursive(srcFS, dstFS filesystem.FS, src, dst string, mode fs.FileMode) error {
+	if err := dstFS.MkdirAll(dst, mode.Perm()|0o700); err != nil {
 		return err
 	}
-	entries, err := fsys.ReadDir(src)
+	entries, err := srcFS.ReadDir(src)
 	if err != nil {
 		return err
 	}
 	for _, entry := range entries {
 		s := filepath.Join(src, entry.Name())
 		d := filepath.Join(dst, entry.Name())
-		if entry.IsDir() {
-			if err := copyDirRecursive(fsys, s, d); err != nil {
-				return err
-			}
-			continue
-		}
-		info, err := entry.Info()
+		childInfo, err := srcFS.Lstat(s)
 		if err != nil {
 			return err
 		}
-		if err := copySingleFile(fsys, s, d, info.Mode()); err != nil {
+		if err := copyEntryPreservingLinks(srcFS, dstFS, s, d, childInfo); err != nil {
 			return err
 		}
 	}

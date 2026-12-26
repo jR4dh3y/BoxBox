@@ -17,17 +17,24 @@ export function entriesFromFiles(files: Iterable<File>): UploadEntry[] {
 	}));
 }
 
+/** Walks FileSystemEntry roots or File objects already captured synchronously inside a drop event. */
+export async function entriesFromCapturedDrop(
+	roots: readonly FileSystemEntry[],
+	files: readonly File[]
+): Promise<UploadEntry[]> {
+	if (roots.length === 0) return entriesFromFiles(files);
+	const entries: UploadEntry[] = [];
+	for (const root of roots) await collectEntries(root, '', entries);
+	return entries;
+}
+
 /** Entries from a drop, walking into any dropped folders. */
 export async function entriesFromDataTransfer(dataTransfer: DataTransfer): Promise<UploadEntry[]> {
 	const roots = Array.from(dataTransfer.items)
 		.filter((item) => item.kind === 'file')
 		.map((item) => item.webkitGetAsEntry?.())
 		.filter((entry): entry is FileSystemEntry => Boolean(entry));
-	if (roots.length === 0) return entriesFromFiles(dataTransfer.files);
-
-	const entries: UploadEntry[] = [];
-	for (const root of roots) await collectEntries(root, '', entries);
-	return entries;
+	return entriesFromCapturedDrop(roots, Array.from(dataTransfer.files));
 }
 
 async function collectEntries(entry: FileSystemEntry, prefix: string, entries: UploadEntry[]) {

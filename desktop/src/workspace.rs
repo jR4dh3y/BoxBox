@@ -1376,28 +1376,26 @@ impl Workspace {
         let Some(pane) = self.pane_by_id(self.active_pane.0) else { return };
         let api = pane.api.clone();
         let dest = pane.path.clone();
-        let mut shelf_snapshot = std::mem::take(&mut self.shelf);
+        let mut shelf_snapshot = self.shelf.clone();
         let token = self.begin_operation(match mode {
             crate::shelf::ShelfTransferMode::Copy => "Copying shelved items…",
             crate::shelf::ShelfTransferMode::Move => "Moving shelved items…",
         });
         cx.spawn(async move |this, cx| {
-            let (updated_shelf, summary) = cx
+            let execution = cx
                 .background_executor()
-                .spawn(async move {
-                    let summary = shelf_snapshot.execute_on_provider(&api, mode, &dest);
-                    (shelf_snapshot, summary)
-                })
+                .spawn(async move { shelf_snapshot.execute_on_provider(&api, mode, &dest) })
                 .await;
             this.update(cx, |this, cx| {
                 if this.mutation_generation != token {
                     return;
                 }
                 this.operation_status = operations::OperationStatus::Idle;
-                this.shelf = updated_shelf;
+                this.shelf.apply_execution_result(&execution);
                 if this.shelf.is_empty() {
                     this.shelf_open = false;
                 }
+                let summary = &execution.summary;
                 if summary.succeeded > 0 && summary.failed == 0 {
                     this.notify(
                         crate::components::ToastKind::Success,

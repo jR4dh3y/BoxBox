@@ -40,8 +40,15 @@ export async function listServerTrash(signal?: AbortSignal): Promise<{ items: Se
 	return { items: Array.isArray(raw.items) ? raw.items : [] };
 }
 
-export async function moveToServerTrash(paths: string[]): Promise<TrashMoveResult> {
-	const raw = await apiRequest<TrashMoveResult>('/trash', { method: 'POST', body: { paths } });
+export async function moveToServerTrash(
+	paths: string[],
+	signal?: AbortSignal
+): Promise<TrashMoveResult> {
+	const raw = await apiRequest<TrashMoveResult>('/trash', {
+		method: 'POST',
+		body: { paths },
+		signal
+	});
 	return {
 		items: Array.isArray(raw.items) ? raw.items : [],
 		recoveryUnavailable: Array.isArray(raw.recoveryUnavailable) ? raw.recoveryUnavailable : []

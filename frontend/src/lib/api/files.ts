@@ -273,8 +273,11 @@ export function directoryUrl(path: string): string {
  * Get file or directory info
  * Returns FileInfo
  */
-export async function getFileInfo(path: string): Promise<FileInfo> {
-	return parseFile(await api.get<unknown>(pathEndpoint(path, '/files')), parseRemotePath(path));
+export async function getFileInfo(path: string, signal?: AbortSignal): Promise<FileInfo> {
+	return parseFile(
+		await api.get<unknown>(pathEndpoint(path, '/files'), undefined, signal),
+		parseRemotePath(path)
+	);
 }
 
 /**

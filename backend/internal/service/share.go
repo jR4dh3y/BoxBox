@@ -224,7 +224,7 @@ func (s *shareService) Create(ctx context.Context, username string, path string,
 				return nil, err
 			}
 		}
-		if settings.Permissions.Delete {
+		if settings.Permissions.Delete || settings.DeleteOnExpiry {
 			if err := s.authz.CheckPath(ctx, username, path, fsPath, ActionDelete); err != nil {
 				return nil, err
 			}
@@ -441,6 +441,21 @@ func (s *shareService) Update(username string, id string, settings ShareUpdateSe
 		mount, fsPath, err := creator.resolveShareTarget(&share)
 		if err != nil {
 			return nil, err
+		}
+		if permissions.Upload {
+			if err := creator.checkCreatorAccess(context.Background(), &share, "", fsPath, ActionUpload); err != nil {
+				return nil, ErrPermissionDenied
+			}
+		}
+		if permissions.Delete {
+			if err := creator.checkCreatorAccess(context.Background(), &share, "", fsPath, ActionDelete); err != nil {
+				return nil, ErrPermissionDenied
+			}
+		}
+		if permissions.Manage {
+			if err := creator.checkCreatorAccess(context.Background(), &share, "", fsPath, ActionManage); err != nil {
+				return nil, ErrPermissionDenied
+			}
 		}
 		if permissions.Upload || permissions.Delete {
 			if mount.ReadOnly {
@@ -715,6 +730,13 @@ func (s *shareService) WriteForRecipientPath(ctx context.Context, token string, 
 	if err != nil {
 		return 0, "", err
 	}
+	cleanRel, err := cleanShareRelativePath(relativePath)
+	if err != nil {
+		return 0, "", err
+	}
+	if err := creator.checkCreatorAccess(ctx, share, cleanRel, target, ActionUpload); err != nil {
+		return 0, "", ErrPermissionDenied
+	}
 	if mount.ReadOnly {
 		return 0, "", ErrPermissionDenied
 	}
@@ -729,6 +751,14 @@ func (s *shareService) WriteForRecipientPath(ctx context.Context, token string, 
 	} else if exists {
 		if !canReplace {
 			return 0, "", ErrPermissionDenied
+		}
+		if err := creator.checkCreatorAccess(ctx, share, cleanRel, target, ActionEdit); err != nil {
+			return 0, "", ErrPermissionDenied
+		}
+		if share.Permissions.Delete {
+			if err := creator.checkCreatorAccess(ctx, share, cleanRel, target, ActionDelete); err != nil {
+				return 0, "", ErrPermissionDenied
+			}
 		}
 		info, statErr := creator.fs.Stat(target)
 		if statErr != nil {
@@ -804,6 +834,14 @@ func (s *shareService) WriteForRecipientPath(ctx context.Context, token string, 
 	if err != nil {
 		return 0, "", err
 	}
+	if err := creator.checkCreatorAccess(ctx, share, cleanRel, finalPath, ActionUpload); err != nil {
+		return 0, "", ErrPermissionDenied
+	}
+	if written == 0 && share.Permissions.Manage {
+		if err := creator.checkCreatorAccess(ctx, share, cleanRel, finalPath, ActionManage); err != nil {
+			return 0, "", ErrPermissionDenied
+		}
+	}
 	if err := creator.mounts.requireWritablePath(finalPath, false); err != nil {
 		return 0, "", err
 	}
@@ -815,6 +853,14 @@ func (s *shareService) WriteForRecipientPath(ctx context.Context, token string, 
 	} else if exists {
 		if !canReplace {
 			return 0, "", ErrPermissionDenied
+		}
+		if err := creator.checkCreatorAccess(ctx, share, cleanRel, finalPath, ActionEdit); err != nil {
+			return 0, "", ErrPermissionDenied
+		}
+		if share.Permissions.Delete {
+			if err := creator.checkCreatorAccess(ctx, share, cleanRel, finalPath, ActionDelete); err != nil {
+				return 0, "", ErrPermissionDenied
+			}
 		}
 		finalInfo, statErr := creator.fs.Stat(finalPath)
 		if statErr != nil {
@@ -873,6 +919,12 @@ func (s *shareService) CreateFolderForRecipient(ctx context.Context, token strin
 	if err != nil {
 		return err
 	}
+	if err := creator.checkCreatorAccess(ctx, share, cleanPath, target, ActionManage); err != nil {
+		return ErrPermissionDenied
+	}
+	if err := creator.checkCreatorAccess(ctx, share, cleanPath, target, ActionUpload); err != nil {
+		return ErrPermissionDenied
+	}
 	if mount.ReadOnly || !pathWithinRoot(root, target) || target == root {
 		return ErrPermissionDenied
 	}
@@ -910,6 +962,9 @@ func (s *shareService) DeleteForRecipientPath(ctx context.Context, token string,
 	cleanPath, err := cleanShareRelativePath(relativePath)
 	if err != nil {
 		return err
+	}
+	if err := creator.checkCreatorAccess(ctx, share, cleanPath, target, ActionDelete); err != nil {
+		return ErrPermissionDenied
 	}
 	entryPath := filepath.Join(root, filepath.FromSlash(cleanPath))
 	if mount.ReadOnly || cleanPath == "" || !pathWithinRoot(root, target) || !pathWithinRoot(root, entryPath) {
@@ -1024,6 +1079,24 @@ func (s *shareService) creatorFiles(share *model.Share) (*shareFiles, error) {
 		return nil, err
 	}
 	return &shareFiles{fs: files, mounts: newMounts(files, s.mountList), authz: s.authz}, nil
+}
+
+func shareVirtualTarget(share *model.Share, cleanRel string) string {
+	base := share.MountName
+	if share.RelPath != "" && share.RelPath != "." {
+		base = base + "/" + filepath.ToSlash(share.RelPath)
+	}
+	if cleanRel != "" && cleanRel != "." {
+		return base + "/" + cleanRel
+	}
+	return base
+}
+
+func (f *shareFiles) checkCreatorAccess(ctx context.Context, share *model.Share, cleanRel, fsPath string, action AccessAction) error {
+	if f.authz == nil {
+		return nil
+	}
+	return f.authz.CheckPath(ctx, share.CreatedBy, shareVirtualTarget(share, cleanRel), fsPath, action)
 }
 
 // resolveShareTarget re-resolves a share's mount-relative path against the live

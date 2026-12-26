@@ -176,7 +176,9 @@ impl RemoteApi {
             });
         }
         if let Some(unavail) = resp.recovery_unavailable.into_iter().next() {
-            bail!("{}", unavail.reason);
+            return Err(anyhow::Error::new(crate::api::RecoveryUnavailable {
+                reason: unavail.reason,
+            }));
         }
         bail!("Could not move item to server Trash")
     }

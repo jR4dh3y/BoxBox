@@ -95,7 +95,7 @@ func (c GrantCapabilities) EffectiveLevel() GrantLevel {
 
 // NormalizeGrantPath cleans a virtual path into canonical slash-separated form without leading/trailing slashes.
 func NormalizeGrantPath(raw string) string {
-	cleaned := strings.TrimSpace(strings.ReplaceAll(raw, "\\", "/"))
+	cleaned := strings.ReplaceAll(raw, "\\", "/")
 	cleaned = strings.Trim(cleaned, "/")
 	if cleaned == "" {
 		return ""

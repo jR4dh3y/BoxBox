@@ -133,13 +133,26 @@
 	}
 
 	function toggleSelect(path: string, readOnly: boolean, unavailable: boolean) {
-		if (unavailable) return;
 		const next = { ...selected };
 		if (next[path]) {
+			// Always allow removing an existing selection, even if the folder is currently unavailable.
 			delete next[path];
 		} else {
+			if (unavailable) return;
 			next[path] = readOnly ? 'view' : 'view';
 		}
+		selected = next;
+		if (issues[path]) {
+			const copy = { ...issues };
+			delete copy[path];
+			issues = copy;
+		}
+	}
+
+	function removeGrant(path: string) {
+		if (!selected[path]) return;
+		const next = { ...selected };
+		delete next[path];
 		selected = next;
 		if (issues[path]) {
 			const copy = { ...issues };
@@ -226,6 +239,13 @@
 			.sort(([a], [b]) => a.localeCompare(b))
 			.map(([path, level]) => ({ path, level }))
 	);
+
+	// Selected grants that are not currently visible in flatRows (e.g., nested below an unavailable
+	// parent or a removed mount) must still be removable so owners are never blocked from saving edits.
+	const hiddenSelectedGrants = $derived.by((): GrantInput[] => {
+		const visiblePaths = new Set(flatRows.map((row) => row.path));
+		return selectedGrants.filter((grant) => !visiblePaths.has(grant.path));
+	});
 
 	const lostRightsSummary = $derived.by((): { removed: string[]; reduced: string[] } => {
 		const removed: string[] = [];
@@ -547,7 +567,7 @@
 												type="checkbox"
 												class="accent-accent"
 												checked={Boolean(directLevel || inherited)}
-												disabled={unavailable || Boolean(inherited)}
+												disabled={(unavailable && !directLevel) || Boolean(inherited)}
 												aria-label={`Grant access to ${row.path}`}
 												onchange={() => toggleSelect(row.path, row.readOnly, unavailable)}
 											/>
@@ -606,6 +626,37 @@
 							</ul>
 						{/if}
 					</div>
+					{#if hiddenSelectedGrants.length > 0}
+						<div class="rounded border border-border-secondary bg-surface-secondary p-2.5">
+							<div class="mb-1.5 text-[11px] font-medium text-text-secondary">
+								Other selected folders (hidden or unavailable)
+							</div>
+							<ul class="m-0 list-none space-y-1 p-0 text-xs">
+								{#each hiddenSelectedGrants as grant (grant.path)}
+									{@const rowIssue = issues[grant.path]}
+									<li
+										class="flex items-center justify-between gap-2 rounded px-1.5 py-1 {rowIssue
+											? 'bg-danger/10'
+											: ''}"
+									>
+										<div class="min-w-0 flex-1">
+											<div class="truncate text-text-primary">{grant.path}</div>
+											{#if rowIssue}
+												<div class="text-[11px] text-danger">{rowIssue.reason}</div>
+											{/if}
+										</div>
+										<button
+											type="button"
+											class="shrink-0 cursor-pointer rounded px-2 py-0.5 text-[11px] text-danger hover:bg-danger/10"
+											onclick={() => removeGrant(grant.path)}
+										>
+											Remove
+										</button>
+									</li>
+								{/each}
+							</ul>
+						</div>
+					{/if}
 				{/if}
 			{:else}
 				<p

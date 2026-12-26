@@ -55,6 +55,10 @@ func (s *testAuthService) RemoveUser(username string) error {
 	return nil
 }
 
+func (s *testAuthService) HasAccounts() bool {
+	return true
+}
+
 func (s *testAuthService) ListSessions(username, currentSessionID string) []model.SessionInfo {
 	return nil
 }

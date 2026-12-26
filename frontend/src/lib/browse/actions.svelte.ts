@@ -336,7 +336,7 @@ export function useBrowseActions(
 		try {
 			const mutations = await import('./mutations.js');
 			if (useServerTrash) {
-				const res = await mutations.trashServerItems(items);
+				const res = await mutations.trashServerItems(items, signal);
 				if (signal.aborted) return;
 				if (res.moved > 0) {
 					toastStore.info(`Moved ${res.moved} item${res.moved === 1 ? '' : 's'} to Trash.`);

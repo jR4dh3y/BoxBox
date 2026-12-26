@@ -26,7 +26,7 @@
 
 	let { children } = $props();
 	let initialized = $state(false);
-	let authWasActive = false;
+	let activeSessionRevision = 0;
 
 	// Public routes that don't require authentication. /dev/ holds development-only pages.
 	const publicRoutes = dev ? ['/login', '/s/', '/invite/', '/dev/'] : ['/login', '/s/', '/invite/'];
@@ -117,16 +117,17 @@
 	$effect(() => {
 		if (!initialized || isLocalDesktop()) return;
 
+		const rev = authStore.sessionRevision;
 		if (authStore.isAuthenticated) {
 			websocketStore.connect(authStore.isDevelopment);
 
-			if (!authWasActive) {
-				authWasActive = true;
+			if (rev !== activeSessionRevision) {
+				activeSessionRevision = rev;
 				jobsStore.loadJobs();
 				void accountStore.load();
 			}
-		} else if (authWasActive) {
-			authWasActive = false;
+		} else if (activeSessionRevision !== 0) {
+			activeSessionRevision = 0;
 			accountStore.teardownClientState();
 		}
 	});

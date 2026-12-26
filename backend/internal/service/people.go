@@ -1208,15 +1208,23 @@ func (s *PeopleService) ListSharedWithMe(ctx context.Context, username string) [
 	out := make([]model.DirectShareRecord, 0, len(raw))
 	for _, rec := range raw {
 		mp, realPath, err := m.resolve(rec.Path, readExisting)
+		senderCaps, senderOK := s.effectiveCapabilitiesInternal(rec.GrantedBy, model.NormalizeGrantPath(rec.Path), realPath, false, map[string]struct{}{username: {}})
+		if !senderOK {
+			continue
+		}
+		rec.Capabilities = intersectCaps(rec.Capabilities, senderCaps)
+		if !rec.Capabilities.View && !rec.Capabilities.Download && !rec.Capabilities.CanWrite() {
+			continue
+		}
 		if err != nil {
 			rec.Available = false
 		} else {
 			rec.Available = true
 			if mp.ReadOnly || !isDirectoryWritable(filepath.Dir(realPath)) {
 				rec.Capabilities = rec.Capabilities.CapReadOnly()
-				rec.Level = rec.Capabilities.EffectiveLevel()
 			}
 		}
+		rec.Level = rec.Capabilities.EffectiveLevel()
 		out = append(out, rec)
 	}
 	slices.SortFunc(out, func(a, b model.DirectShareRecord) int {
@@ -1297,9 +1305,16 @@ func (s *PeopleService) MyAccess(ctx context.Context, username string) []model.E
 		})
 	}
 	for _, ds := range direct {
-		mp, _, err := m.resolve(ds.Path, readExisting)
+		mp, realPath, err := m.resolve(ds.Path, readExisting)
+		senderCaps, senderOK := s.effectiveCapabilitiesInternal(ds.GrantedBy, model.NormalizeGrantPath(ds.Path), realPath, false, map[string]struct{}{username: {}})
+		if !senderOK {
+			continue
+		}
 		avail := err == nil
-		caps := ds.Capabilities
+		caps := intersectCaps(ds.Capabilities, senderCaps)
+		if !caps.View && !caps.Download && !caps.CanWrite() {
+			continue
+		}
 		readOnlyReason := ""
 		mountName := strings.Split(ds.Path, "/")[0]
 		if avail {
@@ -1467,6 +1482,22 @@ func (s *PeopleService) EffectiveCapabilities(username, virtualPath string, read
 }
 
 func (s *PeopleService) effectiveCapabilitiesWithRealPath(username, virtualPath, realPath string, readOnly bool) (model.GrantCapabilities, bool) {
+	clean := model.NormalizeGrantPath(virtualPath)
+	absTarget := ""
+	if realPath != "" {
+		var err error
+		absTarget, err = filepath.Abs(realPath)
+		if err != nil {
+			return model.GrantCapabilities{}, false
+		}
+	}
+	return s.effectiveCapabilitiesInternal(username, clean, absTarget, readOnly, nil)
+}
+
+func (s *PeopleService) effectiveCapabilitiesInternal(username, clean, absTarget string, readOnly bool, visited map[string]struct{}) (model.GrantCapabilities, bool) {
+	if username == "" {
+		return model.GrantCapabilities{}, false
+	}
 	if s.devMode || s.IsOwner(username) {
 		caps := model.CapabilitiesForLevel(model.GrantLevelEdit)
 		if readOnly {
@@ -1474,12 +1505,24 @@ func (s *PeopleService) effectiveCapabilitiesWithRealPath(username, virtualPath,
 		}
 		return caps, true
 	}
-	clean := model.NormalizeGrantPath(virtualPath)
 	if clean == "" {
 		return model.GrantCapabilities{}, false
 	}
 
 	s.mu.RLock()
+	mig := s.ownerMigrationLocked()
+	if mig.Required && (mig.VerifiedOwner == username || slices.Contains(mig.Candidates, username)) {
+		s.mu.RUnlock()
+		caps := model.CapabilitiesForLevel(model.GrantLevelEdit)
+		if readOnly {
+			caps = caps.CapReadOnly()
+		}
+		return caps, true
+	}
+	if !s.accountExistsLocked(username) {
+		s.mu.RUnlock()
+		return model.GrantCapabilities{}, false
+	}
 	rec := s.store.People[username]
 	grants := model.CloneGrants(rec.Grants)
 	direct := make([]model.DirectShareRecord, 0)
@@ -1490,35 +1533,68 @@ func (s *PeopleService) effectiveCapabilitiesWithRealPath(username, virtualPath,
 	}
 	s.mu.RUnlock()
 
+	m := newMounts(s.fs, s.mounts.EffectiveMounts)
 	var merged model.GrantCapabilities
 	matched := false
 
-	// Check folder grants (covering self + descendants).
+	// Check folder grants (covering self + descendants). When absTarget is supplied,
+	// capabilities from a grant apply only when absTarget truly lives inside that same grant's root.
 	for _, g := range grants {
-		if model.PathCovers(g.Path, clean) {
-			merged = merged.Merge(g.Capabilities)
-			matched = true
+		if !model.PathCovers(g.Path, clean) {
+			continue
 		}
+		if absTarget != "" {
+			grantReal, ok := m.resolveGrantBoundary(g.Path)
+			if !ok || !pathWithinRoot(grantReal, absTarget) {
+				continue
+			}
+		}
+		merged = merged.Merge(g.Capabilities)
+		matched = true
 	}
-	// Check direct shares (file matches exact path; folder covers self + descendants).
+	// Check direct shares, re-checking the sender's current rights transitively (with cycle protection)
+	// and matching each share's capabilities against that share's own resolved boundary.
 	for _, ds := range direct {
 		if ds.IsDir {
-			if model.PathCovers(ds.Path, clean) {
-				merged = merged.Merge(ds.Capabilities)
-				matched = true
+			if !model.PathCovers(ds.Path, clean) {
+				continue
 			}
-		} else if model.NormalizeGrantPath(ds.Path) == clean {
-			merged = merged.Merge(ds.Capabilities)
-			matched = true
+		} else if model.NormalizeGrantPath(ds.Path) != clean {
+			continue
 		}
-	}
-
-	// Overlapping parent mount protection: if realPath is supplied, ensure it truly stays within
-	// at least one granted real root (so another mount alias cannot bypass sibling isolation).
-	if matched && realPath != "" {
-		if !s.realPathWithinGrantedRoots(grants, direct, realPath) {
-			return model.GrantCapabilities{}, false
+		if absTarget != "" {
+			shareReal, ok := m.resolveGrantBoundary(ds.Path)
+			if !ok {
+				continue
+			}
+			if ds.IsDir && !pathWithinRoot(shareReal, absTarget) {
+				continue
+			}
+			if !ds.IsDir && shareReal != absTarget {
+				continue
+			}
 		}
+		if ds.GrantedBy == "" {
+			continue
+		}
+		if _, seen := visited[ds.GrantedBy]; seen {
+			continue
+		}
+		nextVisited := make(map[string]struct{}, len(visited)+1)
+		for k := range visited {
+			nextVisited[k] = struct{}{}
+		}
+		nextVisited[username] = struct{}{}
+		senderCaps, senderOK := s.effectiveCapabilitiesInternal(ds.GrantedBy, clean, absTarget, false, nextVisited)
+		if !senderOK {
+			continue
+		}
+		effectiveDS := intersectCaps(ds.Capabilities, senderCaps)
+		if !effectiveDS.View && !effectiveDS.Download && !effectiveDS.CanWrite() {
+			continue
+		}
+		merged = merged.Merge(effectiveDS)
+		matched = true
 	}
 
 	if !matched {
@@ -1528,34 +1604,6 @@ func (s *PeopleService) effectiveCapabilitiesWithRealPath(username, virtualPath,
 		merged = merged.CapReadOnly()
 	}
 	return merged, true
-}
-
-func (s *PeopleService) realPathWithinGrantedRoots(grants []model.FolderGrant, direct []model.DirectShareRecord, targetReal string) bool {
-	absTarget, err := filepath.Abs(targetReal)
-	if err != nil {
-		return false
-	}
-	m := newMounts(s.fs, s.mounts.EffectiveMounts)
-	for _, g := range grants {
-		if _, grantReal, err := m.resolve(g.Path, readExisting); err == nil {
-			if absGrant, err := filepath.Abs(grantReal); err == nil && pathWithinRoot(absGrant, absTarget) {
-				return true
-			}
-		}
-	}
-	for _, ds := range direct {
-		if _, shareReal, err := m.resolve(ds.Path, readExisting); err == nil {
-			if absShare, err := filepath.Abs(shareReal); err == nil {
-				if ds.IsDir && pathWithinRoot(absShare, absTarget) {
-					return true
-				}
-				if !ds.IsDir && absShare == absTarget {
-					return true
-				}
-			}
-		}
-	}
-	return false
 }
 
 func intersectCaps(a, b model.GrantCapabilities) model.GrantCapabilities {
