@@ -1,6 +1,5 @@
 <script lang="ts">
-	import { Folder } from 'lucide-svelte';
-	import { Button } from '#lib/components/ui/index.js';
+	import { ArrowLeft, ArrowRight, Check, Folder } from 'lucide-svelte';
 	import { listMyAccess, type AccountMe } from '#lib/api/people.js';
 	import { startingPoint, welcomeStepsForRole } from '#lib/onboarding/startingPoint.svelte.js';
 	import { WelcomeInvites } from '#lib/onboarding/invites.svelte.js';
@@ -77,14 +76,32 @@
 
 	<footer>
 		{#if index > 0}
-			<Button variant="secondary" disabled={invitations.busy} onclick={() => move(-1)}>Back</Button>
+			<button
+				type="button"
+				class="welcome-back"
+				disabled={invitations.busy}
+				onclick={() => move(-1)}
+			>
+				<ArrowLeft size={16} /> Back
+			</button>
 		{:else}
-			<Button variant="ghost" onclick={() => startingPoint.dismiss(me.username)}>Skip setup</Button>
+			<button type="button" class="welcome-back" onclick={() => startingPoint.dismiss(me.username)}>
+				Skip setup
+			</button>
 		{/if}
 		{#if step === 'desktop'}
-			<Button onclick={() => startingPoint.dismiss(me.username)}>Finish</Button>
+			<button type="button" class="welcome-next" onclick={() => startingPoint.dismiss(me.username)}>
+				Finish <Check size={16} />
+			</button>
 		{:else}
-			<Button disabled={invitations.busy} onclick={() => move(1)}>Next</Button>
+			<button
+				type="button"
+				class="welcome-next"
+				disabled={invitations.busy}
+				onclick={() => move(1)}
+			>
+				Next <ArrowRight size={16} />
+			</button>
 		{/if}
 	</footer>
 </main>

@@ -1,24 +1,28 @@
 /* Shared by the standalone setup form and the signed-in wizard. */
 .welcome {
 	color-scheme: dark;
-	--color-surface-primary: #191a1c;
-	--color-surface-secondary: #232427;
-	--color-surface-tertiary: #2d2f33;
+	--color-surface-primary: #121316;
+	--color-surface-secondary: #1d1f23;
+	--color-surface-tertiary: #292c32;
 	--color-surface-elevated: #36383d;
-	--color-border-primary: #3c3e43;
-	--color-border-secondary: #34363a;
+	--color-border-primary: #383c45;
+	--color-border-secondary: #31343b;
 	--color-text-primary: #f4f4f5;
 	--color-text-secondary: #c1c3c9;
 	--color-text-muted: #a2a5ad;
-	--color-accent: #69adff;
-	--color-accent-solid: #296bce;
-	--color-accent-solid-hover: #235fbc;
+	--color-accent: #6eaaff;
+	--color-accent-solid: #2667dc;
+	--color-accent-solid-hover: #315fe0;
 	--color-danger: #ff8585;
 	box-sizing: border-box;
 	margin: 0;
 	min-height: 100dvh;
-	padding: clamp(24px, calc(50dvh - 240px), 21dvh) 16px 24px;
-	background: var(--color-surface-primary);
+	--welcome-top: clamp(24px, min(50dvh - 240px, 100dvh - 624px), 21dvh);
+	--welcome-bottom: 24px;
+	padding: var(--welcome-top) 16px var(--welcome-bottom);
+	background:
+		radial-gradient(ellipse 680px 460px at 50% 22%, rgb(71 128 237 / 9%), transparent),
+		var(--color-surface-primary);
 	color: var(--color-text-primary);
 	font:
 		14px/1.5 system-ui,
@@ -27,7 +31,7 @@
 @media (prefers-color-scheme: light) {
 	.welcome {
 		color-scheme: light;
-		--color-surface-primary: #f6f7f9;
+		--color-surface-primary: #f5f7fb;
 		--color-surface-secondary: #fff;
 		--color-surface-tertiary: #eff1f4;
 		--color-surface-elevated: #e6e9ef;
@@ -46,16 +50,28 @@
 	margin: 0 auto;
 	padding: 28px;
 	border: 1px solid var(--color-border-primary);
-	border-radius: 16px;
+	border-radius: 20px;
 	background: var(--color-surface-secondary);
 	box-shadow:
-		0 16px 48px rgb(0 0 0 / 10%),
+		inset 0 1px rgb(255 255 255 / 4%),
+		0 18px 56px rgb(10 21 45 / 12%),
 		0 2px 6px rgb(0 0 0 / 4%);
 }
 @media (max-width: 540px) {
 	.welcome-card {
 		padding: 20px;
 	}
+}
+/* Keep navigation reachable when a list or preview is long. */
+main.welcome-card {
+	display: flex;
+	flex-direction: column;
+	max-height: max(320px, calc(100dvh - var(--welcome-top) - var(--welcome-bottom)));
+}
+main.welcome-card section {
+	overflow-y: auto;
+	margin-inline: -3px;
+	padding-inline: 3px;
 }
 .welcome-progress {
 	display: flex;
@@ -86,25 +102,105 @@
 }
 .welcome-card h1 {
 	margin: 0 0 20px;
-	letter-spacing: -0.025em;
+	letter-spacing: -0.035em;
 	font:
-		600 22px/28px system-ui,
+		600 24px/30px system-ui,
 		sans-serif;
 	overflow-wrap: anywhere;
 	outline: none;
 }
-.welcome-card footer {
-	display: flex;
-	justify-content: space-between;
-	margin-top: 24px;
-	border-top: 1px solid var(--color-border-secondary);
-	padding-top: 18px;
+.welcome-card section > h1:last-child {
+	margin-bottom: 0;
 }
-.welcome-card footer button.app-button,
-.welcome-card footer button {
-	height: 36px;
-	padding: 0 16px;
-	border-radius: 7px;
+.welcome-card footer {
+	display: grid;
+	grid-template-columns: minmax(104px, 1fr) 2fr;
+	gap: 10px;
+	margin-top: 24px;
+}
+.welcome-back,
+.welcome-next {
+	display: inline-flex;
+	justify-content: center;
+	align-items: center;
+	gap: 8px;
+	height: 42px;
+	border: 1px solid transparent;
+	border-radius: 10px;
+	font:
+		550 14px/1 system-ui,
+		sans-serif;
+	cursor: pointer;
+	transition:
+		background-color 150ms,
+		transform 150ms,
+		box-shadow 150ms;
+}
+.welcome-back {
+	background: var(--color-surface-tertiary);
+	border-color: var(--color-border-primary);
+	color: var(--color-text-secondary);
+}
+.welcome-back:enabled:hover {
+	color: var(--color-text-primary);
+	background: var(--color-surface-elevated);
+}
+.welcome-next {
+	color: white;
+	background: linear-gradient(rgb(255 255 255 / 9%), transparent) var(--color-accent-solid);
+	box-shadow:
+		inset 0 1px rgb(255 255 255 / 18%),
+		0 2px 5px rgb(0 38 120 / 16%);
+}
+.welcome-next:enabled:hover {
+	background-color: var(--color-accent-solid-hover);
+	box-shadow:
+		inset 0 1px rgb(255 255 255 / 18%),
+		0 3px 12px rgb(38 104 220 / 26%);
+}
+.welcome-next:disabled,
+.welcome-back:disabled {
+	opacity: 0.55;
+	cursor: default;
+}
+.welcome-next svg,
+.welcome-back svg {
+	transition: transform 160ms ease;
+}
+@media (prefers-reduced-motion: no-preference) {
+	.welcome-next:enabled:hover svg {
+		transform: translateX(2px);
+	}
+	.welcome-back:enabled:hover svg {
+		transform: translateX(-2px);
+	}
+}
+@media (max-height: 680px) {
+	.welcome {
+		--welcome-top: 12px;
+		--welcome-bottom: 12px;
+	}
+	.welcome-card {
+		padding: 16px;
+	}
+	.welcome-progress,
+	.welcome-card h1 {
+		margin-bottom: 12px;
+	}
+	.welcome-card footer {
+		margin-top: 14px;
+	}
+}
+@media (max-width: 360px) {
+	.welcome {
+		padding-inline: 8px;
+	}
+	.welcome-card {
+		padding-inline: 12px;
+	}
+	.welcome-card h1 {
+		font-size: 20px;
+	}
 }
 .welcome button:enabled:active {
 	transform: scale(0.97);

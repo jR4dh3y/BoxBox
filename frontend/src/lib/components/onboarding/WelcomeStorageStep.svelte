@@ -1,5 +1,6 @@
 <script lang="ts">
 	import { ChevronDown, HardDrive, RefreshCw } from 'lucide-svelte';
+	import DriveCheck from './DriveCheck.svelte';
 	import { Button } from '#lib/components/ui/index.js';
 	import {
 		fetchStorageOverview,
@@ -38,7 +39,7 @@
 </script>
 
 <div class="relative">
-	<h1 tabindex="-1" class="pr-24">Server storage</h1>
+	<h1 tabindex="-1" class="pr-20">Server storage</h1>
 	<div class="absolute top-0 right-0">
 		<Button variant="ghost" size="sm" disabled={busy} onclick={() => refresh(true)}>
 			<RefreshCw size={14} class={busy ? 'motion-safe:animate-spin' : ''} />
@@ -55,7 +56,7 @@
 		aria-live="polite"
 	>
 		{#each overview.roots as root (root.name)}
-			<li class="flex items-center gap-3 px-3 py-3">
+			<li class="flex items-center gap-3 px-3 py-3 [@media(max-height:680px)]:py-2">
 				<HardDrive size={18} class="shrink-0 text-text-secondary" />
 				<div class="min-w-0 flex-1">
 					<div class="truncate text-[13px] font-medium">{root.name}</div>
@@ -91,11 +92,7 @@
 	<ChevronDown size={14} class="transition-transform {expanded ? 'rotate-180' : ''}" />
 </button>
 {#if expanded}
-	{#await import('#lib/components/settings/MissingDrivePane.svelte') then { default: MissingDrivePane }}
-		<MissingDrivePane />
-	{:catch}
-		<p role="alert" class="text-sm text-danger">
-			Couldn’t load diagnostics. Close and reopen to retry.
-		</p>
-	{/await}
+	{#key overview?.rescanVersion}
+		<DriveCheck />
+	{/key}
 {/if}

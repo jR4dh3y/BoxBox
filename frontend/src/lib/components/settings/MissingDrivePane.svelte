@@ -7,7 +7,7 @@
 		type MissingDriveDiagnostic
 	} from '#lib/api/storage.js';
 
-	let { onback }: { onback?: () => void } = $props();
+	let { onback }: { onback: () => void } = $props();
 
 	let expectedPath = $state('/media/drive');
 	let hostPath = $state('');
@@ -50,25 +50,23 @@
 </script>
 
 <div class="flex min-w-0 flex-col gap-3 py-1 wrap-anywhere">
-	{#if onback}
-		<div class="flex items-center gap-2 border-b border-border-secondary pb-2">
-			<button
-				type="button"
-				class="flex h-7 w-7 cursor-pointer items-center justify-center rounded text-text-secondary hover:bg-surface-elevated hover:text-text-primary focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none"
-				aria-label="Back to Server storage"
-				onclick={onback}
-			>
-				<ChevronLeft size={16} />
-			</button>
-			<h3 class="m-0 text-sm font-medium text-text-primary">Missing a drive?</h3>
-		</div>
+	<div class="flex items-center gap-2 border-b border-border-secondary pb-2">
+		<button
+			type="button"
+			class="flex h-7 w-7 cursor-pointer items-center justify-center rounded text-text-secondary hover:bg-surface-elevated hover:text-text-primary focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none"
+			aria-label="Back to Server storage"
+			onclick={onback}
+		>
+			<ChevronLeft size={16} />
+		</button>
+		<h3 class="m-0 text-sm font-medium text-text-primary">Missing a drive?</h3>
+	</div>
 
-		<p class="m-0 text-xs text-text-secondary">
-			Tell BoxBox where you expect the folder to appear. BoxBox checks permissions and mount
-			visibility as its own runtime identity and never modifies host files or asks for privileged
-			credentials or a Docker socket.
-		</p>
-	{/if}
+	<p class="m-0 text-xs text-text-secondary">
+		Tell BoxBox where you expect the folder to appear. BoxBox checks permissions and mount
+		visibility as its own runtime identity and never modifies host files or asks for privileged
+		credentials or a Docker socket.
+	</p>
 	<form
 		class="flex flex-col gap-2.5 rounded border border-border-secondary p-3"
 		onsubmit={(event) => {

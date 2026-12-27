@@ -47,12 +47,7 @@
 				font-weight: 600;
 			}
 			#start {
-				height: 40px;
-				padding: 0 28px;
-				font-size: 14px;
-				box-shadow:
-					0 4px 14px rgb(31 100 220 / 20%),
-					inset 0 1px rgb(255 255 255 / 16%);
+				padding: 0 32px;
 			}
 			@keyframes float {
 				50% {
@@ -113,37 +108,6 @@
 			[hidden] {
 				display: none !important;
 			}
-			button {
-				border: 1px solid transparent;
-				border-radius: 8px;
-				font:
-					500 13px system-ui,
-					sans-serif;
-				cursor: pointer;
-				transition:
-					background 150ms,
-					transform 150ms;
-			}
-			button.primary {
-				background: var(--color-accent-solid);
-				color: white;
-			}
-			button.primary:enabled:hover {
-				background: var(--color-accent-solid-hover);
-				transform: translateY(-1px);
-			}
-			button.secondary {
-				background: transparent;
-				border-color: var(--color-border-primary);
-				color: var(--color-text-secondary);
-			}
-			button.secondary:enabled:hover {
-				background: var(--color-surface-tertiary);
-			}
-			button:disabled {
-				opacity: 0.55;
-				cursor: default;
-			}
 		</style>
 	</head>
 	<body class="welcome">
@@ -151,7 +115,7 @@
 			<section id="intro" class="welcome-slide">
 				<img src="/logo-boxbox-3d.svg" alt="" />
 				<h1>Welcome to BoxBox</h1>
-				<button type="button" class="primary" id="start" disabled>Get started</button>
+				<button type="button" class="welcome-next" id="start" disabled>Get started</button>
 			</section>
 
 			<form id="setup" class="welcome-card welcome-slide" method="post" hidden>
@@ -223,8 +187,38 @@
 				<p class="alert" id="alert" role="alert"></p>
 
 				<footer>
-					<button type="button" class="secondary" id="back">Back</button>
-					<button type="submit" class="primary" id="save" disabled>Continue</button>
+					<button type="button" class="welcome-back" id="back">
+						<svg
+							aria-hidden="true"
+							width="16"
+							height="16"
+							viewBox="0 0 24 24"
+							fill="none"
+							stroke="currentColor"
+							stroke-width="2"
+							stroke-linecap="round"
+							stroke-linejoin="round"
+						>
+							<path d="M19 12H5m7-7-7 7 7 7" />
+						</svg>
+						Back
+					</button>
+					<button type="submit" class="welcome-next" id="save" disabled>
+						Continue
+						<svg
+							aria-hidden="true"
+							width="16"
+							height="16"
+							viewBox="0 0 24 24"
+							fill="none"
+							stroke="currentColor"
+							stroke-width="2"
+							stroke-linecap="round"
+							stroke-linejoin="round"
+						>
+							<path d="M5 12h14m-7-7 7 7-7 7" />
+						</svg>
+					</button>
 				</footer>
 			</form>
 		</main>

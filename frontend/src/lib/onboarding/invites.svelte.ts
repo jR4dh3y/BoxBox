@@ -35,6 +35,20 @@ export class WelcomeInvites {
 		}
 	}
 
+	pending(username: string): boolean {
+		return (
+			this.hasCreated(username) ||
+			(this.directory.kind === 'ready' &&
+				this.directory.overview.invites.some(
+					(invite) => invite.username === username && invite.status === 'pending'
+				))
+		);
+	}
+
+	hasCreated(username: string): boolean {
+		return this.created.some(({ invite }) => invite.username === username);
+	}
+
 	async invite(mapping?: NASMapping) {
 		if (this.busy) return;
 		const displayName = mapping?.username ?? this.name.trim();
