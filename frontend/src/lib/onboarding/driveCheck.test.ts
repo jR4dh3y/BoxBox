@@ -15,13 +15,18 @@ test('missing folders only offer bind help inside Docker', () => {
 	assert.equal(docker.preview?.text, server.composePreview);
 });
 
-test('folder advice uses the checked identity and only offers a writable configuration for writable folders', () => {
+test('permission advice identifies who needs access without offering a configuration', () => {
 	const denied = driveAdvice({ ...server, pathStatus: 'permission_denied', inContainer: true });
 	assert.match(denied.hint, /uid 10001/);
 	assert.equal(denied.preview, undefined);
-	assert.equal(driveAdvice({ ...server, pathStatus: 'read_only' }).preview, undefined);
-	assert.equal(
-		driveAdvice({ ...server, pathStatus: 'available' }).preview?.text,
-		server.configPreview
-	);
 });
+
+for (const pathStatus of ['available', 'read_only'] as const) {
+	test(`${pathStatus} folders show the server preview and require a restart`, () => {
+		const configPreview = `mount_points:\n  - name: Photos\n    read_only: ${pathStatus === 'read_only'}`;
+		const advice = driveAdvice({ ...server, inContainer: true, pathStatus, configPreview });
+		assert.deepEqual(advice.preview, { label: 'config.yaml', text: configPreview });
+		assert.match(advice.hint, /restart BoxBox/);
+		assert.doesNotMatch(advice.hint, /rescan/i);
+	});
+}

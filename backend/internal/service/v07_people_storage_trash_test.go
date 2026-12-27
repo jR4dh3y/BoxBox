@@ -465,6 +465,27 @@ func TestV07BoundedTrashIsolationAndRestoreConflicts(t *testing.T) {
 	}
 }
 
+func TestMissingDrivePreviewsRespectFolderPermissions(t *testing.T) {
+	_, _, _, reg, _, _, _, _ := setupV07Fixture(t, []string{"mira"}, nil)
+	path := t.TempDir()
+	request := model.MissingDriveRequest{ExpectedPath: path}
+	writable := reg.DiagnoseMissingDrive(request, nil)
+	if writable.PathStatus != model.MountStatusAvailable || !strings.Contains(writable.ConfigPreview, "read_only: false") {
+		t.Fatalf("expected writable preview: %+v", writable)
+	}
+	if err := os.Chmod(path, 0o555); err != nil {
+		t.Fatal(err)
+	}
+	if isDirectoryWritable(path) {
+		t.Skip("test process can bypass directory permissions")
+	}
+	diag := reg.DiagnoseMissingDrive(request, nil)
+	if diag.PathStatus != model.MountStatusReadOnly || !strings.Contains(diag.ConfigPreview, "read_only: true") ||
+		!strings.Contains(diag.ComposePreview, ":ro,rslave") {
+		t.Fatalf("expected read-only previews: %+v", diag)
+	}
+}
+
 func TestV07MissingDriveDiagnosticsAndDirectSharing(t *testing.T) {
 	_, _, _, reg, _, _, peopleSvc, _ := setupV07Fixture(t, []string{"mira"}, nil)
 	ctx := context.Background()

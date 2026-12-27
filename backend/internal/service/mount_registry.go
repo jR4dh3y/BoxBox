@@ -584,7 +584,7 @@ func (r *MountRegistry) DiagnoseMissingDrive(req model.MissingDriveRequest, iden
 			Title:    "Permissions check",
 			Status:   "ok",
 			Summary:  fmt.Sprintf("BoxBox can already read and write %s as %s.", expected, checkedAs),
-			Details:  "Add it as a BoxBox mount point or run Rescan to make it visible in the file browser.",
+			Details:  "Add it as a BoxBox mount point. Rescan only refreshes existing storage roots.",
 		})
 	default:
 		findings = append(findings, model.DiagnosticFinding{
@@ -655,8 +655,9 @@ func (r *MountRegistry) DiagnoseMissingDrive(req model.MissingDriveRequest, iden
 		})
 	}
 
-	composePreview := buildComposePreview(hostPath, expected, req.ReadOnly)
-	configPreview := buildBoxBoxConfigPreview(mountName, expected, req.ReadOnly)
+	readOnly := req.ReadOnly || status == model.MountStatusReadOnly
+	composePreview := buildComposePreview(hostPath, expected, readOnly)
+	configPreview := buildBoxBoxConfigPreview(mountName, expected, readOnly)
 
 	nextSteps := []string{
 		"Review the permissions of " + hostPath + " for " + checkedAs + ".",
@@ -671,7 +672,10 @@ func (r *MountRegistry) DiagnoseMissingDrive(req model.MissingDriveRequest, iden
 			"Add the mount_points entry to your BoxBox config.yaml (or add a GUI root if you prefer GUI management).",
 		)
 	}
-	nextSteps = append(nextSteps, "Return here and click Recheck or Rescan to verify the folder is available.")
+	nextSteps = append(nextSteps,
+		"If you edited config.yaml, restart BoxBox to load the changes.",
+		"Return here and click Recheck or Rescan to verify the folder is available.",
+	)
 
 	return model.MissingDriveDiagnostic{
 		ExpectedPath:   expected,

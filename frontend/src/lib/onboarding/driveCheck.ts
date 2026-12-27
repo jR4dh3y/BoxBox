@@ -20,10 +20,9 @@ export function driveAdvice(
 			}
 			return { hint: 'Check the folder path and make sure the drive is mounted.' };
 		case 'read_only':
-			return { hint: 'BoxBox can read this folder. Rescan to refresh the drive list.' };
 		case 'available':
 			return {
-				hint: 'Rescan after adding this folder to your server configuration.',
+				hint: 'Add this folder to config.yaml, then restart BoxBox.',
 				preview: { label: 'config.yaml', text: result.configPreview }
 			};
 	}
