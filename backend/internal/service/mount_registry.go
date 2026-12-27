@@ -556,7 +556,8 @@ func (r *MountRegistry) DiagnoseMissingDrive(req model.MissingDriveRequest, iden
 	}
 	checkedAs := describeCheckedIdentity(identity)
 	inContainer := r.inContainer()
-	status, statusReason := r.probePathStatus(expected, req.ReadOnly)
+	// The API process probes the path. NAS workers may have different write access.
+	status, statusReason := r.probePathStatus(expected, false)
 
 	findings := make([]model.DiagnosticFinding, 0, 4)
 
@@ -575,7 +576,7 @@ func (r *MountRegistry) DiagnoseMissingDrive(req model.MissingDriveRequest, iden
 			Category: "permissions",
 			Title:    "Permissions check",
 			Status:   "ok",
-			Summary:  fmt.Sprintf("The path is readable by %s, but writes are blocked.", checkedAs),
+			Summary:  fmt.Sprintf("%s can read this folder but cannot write to it.", checkedAs),
 			Details:  statusReason,
 		})
 	case model.MountStatusAvailable:
@@ -655,9 +656,8 @@ func (r *MountRegistry) DiagnoseMissingDrive(req model.MissingDriveRequest, iden
 		})
 	}
 
-	readOnly := req.ReadOnly || status == model.MountStatusReadOnly
-	composePreview := buildComposePreview(hostPath, expected, readOnly)
-	configPreview := buildBoxBoxConfigPreview(mountName, expected, readOnly)
+	composePreview := buildComposePreview(hostPath, expected, req.ReadOnly)
+	configPreview := buildBoxBoxConfigPreview(mountName, expected, req.ReadOnly)
 
 	nextSteps := []string{
 		"Review the permissions of " + hostPath + " for " + checkedAs + ".",
@@ -766,9 +766,9 @@ func (r *MountRegistry) configHintFor(src model.ConfigSource) string {
 	switch src {
 	case model.ConfigSourceYAML:
 		if r.configFile != "" {
-			return "Edit mount_points in " + r.configFile + " and restart or rescan."
+			return "Edit mount_points in " + r.configFile + " and restart BoxBox."
 		}
-		return "Edit mount_points in config.yaml and restart or rescan."
+		return "Edit mount_points in config.yaml and restart BoxBox."
 	case model.ConfigSourceEnv:
 		return "Edit the environment configuration in your deployment (for example compose.yaml) and recreate the container."
 	default:

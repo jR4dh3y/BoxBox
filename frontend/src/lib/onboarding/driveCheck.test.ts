@@ -22,11 +22,13 @@ test('permission advice identifies who needs access without offering a configura
 });
 
 for (const pathStatus of ['available', 'read_only'] as const) {
-	test(`${pathStatus} folders show the server preview and require a restart`, () => {
-		const configPreview = `mount_points:\n  - name: Photos\n    read_only: ${pathStatus === 'read_only'}`;
-		const advice = driveAdvice({ ...server, inContainer: true, pathStatus, configPreview });
-		assert.deepEqual(advice.preview, { label: 'config.yaml', text: configPreview });
-		assert.match(advice.hint, /restart BoxBox/);
-		assert.doesNotMatch(advice.hint, /rescan/i);
-	});
+	for (const readOnly of [false, true]) {
+		test(`${pathStatus} folders preserve read_only: ${readOnly} and require a restart`, () => {
+			const configPreview = `mount_points:\n  - name: Photos\n    read_only: ${readOnly}`;
+			const advice = driveAdvice({ ...server, inContainer: true, pathStatus, configPreview });
+			assert.deepEqual(advice.preview, { label: 'config.yaml', text: configPreview });
+			assert.match(advice.hint, /restart BoxBox/);
+			assert.doesNotMatch(advice.hint, /rescan/i);
+		});
+	}
 }

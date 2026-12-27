@@ -10,6 +10,7 @@
 	import { copyText } from '#lib/utils/clipboard.js';
 
 	let path = $state('');
+	let readOnly = $state(false);
 	let checking = $state(false);
 	let check = $state<Promise<MissingDriveDiagnostic> | null>(null);
 	let copy = $state<Promise<void> | null>(null);
@@ -22,7 +23,9 @@
 		if (checking || !path.trim()) return;
 		checking = true;
 		copy = null;
-		check = diagnoseMissingDrive({ expectedPath: path.trim() }).finally(() => (checking = false));
+		check = diagnoseMissingDrive({ expectedPath: path.trim(), readOnly }).finally(
+			() => (checking = false)
+		);
 	}}
 >
 	<input
@@ -40,19 +43,33 @@
 	</Button>
 </form>
 
+<label class="mt-2 flex w-fit cursor-pointer items-center gap-2 text-xs text-text-secondary">
+	<input
+		type="checkbox"
+		class="accent-accent"
+		bind:checked={readOnly}
+		onchange={() => (check = null)}
+	/>
+	Mount as read-only for everyone
+</label>
+
 <div aria-live="polite" class="text-[13px] wrap-anywhere text-text-secondary">
 	{#if check}
 		{#await check}
 			<p class="mt-3">Checking folder…</p>
 		{:then result}
 			{@const advice = driveAdvice(result)}
-			<p class="mt-3">
-				<strong class="font-medium text-text-primary">{statusLabel(result.pathStatus)}.</strong>
+			<p class="mt-3 [@media(max-height:580px)]:mt-1">
+				<strong class="font-medium text-text-primary">
+					{result.pathStatus === 'read_only'
+						? 'Read only for the server'
+						: statusLabel(result.pathStatus)}.
+				</strong>
 				{advice.hint}
 			</p>
 			{#if advice.preview}
 				{@const preview = advice.preview}
-				<details class="group relative mt-2">
+				<details class="group relative mt-2 [@media(max-height:580px)]:mt-1">
 					<summary class="flex h-7 w-fit cursor-pointer list-none items-center gap-1 text-accent">
 						{preview.label}
 						<ChevronDown size={14} class="group-open:rotate-180" />

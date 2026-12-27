@@ -67,7 +67,8 @@ Owners open **Settings → Account → Server storage**:
   2. **Missing container bind mounts** (reminding operators to run `docker compose up -d boxbox`; a restart alone does not apply a new bind),
   3. **Nested mounts added after start** (`:rslave` propagation), and
   4. **Explicit uncertainty** for host state outside the container namespace.
-- BoxBox generates YAML-escaped Compose and `config.yaml` previews with **Copy** and **Recheck**. For a folder BoxBox can only read, the configuration includes `read_only: true`. Add the entry under `mount_points` and restart BoxBox to load the change. **Rescan** refreshes roots already loaded by the server.
+- The check reports the server account’s access. A mapped NAS user may still have write access. Select **Mount as read-only** to block writes for everyone in both the Docker bind and the BoxBox configuration.
+- Copy the generated entry into `mount_points` in `config.yaml` and restart BoxBox to load the change. **Rescan** refreshes roots already loaded by the server.
 - BoxBox never applies host changes or requests root credentials or a Docker socket.
 
 ## Shared with Me & Direct People Sharing

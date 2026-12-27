@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -465,25 +466,28 @@ func TestV07BoundedTrashIsolationAndRestoreConflicts(t *testing.T) {
 	}
 }
 
-func TestMissingDrivePreviewsRespectFolderPermissions(t *testing.T) {
+func TestMissingDrivePreviewsKeepNASAccessSeparateFromMountPolicy(t *testing.T) {
 	_, _, _, reg, _, _, _, _ := setupV07Fixture(t, []string{"mira"}, nil)
+	reg.nasEnabled = true
 	path := t.TempDir()
-	request := model.MissingDriveRequest{ExpectedPath: path}
-	writable := reg.DiagnoseMissingDrive(request, nil)
-	if writable.PathStatus != model.MountStatusAvailable || !strings.Contains(writable.ConfigPreview, "read_only: false") {
-		t.Fatalf("expected writable preview: %+v", writable)
+	check := func(want model.MountStatus) {
+		t.Helper()
+		for _, readOnly := range []bool{false, true} {
+			diag := reg.DiagnoseMissingDrive(model.MissingDriveRequest{ExpectedPath: path, ReadOnly: readOnly}, nil)
+			if diag.PathStatus != want || strings.Contains(diag.ComposePreview, ":ro,rslave") != readOnly ||
+				!strings.Contains(diag.ConfigPreview, fmt.Sprintf("read_only: %t", readOnly)) {
+				t.Fatalf("expected status %s and read_only %t in both previews: %+v", want, readOnly, diag)
+			}
+		}
 	}
+	check(model.MountStatusAvailable)
 	if err := os.Chmod(path, 0o555); err != nil {
 		t.Fatal(err)
 	}
 	if isDirectoryWritable(path) {
 		t.Skip("test process can bypass directory permissions")
 	}
-	diag := reg.DiagnoseMissingDrive(request, nil)
-	if diag.PathStatus != model.MountStatusReadOnly || !strings.Contains(diag.ConfigPreview, "read_only: true") ||
-		!strings.Contains(diag.ComposePreview, ":ro,rslave") {
-		t.Fatalf("expected read-only previews: %+v", diag)
-	}
+	check(model.MountStatusReadOnly)
 }
 
 func TestV07MissingDriveDiagnosticsAndDirectSharing(t *testing.T) {
