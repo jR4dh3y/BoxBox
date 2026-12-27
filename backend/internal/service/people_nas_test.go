@@ -65,23 +65,36 @@ func TestOwnerInvitesMappedIdentity(t *testing.T) {
 	}
 	const password = "test-password"
 	for _, name := range []string{"sam", "zoe"} {
-		if _, _, err := s.RedeemInvite(t.Context(), generic.Token, name, password, password); !errors.Is(err, ErrPersonAlreadyExists) {
+		if _, _, err := s.RedeemInvite(t.Context(), generic.Token, RedeemInviteRequest{Username: name, Password: password, Confirm: password}); !errors.Is(err, ErrPersonAlreadyExists) {
 			t.Fatalf("unbound invite for %s: %v", name, err)
 		}
 	}
 	if !s.InspectInvite(generic.Token).Usable || !s.InspectInvite(bound.Token).Usable {
 		t.Fatal("an unrelated invitation was consumed or replaced")
 	}
-	_, person, err := s.RedeemInvite(t.Context(), bound.Token, "different", password, password)
-	if err != nil || person.Username != "sam" || !person.NASMapped || !person.HasPassword {
+	req := RedeemInviteRequest{Username: "different", Password: password, Confirm: password, DisplayName: "  Sam Liu  ", Avatar: "invalid"}
+	if _, _, err := s.RedeemInvite(t.Context(), bound.Token, req); !errors.Is(err, ErrInvalidProfile) {
+		t.Fatalf("invalid avatar: %v", err)
+	}
+	req.Avatar = "fox"
+	req.DisplayName = "bad\nname"
+	if _, _, err := s.RedeemInvite(t.Context(), bound.Token, req); !errors.Is(err, ErrInvalidProfile) {
+		t.Fatalf("invalid name: %v", err)
+	}
+	req.DisplayName = "  Sam Liu  "
+	_, person, err := s.RedeemInvite(t.Context(), bound.Token, req)
+	if err != nil || person.Username != "sam" || !person.NASMapped || !person.HasPassword || person.DisplayName != "Sam Liu" || person.Avatar != "fox" {
 		t.Fatalf("mapped redemption: %+v, %v", person, err)
 	}
 	reopened, err := NewPeopleService(fsys, cfg)
 	if err != nil {
 		t.Fatal(err)
 	}
+	if display, avatar := reopened.ProfileOf("sam"); display != "Sam Liu" || avatar != "fox" {
+		t.Fatalf("profile: %q %q", display, avatar)
+	}
 	view, err = reopened.ListPeople("mira")
-	if err != nil || len(view.People) != 3 || !reflect.DeepEqual(view.UnprovisionedNAS, want[1:]) {
+	if err != nil || len(view.People) != 3 || view.People[2].Username != "sam" || view.People[2].Avatar != "fox" || view.People[2].DisplayName != "Sam Liu" || !reflect.DeepEqual(view.UnprovisionedNAS, want[1:]) {
 		t.Fatalf("overview after restart: %+v, %v", view, err)
 	}
 }

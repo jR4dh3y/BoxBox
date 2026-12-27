@@ -19,44 +19,30 @@
 				padding-block: 24px;
 			}
 			#intro {
-				position: relative;
-				isolation: isolate;
 				text-align: center;
 				--direction: -18px;
 			}
-			#intro::before {
-				content: '';
-				position: absolute;
-				inset: -120px 0 -40px;
-				z-index: -1;
-				background: radial-gradient(ellipse, rgb(60 140 255 / 18%), transparent 69%);
-				filter: blur(28px);
-				animation: breathe 5s ease-in-out infinite alternate;
-			}
 			#intro img {
-				width: 124px;
+				width: 148px;
 				display: block;
 				margin: auto;
 				animation: float 5s ease-in-out infinite;
 			}
 			#intro h1 {
-				margin: 22px 0 30px;
-				font-size: clamp(24px, 7vw, 32px);
+				margin: 16px 0 26px;
+				font-size: clamp(26px, 7.6vw, 38px);
 				line-height: 1.2;
 				letter-spacing: -0.04em;
 				font-weight: 600;
 			}
 			#start {
-				padding: 0 32px;
+				padding: 0 28px;
+				height: 44px;
+				border-radius: 24px;
 			}
 			@keyframes float {
 				50% {
 					transform: perspective(500px) translateY(-6px) rotateY(-8deg);
-				}
-			}
-			@keyframes breathe {
-				from {
-					opacity: 0.5;
 				}
 			}
 			.fields,
@@ -72,27 +58,6 @@
 				font-size: 13px;
 				font-weight: 500;
 				color: var(--color-text-secondary);
-			}
-			input {
-				width: 100%;
-				height: 38px;
-				border: 1px solid var(--color-border-primary);
-				border-radius: 7px;
-				background: var(--color-surface-primary);
-				color: inherit;
-				padding: 0 12px;
-				font: inherit;
-				transition:
-					border-color 150ms,
-					box-shadow 150ms;
-			}
-			input:focus {
-				outline: none;
-				border-color: var(--color-accent);
-				box-shadow: 0 0 0 3px rgb(60 140 255 / 15%);
-			}
-			.fields.bad input {
-				border-color: var(--color-danger);
 			}
 			.hint {
 				margin: 0;
@@ -138,6 +103,7 @@
 					<div class="field">
 						<label for="username">Username</label>
 						<input
+							class="welcome-input"
 							id="username"
 							name="username"
 							autocomplete="username"
@@ -150,6 +116,7 @@
 					<div class="field">
 						<label for="password">Password</label>
 						<input
+							class="welcome-input"
 							id="password"
 							name="password"
 							type="password"
@@ -161,6 +128,7 @@
 					<div class="field">
 						<label for="confirm">Confirm password</label>
 						<input
+							class="welcome-input"
 							id="confirm"
 							name="confirm"
 							type="password"
@@ -172,6 +140,7 @@
 					<div class="field" id="token-row" hidden>
 						<label for="token">Setup token</label>
 						<input
+							class="welcome-input"
 							id="token"
 							name="token"
 							autocomplete="one-time-code"
@@ -228,7 +197,7 @@
 			const startBtn = document.getElementById('start');
 			const backBtn = document.getElementById('back');
 			const alertBox = document.getElementById('alert');
-			const fields = document.getElementById('fields');
+
 			const tokenRow = document.getElementById('token-row');
 			const token = document.getElementById('token');
 			const save = document.getElementById('save');
@@ -236,7 +205,6 @@
 
 			function show(message) {
 				alertBox.textContent = message || '';
-				fields.classList.toggle('bad', Boolean(message));
 			}
 
 			function utf8Length(value) {
@@ -247,13 +215,12 @@
 				if (
 					username.length === 0 ||
 					utf8Length(username) > 64 ||
-					username !== username.trim() ||
 					[...username].some((char) => {
 						const code = char.codePointAt(0);
 						return code <= 0x1f || (code >= 0x7f && code <= 0x9f);
 					})
 				) {
-					return 'Username must be 1 to 64 bytes without spaces at the ends or control characters';
+					return 'Use a username of 1 to 64 bytes without control characters.';
 				}
 				if ([...password].length < 8 || utf8Length(password) > 72) {
 					return 'Password must be at least 8 characters and at most 72 bytes';
@@ -296,7 +263,7 @@
 
 			setupForm.addEventListener('submit', (event) => {
 				event.preventDefault();
-				const username = document.getElementById('username').value;
+				const username = document.getElementById('username').value.trim();
 				const password = document.getElementById('password').value;
 				const confirm = document.getElementById('confirm').value;
 				const tokenValue = token.value;

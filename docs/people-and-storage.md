@@ -11,7 +11,7 @@ Accounts have one of two roles:
 
 ### Upgrading from Pre-v0.7 Deployments
 
-- **First-run setup** creates the owner and opens `/welcome`. Review detected mounts, use **Rescan** or **Missing a drive?** for live diagnostics, invite people and optionally download the desktop app. **Finish** opens Drives. Each browser remembers completion per account.
+- **First-run setup** creates the owner and opens `/welcome`. Review mounted drives and partitions, use **Rescan** or **Missing a drive?** for live diagnostics, invite people and optionally download the desktop app. **Finish** opens Drives. Each browser remembers completion per account.
 - **Single legacy account**: When one legacy account exists with no `owners` configured, BoxBox asks that verified account in **Settings → Account** to confirm owner migration explicitly (`POST /api/v1/people/migrate-owner`).
 - **Multiple legacy accounts (ambiguous)**: BoxBox never silently promotes an account to owner. Set `owners` in `config.yaml` or `BOXBOX_OWNERS` in the environment and restart:
 
@@ -37,7 +37,7 @@ BoxBox reconciles YAML (`config.yaml`), environment variables (`BOXBOX_*`), and 
 
 ## Adding People and Single-Use Invitations
 
-During setup, **Invite people** lists existing accounts and marks configured Linux/NAS mappings. Choose **Invite** beside an unprovisioned mapping to create a link locked to that username. The name and role fields create an invitation for someone new. Copy the links before finishing. A member invited here starts without folder grants. Add grants in **Settings → Account → People**.
+During setup, **Invite people** lists existing accounts and marks configured Linux/NAS mappings. Choose **Invite** beside an unprovisioned mapping to create a link locked to that username. For someone new, enter a user ID and select a role. Copy the links before finishing. If you reload before copying a mapped user’s link, **Replace** invalidates it and creates a new one. A member invited here starts without folder grants. Add grants in **Settings → Account → People**.
 
 Owners open **Settings → Account → People → + Add person** (or use the toolbar **Profile** shortcut):
 
@@ -46,7 +46,7 @@ Owners open **Settings → Account → People → + Add person** (or use the too
 3. On **Review**, BoxBox rechecks every folder against live server state before creating either:
    - **An account with credentials** (available immediately without restart), or
    - **A single-use invitation** with an explicit expiry (`24h`, `3d`, `7d`, `30d`). The link (`/invite/<token>`) is displayed once with **Copy link** and **Revoke**. Creating a new pending invite for the same person invalidates the previous link.
-4. Recipients open `/invite/<token>`, inspect the server name and granted folders, click **Finish profile**, and choose their credentials. Concurrent redemptions of the same token allow at most one winner (`409 INVITE_USED`).
+4. Recipients open `/invite/<token>`, inspect the server name and granted folders, choose their display name, avatar and password, then select **Create profile**. A reserved user ID stays fixed. Concurrent redemptions of the same token allow at most one winner (`409 INVITE_USED`).
 
 ## Multi-Account Switching & Sessions
 
@@ -55,6 +55,8 @@ Owners open **Settings → Account → People → + Add person** (or use the too
 - **Sessions and paired devices** lists active browser sessions (highlighting **This device** with last activity) and paired desktop clients. Revoking another session or paired device takes effect immediately and disconnects its live socket.
 
 ## Server Storage, Atomic Rescan & Missing a Drive?
+
+Setup shows each mounted Linux block device once. A folder bind, a network share or a virtual filesystem does not appear as a separate disk. Containers can see only their own mounts. A folder can still be available in Drives even when the underlying device is hidden from the container.
 
 On the desktop, **Add location** in the sidebar connects a server, Google Drive or S3 storage on demand. The web **+** menu contains folder actions only.
 
@@ -118,6 +120,7 @@ Owners open **Settings → Account → Server storage**:
 | `PATCH /api/v1/shares/people/{id}` | Sender or owner | Change direct recipient access |
 | `DELETE /api/v1/shares/people/{id}` | Sender, recipient, or owner | Remove direct recipient access immediately |
 | `GET /api/v1/storage` | Owner | List authorized roots, live statuses, checked identity, conflicts, Trash policies |
+| `GET /api/v1/storage/drives` | Owner | Mounted Linux drives and partitions visible to the server, with capacity and read-only status |
 | `POST /api/v1/storage/rescan` | Owner (or paired owner) | Atomically rescan authorized roots across browse, search, jobs, sharing |
 | `GET /api/v1/storage/subfolders?path=...` | Owner | Lazy subfolder listing with per-row availability status |
 | `POST /api/v1/storage/diagnose` | Owner | Missing a drive? diagnostics and YAML-escaped Compose/config previews |

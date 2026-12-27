@@ -1,8 +1,8 @@
 /* Shared by the standalone setup form and the signed-in wizard. */
 .welcome {
 	color-scheme: dark;
-	--color-surface-primary: #121316;
-	--color-surface-secondary: #1d1f23;
+	--color-surface-primary: #101113;
+	--color-surface-secondary: #1c1d20;
 	--color-surface-tertiary: #292c32;
 	--color-surface-elevated: #36383d;
 	--color-border-primary: #383c45;
@@ -10,28 +10,30 @@
 	--color-text-primary: #f4f4f5;
 	--color-text-secondary: #c1c3c9;
 	--color-text-muted: #a2a5ad;
-	--color-accent: #6eaaff;
-	--color-accent-solid: #2667dc;
-	--color-accent-solid-hover: #315fe0;
+	--color-accent: #75afff;
+	--color-accent-solid: #2668ec;
+	--color-accent-solid-hover: #175bdb;
 	--color-danger: #ff8585;
 	box-sizing: border-box;
 	margin: 0;
 	min-height: 100dvh;
-	--welcome-top: clamp(24px, min(50dvh - 240px, 100dvh - 624px), 21dvh);
-	--welcome-bottom: 24px;
+	--welcome-top: clamp(16px, min(50dvh - 236px, 100dvh - 550px), 23dvh);
+	--welcome-bottom: 14px;
 	padding: var(--welcome-top) 16px var(--welcome-bottom);
-	background:
-		radial-gradient(ellipse 680px 460px at 50% 22%, rgb(71 128 237 / 9%), transparent),
-		var(--color-surface-primary);
+	background: var(--color-surface-primary);
 	color: var(--color-text-primary);
 	font:
-		14px/1.5 system-ui,
+		14px/1.5 'Inter',
+		-apple-system,
+		BlinkMacSystemFont,
+		'Segoe UI',
+		Arial,
 		sans-serif;
 }
 @media (prefers-color-scheme: light) {
 	.welcome {
 		color-scheme: light;
-		--color-surface-primary: #f5f7fb;
+		--color-surface-primary: #f4f5f7;
 		--color-surface-secondary: #fff;
 		--color-surface-tertiary: #eff1f4;
 		--color-surface-elevated: #e6e9ef;
@@ -40,26 +42,27 @@
 		--color-text-primary: #191c21;
 		--color-text-secondary: #484f5d;
 		--color-text-muted: #616a79;
-		--color-accent: #2366ca;
+		--color-accent: #235fda;
+		--color-accent-solid: #235fda;
+		--color-accent-solid-hover: #184fc1;
 		--color-danger: #ba2424;
 	}
 }
 .welcome-card {
 	box-sizing: border-box;
-	width: min(100%, 512px);
+	width: min(100%, 484px);
 	margin: 0 auto;
-	padding: 28px;
+	padding: 26px 28px 22px;
 	border: 1px solid var(--color-border-primary);
-	border-radius: 20px;
+	border-radius: 22px;
 	background: var(--color-surface-secondary);
 	box-shadow:
-		inset 0 1px rgb(255 255 255 / 4%),
-		0 18px 56px rgb(10 21 45 / 12%),
-		0 2px 6px rgb(0 0 0 / 4%);
+		inset 0 1px rgb(255 255 255 / 5%),
+		0 20px 60px rgb(0 0 0 / 12%);
 }
 @media (max-width: 540px) {
 	.welcome-card {
-		padding: 20px;
+		padding: 20px 20px 18px;
 	}
 }
 /* Keep navigation reachable when a list or preview is long. */
@@ -75,8 +78,8 @@ main.welcome-card section {
 }
 .welcome-progress {
 	display: flex;
-	gap: 6px;
-	margin-bottom: 24px;
+	gap: 5px;
+	margin: 0 0 24px;
 }
 .welcome-progress span {
 	background: var(--color-border-primary);
@@ -101,10 +104,14 @@ main.welcome-card section {
 	animation: fill-step 350ms ease-out;
 }
 .welcome-card h1 {
-	margin: 0 0 20px;
+	margin: 0 0 22px;
 	letter-spacing: -0.035em;
 	font:
-		600 24px/30px system-ui,
+		650 26px/32px 'Inter',
+		-apple-system,
+		BlinkMacSystemFont,
+		'Segoe UI',
+		Arial,
 		sans-serif;
 	overflow-wrap: anywhere;
 	outline: none;
@@ -113,10 +120,13 @@ main.welcome-card section {
 	margin-bottom: 0;
 }
 .welcome-card footer {
-	display: grid;
-	grid-template-columns: minmax(104px, 1fr) 2fr;
+	display: flex;
+	justify-content: space-between;
+	align-items: center;
 	gap: 10px;
-	margin-top: 24px;
+	margin-top: 22px;
+	padding-top: 16px;
+	border-top: 1px solid var(--color-border-secondary);
 }
 .welcome-back,
 .welcome-next {
@@ -124,11 +134,16 @@ main.welcome-card section {
 	justify-content: center;
 	align-items: center;
 	gap: 8px;
-	height: 42px;
+	height: 38px;
+	padding: 0 16px;
 	border: 1px solid transparent;
 	border-radius: 10px;
 	font:
-		550 14px/1 system-ui,
+		600 14px/1 'Inter',
+		-apple-system,
+		BlinkMacSystemFont,
+		'Segoe UI',
+		Arial,
 		sans-serif;
 	cursor: pointer;
 	transition:
@@ -137,8 +152,9 @@ main.welcome-card section {
 		box-shadow 150ms;
 }
 .welcome-back {
-	background: var(--color-surface-tertiary);
-	border-color: var(--color-border-primary);
+	background: transparent;
+	padding: 0 6px;
+	font-weight: 500;
 	color: var(--color-text-secondary);
 }
 .welcome-back:enabled:hover {
@@ -146,17 +162,43 @@ main.welcome-card section {
 	background: var(--color-surface-elevated);
 }
 .welcome-next {
-	color: white;
-	background: linear-gradient(rgb(255 255 255 / 9%), transparent) var(--color-accent-solid);
-	box-shadow:
-		inset 0 1px rgb(255 255 255 / 18%),
-		0 2px 5px rgb(0 38 120 / 16%);
+	min-width: 108px;
+	background: var(--color-text-primary);
+	color: var(--color-surface-primary);
+	box-shadow: 0 1px 2px #0002;
 }
 .welcome-next:enabled:hover {
-	background-color: var(--color-accent-solid-hover);
-	box-shadow:
-		inset 0 1px rgb(255 255 255 / 18%),
-		0 3px 12px rgb(38 104 220 / 26%);
+	background: var(--color-accent-solid);
+	color: white;
+}
+.welcome-card .welcome-title {
+	margin: 0;
+}
+.welcome :focus-visible {
+	outline: 2px solid var(--color-accent);
+	outline-offset: 2px;
+}
+.welcome h1:focus {
+	outline: none;
+}
+.welcome-input {
+	box-sizing: border-box;
+	width: 100%;
+	height: 40px;
+	padding: 0 12px;
+	border: 1px solid var(--color-border-primary);
+	border-radius: 10px;
+	background: var(--color-surface-primary);
+	color: var(--color-text-primary);
+	font-size: 14px;
+	transition:
+		border-color 150ms,
+		box-shadow 150ms;
+}
+.welcome .welcome-input:focus {
+	outline: none;
+	border-color: var(--color-accent);
+	box-shadow: 0 0 0 3px rgb(60 140 255 / 15%);
 }
 .welcome-next:disabled,
 .welcome-back:disabled {
@@ -188,7 +230,8 @@ main.welcome-card section {
 		margin-bottom: 12px;
 	}
 	.welcome-card footer {
-		margin-top: 14px;
+		margin-top: 12px;
+		padding-top: 12px;
 	}
 }
 @media (max-width: 360px) {

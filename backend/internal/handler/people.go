@@ -76,6 +76,7 @@ func (h *PeopleHandler) RegisterDirectShareRoutes(r chi.Router) {
 // GET /api/v1/auth/me
 func (h *PeopleHandler) Me(w http.ResponseWriter, r *http.Request) {
 	username := authcontext.Username(r.Context())
+	displayName, avatar := h.people.ProfileOf(username)
 	authKind := "session"
 	if h.devMode {
 		authKind = "dev"
@@ -85,7 +86,8 @@ func (h *PeopleHandler) Me(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	writeJSON(w, map[string]any{
 		"username":       username,
-		"displayName":    h.people.DisplayNameOf(username),
+		"displayName":    displayName,
+		"avatar":         avatar,
 		"role":           h.people.RoleOf(username),
 		"serverName":     h.people.ServerName(),
 		"sessionId":      authcontext.SessionID(r.Context()),
@@ -319,16 +321,12 @@ func (h *PeopleHandler) RedeemInvite(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	token := chi.URLParam(r, "token")
-	var req struct {
-		Username string `json:"username"`
-		Password string `json:"password"`
-		Confirm  string `json:"confirm"`
-	}
+	var req service.RedeemInviteRequest
 	if err := decodeJSONBody(w, r, &req); err != nil {
 		writeError(w, "Invalid request body", model.ErrCodeValidationError, http.StatusBadRequest)
 		return
 	}
-	pair, person, err := h.people.RedeemInvite(r.Context(), token, req.Username, req.Password, req.Confirm)
+	pair, person, err := h.people.RedeemInvite(r.Context(), token, req)
 	if err != nil {
 		HandleServiceError(w, err)
 		return

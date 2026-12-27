@@ -35,43 +35,38 @@ export class WelcomeInvites {
 		}
 	}
 
-	pending(username: string): boolean {
-		return (
-			this.hasCreated(username) ||
-			(this.directory.kind === 'ready' &&
-				this.directory.overview.invites.some(
-					(invite) => invite.username === username && invite.status === 'pending'
-				))
+	pending(username: string) {
+		if (this.directory.kind !== 'ready') return;
+		return this.directory.overview.invites.find(
+			(invite) => invite.username === username && invite.status === 'pending'
 		);
 	}
-
 	hasCreated(username: string): boolean {
 		return this.created.some(({ invite }) => invite.username === username);
 	}
 
 	async invite(mapping?: NASMapping) {
 		if (this.busy) return;
-		const displayName = mapping?.username ?? this.name.trim();
-		if (!displayName) return;
+		const username = mapping?.username ?? this.name.trim();
+		const previous = mapping && this.pending(username);
+		if (!username) return;
 		this.busy = true;
 		this.error = '';
 		try {
 			const link = await createInvite({
-				username: mapping?.username,
-				displayName,
-				role: mapping?.role ?? this.role,
-				grants: [],
+				username,
+				displayName: previous?.displayName ?? username,
+				role: previous?.role ?? mapping?.role ?? this.role,
+				grants:
+					previous?.grants?.map(({ path, level, capabilities }) => ({
+						path,
+						level,
+						capabilities
+					})) ?? [],
 				expiresInHours: 72
 			});
 			// The API replaces a pending link for the same recipient.
-			this.created = [
-				...this.created.filter(({ invite }) =>
-					mapping
-						? invite.username !== mapping.username
-						: invite.username || invite.displayName.toLowerCase() !== displayName.toLowerCase()
-				),
-				link
-			];
+			this.created = [...this.created.filter(({ invite }) => invite.username !== username), link];
 			if (!mapping) {
 				this.name = '';
 				this.role = 'member';

@@ -77,6 +77,7 @@ export interface PersonSummary {
 	hasPassword: boolean;
 	ssoOnly: boolean;
 	nasMapped: boolean;
+	avatar?: string;
 	grants: FolderGrant[];
 	pendingInvite?: InviteSummary;
 	createdAt?: string;
@@ -93,6 +94,7 @@ export interface OwnerMigrationStatus {
 export interface AccountMe {
 	username: string;
 	displayName: string;
+	avatar?: string;
 	role: UserRole;
 	serverName: string;
 	sessionId?: string;
@@ -295,7 +297,13 @@ export function inspectInvite(token: string, signal?: AbortSignal): Promise<Invi
 
 export async function redeemInvite(
 	token: string,
-	input: { username: string; password: string; confirm: string }
+	input: {
+		username: string;
+		password: string;
+		confirm: string;
+		displayName?: string;
+		avatar?: string;
+	}
 ): Promise<{ accessToken?: string; expiresAt?: string; person?: PersonSummary }> {
 	const resp = await apiRequest<{
 		accessToken?: string;

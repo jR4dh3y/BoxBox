@@ -4,6 +4,7 @@
  */
 
 import { apiRequest } from './client';
+import { array, record, nonEmptyString, optionalByteCount, boolean } from './parse';
 import type { ConfigConflict, ConfigSource } from './people';
 
 export type MountStatus = 'available' | 'read_only' | 'permission_denied' | 'unavailable';
@@ -202,4 +203,32 @@ export function statusLabel(status: MountStatus): string {
 		default:
 			return 'Unavailable';
 	}
+}
+
+export interface StorageDrive {
+	device: string;
+	mountPoint: string;
+	fsType: string;
+	readOnly: boolean;
+	totalBytes: number;
+	freeBytes: number;
+}
+
+export async function storageDrives(signal?: AbortSignal): Promise<StorageDrive[]> {
+	const data = await apiRequest<unknown>('/storage/drives', { signal });
+	return array(data, 'drives').map((item) => {
+		const drive = record(item, 'drive');
+		const totalBytes = optionalByteCount(drive.totalBytes, 'total bytes');
+		const freeBytes = optionalByteCount(drive.freeBytes, 'free bytes');
+		if (totalBytes === undefined || freeBytes === undefined || freeBytes > totalBytes)
+			throw new Error('Invalid drive capacity');
+		return {
+			device: nonEmptyString(drive.device, 'device'),
+			mountPoint: nonEmptyString(drive.mountPoint, 'mount point'),
+			fsType: nonEmptyString(drive.fsType, 'file system'),
+			readOnly: boolean(drive.readOnly, 'read only'),
+			totalBytes,
+			freeBytes
+		};
+	});
 }

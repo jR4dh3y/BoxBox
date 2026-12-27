@@ -1,15 +1,15 @@
 <script lang="ts">
 	import { onMount } from 'svelte';
+	import { Check, Copy, UserPlus } from 'lucide-svelte';
 	import PersonAvatar from './PersonAvatar.svelte';
 	import { copyText } from '#lib/utils/clipboard.js';
-	import { Check, Copy } from 'lucide-svelte';
-	import { Button } from '#lib/components/ui/index.js';
 	import type { WelcomeInvites } from '#lib/onboarding/invites.svelte.js';
 
 	let { invitations }: { invitations: WelcomeInvites } = $props();
 	const directory = $derived(invitations.directory);
+
 	let copied = $state('');
-	let copyError = $state('');
+	let manual = $state('');
 
 	onMount(() => {
 		const controller = new AbortController();
@@ -17,143 +17,144 @@
 		return () => controller.abort();
 	});
 
-	function revealLink(row: HTMLElement) {
-		const list = row.parentElement;
-		if (list) list.scrollTop = list.scrollHeight;
-	}
-
-	async function copy(id: string, url: string) {
-		copyError = '';
+	async function copy(id: string, path: string) {
+		const url = new URL(path, window.location.origin).href;
+		manual = '';
 		try {
 			await copyText(url);
 			copied = id;
 		} catch {
-			copyError = 'Select the link and copy it manually.';
+			copied = '';
+			manual = id;
 		}
+	}
+	function revealLink(row: HTMLElement) {
+		row.scrollIntoView({ block: 'nearest' });
 	}
 </script>
 
-{#snippet identity(username: string, displayName: string, mapped: boolean)}
-	<PersonAvatar name={username} />
-	<div class="flex min-w-0 flex-1 items-center gap-2">
-		<span class="truncate text-sm font-medium" title={username}>{displayName}</span>
-		{#if mapped}
-			<span
-				class="rounded bg-surface-tertiary px-1.5 py-0.5 text-[10px] font-medium tracking-wide text-text-muted"
-			>
-				NAS
-			</span>
-		{/if}
-	</div>
-{/snippet}
-
 <h1 tabindex="-1">Invite people</h1>
-{#if directory.kind === 'ready'}
-	<ul class="mb-4 max-h-52 list-none divide-y divide-border-secondary overflow-y-auto p-0">
-		{#each directory.overview.people as person (person.username)}
-			<li class="flex min-h-[50px] items-center gap-3 px-0.5">
-				{@render identity(person.username, person.displayName, person.nasMapped)}
-				<span class="text-xs text-text-secondary">
-					{person.role === 'owner' ? 'Owner' : 'Member'}
-				</span>
-			</li>
-		{/each}
-		{#each directory.overview.unprovisionedNas as mapping (mapping.username)}
-			{@const pending = invitations.pending(mapping.username)}
-			{@const hasLink = invitations.hasCreated(mapping.username)}
-			<li class="flex min-h-[50px] items-center gap-3 px-0.5">
-				{@render identity(mapping.username, mapping.username, true)}
-				{#if mapping.role === 'owner'}<span class="text-xs text-text-secondary">Owner</span>{/if}
-				{#if pending && !hasLink}
-					<button
-						type="button"
-						class="h-7 cursor-pointer rounded-lg bg-accent/10 px-3 text-xs font-medium text-accent transition-colors hover:bg-accent/20 disabled:opacity-50"
-						disabled={invitations.busy}
-						onclick={() => invitations.invite(mapping)}
-					>
-						Replace
-					</button>
-				{:else if pending}
-					<span class="inline-flex items-center gap-1 text-xs text-text-secondary">
-						<Check size={14} /> Invited
-					</span>
-				{:else}
-					<button
-						type="button"
-						class="h-7 cursor-pointer rounded-lg bg-accent/10 px-3 text-xs font-medium text-accent transition-colors hover:bg-accent/20 disabled:opacity-50"
-						disabled={invitations.busy}
-						onclick={() => invitations.invite(mapping)}
-					>
-						Invite
-					</button>
-				{/if}
-			</li>
-		{/each}
-	</ul>
-{:else if directory.kind === 'error'}
-	<div class="mb-3 flex items-center justify-between gap-2">
-		<p role="alert" class="text-sm text-danger">{directory.message}</p>
-		<Button variant="secondary" size="sm" onclick={() => invitations.load()}>Retry</Button>
-	</div>
-{/if}
-
 <form
-	class="flex items-center gap-1.5 rounded-xl border border-border-primary bg-surface-primary p-1.5 focus-within:border-accent"
-	onsubmit={(event) => {
+	class="invite-bar mb-4 flex items-center gap-1 rounded-xl border border-border-primary bg-surface-primary p-1 focus-within:border-accent focus-within:ring-2 focus-within:ring-accent/15"
+	onsubmit={async (event) => {
 		event.preventDefault();
-		void invitations.invite();
+		await invitations.invite();
 	}}
 >
-	<input
-		aria-label="Name"
-		placeholder="Name"
+	<UserPlus size={17} class="ml-2 shrink-0 text-text-muted max-[370px]:hidden" /><input
+		aria-label="User ID"
+		placeholder="User ID"
 		required
+		autocomplete="off"
+		autocapitalize="none"
 		bind:value={invitations.name}
 		disabled={invitations.busy}
-		class="h-8 min-w-0 flex-1 bg-transparent px-2 text-sm focus:outline-none"
+		class="h-9 min-w-0 flex-1 bg-transparent px-2 text-sm focus:outline-none"
 	/>
 	<select
 		aria-label="Role"
 		bind:value={invitations.role}
 		disabled={invitations.busy}
-		class="h-7 cursor-pointer border-l border-border-primary bg-surface-primary px-1.5 text-[13px] text-text-secondary"
+		class="h-7 cursor-pointer border-l border-border-primary bg-surface-primary px-1 text-[13px] text-text-secondary"
 	>
-		<option value="member">Member</option>
-		<option value="owner">Owner</option>
+		<option value="member">Member</option><option value="owner">Owner</option>
 	</select>
 	<button
 		type="submit"
-		class="h-8 cursor-pointer rounded-lg bg-accent-solid px-3 text-[13px] font-medium text-white hover:bg-accent-solid-hover disabled:cursor-default disabled:bg-surface-elevated disabled:text-text-muted"
+		class="h-9 cursor-pointer rounded-lg bg-accent-solid px-3 text-[13px] font-medium text-white hover:bg-accent-solid-hover disabled:bg-surface-tertiary disabled:text-text-secondary"
 		disabled={invitations.busy || !invitations.name.trim()}
 	>
 		Invite
 	</button>
 </form>
-{#if invitations.error || copyError}
-	<p class="mt-2 text-xs text-danger" role="alert">{invitations.error || copyError}</p>
+{#if invitations.error || manual}
+	<p class="mt-2 text-xs text-danger" role="alert">
+		{invitations.error || 'Select the link and copy it manually.'}
+	</p>
 {/if}
-
-<div class="mt-3 grid max-h-[7.5rem] snap-y gap-2 overflow-y-auto empty:hidden" aria-live="polite">
+{#if directory.kind === 'error'}
+	<div class="mb-3 flex items-center justify-between gap-2">
+		<p role="alert" class="text-sm text-danger">{directory.message}</p>
+		<button class="cursor-pointer text-accent" onclick={() => invitations.load()}>Retry</button>
+	</div>
+{/if}
+<ul
+	class="m-0 max-h-[300px] list-none divide-y divide-border-secondary overflow-y-auto p-0"
+	aria-live="polite"
+>
 	{#each invitations.created as { invite, path } (invite.id)}
-		{@const url = new URL(path, window.location.origin).href}
-		<div
-			use:revealLink
-			class="flex h-14 snap-start items-center gap-3 rounded-xl border border-border-primary px-2.5"
-		>
-			<PersonAvatar name={invite.username || invite.displayName} />
-			<label class="min-w-0 flex-1">
-				<span class="block truncate text-[13px] font-medium">{invite.displayName}</span>
-				<input
-					readonly
-					value={url}
-					onfocus={(event) => event.currentTarget.select()}
-					aria-label="Invitation link for {invite.displayName}"
-					class="block h-5 w-full min-w-0 bg-transparent text-xs text-text-muted"
-				/>
-			</label>
-			<Button variant="secondary" size="sm" onclick={() => copy(invite.id, url)}>
-				{#if copied === invite.id}<Check size={14} /> Copied{:else}<Copy size={14} /> Copy{/if}
-			</Button>
-		</div>
+		<li class="flex min-h-[60px] items-center gap-3" use:revealLink>
+			<PersonAvatar name={invite.username || invite.displayName} size={44} />
+			<div class="min-w-0 flex-1">
+				<div class="truncate font-semibold">{invite.displayName}</div>
+				{#if manual === invite.id}
+					<input
+						readonly
+						value={new URL(path, window.location.origin).href}
+						onfocus={(event) => event.currentTarget.select()}
+						aria-label="Invitation link for {invite.displayName}"
+						class="block w-full min-w-0 bg-transparent text-xs text-text-secondary"
+					/>
+				{:else}
+					<div class="text-xs text-text-muted">
+						{invite.role === 'owner' ? 'Owner' : 'Member'} · Invited
+					</div>
+				{/if}
+			</div>
+			<button
+				type="button"
+				onclick={() => copy(invite.id, path)}
+				class="inline-flex cursor-pointer items-center gap-1.5 rounded-full bg-accent/10 px-2.5 py-1.5 text-[13px] font-medium text-accent hover:bg-accent/20"
+			>
+				{#if copied === invite.id}<Check size={14} /> Copied{:else}<Copy size={14} /> Copy link{/if}
+			</button>
+		</li>
 	{/each}
-</div>
+	{#if directory.kind === 'ready'}
+		{#each directory.overview.unprovisionedNas as mapping (mapping.username)}
+			{#if !invitations.hasCreated(mapping.username)}
+				<li class="flex min-h-[60px] items-center gap-3">
+					<PersonAvatar name={mapping.username} size={44} />
+					<div class="min-w-0 flex-1">
+						<div class="truncate font-semibold">{mapping.username}</div>
+						<div class="text-xs text-text-muted">
+							NAS{(invitations.pending(mapping.username)?.role ?? mapping.role) === 'owner'
+								? ' · Owner'
+								: ''}
+						</div>
+					</div>
+					<button
+						type="button"
+						class="cursor-pointer rounded-full border border-border-primary bg-surface-tertiary px-4 py-1.5 text-[13px] font-medium transition-colors hover:bg-surface-elevated disabled:opacity-50"
+						disabled={invitations.busy}
+						onclick={() => invitations.invite(mapping)}
+					>
+						{invitations.pending(mapping.username) ? 'Replace' : 'Invite'}
+					</button>
+				</li>
+			{/if}
+		{/each}
+		{#each directory.overview.people as person (person.username)}
+			<li class="flex min-h-[60px] items-center gap-3">
+				<PersonAvatar name={person.username} avatar={person.avatar} size={44} />
+				<div class="min-w-0 flex-1">
+					<div class="truncate font-semibold">{person.displayName}</div>
+					{#if person.displayName !== person.username || person.nasMapped}
+						<div class="truncate text-xs text-text-muted">
+							@{person.username}{person.nasMapped ? ' · NAS' : ''}
+						</div>
+					{/if}
+				</div>
+				<span class="pr-3 text-[13px] text-text-secondary">
+					{person.role === 'owner' ? 'Owner' : 'Member'}
+				</span>
+			</li>
+		{/each}
+	{/if}
+</ul>
+
+<style>
+	:global(.welcome) .invite-bar input:focus-visible {
+		outline: none;
+	}
+</style>

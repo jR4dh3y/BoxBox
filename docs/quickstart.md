@@ -48,7 +48,7 @@ http://localhost:8080
 
 After you create an owner account, BoxBox opens **Server storage**. Check your drives, choose **Rescan** to refresh them, or expand **Missing a drive?** for permissions and Docker bind checks.
 
-In **Invite people**, choose **Invite** beside a mapped NAS username or enter a new name and role. Copy each link before leaving setup. Members see their granted folders when they sign in.
+In **Invite people**, choose **Invite** beside a mapped NAS username or enter a new user ID and role. The recipient chooses a display name, avatar and password. Copy each link before leaving setup. Members see their granted folders when they sign in.
 
 **Download BoxBox** offers the Windows and Linux apps. Choose **Finish** to open Drives. The browser remembers completion for each account. To change storage or access later, open **Settings → Account**.
 

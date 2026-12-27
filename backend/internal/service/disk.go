@@ -60,7 +60,7 @@ func parseHostMounts(r io.Reader) ([]hostMount, error) {
 	scanner := bufio.NewScanner(r)
 	scanner.Buffer(make([]byte, 4096), 1<<20)
 	for scanner.Scan() {
-		before, _, ok := strings.Cut(scanner.Text(), " - ")
+		before, after, ok := strings.Cut(scanner.Text(), " - ")
 		if !ok {
 			continue
 		}
@@ -68,15 +68,19 @@ func parseHostMounts(r io.Reader) ([]hostMount, error) {
 		// They are separated by single ASCII spaces; other whitespace, such as
 		// a no-break space, belongs to a path.
 		fields := strings.Split(before, " ")
-		if len(fields) < 5 {
+		info := strings.SplitN(after, " ", 3)
+		if len(fields) < 6 || len(info) < 3 {
 			continue
 		}
 		mounts = append(mounts, hostMount{
-			id:     fields[0],
-			parent: fields[1],
-			path:   filepath.Clean(decodeMountField(fields[4])),
-			device: fields[2],
-			root:   filepath.Clean(decodeMountField(fields[3])),
+			source:   decodeMountField(info[1]),
+			fstype:   info[0],
+			readOnly: strings.HasPrefix(fields[5], "ro,") || fields[5] == "ro",
+			id:       fields[0],
+			parent:   fields[1],
+			path:     filepath.Clean(decodeMountField(fields[4])),
+			device:   fields[2],
+			root:     filepath.Clean(decodeMountField(fields[3])),
 		})
 	}
 	return mounts, scanner.Err()
@@ -130,6 +134,8 @@ func getDiskUsage(path string) (*diskUsage, error) {
 	// Get stats for the actual mount point
 	return getDiskUsageSimple(mount.MountPoint, mount)
 }
+
+func partitionUsage(path string) (*diskUsage, error) { return getDiskUsageSimple(path, nil) }
 
 // getDiskUsageSimple returns disk usage using statfs directly on the path
 func getDiskUsageSimple(path string, mount *mountInfo) (*diskUsage, error) {

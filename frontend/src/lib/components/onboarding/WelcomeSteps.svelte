@@ -6,6 +6,7 @@
 	import WelcomeStorageStep from './WelcomeStorageStep.svelte';
 	import WelcomePeopleStep from './WelcomePeopleStep.svelte';
 	import WelcomeDesktopStep from './WelcomeDesktopStep.svelte';
+	import ProfileCover from './ProfileCover.svelte';
 
 	let { me, fromSetup }: { me: AccountMe; fromSetup: boolean } = $props();
 	const owner = $derived(me.role === 'owner');
@@ -46,7 +47,10 @@
 	{#key step}
 		<section class="welcome-slide" style:--direction={backward ? '-18px' : '18px'} use:focusHeading>
 			{#if step === 'welcome'}
-				<h1 tabindex="-1">Welcome, {me.displayName || me.username}</h1>
+				<div class="flex flex-col items-center gap-1 text-center">
+					<div class="w-full"><ProfileCover centered name={me.username} avatar={me.avatar} /></div>
+					<h1 tabindex="-1" class="welcome-title">Welcome, {me.displayName || me.username}</h1>
+				</div>
 				{#await access then result}
 					{#if result?.entries.length}
 						<ul class="m-0 max-h-64 list-none divide-y divide-border-secondary overflow-auto p-0">
@@ -100,7 +104,8 @@
 				disabled={invitations.busy}
 				onclick={() => move(1)}
 			>
-				Next <ArrowRight size={16} />
+				{step === 'people' && !invitations.created.length ? 'Skip' : 'Next'}
+				<ArrowRight size={16} />
 			</button>
 		{/if}
 	</footer>

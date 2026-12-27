@@ -306,7 +306,7 @@ func TestV07ConcurrentInviteRedemptionAndReplacement(t *testing.T) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			_, _, rerr := peopleSvc.RedeemInvite(ctx, inv2.Token, "joli", "joli-password-123", "joli-password-123")
+			_, _, rerr := peopleSvc.RedeemInvite(ctx, inv2.Token, RedeemInviteRequest{Username: "joli", Password: "joli-password-123", Confirm: "joli-password-123"})
 			if rerr == nil {
 				successes.Add(1)
 			} else if errors.Is(rerr, ErrInviteUsed) || errors.Is(rerr, ErrPersonAlreadyExists) {

@@ -1,18 +1,18 @@
-const colors = [
-	['#8becff', '#4471fc', '#5d39cf'],
-	['#bbafff', '#9d61ed', '#5d36aa'],
-	['#ffdc91', '#ff8b63', '#dc415f'],
-	['#95f7d1', '#17c6ad', '#1162aa'],
-	['#ffb8e8', '#ef6098', '#a940db'],
-	['#9ae4ff', '#4fa9ff', '#4454d9'],
-	['#daff9f', '#69ce7b', '#0a9375'],
-	['#ffe9a0', '#ffb644', '#f26947']
+export const avatarPresets = [
+	{ id: 'cat', hue: -69, light: '#c2b6ff', dark: '#8562ea' },
+	{ id: 'bear', hue: 23, light: '#ffd28c', dark: '#f39a50' },
+	{ id: 'bot', hue: -105, light: '#9cddff', dark: '#5492ed' },
+	{ id: 'frog', hue: 104, light: '#b1f3c1', dark: '#54c894' },
+	{ id: 'bunny', hue: -26, light: '#ffc4d8', dark: '#ef83ad' },
+	{ id: 'fox', hue: 0, light: '#ffb38b', dark: '#fe6d56' }
 ];
 
-// A login keeps its colors and animation timing through list changes.
-export function avatarFor(name: string) {
+export function avatarFor(name: string, preset?: string) {
 	let seed = 0;
 	for (const char of name) seed = (Math.imul(seed, 31) + char.charCodeAt(0)) >>> 0;
-	const [light, mid, shade] = colors[seed % colors.length];
-	return { light, mid, shade, phase: (seed % 997) / 100 };
+	return {
+		...(avatarPresets.find((option) => option.id === preset) ??
+			avatarPresets[seed % avatarPresets.length]),
+		phase: (seed % 997) / 100
+	};
 }

@@ -29,6 +29,7 @@ func NewStorageHandler(mounts *service.MountRegistry, people *service.PeopleServ
 // RegisterRoutes mounts /api/v1/storage endpoints.
 func (h *StorageHandler) RegisterRoutes(r chi.Router) {
 	r.Get("/", h.Overview)
+	r.Get("/drives", h.Drives)
 	r.Post("/rescan", h.Rescan)
 	r.Get("/subfolders", h.Subfolders)
 	r.Post("/diagnose", h.DiagnoseMissingDrive)
@@ -45,6 +46,20 @@ func (h *StorageHandler) requireOwner(w http.ResponseWriter, r *http.Request) bo
 		return false
 	}
 	return true
+}
+
+// Drives lists mounted volumes separately from the folders authorized for browsing.
+func (h *StorageHandler) Drives(w http.ResponseWriter, r *http.Request) {
+	if !h.requireOwner(w, r) {
+		return
+	}
+	drives, err := service.StorageDrives()
+	if err != nil {
+		writeError(w, "Couldn’t read mounted drives", model.ErrCodeInternalError, http.StatusInternalServerError)
+		return
+	}
+	w.Header().Set("Cache-Control", "no-store")
+	writeJSON(w, drives, http.StatusOK)
 }
 
 // Overview returns all authorized storage roots with live status, checked identity, and config conflicts.

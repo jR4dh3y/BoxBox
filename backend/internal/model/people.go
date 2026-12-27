@@ -205,6 +205,7 @@ type PeopleOverview struct {
 type PersonSummary struct {
 	Username      string         `json:"username"`
 	DisplayName   string         `json:"displayName"`
+	Avatar        string         `json:"avatar,omitempty"`
 	Role          Role           `json:"role"`
 	Source        ConfigSource   `json:"source"`
 	RoleSource    ConfigSource   `json:"roleSource"`

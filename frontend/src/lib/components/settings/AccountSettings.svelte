@@ -2,7 +2,16 @@
 	import { onMount } from 'svelte';
 	import { goto } from '$app/navigation';
 	import { resolve } from '$app/paths';
-	import { AlertTriangle, ChevronLeft, ChevronRight, Plus } from 'lucide-svelte';
+	import {
+		FolderKey,
+		MonitorSmartphone,
+		QrCode,
+		HardDrive,
+		AlertTriangle,
+		ChevronLeft,
+		ChevronRight,
+		Plus
+	} from 'lucide-svelte';
 	import { authStore } from '#lib/stores/auth.svelte.js';
 	import { accountStore } from '#lib/stores/account.svelte.js';
 	import { currentOrigin, rememberIdentity } from '#lib/settings/accountSwitch.js';
@@ -15,6 +24,8 @@
 		type InviteSummary,
 		type PersonSummary
 	} from '#lib/api/people.js';
+	import ProfileCover from '../onboarding/ProfileCover.svelte';
+	import PersonAvatar from '../onboarding/PersonAvatar.svelte';
 	import PairingCodeSettings from './PairingCodeSettings.svelte';
 	import SwitchAccountPane from './SwitchAccountPane.svelte';
 	import MyAccessPane from './MyAccessPane.svelte';
@@ -49,6 +60,25 @@
 	let loadingPeople = $state(false);
 	let migrating = $state(false);
 	let error = $state<string | null>(null);
+
+	const actions = [
+		{ id: 'my-access', icon: FolderKey, label: 'My access', shortLabel: 'My access' },
+		{
+			id: 'sessions',
+			icon: MonitorSmartphone,
+			label: 'Sessions and paired devices',
+			shortLabel: 'Devices'
+		},
+		{ id: 'pair', icon: QrCode, label: 'Pair a device', shortLabel: 'Pair a device' },
+		{ id: 'storage', icon: HardDrive, label: 'Server storage', shortLabel: 'Storage' }
+	] as const;
+	const shortcuts = $derived(
+		actions.filter((item) =>
+			item.id === 'storage'
+				? accountStore.isOwner
+				: item.id === 'my-access' || !authStore.isDevelopment
+		)
+	);
 
 	const fallbackUsername = currentUsername();
 	const displayName = $derived(
@@ -217,20 +247,26 @@
 {:else if pane.kind === 'missing-drive'}
 	<MissingDrivePane onback={() => (pane = { kind: 'storage' })} />
 {:else}
-	<div class="flex flex-col gap-3 py-1">
-		<!-- Identity header -->
-		<div class="flex items-center justify-between gap-3 border-b border-border-secondary pb-3">
-			<div class="min-w-0">
-				<div class="truncate text-sm font-medium text-text-primary">{displayName}</div>
-				<div class="text-xs text-text-secondary">{serverName} · {roleLabel}</div>
+	<div class="flex flex-col gap-3">
+		<div>
+			<ProfileCover
+				name={accountStore.me?.username || displayName}
+				avatar={accountStore.me?.avatar}
+			/>
+			<div class="flex items-center justify-between gap-3 px-1">
+				<div class="min-w-0 flex-1">
+					<div class="truncate text-xl font-semibold tracking-tight text-text-primary">
+						{displayName}
+					</div>
+					<div class="truncate text-[13px] text-text-secondary">{serverName} · {roleLabel}</div>
+				</div>
+				{#if !authStore.isDevelopment}
+					<Button variant="secondary" size="sm" onclick={() => (pane = { kind: 'switch' })}>
+						Switch account
+					</Button>
+				{/if}
 			</div>
-			{#if !authStore.isDevelopment}
-				<Button variant="secondary" size="sm" onclick={() => (pane = { kind: 'switch' })}>
-					Switch account
-				</Button>
-			{/if}
 		</div>
-
 		{#if ownerMigration?.required}
 			<div
 				class="flex flex-col gap-2 rounded border border-warning/40 bg-surface-secondary p-3 text-xs"
@@ -261,45 +297,24 @@
 			<p class="m-0 text-xs text-danger" role="alert">{error}</p>
 		{/if}
 
-		<!-- Account navigation rows -->
-		<div
-			class="flex flex-col divide-y divide-border-secondary rounded border border-border-secondary"
-		>
-			<button
-				type="button"
-				class="flex cursor-pointer items-center justify-between px-3 py-2 text-left text-[13px] text-text-primary hover:bg-surface-elevated focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none"
-				onclick={() => (pane = { kind: 'my-access' })}
-			>
-				<span>My access</span>
-				<ChevronRight size={15} class="text-text-secondary" />
-			</button>
-			{#if !authStore.isDevelopment}
+		<div class="grid grid-cols-2 gap-2 sm:grid-cols-4">
+			{#each shortcuts as shortcut (shortcut.id)}
+				{@const Icon = shortcut.icon}
 				<button
 					type="button"
-					class="flex cursor-pointer items-center justify-between px-3 py-2 text-left text-[13px] text-text-primary hover:bg-surface-elevated focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none"
-					onclick={() => (pane = { kind: 'sessions' })}
+					aria-label={shortcut.label}
+					title={shortcut.label}
+					class="flex min-h-11 cursor-pointer items-center justify-center gap-2 rounded-xl border border-border-primary text-[13px] font-medium transition-colors hover:bg-surface-elevated sm:h-16 sm:flex-col sm:gap-1.5"
+					onclick={() => (pane = { kind: shortcut.id })}
 				>
-					<span>Sessions and paired devices</span>
-					<ChevronRight size={15} class="text-text-secondary" />
+					<Icon size={18} class="text-text-secondary" />{shortcut.shortLabel}
 				</button>
-				<button
-					type="button"
-					class="flex cursor-pointer items-center justify-between px-3 py-2 text-left text-[13px] text-text-primary hover:bg-surface-elevated focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none"
-					onclick={() => (pane = { kind: 'pair' })}
-				>
-					<span>Pair a device</span>
-					<ChevronRight size={15} class="text-text-secondary" />
-				</button>
-			{/if}
+			{/each}
 		</div>
-
-		<!-- Owner-only People & Server storage section -->
 		{#if accountStore.isOwner}
 			<div class="flex flex-col gap-2 pt-1">
 				<div class="flex items-center justify-between gap-2">
-					<h4 class="m-0 text-xs font-medium tracking-wide text-text-secondary uppercase">
-						People
-					</h4>
+					<h4 class="m-0 text-[15px] font-semibold text-text-primary">People</h4>
 					<Button variant="secondary" size="sm" onclick={() => (pane = { kind: 'add-person' })}>
 						<Plus size={13} />
 						Add person
@@ -310,15 +325,16 @@
 					<div class="flex justify-center py-3"><Spinner /></div>
 				{:else}
 					<div
-						class="flex flex-col divide-y divide-border-secondary rounded border border-border-secondary"
+						class="flex flex-col divide-y divide-border-secondary overflow-hidden rounded-xl border border-border-secondary"
 					>
 						{#each people as person (person.username)}
 							<button
 								type="button"
-								class="flex cursor-pointer items-center justify-between gap-2 px-3 py-2 text-left hover:bg-surface-elevated focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none"
+								class="flex cursor-pointer items-center justify-between gap-2 px-3 py-1.5 text-left hover:bg-surface-elevated focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none"
 								onclick={() => (pane = { kind: 'edit-person', person })}
 							>
-								<span class="min-w-0 truncate text-[13px] text-text-primary">
+								<PersonAvatar size={32} name={person.username} avatar={person.avatar} />
+								<span class="min-w-0 flex-1 truncate text-[13px] text-text-primary">
 									{person.displayName}
 									{#if person.displayName !== person.username}
 										<span class="ml-1 text-xs text-text-muted">({person.username})</span>
@@ -331,10 +347,11 @@
 							</button>
 						{/each}
 						{#each pendingInvites as inv (inv.id)}
-							<div class="flex items-center justify-between gap-2 px-3 py-2 text-[13px]">
-								<span class="min-w-0 truncate text-text-primary">{inv.displayName}</span>
+							<div class="flex items-center justify-between gap-2 px-3 py-1.5 text-[13px]">
+								<PersonAvatar size={32} name={inv.username || inv.displayName} />
+								<span class="min-w-0 flex-1 truncate text-text-primary">{inv.displayName}</span>
 								<span class="flex shrink-0 items-center gap-2 text-xs text-text-secondary">
-									<span>Invite pending</span>
+									<span>Pending</span>
 									<button
 										type="button"
 										class="cursor-pointer rounded px-1.5 py-0.5 text-xs text-danger hover:bg-surface-elevated"
@@ -347,15 +364,6 @@
 						{/each}
 					</div>
 				{/if}
-
-				<button
-					type="button"
-					class="flex cursor-pointer items-center justify-between rounded border border-border-secondary px-3 py-2 text-left text-[13px] text-text-primary hover:bg-surface-elevated focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none"
-					onclick={() => (pane = { kind: 'storage' })}
-				>
-					<span>Server storage</span>
-					<ChevronRight size={15} class="text-text-secondary" />
-				</button>
 			</div>
 		{/if}
 
