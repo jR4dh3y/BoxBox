@@ -5,10 +5,8 @@
 	import {
 		FolderKey,
 		MonitorSmartphone,
-		QrCode,
 		HardDrive,
 		AlertTriangle,
-		ChevronLeft,
 		ChevronRight,
 		Plus
 	} from 'lucide-svelte';
@@ -26,7 +24,6 @@
 	} from '#lib/api/people.js';
 	import ProfileCover from '../onboarding/ProfileCover.svelte';
 	import PersonAvatar from '../onboarding/PersonAvatar.svelte';
-	import PairingCodeSettings from './PairingCodeSettings.svelte';
 	import SwitchAccountPane from './SwitchAccountPane.svelte';
 	import MyAccessPane from './MyAccessPane.svelte';
 	import SessionsPane from './SessionsPane.svelte';
@@ -47,7 +44,6 @@
 		| { kind: 'switch' }
 		| { kind: 'my-access' }
 		| { kind: 'sessions' }
-		| { kind: 'pair' }
 		| { kind: 'add-person' }
 		| { kind: 'edit-person'; person: PersonSummary }
 		| { kind: 'storage' }
@@ -66,10 +62,9 @@
 		{
 			id: 'sessions',
 			icon: MonitorSmartphone,
-			label: 'Sessions and paired devices',
+			label: 'Devices',
 			shortLabel: 'Devices'
 		},
-		{ id: 'pair', icon: QrCode, label: 'Pair a device', shortLabel: 'Pair a device' },
 		{ id: 'storage', icon: HardDrive, label: 'Server storage', shortLabel: 'Storage' }
 	] as const;
 	const shortcuts = $derived(
@@ -154,7 +149,7 @@
 	}
 
 	function handleKeydown(event: KeyboardEvent) {
-		if (event.key !== 'Escape' || pane.kind === 'root') return;
+		if (event.key !== 'Escape' || pane.kind === 'root' || event.defaultPrevented) return;
 		event.preventDefault();
 		event.stopPropagation();
 		if (pane.kind === 'missing-drive') {
@@ -185,7 +180,7 @@
 	});
 </script>
 
-<svelte:window onkeydown={handleKeydown} />
+<svelte:window onkeydowncapture={handleKeydown} />
 
 {#if pane.kind === 'switch'}
 	<SwitchAccountPane
@@ -205,21 +200,6 @@
 	/>
 {:else if pane.kind === 'sessions'}
 	<SessionsPane onback={goBackToRoot} />
-{:else if pane.kind === 'pair'}
-	<div class="flex flex-col gap-2 py-1">
-		<div class="flex items-center gap-2 border-b border-border-secondary pb-2">
-			<button
-				type="button"
-				class="flex h-7 w-7 cursor-pointer items-center justify-center rounded text-text-secondary hover:bg-surface-elevated hover:text-text-primary focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none"
-				aria-label="Back to Account"
-				onclick={goBackToRoot}
-			>
-				<ChevronLeft size={16} />
-			</button>
-			<h3 class="m-0 text-sm font-medium text-text-primary">Pair a device</h3>
-		</div>
-		<PairingCodeSettings />
-	</div>
 {:else if pane.kind === 'add-person'}
 	<PersonEditorPane
 		mode="add"
@@ -297,17 +277,17 @@
 			<p class="m-0 text-xs text-danger" role="alert">{error}</p>
 		{/if}
 
-		<div class="grid grid-cols-2 gap-2 sm:grid-cols-4">
+		<div class="grid auto-cols-fr grid-flow-col gap-2">
 			{#each shortcuts as shortcut (shortcut.id)}
 				{@const Icon = shortcut.icon}
 				<button
 					type="button"
 					aria-label={shortcut.label}
 					title={shortcut.label}
-					class="flex min-h-11 cursor-pointer items-center justify-center gap-2 rounded-xl border border-border-primary text-[13px] font-medium transition-colors hover:bg-surface-elevated sm:h-16 sm:flex-col sm:gap-1.5"
+					class="flex min-h-11 cursor-pointer flex-col items-center justify-center gap-2 rounded-xl bg-surface-primary py-3 text-xs font-medium transition-colors hover:bg-surface-elevated sm:h-[72px] sm:text-[13px]"
 					onclick={() => (pane = { kind: shortcut.id })}
 				>
-					<Icon size={18} class="text-text-secondary" />{shortcut.shortLabel}
+					<Icon size={20} class="text-accent" />{shortcut.shortLabel}
 				</button>
 			{/each}
 		</div>
@@ -325,12 +305,12 @@
 					<div class="flex justify-center py-3"><Spinner /></div>
 				{:else}
 					<div
-						class="flex flex-col divide-y divide-border-secondary overflow-hidden rounded-xl border border-border-secondary"
+						class="flex flex-col divide-y divide-border-secondary overflow-hidden rounded-xl bg-surface-primary"
 					>
 						{#each people as person (person.username)}
 							<button
 								type="button"
-								class="flex cursor-pointer items-center justify-between gap-2 px-3 py-1.5 text-left hover:bg-surface-elevated focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none"
+								class="flex cursor-pointer items-center justify-between gap-2 px-3 py-2.5 text-left hover:bg-surface-elevated focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none"
 								onclick={() => (pane = { kind: 'edit-person', person })}
 							>
 								<PersonAvatar size={32} name={person.username} avatar={person.avatar} />
@@ -347,7 +327,7 @@
 							</button>
 						{/each}
 						{#each pendingInvites as inv (inv.id)}
-							<div class="flex items-center justify-between gap-2 px-3 py-1.5 text-[13px]">
+							<div class="flex items-center justify-between gap-2 px-3 py-2.5 text-[13px]">
 								<PersonAvatar size={32} name={inv.username || inv.displayName} />
 								<span class="min-w-0 flex-1 truncate text-text-primary">{inv.displayName}</span>
 								<span class="flex shrink-0 items-center gap-2 text-xs text-text-secondary">

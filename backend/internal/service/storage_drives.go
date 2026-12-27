@@ -38,15 +38,23 @@ func mountedPartitions(mounts []hostMount) []hostMount {
 	seen := make(map[string]bool)
 	for _, m := range mounts {
 		// A directory bind shares its parent's device but has a different filesystem root.
-		if m.root != "/" || !strings.HasPrefix(m.source, "/dev/") || config.VirtualFilesystems[m.fstype] ||
+		if m.root != "/" && m.root != m.subvolume {
+			continue
+		}
+		key := m.device
+		if m.fstype == "btrfs" {
+			// Each subvolume has a different major:minor on the same disk.
+			key = m.source
+		}
+		if !strings.HasPrefix(m.source, "/dev/") || config.VirtualFilesystems[m.fstype] ||
 			strings.HasPrefix(m.source, "/dev/loop") || strings.HasPrefix(m.source, "/dev/ram") || strings.HasPrefix(m.source, "/dev/zram") ||
-			m.path == "/boot" || strings.HasPrefix(m.path, "/boot/") || m.path == "/efi" || seen[m.device] {
+			m.path == "/boot" || strings.HasPrefix(m.path, "/boot/") || m.path == "/efi" || seen[key] {
 			continue
 		}
 		if visible := visibleMountAt(mounts, m.path); visible == nil || visible.id != m.id {
 			continue
 		}
-		seen[m.device] = true
+		seen[key] = true
 		result = append(result, m)
 	}
 	return result

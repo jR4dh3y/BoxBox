@@ -380,11 +380,12 @@ type hostMount struct {
 	path   string
 	// device and root name what the mount shows: a folder (or file) of the
 	// filesystem on device. Two mounts of one folder share both.
-	device   string
-	root     string
-	source   string
-	fstype   string
-	readOnly bool
+	device    string
+	root      string
+	subvolume string
+	source    string
+	fstype    string
+	readOnly  bool
 }
 
 // mountedFolder names a folder or file by the filesystem that holds it and its

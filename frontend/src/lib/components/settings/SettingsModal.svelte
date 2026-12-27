@@ -9,7 +9,16 @@
 	import LoadError from '#lib/components/LoadError.svelte';
 	import { toastStore } from '#lib/stores/toast.svelte.js';
 	import { Preferences } from '#lib/settings/preferences.js';
-	import { Cable, Info, Link2, Palette, SlidersHorizontal, UserRound } from 'lucide-svelte';
+	import {
+		RotateCcw,
+		X,
+		Cable,
+		Info,
+		Link2,
+		Palette,
+		SlidersHorizontal,
+		UserRound
+	} from 'lucide-svelte';
 	import {
 		initialSettingsSection,
 		settingsSections,
@@ -59,46 +68,61 @@
 	}
 </script>
 
-<Modal open title="Settings" size="lg" padded={false} {onclose}>
-	{#snippet headerActions()}<button
-			class="cursor-pointer px-2 py-1 text-xs text-text-muted hover:text-text-primary"
-			onclick={resetPreferences}
+<Modal open label="Settings" size="settings" padded={false} {onclose}>
+	<div
+		class="relative flex h-[41rem] max-h-[calc(90dvh-2px)] flex-col max-sm:h-[48rem] sm:flex-row"
+	>
+		<aside
+			class="flex shrink-0 flex-col bg-surface-primary max-sm:border-b max-sm:border-border-secondary sm:w-[22%] sm:min-w-44 sm:gap-6 sm:px-3 sm:py-7"
 		>
-			Reset to defaults
-		</button>{/snippet}
-	<div class="flex h-[37rem] max-h-[calc(90dvh-3rem)] flex-col max-sm:h-[44rem] sm:flex-row">
-		<nav
-			class="flex shrink-0 justify-between gap-1 border-b border-border-secondary bg-surface-primary p-2 sm:w-44 sm:flex-col sm:justify-start sm:border-r sm:border-b-0 sm:p-3"
-			aria-label="Settings sections"
+			<h2 class="m-0 px-4 py-3 text-lg font-semibold tracking-tight sm:px-3 sm:py-0 sm:text-xl">
+				Settings
+			</h2>
+			<nav
+				class="flex justify-between gap-1 px-2 pb-2 sm:flex-col sm:justify-start sm:px-0"
+				aria-label="Settings sections"
+			>
+				{#each sections as section (section.id)}
+					{@const Icon = icons[section.id]}
+					<button
+						type="button"
+						aria-label={section.label}
+						class="flex min-h-11 flex-1 cursor-pointer flex-col items-center justify-center gap-1 rounded-[10px] py-1.5 text-[11px] transition-colors max-[370px]:text-[10px] sm:flex-row sm:justify-start sm:gap-3 sm:px-3 sm:text-sm {active ===
+						section.id
+							? 'bg-surface-elevated font-medium text-text-primary shadow-sm'
+							: 'text-text-secondary hover:bg-surface-tertiary'}"
+						aria-current={active === section.id ? 'page' : undefined}
+						onclick={() => (active = section.id)}
+					>
+						<Icon size={17} class={active === section.id ? 'text-accent' : ''} />
+						{#if section.id === 'links'}<span class="sm:hidden">Links</span><span
+								class="hidden sm:inline"
+							>
+								{section.label}
+							</span>{:else}{section.label}{/if}
+					</button>
+				{/each}
+			</nav>
+			<button
+				type="button"
+				class="mt-auto flex cursor-pointer items-center gap-2 rounded-lg px-3 py-2 text-[13px] text-text-muted hover:bg-surface-tertiary hover:text-text-primary max-sm:absolute max-sm:top-2 max-sm:right-12"
+				onclick={resetPreferences}
+				aria-label="Reset to defaults"
+				title="Reset to defaults"
+			>
+				<RotateCcw size={15} /><span class="max-sm:hidden">Reset to defaults</span>
+			</button>
+		</aside>
+		<button
+			type="button"
+			aria-label="Close"
+			onclick={onclose}
+			class="absolute top-2 right-3 z-10 grid size-8 cursor-pointer place-items-center rounded-full text-text-secondary hover:bg-surface-elevated hover:text-text-primary sm:top-2.5"
 		>
-			{#each sections as section (section.id)}
-				{@const Icon = icons[section.id]}
-				<button
-					type="button"
-					aria-label={section.label}
-					class="flex min-h-10 cursor-pointer flex-col items-center justify-center gap-1 rounded-lg px-1 py-1.5 text-[11px] transition-colors max-[370px]:text-[10px] sm:min-h-9 sm:flex-row sm:justify-start sm:gap-2.5 sm:px-2.5 sm:text-[13px] {active ===
-					section.id
-						? 'bg-surface-elevated font-medium text-text-primary'
-						: 'text-text-secondary hover:bg-surface-tertiary'}"
-					aria-current={active === section.id ? 'page' : undefined}
-					onclick={() => (active = section.id)}
-				>
-					<Icon size={16} class={active === section.id ? 'text-accent' : ''} />
-					{#if section.id === 'links'}<span class="sm:hidden">Links</span><span
-							class="hidden sm:inline"
-						>
-							{section.label}
-						</span>{:else}{section.label}{/if}
-				</button>
-			{/each}
-		</nav>
+			<X size={17} />
+		</button>
 		{#key active}
-			<div class="min-h-0 min-w-0 flex-1 overflow-y-auto p-4 sm:p-6">
-				{#if active !== 'account' && active !== 'general'}
-					<h3 class="mb-4 text-xl font-semibold tracking-tight text-text-primary">
-						{sections.find((section) => section.id === active)?.label}
-					</h3>
-				{/if}
+			<div class="min-h-0 min-w-0 flex-1 overflow-y-auto px-4 py-5 sm:p-8 lg:px-11">
 				{#if active === 'general'}
 					<GeneralSettings {preferences} />
 				{:else if active === 'appearance'}

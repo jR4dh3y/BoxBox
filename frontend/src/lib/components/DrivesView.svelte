@@ -9,12 +9,14 @@
 		drives: DriveStats[];
 		isLoading: boolean;
 		viewMode: ViewMode;
-		compact?: boolean;
+		zoom: number;
 		onOpen: (drive: DriveStats) => void;
 		onFolderHover?: (path: string | null) => void;
 	}
 
-	let { drives, isLoading, viewMode, compact = false, onOpen, onFolderHover }: Props = $props();
+	let { drives, isLoading, viewMode, zoom, onOpen, onFolderHover }: Props = $props();
+	// Fixed tracks let the Details pane slide in without stretching the remaining cards.
+	const cardWidth = $derived([320, 360, 408, 472, 552][zoom] ?? 360);
 </script>
 
 <!-- The drive cards, or a drive list when the list view is chosen. The Overview scrolls them. -->
@@ -26,20 +28,17 @@
 {:else if drives.length === 0}
 	<div class="p-6 text-sm text-text-secondary">No configured storage found</div>
 {:else if viewMode === 'list'}
-	<DriveList {drives} {compact} {onOpen} {onFolderHover} />
+	<DriveList {drives} {zoom} {onOpen} {onFolderHover} />
 {:else}
-	<div class="@container p-4 sm:p-6">
-		<!-- Cap at three columns; narrower panes keep each card readable. -->
-		<div class="grid grid-cols-1 gap-4 @min-[49rem]:grid-cols-2 @min-[74rem]:grid-cols-3">
-			{#each drives as drive, index (drive.name)}
-				<!-- The cards arrive one after another, as the desktop app's Overview cascades. -->
-				<div
-					class="motion-safe:animate-rise-in"
-					style:animation-delay="{Math.min(index, 8) * 35}ms"
-				>
-					<DriveCard {drive} onClick={() => onOpen(drive)} {onFolderHover} />
-				</div>
-			{/each}
-		</div>
+	<div
+		class="grid gap-4 p-4 sm:p-6"
+		style:grid-template-columns={`repeat(auto-fill, min(100%, ${cardWidth}px))`}
+	>
+		{#each drives as drive, index (drive.name)}
+			<!-- The cards arrive one after another, as the desktop app's Overview cascades. -->
+			<div class="motion-safe:animate-rise-in" style:animation-delay="{Math.min(index, 8) * 35}ms">
+				<DriveCard {drive} {zoom} onClick={() => onOpen(drive)} {onFolderHover} />
+			</div>
+		{/each}
 	</div>
 {/if}

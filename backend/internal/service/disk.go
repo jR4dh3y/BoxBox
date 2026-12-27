@@ -72,15 +72,25 @@ func parseHostMounts(r io.Reader) ([]hostMount, error) {
 		if len(fields) < 6 || len(info) < 3 {
 			continue
 		}
+		var subvolume string
+		if info[0] == "btrfs" {
+			for _, option := range strings.Split(info[2], ",") {
+				if path, ok := strings.CutPrefix(option, "subvol="); ok {
+					subvolume = decodeMountField(path)
+					break
+				}
+			}
+		}
 		mounts = append(mounts, hostMount{
-			source:   decodeMountField(info[1]),
-			fstype:   info[0],
-			readOnly: strings.HasPrefix(fields[5], "ro,") || fields[5] == "ro",
-			id:       fields[0],
-			parent:   fields[1],
-			path:     filepath.Clean(decodeMountField(fields[4])),
-			device:   fields[2],
-			root:     filepath.Clean(decodeMountField(fields[3])),
+			subvolume: subvolume,
+			source:    decodeMountField(info[1]),
+			fstype:    info[0],
+			readOnly:  strings.HasPrefix(fields[5], "ro,") || fields[5] == "ro",
+			id:        fields[0],
+			parent:    fields[1],
+			path:      filepath.Clean(decodeMountField(fields[4])),
+			device:    fields[2],
+			root:      filepath.Clean(decodeMountField(fields[3])),
 		})
 	}
 	return mounts, scanner.Err()

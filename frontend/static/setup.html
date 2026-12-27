@@ -59,9 +59,8 @@
 				font-weight: 500;
 				color: var(--color-text-secondary);
 			}
-			.hint {
-				margin: 0;
-				font-size: 12px;
+			#token::placeholder {
+				font-size: clamp(10px, 3.15vw, 13px);
 				color: var(--color-text-muted);
 			}
 			.alert {
@@ -142,12 +141,14 @@
 						<input
 							class="welcome-input"
 							id="token"
+							type="password"
+							placeholder="Found as setup_token in the BoxBox server log."
 							name="token"
 							autocomplete="one-time-code"
 							spellcheck="false"
 							aria-describedby="token-hint"
 						/>
-						<p class="hint" id="token-hint">
+						<p class="sr-only" id="token-hint">
 							Found as <code>setup_token</code> in the BoxBox server log.
 						</p>
 					</div>

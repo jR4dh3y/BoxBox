@@ -1,9 +1,9 @@
 <script lang="ts">
+	import PaneHeader from './PaneHeader.svelte';
 	import { onMount } from 'svelte';
 	import {
 		AlertTriangle,
 		ChevronDown,
-		ChevronLeft,
 		ChevronRight,
 		Folder,
 		HardDrive,
@@ -130,7 +130,7 @@
 			showAddForm = false;
 			await load();
 			void browseRequests.changed();
-			announcement = 'Storage root added and active across browse, search, jobs, and sharing.';
+			announcement = 'Folder added.';
 		} catch (err) {
 			actionError = err instanceof Error ? err.message : 'Unable to add storage root.';
 		} finally {
@@ -144,7 +144,7 @@
 			await removeStorageMount(name);
 			await load();
 			void browseRequests.changed();
-			announcement = `Removed GUI storage root "${name}".`;
+			announcement = `Removed "${name}".`;
 		} catch (err) {
 			actionError = err instanceof Error ? err.message : 'Unable to remove storage root.';
 		}
@@ -193,9 +193,9 @@
 	}
 
 	function sourceBadge(root: StorageRootInfo): string {
-		if (root.source === 'yaml') return 'Managed by YAML';
-		if (root.source === 'env') return 'Managed by environment';
-		return 'Managed in GUI';
+		if (root.source === 'yaml') return 'YAML';
+		if (root.source === 'env') return 'Environment';
+		return 'BoxBox';
 	}
 
 	onMount(() => {
@@ -208,24 +208,15 @@
 	});
 </script>
 
-<div class="flex flex-col gap-3 py-1">
-	<div class="flex items-center justify-between gap-2 border-b border-border-secondary pb-2">
-		<div class="flex items-center gap-2">
-			<button
-				type="button"
-				class="flex h-7 w-7 cursor-pointer items-center justify-center rounded text-text-secondary hover:bg-surface-elevated hover:text-text-primary focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none"
-				aria-label={trashMount ? 'Back to Server storage' : 'Back to Account'}
-				onclick={() => {
-					if (trashMount) trashMount = null;
-					else onback();
-				}}
-			>
-				<ChevronLeft size={16} />
-			</button>
-			<h3 class="m-0 text-sm font-medium text-text-primary">
-				{trashMount ? `${trashMount.name} · Trash` : 'Server storage'}
-			</h3>
-		</div>
+<div class="flex flex-col gap-4">
+	<PaneHeader
+		title={trashMount ? `${trashMount.name} · Trash` : 'Server storage'}
+		back={trashMount ? 'Server storage' : 'Account'}
+		onback={() => {
+			if (trashMount) trashMount = null;
+			else onback();
+		}}
+	>
 		{#if !trashMount}
 			<div class="flex items-center gap-1.5">
 				<Button variant="secondary" size="sm" onclick={() => (showAddForm = !showAddForm)}>
@@ -243,7 +234,7 @@
 				</Button>
 			</div>
 		{/if}
-	</div>
+	</PaneHeader>
 
 	{#if announcement}
 		<p
@@ -258,7 +249,7 @@
 	{/if}
 
 	{#if trashMount}
-		<div class="flex flex-col gap-3 rounded border border-border-secondary p-3">
+		<div class="flex flex-col gap-3 rounded-xl bg-surface-primary p-4">
 			<label class="flex items-center gap-2 text-[13px] text-text-primary">
 				<input
 					type="checkbox"
@@ -266,11 +257,11 @@
 					bind:checked={policyEnabled}
 					onchange={() => void refreshPolicyPreview()}
 				/>
-				<span>Keep deleted items in bounded Trash for {trashMount.name}</span>
+				<span>Keep deleted items in Trash for {trashMount.name}</span>
 			</label>
 			<div class="grid gap-2.5 sm:grid-cols-2">
-				<label class="flex flex-col gap-1 text-xs text-text-secondary">
-					<span>Byte budget (MiB)</span>
+				<label class="flex flex-col gap-1.5 text-[13px] text-text-secondary">
+					<span>Storage limit (MiB)</span>
 					<input
 						type="number"
 						min="0"
@@ -278,10 +269,10 @@
 						disabled={!policyEnabled}
 						bind:value={policyMaxMB}
 						onchange={() => void refreshPolicyPreview()}
-						class="h-8 rounded border border-border-primary bg-surface-secondary px-2.5 text-[13px] text-text-primary focus:border-accent focus:outline-none"
+						class="h-10 rounded-lg border border-border-primary bg-surface-secondary px-2.5 text-[13px] text-text-primary focus:border-accent focus:outline-none"
 					/>
 				</label>
-				<label class="flex flex-col gap-1 text-xs text-text-secondary">
+				<label class="flex flex-col gap-1.5 text-[13px] text-text-secondary">
 					<span>Retention (days)</span>
 					<input
 						type="number"
@@ -291,7 +282,7 @@
 						disabled={!policyEnabled}
 						bind:value={policyDays}
 						onchange={() => void refreshPolicyPreview()}
-						class="h-8 rounded border border-border-primary bg-surface-secondary px-2.5 text-[13px] text-text-primary focus:border-accent focus:outline-none"
+						class="h-10 rounded-lg border border-border-primary bg-surface-secondary px-2.5 text-[13px] text-text-primary focus:border-accent focus:outline-none"
 					/>
 				</label>
 			</div>
@@ -330,29 +321,26 @@
 		</div>
 	{:else}
 		{#if showAddForm}
-			<form
-				class="flex flex-col gap-2.5 rounded border border-border-secondary p-3"
-				onsubmit={handleAddMount}
-			>
+			<form class="flex flex-col gap-4 rounded-xl bg-surface-primary p-4" onsubmit={handleAddMount}>
 				<div class="grid gap-2.5 sm:grid-cols-2">
-					<label class="flex flex-col gap-1 text-xs text-text-secondary">
+					<label class="flex flex-col gap-1.5 text-[13px] text-text-secondary">
 						<span>Name</span>
 						<input
 							type="text"
 							required
 							placeholder="Backups"
 							bind:value={newName}
-							class="h-8 rounded border border-border-primary bg-surface-secondary px-2.5 text-[13px] text-text-primary focus:border-accent focus:outline-none"
+							class="h-10 rounded-lg border border-border-primary bg-surface-secondary px-2.5 text-[13px] text-text-primary focus:border-accent focus:outline-none"
 						/>
 					</label>
-					<label class="flex flex-col gap-1 text-xs text-text-secondary">
+					<label class="flex flex-col gap-1.5 text-[13px] text-text-secondary">
 						<span>Server path</span>
 						<input
 							type="text"
 							required
 							placeholder="/srv/backups"
 							bind:value={newPath}
-							class="h-8 rounded border border-border-primary bg-surface-secondary px-2.5 text-[13px] text-text-primary focus:border-accent focus:outline-none"
+							class="h-10 rounded-lg border border-border-primary bg-surface-secondary px-2.5 text-[13px] text-text-primary focus:border-accent focus:outline-none"
 						/>
 					</label>
 				</div>
@@ -386,7 +374,7 @@
 			<div class="flex flex-wrap items-center justify-between gap-2 text-xs text-text-secondary">
 				<span>Checked as {view.overview.checkedAs}</span>
 				{#if view.overview.nasEnabled}
-					<span>NAS identity mapping managed by operator config</span>
+					<span>NAS mapping enabled</span>
 				{/if}
 			</div>
 
@@ -406,15 +394,13 @@
 			{/if}
 
 			{#if view.overview.roots.length === 0}
-				<p class="m-0 py-3 text-[13px] text-text-secondary">
-					No authorized storage roots are currently available.
-				</p>
+				<p class="m-0 py-3 text-[13px] text-text-secondary">No folders available.</p>
 			{:else}
 				<ul
-					class="m-0 list-none divide-y divide-border-secondary rounded border border-border-secondary p-0"
+					class="m-0 list-none divide-y divide-border-secondary rounded-xl bg-surface-primary p-0"
 				>
 					{#each view.overview.roots as root (root.name)}
-						<li class="flex flex-col px-3 py-2.5">
+						<li class="flex flex-col px-4 py-4">
 							<div class="flex items-start justify-between gap-2">
 								<div class="flex min-w-0 items-start gap-2">
 									<button
@@ -431,12 +417,14 @@
 											<ChevronRight size={13} />
 										{/if}
 									</button>
-									<HardDrive size={15} class="mt-0.5 shrink-0 text-text-secondary" />
+									<HardDrive size={20} class="shrink-0 text-accent" />
 									<div class="min-w-0">
 										<div class="flex flex-wrap items-center gap-1.5">
-											<span class="text-[13px] font-medium text-text-primary">{root.name}</span>
+											<span class="text-sm font-medium wrap-anywhere text-text-primary">
+												{root.name}
+											</span>
 											<span
-												class="rounded bg-surface-tertiary px-1.5 py-0.5 text-[11px] text-text-secondary"
+												class="rounded-md bg-surface-tertiary px-1.5 py-0.5 text-[11px] text-text-secondary"
 											>
 												{statusLabel(root.status)}
 											</span>
@@ -501,7 +489,7 @@
 		{/if}
 
 		<!-- Always show Missing a drive? even for an empty list -->
-		<div class="border-t border-border-secondary pt-2">
+		<div class="rounded-xl bg-surface-primary p-1">
 			<button
 				type="button"
 				class="flex w-full cursor-pointer items-center justify-between rounded px-2.5 py-2 text-left text-[13px] text-text-primary hover:bg-surface-elevated focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none"

@@ -103,7 +103,7 @@
 	const inSharedWithMe = $derived(location.place.kind === 'shared-with-me');
 	const inServerTrash = $derived(location.place.kind === 'trash');
 	let settingsOpen = $state(false);
-	let settingsSection = $state<'general' | 'connections' | 'account'>('general');
+	let settingsSection = $state<'general' | 'connections'>('general');
 	let sidebarOpen = $state(false);
 	let toolbar: Toolbar | undefined;
 	function handleAdd(action: AddAction) {
@@ -303,15 +303,16 @@
 		const root = data.roots.find((candidate) => candidate.name === path);
 		return root?.label ?? path.split('/').at(-1) ?? path;
 	}
+	const activeView = $derived(data.isAtRoot ? location.driveViewMode : location.viewMode);
 	const wheelZoom = new WheelZoom();
 	/** Ctrl+wheel over the listing zooms it instead of the page. */
 	function zoomWheel(node: HTMLElement) {
 		const wheel = (event: WheelEvent) => {
-			if (!(event.ctrlKey || event.metaKey) || data.isAtRoot) return;
+			if (!(event.ctrlKey || event.metaKey)) return;
 			event.preventDefault();
 			const steps = wheelZoom.steps(event.deltaY, event.deltaMode);
 			for (let step = 0; step < Math.abs(steps); step++)
-				settingsStore.zoom(location.viewMode, steps > 0 ? 'in' : 'out');
+				settingsStore.zoom(activeView, steps > 0 ? 'in' : 'out');
 		};
 		// Not passive, so the browser's own page zoom can be held back.
 		node.addEventListener('wheel', wheel, { passive: false });
@@ -390,9 +391,8 @@
 			case 'zoom-in':
 			case 'zoom-out':
 			case 'zoom-reset':
-				if (!inFolder) return;
 				settingsStore.zoom(
-					location.viewMode,
+					activeView,
 					shortcut === 'zoom-in' ? 'in' : shortcut === 'zoom-out' ? 'out' : 'reset'
 				);
 				break;
@@ -444,10 +444,6 @@
 		detailsOpen={settings.detailsPanel}
 		onSettings={() => {
 			settingsSection = 'general';
-			settingsOpen = true;
-		}}
-		onProfile={() => {
-			settingsSection = 'account';
 			settingsOpen = true;
 		}}
 		onToggleSidebar={() => (onToggleSidebar ? onToggleSidebar() : (sidebarOpen = !sidebarOpen))}
@@ -615,7 +611,7 @@
 							drives={data.drives}
 							isLoading={data.isLoadingDrives}
 							viewMode={location.driveViewMode}
-							compact={settings.listZoom === 0}
+							zoom={activeView === 'grid' ? settings.gridZoom : settings.listZoom}
 							onOpen={(drive) => location.navigate(drive.name)}
 							{onFolderHover}
 						/>
@@ -683,7 +679,7 @@
 				itemCount={data.itemCount}
 				selectedCount={selection.count}
 				{selectedBytes}
-				viewMode={data.isAtRoot ? location.driveViewMode : location.viewMode}
+				viewMode={activeView}
 				onViewModeChange={location.setViewMode}
 			/>
 		{/if}

@@ -189,6 +189,7 @@
 
 <div
 	class="app-shell"
+	style:--wallpaper-image={backgroundImageStyle}
 	style:--wallpaper-tint={accentTheme.wallpaperColor ?? undefined}
 	data-wallpaper-tint={!isSharePage &&
 	hasBackgroundImage &&
@@ -203,7 +204,7 @@
 	{#if hasBackgroundImage}
 		<div
 			class="app-personal-background"
-			style:background-image={backgroundImageStyle}
+			style:background-image="var(--wallpaper-image)"
 			style:background-size={backgroundStyle.size}
 			style:background-repeat={backgroundStyle.repeat}
 			style:background-position={backgroundStyle.position}

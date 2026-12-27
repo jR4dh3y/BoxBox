@@ -39,7 +39,7 @@ BoxBox reconciles YAML (`config.yaml`), environment variables (`BOXBOX_*`), and 
 
 During setup, **Invite people** lists existing accounts and marks configured Linux/NAS mappings. Choose **Invite** beside an unprovisioned mapping to create a link locked to that username. For someone new, enter a user ID and select a role. Copy the links before finishing. If you reload before copying a mapped user’s link, **Replace** invalidates it and creates a new one. A member invited here starts without folder grants. Add grants in **Settings → Account → People**.
 
-Owners open **Settings → Account → People → + Add person** (or use the toolbar **Profile** shortcut):
+Owners open **Settings → Account → People → + Add person**:
 
 1. Choose **Name**, **Role**, and expand authorized storage roots to pick folders. Expanding a folder never grants access. Checking a folder covers its descendants; expand and check narrower subfolders to isolate siblings.
 2. Pick **View only** (view, download) or **Can edit** (view, download, upload, edit, delete, manage). Edit access is disabled on read-only or unavailable folders with an explanation.
@@ -52,7 +52,7 @@ Owners open **Settings → Account → People → + Add person** (or use the too
 
 - **Switch account** lists non-secret remembered identities per server, lets you sign in as another account, or **Forget** a remembered entry.
 - If uploads or jobs are running, BoxBox warns before switching. Switching tears down WebSockets, clears browse caches, selection, previews, clipboard, and File shelf, and ignores late responses from the previous identity.
-- **Sessions and paired devices** lists active browser sessions (highlighting **This device** with last activity) and paired desktop clients. Revoking another session or paired device takes effect immediately and disconnects its live socket.
+- **Devices** lets you pair a desktop and lists active browser sessions (highlighting **This device** with last activity) and paired desktop clients. Revoking another session or paired device takes effect immediately and disconnects its live socket.
 
 ## Server Storage, Atomic Rescan & Missing a Drive?
 

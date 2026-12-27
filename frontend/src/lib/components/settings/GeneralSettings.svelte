@@ -10,6 +10,7 @@
 	} from '#lib/settings/options.js';
 	import type { Preferences } from '#lib/settings/preferences.js';
 	import { START_LOCATION_OPTIONS } from '#lib/browse/startLocation.js';
+	import ViewPreview from './ViewPreview.svelte';
 	import SettingsRow from './SettingsRow.svelte';
 
 	let { preferences }: { preferences: Preferences } = $props();
@@ -21,44 +22,36 @@
 
 <h3 class="mb-4 text-xl font-semibold tracking-tight text-text-primary">Default view</h3>
 
-<div class="mb-6 grid grid-cols-2 gap-3" role="group" aria-label="Default view">
+<div class="mb-3 grid grid-cols-2 gap-3" role="group" aria-label="Default view">
 	{#each VIEW_MODE_OPTIONS as mode (mode.value)}
 		<button
 			type="button"
 			aria-pressed={settings.defaultViewMode === mode.value}
 			onclick={() => preferences.update({ defaultViewMode: mode.value })}
-			class="group cursor-pointer rounded-xl border border-border-primary bg-surface-primary p-2 text-[13px] font-medium transition-colors hover:bg-surface-tertiary aria-pressed:border-accent aria-pressed:bg-accent/5"
+			class="group cursor-pointer rounded-xl border border-border-primary bg-surface-primary p-2 text-[13px] font-medium transition-colors hover:bg-surface-tertiary aria-pressed:border-accent aria-pressed:bg-accent/5 aria-pressed:text-accent"
 		>
-			<span
-				class="mx-auto mb-2 flex h-[94px] w-full items-end justify-center overflow-hidden rounded-lg bg-[url('/alpine.svg')] bg-cover bg-center"
-				aria-hidden="true"
-			>
-				<span
-					class="flex h-[70px] w-[72%] rounded-t-md bg-surface-secondary shadow-xl motion-safe:transition-transform motion-safe:group-hover:-translate-y-1"
-				>
-					<span class="w-1/4 rounded-tl-md bg-surface-tertiary"></span>
-					<span
-						class="grid flex-1 content-center gap-1.5 px-2 {mode.value === 'list'
-							? 'grid-cols-1'
-							: 'grid-cols-3'}"
-					>
-						{#each Array(mode.value === 'list' ? 3 : 6).keys() as i (i)}
-							<span class="flex items-center gap-2">
-								<span class="rounded-sm bg-accent {mode.value === 'list' ? 'size-2' : 'h-3 w-4'}"
-								></span>
-								{#if mode.value === 'list'}<span class="h-1 flex-1 rounded bg-text-muted/40"
-									></span>{/if}
-							</span>
-						{/each}
-					</span>
-				</span>
-			</span>
+			<ViewPreview mode={mode.value} />
 			{mode.label}
 		</button>
 	{/each}
 </div>
+<div class="px-2">
+	<SettingsRow label="Start location">
+		<div class="w-40">
+			<Select
+				label="Start location"
+				options={START_LOCATION_OPTIONS}
+				value={settings.startLocation}
+				onchange={(value) => {
+					const startLocation = pickOption(START_LOCATION_OPTIONS, value);
+					if (startLocation) preferences.update({ startLocation });
+				}}
+			/>
+		</div>
+	</SettingsRow>
+</div>
 <div
-	class="mb-2 grid grid-cols-3 gap-1 rounded-xl bg-surface-primary p-1"
+	class="mt-4 mb-2 grid grid-cols-3 gap-1 rounded-xl bg-surface-primary p-1"
 	role="group"
 	aria-label="General settings"
 >
@@ -118,19 +111,6 @@
 	</div>
 {:else if active === 'Folders'}
 	<div class="px-2">
-		<SettingsRow label="Start location">
-			<div class="w-40">
-				<Select
-					label="Start location"
-					options={START_LOCATION_OPTIONS}
-					value={settings.startLocation}
-					onchange={(value) => {
-						const startLocation = pickOption(START_LOCATION_OPTIONS, value);
-						if (startLocation) preferences.update({ startLocation });
-					}}
-				/>
-			</div>
-		</SettingsRow>
 		<SettingsRow label="Default sort">
 			<div class="w-40">
 				<Select

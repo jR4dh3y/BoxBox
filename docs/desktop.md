@@ -125,7 +125,7 @@ If FUSE is unavailable, add `--appimage-extract-and-run`. AppImages do not insta
 To connect a server:
 
 1. Run a BoxBox server with the pairing API (v0.3.2 or newer). Reach any server beyond your own machine over HTTPS with a trusted certificate; the pairing code and credential travel with each request.
-2. In the server's web UI, open **Settings → Account → Pair a desktop**, confirm your password and generate a single-use code.
+2. In the server's web UI, open **Settings → Account → Devices → Pair a desktop**, confirm your password and generate a single-use code.
 3. In the desktop app, open **Settings → Connections** (Ctrl+Shift+O), enter the server's address and the code.
 
 Finish first-run setup in the server's web UI before pairing; until then the server refuses pairing.

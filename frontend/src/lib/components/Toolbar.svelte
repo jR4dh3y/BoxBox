@@ -10,8 +10,7 @@
 		PanelRight,
 		Plus,
 		RefreshCw,
-		Settings,
-		User
+		Settings
 	} from 'lucide-svelte';
 	import { shelfStore } from '#lib/stores/shelf.svelte.js';
 	import EditablePathBar from '#lib/components/EditablePathBar.svelte';
@@ -21,7 +20,6 @@
 	import LoadError from '#lib/components/LoadError.svelte';
 	import type { MountPoint } from '#lib/api/files.js';
 	import type { AddAction } from '#lib/utils/addMenu.js';
-	import { isLocalDesktop } from '#lib/api/desktop.js';
 
 	interface Props {
 		actions?: Snippet;
@@ -46,8 +44,6 @@
 		onNavigate?: (path: string) => void;
 		onRefresh?: () => void;
 		onSettings?: () => void;
-		/** Opens Settings directly to the Account & Profile panel. */
-		onProfile?: () => void;
 		/** Shows or hides the Details panel; absent where there is none. */
 		onToggleDetails?: () => void;
 		detailsOpen?: boolean;
@@ -85,7 +81,6 @@
 		onNavigate,
 		onRefresh,
 		onSettings,
-		onProfile,
 		onToggleDetails,
 		detailsOpen = false,
 		onToggleSidebar,
@@ -241,17 +236,6 @@
 				onclick={() => shelfStore.toggle()}
 			>
 				<span>Shelf ({shelfStore.count})</span>
-			</button>
-		{/if}
-		{#if onProfile && !isLocalDesktop()}
-			<button
-				type="button"
-				class={navBtnClass}
-				onclick={onProfile}
-				title="Profile and Account"
-				aria-label="Profile and Account"
-			>
-				<User size={16} />
 			</button>
 		{/if}
 		<button type="button" class={navBtnClass} onclick={onSettings} title="Settings">

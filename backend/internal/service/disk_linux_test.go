@@ -19,7 +19,7 @@ func TestParseHostMounts(t *testing.T) {
 	}
 	want := []hostMount{
 		{source: "/dev/sda2", fstype: "ext4", id: "22", parent: "1", path: "/", device: "8:2", root: "/"},
-		{source: "/dev/sdb1", fstype: "btrfs", id: "40", parent: "22", path: "/home", device: "0:45", root: "/@home"},
+		{source: "/dev/sdb1", fstype: "btrfs", id: "40", parent: "22", path: "/home", device: "0:45", root: "/@home", subvolume: "/@home"},
 		{source: "/dev/sda2", fstype: "ext4", id: "41", parent: "22", path: "/mnt/my files", device: "8:2", root: "/srv/my files"},
 		{source: "/dev/sda2", fstype: "ext4", id: "42", parent: "22", path: "/shared/nested", device: "8:2", root: "/data\u00a0archive"},
 	}
@@ -49,6 +49,20 @@ func TestMountedPartitions(t *testing.T) {
 	}
 	got := mountedPartitions(mounts)
 	if len(got) != 3 || got[0].path != "/" || got[1].path != "/srv/My Disk" || !got[1].readOnly || got[2].source != "/dev/sda5" {
+		t.Fatalf("mounted partitions: %+v", got)
+	}
+}
+
+func TestMountedBtrfsSubvolumes(t *testing.T) {
+	mounts, err := parseHostMounts(strings.NewReader(`1 0 0:41 /@ / rw - btrfs /dev/sda2 rw,subvolid=256,subvol=/@
+2 1 0:42 /@home /home rw - btrfs /dev/sda2 rw,subvolid=257,subvol=/@home
+3 1 0:43 /@data/photos /photos rw - btrfs /dev/sdb1 rw,subvol=/@data
+4 1 0:44 /my\040data /archive rw - btrfs /dev/sdc1 rw,subvol=/my\040data`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := mountedPartitions(mounts)
+	if len(got) != 2 || got[0].path != "/" || got[1].path != "/archive" {
 		t.Fatalf("mounted partitions: %+v", got)
 	}
 }
