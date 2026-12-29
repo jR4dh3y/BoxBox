@@ -101,7 +101,7 @@
 <dialog
 	bind:this={dialog}
 	aria-label="Command palette"
-	class="fixed inset-x-0 top-[min(11dvh,92px)] mx-auto my-0 max-h-none w-[min(760px,calc(100%-24px))] max-w-none overflow-hidden rounded-2xl border border-border-primary bg-surface-primary p-0 text-[13px] text-text-primary shadow-2xl backdrop:bg-black/45 max-sm:top-3 pointer-coarse:top-3"
+	class="fixed inset-x-0 top-[min(13dvh,88px)] mx-auto my-0 max-h-none w-[min(640px,calc(100%-24px))] max-w-none overflow-hidden rounded-2xl border border-border-primary bg-surface-primary p-0 text-[13px] text-text-primary shadow-2xl backdrop:bg-black/45 max-sm:top-3 pointer-coarse:top-3"
 	onkeydown={keydown}
 	oncancel={(event) => {
 		event.preventDefault();
@@ -112,10 +112,10 @@
 	}}
 >
 	<div
-		class="flex max-h-[min(640px,82dvh)] flex-col max-sm:max-h-[calc(var(--visible-height,100dvh)-26px)] pointer-coarse:max-h-[min(640px,calc(var(--visible-height,100dvh)-26px))]"
+		class="flex max-h-[min(540px,76dvh)] flex-col max-sm:max-h-[calc(var(--visible-height,100dvh)-26px)] pointer-coarse:max-h-[min(540px,calc(var(--visible-height,100dvh)-26px))]"
 	>
 		<div
-			class="flex shrink-0 items-center gap-3 border-b border-border-secondary bg-surface-primary px-5 py-4 max-sm:gap-2 max-sm:px-3 max-sm:py-3"
+			class="flex shrink-0 items-center gap-2 border-b border-border-secondary bg-surface-primary px-3 py-2.5 max-sm:px-2.5 max-sm:py-2"
 		>
 			{#if review}
 				<h2 class="m-0 text-base font-semibold">{review.label}</h2>
@@ -130,7 +130,7 @@
 				<div class="flex-1"></div>
 			{:else}
 				<div
-					class="flex min-w-0 flex-1 items-center gap-3 rounded-lg border border-border-primary bg-surface-secondary px-3 py-2"
+					class="flex min-w-0 flex-1 items-center gap-2 rounded-lg border border-border-primary bg-surface-secondary px-2.5 py-1.5"
 				>
 					{#if waiting.value || lookup.loading}<Spinner size="sm" />{:else}<Search size={18} />{/if}
 					<input
@@ -146,15 +146,23 @@
 						spellcheck={false}
 						placeholder="Search"
 						enterkeyhint="go"
-						class="min-w-0 flex-1 border-0 bg-transparent p-0 text-[15px] leading-6 text-text-primary placeholder:text-text-muted focus:ring-0 focus:outline-none max-sm:text-base"
+						class="min-w-0 flex-1 border-0 bg-transparent p-0 text-sm leading-6 text-text-primary placeholder:text-text-muted focus:ring-0 focus:outline-none max-sm:text-base"
 						value={palette.text}
 						readonly={palette.running}
 						oninput={(event) => palette.filter(event.currentTarget.value)}
 					/>
 					<kbd class={keyClass + ' max-sm:hidden'}>Ctrl K</kbd>
+					<button
+						type="button"
+						class="grid size-6 shrink-0 cursor-pointer place-items-center rounded text-text-muted hover:bg-surface-tertiary hover:text-text-primary"
+						aria-label="Close command palette"
+						onclick={palette.close}
+					>
+						<X size={15} />
+					</button>
 				</div>
 				<div
-					class="hidden shrink-0 items-center gap-0.5 rounded-lg border border-border-primary bg-surface-secondary p-1 min-[540px]:flex"
+					class="hidden shrink-0 items-center gap-0.5 rounded-lg border border-border-primary bg-surface-secondary p-0.5 min-[540px]:flex"
 					role="group"
 					aria-label="Search in"
 				>
@@ -162,7 +170,7 @@
 						<button
 							type="button"
 							aria-pressed={palette.scope === scope}
-							class="cursor-pointer rounded-md px-2.5 py-1.5 text-xs font-medium pointer-coarse:py-2 {palette.scope ===
+							class="cursor-pointer rounded-md px-2 py-1 text-xs font-medium pointer-coarse:py-1.5 {palette.scope ===
 							scope
 								? 'bg-surface-elevated text-text-primary shadow-sm'
 								: 'text-text-secondary hover:bg-surface-tertiary'}"
@@ -188,14 +196,16 @@
 				</div>
 			{/if}
 			{#if review && waiting.value}<Spinner size="sm" />{/if}
-			<button
-				type="button"
-				class="flex h-7 shrink-0 cursor-pointer items-center justify-center rounded text-text-secondary hover:text-text-primary pointer-coarse:size-9"
-				aria-label="Close command palette"
-				onclick={palette.close}
-			>
-				<kbd class={keyClass + ' max-sm:hidden'}>Esc</kbd><X class="sm:hidden" size={18} />
-			</button>
+			{#if review}
+				<button
+					type="button"
+					class="grid size-7 shrink-0 cursor-pointer place-items-center rounded text-text-muted hover:bg-surface-tertiary hover:text-text-primary"
+					aria-label="Close command palette"
+					onclick={palette.close}
+				>
+					<X size={16} />
+				</button>
+			{/if}
 		</div>
 		{#if palette.error || lookup.unavailable || lookup.matches.failed.length}
 			<div

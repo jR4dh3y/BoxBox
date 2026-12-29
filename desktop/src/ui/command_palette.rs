@@ -22,7 +22,8 @@ fn message(text: &str) -> gpui::Div {
 
 impl Workspace {
     fn palette_escape(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        key("Esc").id("palette-escape").cursor_pointer().hover(|s| s.bg(c(SURFACE_ELEVATED)))
+        icon("x", 16., c(TEXT_SECONDARY)).id("palette-escape").cursor_pointer()
+            .p(px(4.)).rounded(px(5.)).hover(|s| s.bg(c(SURFACE_TERTIARY)))
             .on_click(cx.listener(|this, _, window, cx| this.close_palette(window, cx)))
     }
 
@@ -65,21 +66,23 @@ impl Workspace {
         let scopes = div().flex().flex_none().items_center().gap(px(4.))
             .children(Scope::ALL.into_iter().map(|scope| {
                 let id = scope.label();
-                div().id(id).debug_selector(move || format!("palette-scope-{id}")).px(px(10.)).h(px(28.))
+                div().id(id).debug_selector(move || format!("palette-scope-{id}")).px(px(8.)).h(px(24.))
                     .flex().items_center().rounded(px(6.)).cursor_pointer().text_xs_tw()
                     .text_color(c(if p.scope == scope { TEXT_PRIMARY } else { TEXT_SECONDARY }))
-                    .when(p.scope == scope, |tab| tab.bg(c(ACCENT_MUTED)))
-                    .when(p.scope != scope, |tab| tab.hover(|s| s.bg(c(SURFACE_ELEVATED))))
+                    .when(p.scope == scope, |tab| tab.bg(c(SURFACE_ELEVATED)).shadow_sm())
+                    .when(p.scope != scope, |tab| tab.hover(|s| s.bg(c(SURFACE_TERTIARY))))
                     .child(id).on_click(cx.listener(move |this, _, _, cx| this.set_palette_scope(scope, cx)))
             }));
-        let input = div().flex().flex_none().items_center().gap(px(12.)).px(px(20.)).h(px(68.))
+        let input = div().flex().flex_none().items_center().gap(px(8.)).px(px(12.)).h(px(52.))
             .border_b_1().border_color(c(BORDER_SECONDARY)).bg(c(SURFACE_PRIMARY)).child(
-                div().flex().flex_1().min_w_0().items_center().gap(px(12.)).px(px(12.)).h(px(40.))
+                div().flex().flex_1().min_w_0().items_center().gap(px(8.)).px(px(10.)).h(px(36.))
                     .rounded(px(8.)).border_1().border_color(c(BORDER_PRIMARY)).bg(c(SURFACE_SECONDARY))
                     .child(glyph)
-                    .child(div().debug_selector(|| "palette-input".into()).flex_1().min_w_0().text_size(px(15.)).child(p.field.clone()))
+                    .child(div().debug_selector(|| "palette-input".into()).flex_1().min_w_0().text_size(px(14.)).child(p.field.clone()))
+                    .child(key("Ctrl K"))
+                    .child(self.palette_escape(cx))
             )
-            .child(scopes).child(key("Ctrl K")).child(self.palette_escape(cx));
+            .child(scopes);
         let empty = if p.scope == Scope::Files && p.query.chars().count() < 2 { "Type at least two characters to find files." }
             else if p.search == SearchState::Waiting { "" }
             else if p.search == SearchState::Searching { "Searching…" } else { "No matches" };
@@ -157,7 +160,7 @@ impl Workspace {
     pub(crate) fn render_palette(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let Some(palette) = &self.command_palette else { return div().into_any_element() };
         let screen = window.viewport_size();
-        let width = (f32::from(screen.width) - 32.).clamp(0., 760.);
+        let width = (f32::from(screen.width) - 32.).clamp(0., 640.);
         let top = (f32::from(screen.height) * 0.13).clamp(12., 132.);
         let height = (f32::from(screen.height) - top - 16.).max(0.);
         let body = match &palette.review {
