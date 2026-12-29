@@ -61,7 +61,9 @@ fn toolbar_and_keyboard_do_not_act_on_the_folder_behind_the_palette(cx: &mut Tes
     settle(cx);
     let input = cx.debug_bounds("palette-input").unwrap();
     let tabs = cx.debug_bounds("palette-scopes").unwrap();
-    assert_eq!(tabs.size.height, gpui::px(30.));
+    assert!(input.right() <= tabs.left());
+    assert_eq!(input.top(), tabs.top());
+    assert_eq!(input.bottom(), tabs.bottom());
     assert!(cx.debug_bounds("palette-panel").unwrap().size.height <= gpui::px(542.));
     cx.update(|_, app| app.set_global(crate::components::motion::Motion { enabled: false }));
     for label in ["palette-scope-All", "palette-scope-Files", "palette-scope-Places", "palette-scope-Actions"] {
@@ -72,7 +74,6 @@ fn toolbar_and_keyboard_do_not_act_on_the_folder_behind_the_palette(cx: &mut Tes
         assert!(tabs.left() < thumb.left() && thumb.right() < tabs.right());
     }
     click(cx, "palette-scope-All");
-    assert!(input.right() <= tabs.left() && (input.center().y - tabs.center().y).abs() < gpui::px(2.));
     cx.simulate_keystrokes("tab tab shift-tab");
     view.read_with(cx, |w, _| assert!(w.command_palette.as_ref().unwrap().scope == Scope::Files));
     click(cx, "palette-scope-Actions");
@@ -134,10 +135,18 @@ fn preview_cancel_and_confirm_a_real_archive(cx: &mut TestAppContext) {
     cx.simulate_keystrokes("enter");
     settle(cx);
     assert!(cx.debug_bounds("palette-review").is_some());
-    assert!(cx.debug_bounds("palette-count").is_some());
+    let count = cx.debug_bounds("palette-count").unwrap();
+    let back = cx.debug_bounds("palette-back").unwrap();
+    let confirm = cx.debug_bounds("palette-confirm").unwrap();
+    let files = cx.debug_bounds("palette-review-files").unwrap();
+    assert!(back.right() <= count.left() && count.right() <= confirm.left());
+    assert_eq!(back.center().y, confirm.center().y);
+    assert!(confirm.bottom() <= files.top());
+    assert_eq!(files.bottom(), cx.debug_bounds("palette-review").unwrap().bottom());
     view.read_with(cx, |w, _| {
         let review = w.command_palette.as_ref().unwrap().review.as_ref().unwrap();
         assert_eq!(review.command, Command::Compress);
+        assert!(review.detail.is_none());
         assert_eq!(review.items.len(), 2);
     });
     let archive = fixture.root.join("Archive.zip");
@@ -179,7 +188,7 @@ fn a_changed_selection_or_file_cancels_the_reviewed_deletion(cx: &mut TestAppCon
     cx.simulate_keystrokes("enter");
     settle(cx);
     assert!(cx.debug_bounds("palette-review").is_some());
-    assert!(cx.debug_bounds("palette-count").is_none());
+    assert!(cx.debug_bounds("palette-back").unwrap().right() <= cx.debug_bounds("palette-count").unwrap().left());
     fs::write(fixture.root.join("a.txt"), "a different file").unwrap();
     cx.simulate_keystrokes("tab enter");
     settle(cx);

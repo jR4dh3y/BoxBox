@@ -4,6 +4,7 @@
 		ArrowDown,
 		ArrowUp,
 		ChevronDown,
+		ChevronLeft,
 		CornerDownLeft,
 		FolderOpen,
 		LoaderCircle,
@@ -131,19 +132,72 @@
 		class="flex max-h-[min(540px,76dvh)] flex-col max-sm:max-h-[calc(var(--visible-height,100dvh)-26px)] pointer-coarse:max-h-[min(540px,calc(var(--visible-height,100dvh)-26px))]"
 	>
 		<div
-			class="flex shrink-0 items-center gap-2 border-b border-border-secondary bg-surface-primary px-3 py-2.5 max-sm:px-2.5 max-sm:py-2"
+			class="flex shrink-0 items-center gap-2 border-b border-border-secondary bg-surface-primary px-3 {review
+				? 'py-3 max-sm:px-1 max-sm:py-2.5'
+				: 'py-2.5 max-sm:px-2.5 max-sm:py-2'}"
 		>
 			{#if review}
-				<h2 class="m-0 text-base font-semibold">{review.label}</h2>
-				{#if review.items.length > 1}
-					{@const summary = summarizeSelection(review.items)}
-					<span class="flex shrink-0 gap-1 text-xs text-text-secondary">
-						<span>{summary.count} items</span>{#if !summary.folders}<span class="max-sm:hidden">
-								· {formatFileSize(summary.bytes)}
-							</span>{/if}
-					</span>
+				{@const destructive =
+					review.id === 'delete' || (review.id === 'paste' && review.operation === 'cut')}
+				{@const summary = summarizeSelection(review.items)}
+				<button
+					type="button"
+					aria-label="Back"
+					title="Back"
+					disabled={palette.running}
+					data-initial={destructive ? '' : undefined}
+					class="app-button shrink-0"
+					data-variant="ghost"
+					data-size="icon"
+					onclick={palette.back}
+				>
+					<ChevronLeft size={16} />
+				</button>
+				<div class="flex min-w-0 flex-1 flex-wrap items-center gap-x-1.5">
+					<h2 class="m-0 text-sm font-semibold">
+						{summary.count === 1
+							? summary.folders
+								? '1 folder'
+								: '1 file'
+							: `${summary.count} items`}
+					</h2>
+					{#if review.detail}
+						<span class="max-h-16 min-w-0 overflow-y-auto text-xs break-all text-text-secondary">
+							{review.detail}
+						</span>
+					{:else if !summary.folders}
+						<span class="text-xs text-text-secondary max-sm:hidden">
+							· {formatFileSize(summary.bytes)}
+						</span>
+					{/if}
+				</div>
+				{#if waiting.value}
+					<LoaderCircle
+						size={16}
+						class="shrink-0 text-accent-icon motion-safe:animate-spin"
+						aria-label="Loading"
+						role="status"
+					/>
 				{/if}
-				<div class="flex-1"></div>
+				<button
+					type="button"
+					disabled={palette.running || !!lookup.reason}
+					data-initial={destructive ? undefined : ''}
+					class="app-button shrink-0"
+					data-variant={destructive ? 'danger' : 'primary'}
+					data-size="sm"
+					onclick={palette.confirm}
+				>
+					{review.label}
+				</button>
+				<button
+					type="button"
+					class="grid size-7 shrink-0 cursor-pointer place-items-center rounded text-text-muted hover:bg-surface-tertiary hover:text-text-primary"
+					aria-label="Close command palette"
+					onclick={palette.close}
+				>
+					<X size={16} />
+				</button>
 			{:else}
 				<div
 					class="flex min-w-0 flex-1 items-center gap-2 rounded-lg border border-border-primary bg-surface-secondary px-2.5 py-1.5"
@@ -183,7 +237,7 @@
 					</button>
 				</div>
 				<div
-					class="relative hidden shrink-0 items-center gap-0.5 rounded-lg border border-border-primary bg-surface-secondary p-0.5 min-[540px]:flex"
+					class="relative hidden shrink-0 gap-0.5 self-stretch rounded-lg border border-border-primary bg-surface-secondary p-0.5 min-[540px]:flex"
 					role="group"
 					aria-label="Search in"
 				>
@@ -198,8 +252,7 @@
 							type="button"
 							aria-pressed={palette.scope === scope}
 							style:width={segments[scope].width + 'px'}
-							class="relative cursor-pointer rounded-md py-1 text-xs font-medium pointer-coarse:py-1.5 {palette.scope ===
-							scope
+							class="relative cursor-pointer rounded-md text-xs font-medium {palette.scope === scope
 								? 'text-text-primary'
 								: 'text-text-secondary hover:bg-surface-tertiary'}"
 							onclick={() => void changeScope(scope)}
@@ -208,10 +261,10 @@
 						</button>
 					{/each}
 				</div>
-				<div class="relative shrink-0 min-[540px]:hidden">
+				<div class="relative flex shrink-0 self-stretch min-[540px]:hidden">
 					<select
 						aria-label="Search in"
-						class="h-9 cursor-pointer appearance-none rounded-lg border border-border-primary bg-surface-secondary bg-none py-0 pr-7 pl-3 text-xs font-medium text-text-primary"
+						class="cursor-pointer appearance-none rounded-lg border border-border-primary bg-surface-secondary bg-none py-0 pr-7 pl-3 text-xs font-medium text-text-primary"
 						value={palette.scope}
 						onchange={(event) => void changeScope(scopes[event.currentTarget.selectedIndex])}
 					>
@@ -222,22 +275,6 @@
 						size={14}
 					/>
 				</div>
-			{/if}
-			{#if review && waiting.value}<LoaderCircle
-					size={16}
-					class="shrink-0 text-accent-icon motion-safe:animate-spin"
-					aria-label="Loading"
-					role="status"
-				/>{/if}
-			{#if review}
-				<button
-					type="button"
-					class="grid size-7 shrink-0 cursor-pointer place-items-center rounded text-text-muted hover:bg-surface-tertiary hover:text-text-primary"
-					aria-label="Close command palette"
-					onclick={palette.close}
-				>
-					<X size={16} />
-				</button>
 			{/if}
 		</div>
 		{#if alert}
@@ -262,15 +299,6 @@
 		{/if}
 
 		{#if review}
-			{@const destructive =
-				review.id === 'delete' || (review.id === 'paste' && review.operation === 'cut')}
-			{#if review.detail}
-				<div
-					class="mx-5 max-h-20 overflow-y-auto rounded-lg border border-border-secondary bg-surface-secondary px-3 py-2 text-xs break-all text-text-secondary max-sm:mx-3"
-				>
-					{review.detail}
-				</div>
-			{/if}
 			<ul class="m-0 min-h-0 list-none overflow-y-auto px-5 py-2 max-sm:px-3">
 				{#each review.items.slice(0, 50) as item (item.path)}
 					{@const Icon = getFileIcon(item.name, item.isDir)}
@@ -291,32 +319,6 @@
 						and {review.items.length - 50} more
 					</li>{/if}
 			</ul>
-			<div
-				class="flex shrink-0 items-center justify-end gap-2 border-t border-border-secondary bg-surface-secondary px-5 py-3 max-sm:px-3"
-			>
-				<button
-					type="button"
-					disabled={palette.running}
-					data-initial={destructive ? '' : undefined}
-					class="app-button"
-					data-variant="secondary"
-					data-size="md"
-					onclick={palette.back}
-				>
-					Back
-				</button>
-				<button
-					type="button"
-					disabled={palette.running || !!lookup.reason}
-					data-initial={destructive ? undefined : ''}
-					class="app-button"
-					data-variant={destructive ? 'danger' : 'primary'}
-					data-size="md"
-					onclick={palette.confirm}
-				>
-					{review.label}
-				</button>
-			</div>
 		{:else}
 			<div
 				bind:this={results}

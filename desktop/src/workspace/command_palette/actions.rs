@@ -118,7 +118,8 @@ impl Command {
             _ if items.len() < 2 => return None,
             Compress => {
                 let (parent, _) = items.first()?.path.rsplit_once('/')?;
-                Some(format!("In {}", workspace.palette_path(parent)))
+                items.iter().any(|item| item.path.rsplit_once('/').map(|(folder, _)| folder) != Some(parent))
+                    .then(|| format!("In {}", workspace.palette_path(parent)))
             }
             Copy | Cut | Shelf | Download => None,
             _ => return None,

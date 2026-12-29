@@ -11,6 +11,8 @@ use crate::theme::*;
 use crate::workspace::command_palette::{LoadingState, Palette, Review, Row, Scope, Target};
 use crate::workspace::Workspace;
 
+const CONTROL_HEIGHT: f32 = 38.;
+
 fn key(label: &'static str) -> gpui::Div {
     div().flex_none().px(px(6.)).py(px(2.)).rounded(px(4.)).border_1().border_color(c(BORDER_PRIMARY))
         .bg(c(SURFACE_PRIMARY)).text_11().line_height(px(16.)).text_color(c(TEXT_SECONDARY)).child(label)
@@ -55,12 +57,13 @@ impl Workspace {
             left = x + (left - x) * t;
             width = w + (width - w) * t;
         }
+        let segment_height = px(CONTROL_HEIGHT - 6.); // One-pixel border and two pixels of padding per side.
         let thumb = div().debug_selector(|| "palette-thumb".into()).absolute().left(px(left)).top_0()
-            .w(px(width)).h(px(24.)).rounded(px(6.)).bg(c(SURFACE_ELEVATED)).shadow_sm();
+            .w(px(width)).h(segment_height).rounded(px(6.)).bg(c(SURFACE_ELEVATED)).shadow_sm();
         let track = div().relative().flex().items_center().gap(px(2.)).child(thumb)
             .children(Scope::ALL.into_iter().map(|scope| {
                 let id = scope.label();
-                div().id(id).debug_selector(move || format!("palette-scope-{id}")).w(px(segment(scope).1)).h(px(24.))
+                div().id(id).debug_selector(move || format!("palette-scope-{id}")).w(px(segment(scope).1)).h(segment_height)
                     .flex().items_center().justify_center().rounded(px(6.)).cursor_pointer().text_xs_tw().font_weight(FontWeight::MEDIUM)
                     .text_color(c(if p.scope == scope { TEXT_PRIMARY } else { TEXT_SECONDARY }))
                     .when(p.scope != scope, |tab| tab.hover(|s| s.bg(c(SURFACE_TERTIARY))))
@@ -111,10 +114,10 @@ impl Workspace {
         };
         let input = div().flex().flex_none().items_center().gap(px(8.)).px(px(12.)).h(px(59.))
             .border_b_1().border_color(c(BORDER_SECONDARY)).child(
-                div().flex().flex_1().min_w_0().items_center().gap(px(8.)).px(px(10.)).h(px(38.))
+                div().debug_selector(|| "palette-input".into()).flex().flex_1().min_w_0().items_center().gap(px(8.)).px(px(10.)).h(px(CONTROL_HEIGHT))
                     .rounded(px(8.)).border_1().border_color(c(BORDER_PRIMARY)).bg(c(SURFACE_SECONDARY))
                     .child(glyph)
-                    .child(div().debug_selector(|| "palette-input".into()).flex_1().min_w_0().text_size(px(14.)).child(p.field.clone()))
+                    .child(div().flex_1().min_w_0().text_size(px(14.)).child(p.field.clone()))
                     .when(!compact, |el| el.child(key("Ctrl K")))
                     .child(self.palette_escape(24., cx))
             )
@@ -169,23 +172,40 @@ impl Workspace {
             })
     }
 
-    fn palette_review(&self, palette: &Palette, review: &Review, height: f32, cx: &mut Context<Self>) -> AnyElement {
+    fn palette_review(&self, palette: &Palette, review: &Review, height: f32, compact: bool, cx: &mut Context<Self>) -> AnyElement {
         let count = review.items.len();
-        let title = div().flex().flex_none().items_center().gap(px(8.)).h(px(49.)).px(px(12.))
-            .border_b_1().border_color(c(BORDER_SECONDARY))
-            .child(div().text_size(px(16.)).font_weight(FontWeight::SEMIBOLD).child(review.title))
-            .when(count > 1, |el| {
-                let mut summary = format!("{count} items");
-                if review.items.iter().all(|item| !item.is_dir) {
-                    let bytes = review.items.iter().fold(0_u64, |sum, file| sum.saturating_add(file.size));
-                    summary.push_str(&format!("  ·  {}", file_size(bytes)));
-                }
-                el.child(div().debug_selector(|| "palette-count".into()).text_xs_tw().text_color(c(TEXT_SECONDARY)).child(summary))
+        let action = if review.destructive { ButtonVariant::Danger } else { ButtonVariant::Primary };
+        let back = Button::new("palette-back").icon("chevron-left").variant(ButtonVariant::Ghost).size(ButtonSize::Icon).disabled(palette.checking)
+            .on_click(cx.listener(|this, _, window, cx| this.palette_back(window, cx)));
+        let confirm = Button::new("palette-confirm").label(review.title).variant(action).size(ButtonSize::Sm).disabled(palette.checking)
+            .on_click(cx.listener(|this, _, window, cx| {
+                if let Some(review) = this.command_palette.as_mut().and_then(|p| p.review.as_mut()) { review.confirm = true; }
+                this.choose_palette(false, window, cx);
+            }));
+        let ring = |active| div().flex().flex_none().rounded(px(6.)).p(px(1.)).border_1()
+            .border_color(if active { c(BORDER_FOCUS) } else { rgba(0) });
+        let files_only = review.items.iter().all(|item| !item.is_dir);
+        let summary = match count {
+            1 if files_only => "1 file".to_string(),
+            1 => "1 folder".to_string(),
+            _ => format!("{count} items"),
+        };
+        let title = div().flex().flex_none().items_center().gap(px(6.)).min_h(px(if compact { 49. } else { 53. }))
+            .px(px(if compact { 4. } else { 12. })).py(px(6.)).border_b_1().border_color(c(BORDER_SECONDARY))
+            .child(ring(!review.confirm).child(back))
+            .child(div().debug_selector(|| "palette-count".into()).flex_none().text_size(px(14.)).font_weight(FontWeight::SEMIBOLD).child(summary))
+            .when_some(review.detail.as_deref(), |el, detail| el.child(div().id("palette-detail").min_w_0().max_h(px(64.))
+                .overflow_y_scroll().text_xs_tw().text_color(c(TEXT_SECONDARY)).child(detail.to_owned())))
+            .when(!compact && files_only && review.detail.is_none(), |el| {
+                let bytes = review.items.iter().fold(0_u64, |sum, file| sum.saturating_add(file.size));
+                el.child(div().text_xs_tw().text_color(c(TEXT_SECONDARY)).child(format!("· {}", file_size(bytes))))
             })
             .child(div().flex_1())
             .when(palette.loading == LoadingState::Visible, |el| el.child(self.palette_spinner(cx)))
+            .child(ring(review.confirm).child(confirm))
             .child(self.palette_escape(28., cx));
-        let rows = div().id("palette-review-files").overflow_y_scroll().min_h_0().px(px(20.)).py(px(8.))
+        let rows = div().id("palette-review-files").debug_selector(|| "palette-review-files".into())
+            .overflow_y_scroll().min_h_0().px(px(if compact { 12. } else { 20. })).py(px(8.))
             .children(review.items.iter().take(50).enumerate().map(|(index, item)| {
                 let location = item.path.rsplit_once('/').map_or(String::new(), |(parent, _)| self.palette_path(parent));
                 div().flex().items_center().h(px(40.)).gap(px(12.)).text_13()
@@ -195,27 +215,10 @@ impl Workspace {
                     .child(div().max_w(gpui::relative(0.48)).min_w_0().truncate().text_xs_tw().text_color(c(TEXT_SECONDARY)).child(location))
             }))
             .when(count > 50, |el| el.child(div().py(px(8.)).text_13().text_color(c(TEXT_SECONDARY)).child(format!("and {} more", count - 50))));
-        let action = if review.destructive { ButtonVariant::Danger } else { ButtonVariant::Primary };
-        let back = Button::new("palette-back").label("Back").variant(ButtonVariant::Secondary).disabled(palette.checking)
-            .on_click(cx.listener(|this, _, window, cx| this.palette_back(window, cx)));
-        let confirm = Button::new("palette-confirm").label(review.title)
-            .variant(action).disabled(palette.checking)
-            .on_click(cx.listener(|this, _, window, cx| {
-                if let Some(review) = this.command_palette.as_mut().and_then(|p| p.review.as_mut()) { review.confirm = true; }
-                this.choose_palette(false, window, cx);
-            }));
-        let ring = |active| div().flex().rounded(px(6.)).p(px(1.)).border_1().border_color(c(if active { BORDER_FOCUS } else { SURFACE_SECONDARY }));
-        let footer = div().flex().flex_none().items_center().justify_end().gap(px(4.)).px(px(18.)).py(px(10.)).rounded_bl(px(15.)).rounded_br(px(15.)).bg(c(SURFACE_SECONDARY)).border_t_1().border_color(c(BORDER_SECONDARY))
-            .child(ring(!review.confirm).debug_selector(|| "palette-back".into()).child(back))
-            .child(ring(review.confirm).debug_selector(|| "palette-confirm".into()).child(confirm));
         div().debug_selector(|| "palette-review".into()).flex().flex_col().min_h_0().max_h(px(height))
             .child(title)
             .when_some(palette.error.as_deref(), |el, error| el.child(alert(error)))
-            .when_some(review.detail.as_deref(), |el, detail| el.child(div().id("palette-detail").flex_none().mx(px(20.)).px(px(12.)).py(px(8.))
-                .max_h(px(80.)).overflow_y_scroll().rounded(px(8.)).border_1().border_color(c(BORDER_SECONDARY)).bg(c(SURFACE_SECONDARY))
-                .text_xs_tw().text_color(c(TEXT_SECONDARY)).child(detail.to_owned())))
-            .child(rows)
-            .child(footer).into_any_element()
+            .child(rows).into_any_element()
     }
 
     pub(crate) fn render_palette(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
@@ -226,7 +229,7 @@ impl Workspace {
         let top = if compact { 12. } else { (f32::from(screen.height) * 0.13).min(88.) };
         let height = if compact { (f32::from(screen.height) - 26.).max(0.) } else { (f32::from(screen.height) * 0.76).min(540.) };
         let body = match &palette.review {
-            Some(review) => self.palette_review(palette, review, height, cx),
+            Some(review) => self.palette_review(palette, review, height, compact, cx),
             None => self.palette_results(palette, height, compact, window, cx),
         };
         div().id("command-palette").debug_selector(|| "command-palette".into())

@@ -85,6 +85,39 @@ async function navigation(page: Page, url: string) {
 	await key('Escape');
 }
 
+async function checkHeader(page: Page, role: 'group' | 'combobox') {
+	const { dialog, input } = palette(page);
+	const search = await input.locator('..').boundingBox();
+	const filters = await dialog.getByRole(role, { name: 'Search in' }).boundingBox();
+	assert.ok(search && filters && search.x + search.width <= filters.x);
+	assert.equal(filters.y, search.y);
+	assert.equal(filters.height, search.height);
+}
+
+async function checkReview(page: Page, action: string, initial: string) {
+	const { dialog } = palette(page);
+	const back = dialog.getByRole('button', { name: 'Back', exact: true });
+	const confirm = dialog.getByRole('button', { name: action, exact: true });
+	const [left, count, right, list, panel] = await Promise.all([
+		back.boundingBox(),
+		dialog.getByRole('heading', { name: '2 items' }).boundingBox(),
+		confirm.boundingBox(),
+		dialog.getByRole('list').boundingBox(),
+		dialog.boundingBox()
+	]);
+	assert.ok(left && count && right && list && panel);
+	assert.ok(left.x + left.width <= count.x && count.x + count.width <= right.x);
+	assert.equal(left.y, right.y);
+	assert.ok(right.y + right.height <= list.y);
+	assert.equal(list.y + list.height, panel.y + panel.height - 1);
+	assert.equal(await confirm.innerText(), action);
+	assert.ok(
+		await dialog
+			.getByRole('button', { name: initial, exact: true })
+			.evaluate((button) => button === document.activeElement)
+	);
+}
+
 async function firstOpen(page: Page, url: string) {
 	const { dialog, grid, key, choose, option, find, cancel } = palette(page);
 	await page.goto(url + '/browse?path=perf/Work');
@@ -99,16 +132,7 @@ async function firstOpen(page: Page, url: string) {
 	await page.getByText('Offline. Waiting to reconnect…').waitFor();
 	await page.context().setOffline(false);
 	await dialog.waitFor();
-	const search = await dialog
-		.getByRole('combobox', { name: 'Search files, places and actions' })
-		.boundingBox();
-	const filters = await dialog.getByRole('group', { name: 'Search in' }).boundingBox();
-	assert.ok(
-		search &&
-			filters &&
-			search.x + search.width <= filters.x &&
-			Math.abs(search.y + search.height / 2 - filters.y - filters.height / 2) < 2
-	);
+	await checkHeader(page, 'group');
 	await cancel();
 	await grid.focus();
 	await choose('grid view', 'Grid view');
@@ -160,6 +184,7 @@ async function touch(browser: Browser, server: Awaited<ReturnType<typeof startSe
 		const file = grid.getByText('First.txt', { exact: true });
 		await file.waitFor();
 		await page.getByRole('button', { name: 'Command palette', exact: true }).last().tap();
+		await checkHeader(page, 'combobox');
 		await dialog.getByRole('combobox', { name: 'Search in' }).selectOption('Places');
 		await option('Vault').waitFor();
 		await dialog.getByRole('button', { name: 'Close command palette' }).tap();
@@ -193,11 +218,10 @@ async function touch(browser: Browser, server: Awaited<ReturnType<typeof startSe
 		await dialog.getByText('2 selected', { exact: true }).waitFor();
 		await option('Move to Trash').tap();
 		await dialog.getByText('2 items', { exact: true }).waitFor();
-		assert.ok(
-			await dialog
-				.getByRole('heading')
-				.evaluate((el) => el.parentElement?.textContent?.includes('2 items'))
-		);
+		await checkReview(page, 'Move to Trash', 'Back');
+		await dialog.getByRole('button', { name: 'Back', exact: true }).tap();
+		await option('Move to Trash').tap();
+		await dialog.getByText('2 items', { exact: true }).waitFor();
 		assert.equal(await dialog.locator('p').count(), 0);
 		assert.ok(
 			await dialog.evaluate((el) => {
@@ -226,6 +250,8 @@ async function review(page: Page, url: string, mount: string) {
 	await key('Control+a');
 	await choose('compress', 'Compress to ZIP');
 	await dialog.getByText('2 items', { exact: true }).waitFor();
+	await checkReview(page, 'Compress to ZIP', 'Compress to ZIP');
+	assert.equal(await dialog.getByText('In perf/Work', { exact: true }).count(), 0);
 	for (const name of ['First.txt', 'Second.txt'])
 		await dialog.getByText(name, { exact: true }).waitFor();
 	await cancel();
@@ -249,6 +275,7 @@ async function review(page: Page, url: string, mount: string) {
 	await grid.waitFor();
 	await choose('paste', 'Paste');
 	await dialog.getByText('First.txt', { exact: true }).waitFor();
+	await dialog.getByText('Copy to perf/Delivery', { exact: true }).waitFor();
 	await dialog.getByRole('button', { name: 'Paste', exact: true }).click();
 	await grid.getByText('First.txt', { exact: true }).click();
 	const copy = join(mount, 'Delivery', 'First.txt');

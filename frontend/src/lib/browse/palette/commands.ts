@@ -183,7 +183,9 @@ export function previewFor(id: CommandId, context: CommandContext): string | nul
 			return clipboard.operation === 'cut' ? `Move to ${path}` : `Copy to ${path}`;
 		case 'compress':
 		case 'create-link':
-			return `In ${path}`;
+			return context.selected.some((item) => parentFolder(item.path) !== path)
+				? `In ${path}`
+				: null;
 		default:
 			return null;
 	}

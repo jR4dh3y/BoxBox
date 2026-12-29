@@ -3,7 +3,14 @@ import { test } from 'node:test';
 import type { FileInfo } from '#lib/api/files.js';
 import { getFileShortcut } from '../fileShortcuts.js';
 import { allowed, searchRoots, type Grant } from './access.js';
-import { blocked, needsPreview, sameItems, targets, type CommandContext } from './commands.js';
+import {
+	blocked,
+	needsPreview,
+	previewFor,
+	sameItems,
+	targets,
+	type CommandContext
+} from './commands.js';
 import { commandRows, matchingRows, placeRows, rowId } from './rows.js';
 
 const drive: Grant = {
@@ -37,6 +44,14 @@ const here: CommandContext = {
 	path: 'Team',
 	clipboard: { items: [], operation: null }
 };
+
+test('Batch reviews only name a destination when it differs from the listed folders', () => {
+	const other = { ...note, path: 'Team/other.txt', name: 'other.txt' };
+	for (const id of ['compress', 'create-link'] as const) {
+		assert.equal(previewFor(id, { ...here, selected: [note, other] }), null);
+		assert.equal(previewFor(id, { ...here, selected: [note, photo] }), 'In Team');
+	}
+});
 
 test('Ctrl and Cmd open the palette without taking folder search or Alt shortcuts', () => {
 	const ctrl = { key: 'k', ctrlKey: true, metaKey: false, altKey: false, shiftKey: false };
