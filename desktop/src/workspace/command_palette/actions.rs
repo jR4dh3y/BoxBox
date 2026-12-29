@@ -5,7 +5,7 @@ use std::sync::Arc;
 use gpui::{Context, Window};
 
 use super::super::{operations::ClipboardMode, CopySelected, CreateFile, CreateFolder, CutSelected, DownloadSelected, FavoriteProvider, OpenSettings, RenameSelected, SettingsSection, ToggleSplit, ViewMode};
-use super::{access, Load, Palette, Review, Row, Run, SearchState, Target, Workspace};
+use super::{access, Load, Palette, Review, Row, Run, LoadingState, Target, Workspace};
 use crate::api::ProviderId;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -22,8 +22,8 @@ const COMMANDS: &[(Command, &str, &str, &str)] = &[
     (Copy, "Copy", "copy", "Ctrl+C"),
     (Cut, "Cut", "scissors", "Ctrl+X"),
     (Rename, "Rename", "pencil", "F2"),
-    (Shelf, "Add to shelf", "file-box", ""),
-    (Compress, "Compress to ZIP", "archive", ""),
+    (Shelf, "Add to shelf", "inbox", ""),
+    (Compress, "Compress to ZIP", "file-archive", ""),
     (Download, "Download", "download", "Ctrl+D"),
     (Share, "Share", "share-2", ""),
     (Properties, "Properties", "info", "Alt+Enter"),
@@ -32,11 +32,11 @@ const COMMANDS: &[(Command, &str, &str, &str)] = &[
     (NewFolder, "New folder", "folder-plus", "Ctrl+Shift+N"),
     (NewFile, "New file", "file-plus", "Ctrl+Shift+E"),
     (Pin, "Pin this folder to Favorites", "star", "Ctrl+B"),
-    (Trash, "Trash", "trash", ""),
+    (Trash, "Trash", "trash-2", ""),
     (Settings, "Settings", "settings", "Ctrl+,"),
     (Connections, "Connections", "server", "Ctrl+Shift+O"),
     (AddLocation, "Add location", "plus", ""),
-    (Shortcuts, "Keyboard shortcuts", "square-terminal", "F1"),
+    (Shortcuts, "Keyboard shortcuts", "keyboard", "F1"),
     (Split, "Toggle split pane", "columns-2", "F3"),
     (List, "List view", "list", ""),
     (Grid, "Grid view", "layout-grid", ""),
@@ -60,7 +60,7 @@ impl Command {
         matches!(self, Paste | NewFolder | NewFile | Pin)
     }
 
-    fn navigation(self) -> bool {
+    pub(crate) fn navigation(self) -> bool {
         matches!(self, Trash | Settings | Connections | AddLocation | Shortcuts | Split | List | Grid)
     }
 
@@ -79,7 +79,7 @@ impl Command {
         if self.navigation() { return None; }
         if self.for_folder() {
             if pane.is_at_root() || palette.trash { return Some("Open a folder first."); }
-            if self == Paste && palette.clipboard.is_none() { return Some("Copy or cut files in BoxBox first."); }
+            if self == Paste && palette.clipboard.is_none() { return Some("Copy or cut items first."); }
             if self == Pin && FavoriteProvider::for_api(&pane.api).is_none() { return Some("This provider doesn’t support favorites."); }
         } else {
             if selected.is_empty() { return Some("Select a file or folder first."); }
@@ -91,7 +91,7 @@ impl Command {
         if matches!(self, Download | Copy | Cut) && !can.download { return Some("Files here can’t be copied out."); }
         if (matches!(self, Rename | Delete | Cut | NewFolder | NewFile | Compress) && (read_only || !can.writable))
             || (self == Paste && !workspace.takes_copies(workspace.active_pane)) {
-            return Some("This location is read-only or unavailable.");
+            return Some(if read_only { "This location is read-only." } else { "This location is unavailable." });
         }
         if matches!(pane.api.identity(), ProviderId::Server { .. }) {
             return match &palette.access {
@@ -124,7 +124,8 @@ impl Command {
             _ => return None,
         };
         let moving = self == Paste && palette.clipboard.as_ref().is_some_and(|files| files.mode == ClipboardMode::Cut);
-        Some(Review { command: self, title: self.label(workspace), detail, items, confirm: self != Delete && !moving })
+        let destructive = self == Delete || moving;
+        Some(Review { command: self, title: self.label(workspace), detail, items, destructive, confirm: !destructive })
     }
 }
 
@@ -165,7 +166,7 @@ impl Workspace {
             if let Some(review) = command.review(self, palette) {
                 let palette = self.command_palette.as_mut().unwrap();
                 palette.run.stop();
-                palette.search = SearchState::Idle;
+                palette.loading = LoadingState::Idle;
                 palette.review = Some(review);
                 palette.error = None;
                 self.focus_handle.focus(window, cx);
@@ -182,7 +183,7 @@ impl Workspace {
         let selected = palette.selected.clone();
         let clipboard = palette.clipboard.clone().filter(|_| command == Paste);
         palette.checking = true;
-        palette.search = SearchState::Idle;
+        palette.start_loading(cx);
         palette.error = None;
         self.focus_handle.focus(window, cx);
         cx.notify();

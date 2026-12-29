@@ -60,7 +60,18 @@ fn toolbar_and_keyboard_do_not_act_on_the_folder_behind_the_palette(cx: &mut Tes
     click(cx, "toolbar-command-palette");
     settle(cx);
     let input = cx.debug_bounds("palette-input").unwrap();
-    let tabs = cx.debug_bounds("palette-scope-Actions").unwrap();
+    let tabs = cx.debug_bounds("palette-scopes").unwrap();
+    assert_eq!(tabs.size.height, gpui::px(30.));
+    assert!(cx.debug_bounds("palette-panel").unwrap().size.height <= gpui::px(542.));
+    cx.update(|_, app| app.set_global(crate::components::motion::Motion { enabled: false }));
+    for label in ["palette-scope-All", "palette-scope-Files", "palette-scope-Places", "palette-scope-Actions"] {
+        click(cx, label);
+        settle(cx);
+        let thumb = cx.debug_bounds("palette-thumb").unwrap();
+        assert_eq!(thumb, cx.debug_bounds(label).unwrap());
+        assert!(tabs.left() < thumb.left() && thumb.right() < tabs.right());
+    }
+    click(cx, "palette-scope-All");
     assert!(input.right() <= tabs.left() && (input.center().y - tabs.center().y).abs() < gpui::px(2.));
     cx.simulate_keystrokes("tab tab shift-tab");
     view.read_with(cx, |w, _| assert!(w.command_palette.as_ref().unwrap().scope == Scope::Files));
@@ -82,6 +93,37 @@ fn toolbar_and_keyboard_do_not_act_on_the_folder_behind_the_palette(cx: &mut Tes
     assert_eq!(fs::read_dir(&fixture.root).unwrap().count(), 2);
     cx.simulate_keystrokes("down");
     view.read_with(cx, |w, _| assert!(w.pane().is_selected("home/a.txt")));
+}
+
+#[gpui::test]
+fn capped_search_and_empty_filter(cx: &mut TestAppContext) {
+    let files = (0..=super::lookup::LIMIT).map(|n| format!("brief-{n}.txt")).collect::<Vec<_>>();
+    let (view, cx, _fixture) = open(cx, &files.iter().map(String::as_str).collect::<Vec<_>>());
+    query(cx, "brief");
+    view.read_with(cx, |w, _| {
+        let palette = w.command_palette.as_ref().unwrap();
+        assert!(palette.more_files());
+        assert_eq!(palette.rows.len(), super::lookup::LIMIT);
+    });
+    click(cx, "palette-scope-Places");
+    settle(cx);
+    view.read_with(cx, |w, _| {
+        let palette = w.command_palette.as_ref().unwrap();
+        assert!(!palette.more_files());
+        assert!(palette.rows.is_empty());
+    });
+}
+
+#[gpui::test]
+fn click_show_in_folder(cx: &mut TestAppContext) {
+    let (view, cx, _fixture) = open(cx, &["Folder/project.txt"]);
+    query(cx, "project");
+    click(cx, "palette-reveal");
+    settle(cx);
+    view.read_with(cx, |workspace, _| {
+        assert!(workspace.command_palette.is_none());
+        assert!(workspace.pane().is_selected("home/Folder/project.txt"));
+    });
 }
 
 #[gpui::test]

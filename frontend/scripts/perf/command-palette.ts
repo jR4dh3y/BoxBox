@@ -61,7 +61,8 @@ async function navigation(page: Page, url: string) {
 		);
 		await key('Alt+Enter');
 		await dialog.waitFor({ state: 'hidden' });
-		await page.getByText('Brief 499.txt', { exact: true }).waitFor();
+		await grid.locator('[aria-selected=true]').filter({ hasText: 'Brief 499.txt' }).waitFor();
+		assert.equal(new URL(page.url()).searchParams.get('view'), view);
 	}
 	await choose('vault', 'Vault');
 	await grid.getByText('Vault notes.txt', { exact: true }).click();
@@ -120,7 +121,19 @@ async function firstOpen(page: Page, url: string) {
 	await grid.getByText('First.txt', { exact: true }).waitFor();
 	assert.equal(new URL(page.url()).searchParams.get('path'), 'perf/Work');
 	await key('Meta+k');
-	await dialog.getByRole('button', { name: 'Actions', exact: true }).click();
+	const track = dialog.getByRole('group', { name: 'Search in' });
+	for (const name of ['All', 'Files', 'Places', 'Actions']) {
+		const segment = track.getByRole('button', { name, exact: true });
+		await segment.click();
+		assert.equal(await segment.getAttribute('aria-pressed'), 'true');
+		await track.evaluate(async (node) => {
+			await Promise.all(
+				node.getAnimations({ subtree: true }).map((animation) => animation.finished)
+			);
+		});
+		const thumb = await track.locator('[aria-hidden=true]').boundingBox();
+		assert.deepEqual(thumb, await segment.boundingBox());
+	}
 	await option('Settings').waitFor();
 	await key('ArrowDown');
 	await key('ArrowUp');

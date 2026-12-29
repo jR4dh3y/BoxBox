@@ -522,8 +522,14 @@ export function useBrowseActions(
 					break;
 				case 'open-location':
 					if (only) {
-						location.navigate(parentFolder(only.path));
-						// After the change clears the selection; the folder keeps it once it lists the file.
+						const folder = parentFolder(only.path);
+						// Reopening the same folder would replace its grid or list after the reveal.
+						if (
+							location.place.kind !== 'folder' ||
+							location.path !== folder ||
+							location.isSearchActive
+						)
+							location.navigate(folder);
 						selection.reveal(only.path);
 					}
 					break;

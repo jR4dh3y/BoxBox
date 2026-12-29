@@ -49,8 +49,7 @@ impl Row {
         let keywords = match &self.target {
             Target::Command(command) => command.keywords(),
             Target::Device(_) => "storage drive device server",
-            Target::Retry => return true,
-            Target::File(_) => return true,
+            Target::Retry | Target::File(_) => return true,
             Target::Folder(_, path) => path,
         };
         let text = format!("{} {} {} {} {keywords}", self.label, self.group, self.detail, self.shortcut).to_lowercase();
@@ -69,14 +68,14 @@ impl Workspace {
         display.strip_prefix(name).map_or_else(|| display.clone(), |tail| format!("{label}{tail}"))
     }
 
-    fn palette_places(&self, palette: &Palette, rows: &mut Vec<Row>) {
+    fn palette_places(&self, palette: &Palette, rows: &mut Vec<Row>, commands: Vec<Row>) {
         let api = &self.pane().api;
         let home = &self.home.api;
         rows.insert(0, Row::new("Overview", "Places", "layout-dashboard", Target::Folder(home.clone(), String::new())));
         if let Load::Loaded(roots) = &self.home.roots {
             for root in roots.iter().filter(|r| r.kind == RootKind::Place) {
                 let label = self.root_name(home, root);
-                let glyph = crate::ui::place_icon(&root.name);
+                let glyph = if root.name == "recent" { "history" } else { crate::ui::place_icon(&root.name) };
                 rows.push(Row::new(label, "Places", glyph, Target::Folder(home.clone(), root.name.clone())));
             }
         }
@@ -88,6 +87,7 @@ impl Workspace {
                 rows.push(row);
             }
         }
+        rows.extend(commands);
         for storage in self.storage().unwrap_or_default() {
             let info = self.drive_info(&storage);
             let origin = info.origin.as_ref().map_or("", |s| s.as_ref());
@@ -135,7 +135,7 @@ impl Workspace {
         let mut rows = Vec::new();
         if !matches!(scope, Scope::Actions | Scope::Places) {
             let api = &self.pane().api;
-            for item in &palette.results {
+            for item in palette.results.iter().take(super::lookup::LIMIT) {
                 if !palette.permitted(&item.path, api) { continue; }
                 let mut row = Row::new(&item.name, "Files", file_icon(&item.name, item.is_dir), Target::File(item.clone()));
                 if let Some((parent, _)) = item.path.rsplit_once('/') {
@@ -152,9 +152,10 @@ impl Workspace {
         let mut selection = Vec::new();
         let mut actions = Vec::new();
         let mut unavailable = Vec::new();
+        let mut places = Vec::new();
         for row in commands {
             if row.group == "Places" {
-                if matches!(scope, Scope::All | Scope::Places) { rows.push(row); }
+                if matches!(scope, Scope::All | Scope::Places) { places.push(row); }
                 continue;
             }
             if !matches!(scope, Scope::All | Scope::Actions) || (row.group == "Selection" && !show_selection) { continue; }
@@ -163,10 +164,10 @@ impl Workspace {
             else { actions.push(row); }
         }
         if matches!(scope, Scope::All | Scope::Places) {
-            self.palette_places(palette, &mut rows);
+            self.palette_places(palette, &mut rows, places);
         }
-        if palette.error.is_some() && !matches!(scope, Scope::Actions) {
-            rows.push(Row::new("Retry", "Connection", "refresh-cw", Target::Retry));
+        if query.is_empty() && palette.selected.is_empty() {
+            unavailable.sort_by_key(|row| row.group == "Selection");
         }
         let mut first = Vec::new();
         let mut rest = Vec::new();
@@ -180,12 +181,16 @@ impl Workspace {
             }
         }
         first.extend(rest);
+        // Retry lives in the alert, but remains reachable with the result navigation keys.
+        if palette.error.is_some() {
+            first.push(Row::new("Retry", "Connection", "refresh-cw", Target::Retry));
+        }
         let palette = self.command_palette.as_mut().unwrap();
         if let Some(previous) = palette.rows.get(palette.cursor).filter(|_| palette.moved) {
             palette.cursor = first.iter().position(|r| r.group == previous.group && r.label == previous.label && r.detail == previous.detail).unwrap_or(0);
-            palette.scroll.scroll_to_item(palette.cursor);
         }
         palette.rows = first;
+        if palette.moved { palette.scroll_to_cursor(); }
         cx.notify();
     }
 }

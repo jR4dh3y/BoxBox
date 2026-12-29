@@ -4,10 +4,11 @@ use std::{collections::HashSet, sync::Arc, time::Duration};
 
 use gpui::Context;
 
-use super::{Api, FileInfo, Load, Palette, RemoteAccessEntry, Run, Scope, SearchState, Workspace};
+use super::{Api, FileInfo, Load, Palette, RemoteAccessEntry, Run, Scope, LoadingState, Workspace};
 use crate::api::{drive::search::Filters, ProviderId};
 use crate::search;
 
+// Keep one extra match so the palette can tell when it is showing only a subset.
 pub(super) const LIMIT: usize = 40;
 
 pub(super) fn covers(grant: &RemoteAccessEntry, path: &str) -> bool {
@@ -79,7 +80,7 @@ impl Lookup {
             let Ok(items) = batch else { found.failed = true; continue };
             found.items.extend(items.into_iter().filter(|item| covers(grant, &item.path)));
             found.items = search::rank_listed(found.items, &search::Request { path: "", ..request });
-            found.items.truncate(LIMIT);
+            found.items.truncate(LIMIT + 1);
             if !found.items.is_empty() { partial(found.items.clone()); }
         }
         found
@@ -124,7 +125,7 @@ impl Workspace {
         palette.results.clear();
         palette.error = None;
         palette.moved = false;
-        palette.search = SearchState::Idle;
+        palette.loading = LoadingState::Idle;
         palette.cursor = 0;
         palette.scroll.set_offset(Default::default());
         let files = matches!(palette.scope, Scope::All | Scope::Files);
@@ -145,35 +146,22 @@ impl Workspace {
                 return self.rebuild_palette(cx);
             }
             Load::Loading => {
-                palette.search = SearchState::Waiting;
+                palette.start_loading(cx);
                 return self.rebuild_palette(cx);
             }
         };
         if !files || search::active_query(&palette.query).is_none() { return self.rebuild_palette(cx); }
         let lookup = Lookup { api, path, text: palette.query.clone(), listed, access: access.clone(), hidden, run: run.clone() };
-        palette.search = SearchState::Waiting;
+        palette.start_loading(cx);
         self.rebuild_palette(cx);
         let journey = crate::profile::journey("palette: results", || lookup.text.clone());
         cx.spawn(async move |this, cx| {
             cx.background_executor().timer(Duration::from_millis(180)).await;
             if run.stopped() { return; }
-            let pending = run.clone();
-            let workspace = this.clone();
-            let spinner = cx.spawn(async move |cx| {
-                cx.background_executor().timer(crate::pane::SPINNER_DELAY).await;
-                if !pending.stopped() {
-                    workspace.update(cx, |this, cx| {
-                        if let Some(palette) = this.command_palette.as_mut().filter(|p| p.search == SearchState::Waiting) {
-                            palette.search = SearchState::Searching;
-                            cx.notify();
-                        }
-                    }).ok();
-                }
-            });
             let (send, receive) = async_channel::bounded(1);
             let work = cx.background_executor().spawn(async move {
                 let result = lookup.find(&mut |mut items| {
-                    items.truncate(LIMIT);
+                    items.truncate(LIMIT + 1);
                     let _ = send.try_send(Ok(Matches { items, failed: false }));
                 });
                 let _ = send.send(result).await;
@@ -185,7 +173,7 @@ impl Workspace {
                     let Some(palette) = &mut this.command_palette else { return };
                     match result {
                         Ok(Matches { mut items, failed }) => {
-                            items.truncate(LIMIT);
+                            items.truncate(LIMIT + 1);
                             palette.results = items;
                             if failed { palette.error = Some("Some locations couldn’t be searched.".into()); }
                         }
@@ -199,11 +187,10 @@ impl Workspace {
                 }).ok();
             }
             work.await;
-            drop(spinner);
             if !run.stopped() {
                 this.update(cx, |this, cx| {
                     if let Some(palette) = &mut this.command_palette {
-                        palette.search = SearchState::Idle;
+                        palette.loading = LoadingState::Idle;
                         cx.notify();
                     }
                 }).ok();

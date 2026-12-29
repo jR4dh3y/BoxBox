@@ -6,6 +6,7 @@
 		ChevronDown,
 		CornerDownLeft,
 		FolderOpen,
+		LoaderCircle,
 		Search,
 		SearchX,
 		X
@@ -16,7 +17,6 @@
 	import { formatFileSize } from '#lib/utils/format.js';
 	import { getFileIcon } from '#lib/utils/fileTypes.js';
 	import { createDelayedFlag } from '#lib/utils/delayedFlag.svelte.js';
-	import Spinner from './ui/Spinner.svelte';
 
 	const props: PaletteProps = $props();
 	const palette = usePalette(
@@ -33,6 +33,20 @@
 	let results = $state<HTMLDivElement>();
 	const active = $derived(palette.active);
 	const review = $derived(palette.review);
+	const alert = $derived(
+		palette.error ||
+			lookup.unavailable ||
+			(lookup.matches.failed.length
+				? 'Could not search ' + lookup.matches.failed.slice(0, 3).join(', ') + '.'
+				: '')
+	);
+	const segments = {
+		All: { left: 0, width: 32 },
+		Files: { left: 34, width: 42 },
+		Places: { left: 78, width: 54 },
+		Actions: { left: 134, width: 60 }
+	};
+	const thumb = $derived(segments[palette.scope]);
 
 	onMount(() => {
 		dialog.showModal();
@@ -48,7 +62,9 @@
 	$effect(() => {
 		const list = results;
 		const index = palette.index;
-		if (list) list.querySelector(`#command-option-${index}`)?.scrollIntoView({ block: 'nearest' });
+		if (!list) return;
+		if (index === 0 && active) list.scrollTop = 0;
+		else list.querySelector(`#command-option-${index}`)?.scrollIntoView({ block: 'nearest' });
 	});
 	$effect(() => {
 		if (review) dialog.querySelector<HTMLElement>('[data-initial]')?.focus();
@@ -132,7 +148,12 @@
 				<div
 					class="flex min-w-0 flex-1 items-center gap-2 rounded-lg border border-border-primary bg-surface-secondary px-2.5 py-1.5"
 				>
-					{#if waiting.value || lookup.loading}<Spinner size="sm" />{:else}<Search size={18} />{/if}
+					{#if waiting.value || lookup.loading}<LoaderCircle
+							size={16}
+							class="shrink-0 text-accent-icon motion-safe:animate-spin"
+							aria-label="Loading"
+							role="status"
+						/>{:else}<Search size={18} />{/if}
 					<input
 						bind:this={field}
 						role="combobox"
@@ -162,17 +183,24 @@
 					</button>
 				</div>
 				<div
-					class="hidden shrink-0 items-center gap-0.5 rounded-lg border border-border-primary bg-surface-secondary p-0.5 min-[540px]:flex"
+					class="relative hidden shrink-0 items-center gap-0.5 rounded-lg border border-border-primary bg-surface-secondary p-0.5 min-[540px]:flex"
 					role="group"
 					aria-label="Search in"
 				>
+					<span
+						aria-hidden="true"
+						class="pointer-events-none absolute inset-y-0.5 left-0.5 rounded-md bg-surface-elevated shadow-sm motion-safe:transition-[translate,width] motion-safe:duration-150 motion-safe:ease-in-out"
+						style:translate={thumb.left + 'px'}
+						style:width={thumb.width + 'px'}
+					></span>
 					{#each scopes as scope (scope)}
 						<button
 							type="button"
 							aria-pressed={palette.scope === scope}
-							class="cursor-pointer rounded-md px-2 py-1 text-xs font-medium pointer-coarse:py-1.5 {palette.scope ===
+							style:width={segments[scope].width + 'px'}
+							class="relative cursor-pointer rounded-md py-1 text-xs font-medium pointer-coarse:py-1.5 {palette.scope ===
 							scope
-								? 'bg-surface-elevated text-text-primary shadow-sm'
+								? 'text-text-primary'
 								: 'text-text-secondary hover:bg-surface-tertiary'}"
 							onclick={() => void changeScope(scope)}
 						>
@@ -195,7 +223,12 @@
 					/>
 				</div>
 			{/if}
-			{#if review && waiting.value}<Spinner size="sm" />{/if}
+			{#if review && waiting.value}<LoaderCircle
+					size={16}
+					class="shrink-0 text-accent-icon motion-safe:animate-spin"
+					aria-label="Loading"
+					role="status"
+				/>{/if}
 			{#if review}
 				<button
 					type="button"
@@ -207,15 +240,13 @@
 				</button>
 			{/if}
 		</div>
-		{#if palette.error || lookup.unavailable || lookup.matches.failed.length}
+		{#if alert}
 			<div
 				role="alert"
 				class="flex items-center gap-3 border-b border-border-secondary bg-surface-secondary px-5 py-2.5 text-xs"
 			>
 				<span class="min-w-0 flex-1 break-words">
-					{palette.error ||
-						lookup.unavailable ||
-						'Could not search ' + lookup.matches.failed.slice(0, 3).join(', ') + '.'}
+					{alert}
 				</span>
 				{#if lookup.unavailable || lookup.matches.failed.length}
 					<button
@@ -294,13 +325,14 @@
 				aria-label="Results"
 				aria-busy={lookup.pending}
 				class="min-h-0 overflow-y-auto overscroll-contain bg-surface-secondary p-2"
+				class:hidden={!!alert && !active}
 			>
 				{#each palette.rows as row, index (rowId(row))}
 					{@const current = index === palette.index}
 					{@const Icon = row.icon}
 					{#if index === 0 || palette.rows[index - 1].group !== row.group}
 						<div
-							class="px-3 pt-3 pb-1.5 text-[11px] font-medium tracking-wide text-text-muted uppercase"
+							class="px-3 pt-2 pb-1 text-[11px] leading-[17px] font-medium tracking-wide text-text-muted uppercase"
 							aria-hidden="true"
 						>
 							{#if index === 0 && row.group === 'Selection' && props.selectedItems.length}
@@ -317,7 +349,7 @@
 						aria-disabled={!!row.reason}
 						tabindex="-1"
 						type="button"
-						class="flex min-h-11 w-full items-center gap-3 rounded-[10px] border border-transparent px-3 py-2 text-left transition-colors pointer-coarse:min-h-11 {current
+						class="flex min-h-10 w-full items-center gap-3 rounded-[10px] border border-transparent px-3 py-1.5 text-left transition-colors pointer-coarse:min-h-11 {current
 							? 'border-border-primary bg-surface-elevated shadow-sm'
 							: 'hover:border-border-secondary hover:bg-surface-tertiary'} {row.reason
 							? 'cursor-default text-text-secondary'
@@ -350,9 +382,9 @@
 					</button>
 				{:else}
 					<div
-						class="flex min-h-32 flex-col items-center justify-center gap-2 px-4 py-6 text-center text-text-secondary"
+						class="flex min-h-28 flex-col items-center justify-center gap-2 px-4 py-6 text-center text-text-secondary"
 					>
-						{#if !lookup.pending}
+						{#if !lookup.pending && !alert}
 							<SearchX size={23} />
 							<span>
 								{palette.scope === 'Files' && palette.text.trim().length < 2
@@ -366,32 +398,34 @@
 						Refine your search to see more files.
 					</p>{/if}
 			</div>
-			<div
-				class="flex min-h-11 shrink-0 items-center gap-1.5 border-t border-border-secondary bg-surface-primary px-5 py-2 text-xs text-text-secondary max-sm:px-3 {active
-					?.target.kind === 'file'
-					? ''
-					: 'pointer-coarse:hidden'}"
-			>
-				<span class="flex items-center gap-1.5 max-sm:hidden pointer-coarse:hidden">
-					<ArrowUp size={12} /><ArrowDown size={12} /> Navigate
-				</span>
-				<span class="ml-3 flex items-center gap-1.5 max-sm:ml-0 pointer-coarse:hidden">
-					<CornerDownLeft size={13} />
-					{active?.reason ? 'Unavailable' : active?.target.kind === 'command' ? 'Choose' : 'Open'}
-				</span>
-				{#if active?.target.kind === 'file'}
-					{#if active.target.reveal}
-						<button
-							class="ml-auto flex cursor-pointer items-center gap-2 hover:text-text-primary pointer-coarse:min-h-9"
-							type="button"
-							onclick={() => void palette.choose(active, true)}
-						>
-							<FolderOpen size={14} /> Show in folder
-							<kbd class={keyClass + ' max-sm:hidden pointer-coarse:hidden'}>Alt+Enter</kbd>
-						</button>
-					{:else}<span class="ml-auto">Containing folder isn’t shared</span>{/if}
-				{/if}
-			</div>
+			{#if active}
+				<div
+					class="flex min-h-11 shrink-0 items-center gap-1.5 border-t border-border-secondary bg-surface-primary px-5 py-2 text-xs text-text-secondary max-sm:px-3 {active
+						.target.kind === 'file'
+						? ''
+						: 'pointer-coarse:hidden'}"
+				>
+					<span class="flex items-center gap-1.5 max-sm:hidden pointer-coarse:hidden">
+						<ArrowUp size={12} /><ArrowDown size={12} /> Navigate
+					</span>
+					<span class="ml-3 flex items-center gap-1.5 max-sm:ml-0 pointer-coarse:hidden">
+						<CornerDownLeft size={13} />
+						{active.reason ? 'Unavailable' : active.target.kind === 'command' ? 'Choose' : 'Open'}
+					</span>
+					{#if active.target.kind === 'file'}
+						{#if active.target.reveal}
+							<button
+								class="ml-auto flex cursor-pointer items-center gap-2 hover:text-text-primary pointer-coarse:min-h-9"
+								type="button"
+								onclick={() => void palette.choose(active, true)}
+							>
+								<FolderOpen size={14} /> Show in folder
+								<kbd class={keyClass + ' max-sm:hidden pointer-coarse:hidden'}>Alt+Enter</kbd>
+							</button>
+						{:else}<span class="ml-auto">Containing folder isn’t shared</span>{/if}
+					{/if}
+				</div>
+			{/if}
 		{/if}
 	</div>
 </dialog>

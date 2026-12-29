@@ -7,7 +7,7 @@ mod rows;
 #[cfg(test)]
 mod tests;
 
-use std::sync::Arc;
+use std::{sync::Arc, time::Instant};
 
 use gpui::{App, AppContext, Context, Entity, FocusHandle, Focusable, KeyBinding, ScrollHandle, Subscription, Window};
 
@@ -44,6 +44,7 @@ pub(crate) struct Palette {
     clipboard: Option<FileClipboard>,
     access: Load<Vec<RemoteAccessEntry>>,
     pub scope: Scope,
+    pub scope_change: Option<(Scope, Instant)>,
     pub query: String,
     pub rows: Vec<Row>,
     pub cursor: usize,
@@ -52,21 +53,49 @@ pub(crate) struct Palette {
     pub review: Option<Review>,
     pub checking: bool,
     pub error: Option<String>,
-    pub search: SearchState,
+    pub loading: LoadingState,
     pub hint: String,
     run: Arc<Run>,
     results: Vec<FileInfo>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub(crate) enum SearchState { Idle, Waiting, Searching }
+pub(crate) enum LoadingState { Idle, Waiting, Visible }
 
 pub(crate) struct Review {
     pub command: Command,
     pub title: &'static str,
     pub detail: Option<String>,
     pub items: Arc<Vec<FileInfo>>,
+    pub destructive: bool,
     pub confirm: bool,
+}
+
+impl Palette {
+    fn start_loading(&mut self, cx: &mut Context<Workspace>) {
+        self.loading = LoadingState::Waiting;
+        let run = self.run.clone();
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(std::time::Duration::from_millis(200)).await;
+            if run.stopped() { return; }
+            this.update(cx, |this, cx| {
+                if let Some(palette) = this.command_palette.as_mut().filter(|p| p.loading == LoadingState::Waiting) {
+                    palette.loading = LoadingState::Visible;
+                    cx.notify();
+                }
+            }).ok();
+        }).detach();
+    }
+
+    pub(crate) fn more_files(&self) -> bool {
+        self.results.len() > lookup::LIMIT
+    }
+
+    fn scroll_to_cursor(&self) {
+        if !matches!(self.rows.get(self.cursor).map(|row| &row.target), Some(Target::Retry)) {
+            self.scroll.scroll_to_item(self.cursor);
+        }
+    }
 }
 
 impl Drop for Palette {
@@ -115,9 +144,9 @@ impl Workspace {
             trash: self.trash_open,
             selected: Arc::new(if self.trash_open { Vec::new() } else { self.pane().selected_items() }),
             clipboard: self.file_clipboard.clone(),
-            access: Load::Loading, scope: Scope::All, query: String::new(), rows: Vec::new(),
+            access: Load::Loading, scope: Scope::All, scope_change: None, query: String::new(), rows: Vec::new(),
             cursor: 0, scroll: ScrollHandle::new(), moved: false, review: None, checking: false,
-            error: None, search: SearchState::Idle, hint: String::new(), run: Arc::default(), results: Vec::new(),
+            error: None, loading: LoadingState::Idle, hint: String::new(), run: Arc::default(), results: Vec::new(),
         });
         self.refresh_palette_access(cx);
     }
@@ -154,7 +183,7 @@ impl Workspace {
             let len = palette.rows.len();
             palette.cursor = (palette.cursor + if forward { 1 } else { len - 1 }) % len;
             palette.moved = true;
-            palette.scroll.scroll_to_item(palette.cursor);
+            palette.scroll_to_cursor();
         }
         cx.notify();
     }
@@ -170,6 +199,8 @@ impl Workspace {
     pub(crate) fn set_palette_scope(&mut self, scope: Scope, cx: &mut Context<Self>) {
         let Some(palette) = self.command_palette.as_mut() else { return };
         if palette.checking { return; }
+        if palette.scope == scope { return; }
+        palette.scope_change = Some((palette.scope, Instant::now()));
         palette.scope = scope;
         self.search_palette(cx);
     }
@@ -230,6 +261,7 @@ impl Workspace {
 
     fn palette_error(&mut self, message: impl Into<String>, cx: &mut Context<Self>) {
         if let Some(palette) = &mut self.command_palette {
+            if palette.checking { palette.loading = LoadingState::Idle; }
             palette.checking = false;
             palette.error = Some(message.into());
             cx.notify();
