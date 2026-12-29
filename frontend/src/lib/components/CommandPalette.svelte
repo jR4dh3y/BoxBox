@@ -101,7 +101,7 @@
 <dialog
 	bind:this={dialog}
 	aria-label="Command palette"
-	class="fixed inset-x-0 top-[min(15dvh,116px)] mx-auto my-0 max-h-none w-[min(640px,calc(100%-24px))] max-w-none overflow-hidden rounded-2xl border border-border-primary bg-surface-secondary p-0 text-[13px] text-text-primary shadow-2xl backdrop:bg-black/40 max-sm:top-3 pointer-coarse:top-3"
+	class="fixed inset-x-0 top-[min(11dvh,92px)] mx-auto my-0 max-h-none w-[min(760px,calc(100%-24px))] max-w-none overflow-hidden rounded-2xl border border-border-primary bg-surface-primary p-0 text-[13px] text-text-primary shadow-2xl backdrop:bg-black/45 max-sm:top-3 pointer-coarse:top-3"
 	onkeydown={keydown}
 	oncancel={(event) => {
 		event.preventDefault();
@@ -112,10 +112,10 @@
 	}}
 >
 	<div
-		class="flex max-h-[min(570px,76dvh)] flex-col max-sm:max-h-[calc(var(--visible-height,100dvh)-26px)] pointer-coarse:max-h-[min(570px,calc(var(--visible-height,100dvh)-26px))]"
+		class="flex max-h-[min(640px,82dvh)] flex-col max-sm:max-h-[calc(var(--visible-height,100dvh)-26px)] pointer-coarse:max-h-[min(640px,calc(var(--visible-height,100dvh)-26px))]"
 	>
 		<div
-			class="flex shrink-0 items-center gap-3 border-b border-border-primary px-4 py-3 max-sm:gap-2 max-sm:pr-2"
+			class="flex shrink-0 items-center gap-3 border-b border-border-secondary bg-surface-primary px-5 py-4 max-sm:gap-2 max-sm:px-3 max-sm:py-3"
 		>
 			{#if review}
 				<h2 class="m-0 text-base font-semibold">{review.label}</h2>
@@ -129,29 +129,32 @@
 				{/if}
 				<div class="flex-1"></div>
 			{:else}
-				<div class="flex size-5 shrink-0 items-center justify-center text-text-secondary">
-					{#if waiting.value || lookup.loading}<Spinner size="sm" />{:else}<Search size={18} />{/if}
-				</div>
-				<input
-					bind:this={field}
-					role="combobox"
-					aria-label="Search files, places and actions"
-					aria-controls="command-results"
-					aria-autocomplete="list"
-					aria-expanded="true"
-					aria-activedescendant={active ? 'command-option-' + palette.index : undefined}
-					autocomplete="off"
-					autocapitalize="off"
-					spellcheck={false}
-					placeholder="Search"
-					enterkeyhint="go"
-					class="min-w-0 flex-1 border-0 bg-transparent p-0 text-[15px] leading-7 text-text-primary placeholder:text-text-muted focus:ring-0 focus:outline-none max-sm:text-base"
-					value={palette.text}
-					readonly={palette.running}
-					oninput={(event) => palette.filter(event.currentTarget.value)}
-				/>
 				<div
-					class="hidden shrink-0 items-center gap-1 min-[540px]:flex"
+					class="flex min-w-0 flex-1 items-center gap-3 rounded-lg border border-border-primary bg-surface-secondary px-3 py-2"
+				>
+					{#if waiting.value || lookup.loading}<Spinner size="sm" />{:else}<Search size={18} />{/if}
+					<input
+						bind:this={field}
+						role="combobox"
+						aria-label="Search files, places and actions"
+						aria-controls="command-results"
+						aria-autocomplete="list"
+						aria-expanded="true"
+						aria-activedescendant={active ? 'command-option-' + palette.index : undefined}
+						autocomplete="off"
+						autocapitalize="off"
+						spellcheck={false}
+						placeholder="Search"
+						enterkeyhint="go"
+						class="min-w-0 flex-1 border-0 bg-transparent p-0 text-[15px] leading-6 text-text-primary placeholder:text-text-muted focus:ring-0 focus:outline-none max-sm:text-base"
+						value={palette.text}
+						readonly={palette.running}
+						oninput={(event) => palette.filter(event.currentTarget.value)}
+					/>
+					<kbd class={keyClass + ' max-sm:hidden'}>Ctrl K</kbd>
+				</div>
+				<div
+					class="hidden shrink-0 items-center gap-0.5 rounded-lg border border-border-primary bg-surface-secondary p-1 min-[540px]:flex"
 					role="group"
 					aria-label="Search in"
 				>
@@ -161,8 +164,8 @@
 							aria-pressed={palette.scope === scope}
 							class="cursor-pointer rounded-md px-2.5 py-1.5 text-xs font-medium pointer-coarse:py-2 {palette.scope ===
 							scope
-								? 'bg-selection text-text-primary'
-								: 'text-text-secondary hover:bg-surface-elevated'}"
+								? 'bg-surface-elevated text-text-primary shadow-sm'
+								: 'text-text-secondary hover:bg-surface-tertiary'}"
 							onclick={() => void changeScope(scope)}
 						>
 							{scope}
@@ -172,7 +175,7 @@
 				<div class="relative shrink-0 min-[540px]:hidden">
 					<select
 						aria-label="Search in"
-						class="h-9 cursor-pointer appearance-none rounded-md border-0 bg-selection bg-none py-0 pr-7 pl-3 text-xs font-medium text-text-primary"
+						class="h-9 cursor-pointer appearance-none rounded-lg border border-border-primary bg-surface-secondary bg-none py-0 pr-7 pl-3 text-xs font-medium text-text-primary"
 						value={palette.scope}
 						onchange={(event) => void changeScope(scopes[event.currentTarget.selectedIndex])}
 					>
@@ -197,7 +200,7 @@
 		{#if palette.error || lookup.unavailable || lookup.matches.failed.length}
 			<div
 				role="alert"
-				class="flex items-center gap-3 border-b border-border-primary px-4 py-2.5 text-xs"
+				class="flex items-center gap-3 border-b border-border-secondary bg-surface-secondary px-5 py-2.5 text-xs"
 			>
 				<span class="min-w-0 flex-1 break-words">
 					{palette.error ||
@@ -222,15 +225,17 @@
 				review.id === 'delete' || (review.id === 'paste' && review.operation === 'cut')}
 			{#if review.detail}
 				<div
-					class="max-h-20 overflow-y-auto border-b border-border-primary bg-surface-primary px-4 py-2 text-xs break-all text-text-secondary"
+					class="mx-5 max-h-20 overflow-y-auto rounded-lg border border-border-secondary bg-surface-secondary px-3 py-2 text-xs break-all text-text-secondary max-sm:mx-3"
 				>
 					{review.detail}
 				</div>
 			{/if}
-			<ul class="m-0 min-h-0 list-none overflow-y-auto px-4 py-1">
+			<ul class="m-0 min-h-0 list-none overflow-y-auto px-5 py-2 max-sm:px-3">
 				{#each review.items.slice(0, 50) as item (item.path)}
 					{@const Icon = getFileIcon(item.name, item.isDir)}
-					<li class="flex items-center gap-3 py-2">
+					<li
+						class="flex items-center gap-3 border-b border-border-secondary py-2.5 last:border-b-0"
+					>
 						<Icon size={17} class="shrink-0 text-text-secondary" />
 						<span class="min-w-0 truncate" title={item.path}>{item.name}</span>
 						<span
@@ -245,7 +250,9 @@
 						and {review.items.length - 50} more
 					</li>{/if}
 			</ul>
-			<div class="flex shrink-0 items-center justify-end gap-2 border-t border-border-primary p-3">
+			<div
+				class="flex shrink-0 items-center justify-end gap-2 border-t border-border-secondary bg-surface-secondary px-5 py-3 max-sm:px-3"
+			>
 				<button
 					type="button"
 					disabled={palette.running}
@@ -276,14 +283,14 @@
 				role="listbox"
 				aria-label="Results"
 				aria-busy={lookup.pending}
-				class="min-h-0 overflow-y-auto overscroll-contain p-1.5"
+				class="min-h-0 overflow-y-auto overscroll-contain bg-surface-secondary p-2"
 			>
 				{#each palette.rows as row, index (rowId(row))}
 					{@const current = index === palette.index}
 					{@const Icon = row.icon}
 					{#if index === 0 || palette.rows[index - 1].group !== row.group}
 						<div
-							class="px-2.5 pt-2 pb-1 text-[11px] font-medium tracking-wider text-text-secondary uppercase"
+							class="px-3 pt-3 pb-1.5 text-[11px] font-medium tracking-wide text-text-muted uppercase"
 							aria-hidden="true"
 						>
 							{#if index === 0 && row.group === 'Selection' && props.selectedItems.length}
@@ -300,9 +307,9 @@
 						aria-disabled={!!row.reason}
 						tabindex="-1"
 						type="button"
-						class="flex min-h-10 w-full items-center gap-3 rounded-lg px-2.5 py-2 text-left pointer-coarse:min-h-11 {current
-							? 'bg-selection'
-							: 'hover:bg-surface-elevated'} {row.reason
+						class="flex min-h-11 w-full items-center gap-3 rounded-[10px] border border-transparent px-3 py-2 text-left transition-colors pointer-coarse:min-h-11 {current
+							? 'border-border-primary bg-surface-elevated shadow-sm'
+							: 'hover:border-border-secondary hover:bg-surface-tertiary'} {row.reason
 							? 'cursor-default text-text-secondary'
 							: 'cursor-pointer'}"
 						onmousedown={(event) => event.preventDefault()}
@@ -350,7 +357,7 @@
 					</p>{/if}
 			</div>
 			<div
-				class="flex min-h-10 shrink-0 items-center gap-1.5 border-t border-border-primary bg-surface-primary px-4 py-2 text-xs text-text-secondary {active
+				class="flex min-h-11 shrink-0 items-center gap-1.5 border-t border-border-secondary bg-surface-primary px-5 py-2 text-xs text-text-secondary max-sm:px-3 {active
 					?.target.kind === 'file'
 					? ''
 					: 'pointer-coarse:hidden'}"

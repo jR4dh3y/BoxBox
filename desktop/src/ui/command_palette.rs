@@ -39,7 +39,7 @@ impl Workspace {
         let label = row.label.clone();
         let button = div().id(("palette-row", index)).debug_selector(move || format!("palette-row-{label}"))
             .w_full().flex().items_center().min_h(px(40.)).px(px(10.)).py(px(6.)).gap(px(12.)).rounded(px(7.))
-            .when(active, |row| row.bg(c(ACCENT_MUTED)))
+            .when(active, |row| row.bg(c(SURFACE_ELEVATED)).border_1().border_color(c(BORDER_PRIMARY)).shadow_2xl())
             .when(!disabled, |row| row.cursor_pointer().when(!active, |row| row.hover(|s| s.bg(c(SURFACE_ELEVATED)))))
             .child(icon(row.glyph, 16., c(color)))
             .child(div().flex_1().min_w_0().flex().flex_col()
@@ -72,14 +72,18 @@ impl Workspace {
                     .when(p.scope != scope, |tab| tab.hover(|s| s.bg(c(SURFACE_ELEVATED))))
                     .child(id).on_click(cx.listener(move |this, _, _, cx| this.set_palette_scope(scope, cx)))
             }));
-        let input = div().flex().flex_none().items_center().gap(px(12.)).px(px(16.)).h(px(52.))
-            .border_b_1().border_color(c(BORDER_PRIMARY)).child(glyph)
-            .child(div().debug_selector(|| "palette-input".into()).flex_1().min_w_0().text_size(px(15.)).child(p.field.clone()))
-            .child(scopes).child(self.palette_escape(cx));
+        let input = div().flex().flex_none().items_center().gap(px(12.)).px(px(20.)).h(px(68.))
+            .border_b_1().border_color(c(BORDER_SECONDARY)).bg(c(SURFACE_PRIMARY)).child(
+                div().flex().flex_1().min_w_0().items_center().gap(px(12.)).px(px(12.)).h(px(40.))
+                    .rounded(px(8.)).border_1().border_color(c(BORDER_PRIMARY)).bg(c(SURFACE_SECONDARY))
+                    .child(glyph)
+                    .child(div().debug_selector(|| "palette-input".into()).flex_1().min_w_0().text_size(px(15.)).child(p.field.clone()))
+            )
+            .child(scopes).child(key("Ctrl K")).child(self.palette_escape(cx));
         let empty = if p.scope == Scope::Files && p.query.chars().count() < 2 { "Type at least two characters to find files." }
             else if p.search == SearchState::Waiting { "" }
             else if p.search == SearchState::Searching { "Searching…" } else { "No matches" };
-        let results = div().id("palette-results").max_h(px((height - 94.).clamp(56., 470.))).min_h_0().p(px(6.))
+        let results = div().id("palette-results").max_h(px((height - 110.).clamp(56., 520.))).min_h_0().p(px(10.))
             .overflow_y_scroll().track_scroll(&p.scroll)
             .when(p.rows.is_empty(), |el| el.child(div().h(px(90.)).flex().items_center().justify_center().child(message(empty))))
             .children(p.rows.iter().enumerate().map(|(index, row)| {
@@ -153,7 +157,7 @@ impl Workspace {
     pub(crate) fn render_palette(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let Some(palette) = &self.command_palette else { return div().into_any_element() };
         let screen = window.viewport_size();
-        let width = (f32::from(screen.width) - 32.).clamp(0., 640.);
+        let width = (f32::from(screen.width) - 32.).clamp(0., 760.);
         let top = (f32::from(screen.height) * 0.13).clamp(12., 132.);
         let height = (f32::from(screen.height) - top - 16.).max(0.);
         let body = match &palette.review {
@@ -168,7 +172,7 @@ impl Workspace {
             }))
             .child(div().id("palette-panel").debug_selector(|| "palette-panel".into()).w(px(width)).max_h(px(height))
                 .flex().flex_col().overflow_hidden().rounded(px(16.)).border_1().border_color(c(BORDER_PRIMARY)).shadow_2xl()
-                .bg(c(SURFACE_SECONDARY)).on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation()).child(body))
+                .bg(c(SURFACE_PRIMARY)).on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation()).child(body))
             .into_any_element()
     }
 }
