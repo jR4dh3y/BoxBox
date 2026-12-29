@@ -55,7 +55,7 @@ impl Workspace {
             .child(button).into_any_element()
     }
 
-    fn palette_results(&self, p: &Palette, height: f32, cx: &mut Context<Self>) -> AnyElement {
+    fn palette_results(&self, p: &Palette, height: f32, compact: bool, cx: &mut Context<Self>) -> AnyElement {
         let glyph = if p.search == SearchState::Searching {
             icon("refresh-cw", 17., c(self.accent_hex()))
                 .with_animation("palette-search", Animation::new(Duration::from_secs(1)).repeat(),
@@ -66,7 +66,7 @@ impl Workspace {
         let scopes = div().flex().flex_none().items_center().gap(px(4.))
             .children(Scope::ALL.into_iter().map(|scope| {
                 let id = scope.label();
-                div().id(id).debug_selector(move || format!("palette-scope-{id}")).px(px(8.)).h(px(24.))
+                div().id(id).debug_selector(move || format!("palette-scope-{id}")).px(px(if compact { 5. } else { 8. })).h(px(24.))
                     .flex().items_center().rounded(px(6.)).cursor_pointer().text_xs_tw()
                     .text_color(c(if p.scope == scope { TEXT_PRIMARY } else { TEXT_SECONDARY }))
                     .when(p.scope == scope, |tab| tab.bg(c(SURFACE_ELEVATED)).shadow_sm())
@@ -79,7 +79,7 @@ impl Workspace {
                     .rounded(px(8.)).border_1().border_color(c(BORDER_PRIMARY)).bg(c(SURFACE_SECONDARY))
                     .child(glyph)
                     .child(div().debug_selector(|| "palette-input".into()).flex_1().min_w_0().text_size(px(14.)).child(p.field.clone()))
-                    .child(key("Ctrl K"))
+                    .when(!compact, |el| el.child(key("Ctrl K")))
                     .child(self.palette_escape(cx))
             )
             .child(scopes);
@@ -161,11 +161,12 @@ impl Workspace {
         let Some(palette) = &self.command_palette else { return div().into_any_element() };
         let screen = window.viewport_size();
         let width = (f32::from(screen.width) - 32.).clamp(0., 640.);
+        let compact = f32::from(screen.width) < 540.;
         let top = (f32::from(screen.height) * 0.13).clamp(12., 132.);
         let height = (f32::from(screen.height) - top - 16.).max(0.);
         let body = match &palette.review {
             Some(review) => self.palette_review(palette, review, height, cx),
-            None => self.palette_results(palette, height, cx),
+            None => self.palette_results(palette, height, compact, cx),
         };
         div().id("command-palette").debug_selector(|| "command-palette".into())
             .absolute().inset_0().pt(px(top)).flex().items_start().justify_center().bg(rgba(0x0000008c)).occlude()
