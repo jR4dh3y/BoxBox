@@ -25,7 +25,7 @@ struct NavItem {
     storage: Option<Storage>,
 }
 
-fn place_icon(name: &str) -> &'static str {
+pub(crate) fn place_icon(name: &str) -> &'static str {
     match name.to_lowercase().as_str() {
         "home" => "home",
         "desktop" => "monitor",

@@ -1270,10 +1270,20 @@ func (s *PeopleService) ListSharedWithMe(ctx context.Context, username string) [
 	return out
 }
 
+// Until an owner is confirmed, existing accounts keep their file access only.
+func legacyFileAccess(mig model.OwnerMigrationStatus, username string) bool {
+	return username != "" && mig.Required && (mig.VerifiedOwner == username || slices.Contains(mig.Candidates, username))
+}
+
 // MyAccess returns the effective folder/file rights for username and their source.
 func (s *PeopleService) MyAccess(ctx context.Context, username string) []model.EffectiveAccessEntry {
 	effectiveMounts := s.mounts.EffectiveMounts()
-	if s.IsOwner(username) {
+	owner := s.IsOwner(username)
+	if owner || legacyFileAccess(s.OwnerMigrationStatus(), username) {
+		source := "Owner"
+		if !owner {
+			source = "Legacy account"
+		}
 		out := make([]model.EffectiveAccessEntry, 0, len(effectiveMounts))
 		for _, mp := range effectiveMounts {
 			status, reason := s.mounts.probePathStatus(mp.Path, mp.ReadOnly)
@@ -1290,7 +1300,7 @@ func (s *PeopleService) MyAccess(ctx context.Context, username string) []model.E
 				IsDir:          true,
 				Level:          caps.EffectiveLevel(),
 				Capabilities:   caps,
-				Source:         "Owner",
+				Source:         source,
 				Available:      status != model.MountStatusUnavailable && status != model.MountStatusPermissionDenied,
 				ReadOnlyReason: readOnlyReason,
 			})
@@ -1388,22 +1398,9 @@ func (s *PeopleService) CheckPath(ctx context.Context, username, virtualPath, re
 	if username == "" {
 		return ErrPermissionDenied
 	}
-	if s.IsOwner(username) {
+	if s.IsOwner(username) || legacyFileAccess(s.OwnerMigrationStatus(), username) {
 		return nil
 	}
-	// If owner migration is still pending and no grants exist yet on a legacy multi-user config,
-	// allow legacy configured accounts read/write until owner migration runs? NO — wait:
-	// Look at docs/v07-people-storage.md:
-	// "Give a person access to a folder without exposing its siblings... Migrate the verified legacy owner explicitly, requiring operator selection if ambiguous."
-	// For legacy pre-v0.7 accounts before migration completes: if migration is required, the verified legacy owner still has full access to browse their files while completing migration!
-	s.mu.RLock()
-	mig := s.ownerMigrationLocked()
-	if mig.Required && (mig.VerifiedOwner == username || slices.Contains(mig.Candidates, username)) {
-		// Pre-v0.7 legacy account prior to owner migration keeps existing file access (but cannot manage people/storage until migrated).
-		s.mu.RUnlock()
-		return nil
-	}
-	s.mu.RUnlock()
 
 	clean := model.NormalizeGrantPath(virtualPath)
 	if clean == "" {
@@ -1448,16 +1445,9 @@ func (s *PeopleService) CanSeePath(username, virtualPath string) bool {
 	if IsTrashReservedPath(virtualPath) {
 		return false
 	}
-	if s.devMode || s.IsOwner(username) {
+	if s.devMode || s.IsOwner(username) || legacyFileAccess(s.OwnerMigrationStatus(), username) {
 		return true
 	}
-	s.mu.RLock()
-	mig := s.ownerMigrationLocked()
-	if mig.Required && (mig.VerifiedOwner == username || slices.Contains(mig.Candidates, username)) {
-		s.mu.RUnlock()
-		return true
-	}
-	s.mu.RUnlock()
 
 	_, ok := s.EffectiveCapabilities(username, virtualPath, false)
 	return ok
@@ -1469,8 +1459,7 @@ func (s *PeopleService) FilterMounts(username string, all []model.MountPoint) []
 		return all
 	}
 	s.mu.RLock()
-	mig := s.ownerMigrationLocked()
-	if mig.Required && (mig.VerifiedOwner == username || slices.Contains(mig.Candidates, username)) {
+	if legacyFileAccess(s.ownerMigrationLocked(), username) {
 		s.mu.RUnlock()
 		return all
 	}
@@ -1660,7 +1649,7 @@ func (s *PeopleService) evalCapabilities(st *capCheckState, username string, vis
 	if _, isOwner := st.owners[username]; isOwner {
 		return model.CapabilitiesForLevel(model.GrantLevelEdit), true, false
 	}
-	if st.mig.Required && (st.mig.VerifiedOwner == username || slices.Contains(st.mig.Candidates, username)) {
+	if legacyFileAccess(st.mig, username) {
 		return model.CapabilitiesForLevel(model.GrantLevelEdit), true, false
 	}
 	if _, exists := st.accounts[username]; !exists {

@@ -443,6 +443,10 @@ export function useBrowseActions(
 		confirmCreate,
 		confirmRename,
 		confirmDelete,
+		/** The palette has already shown the exact items and asked for confirmation. */
+		deleteAfterPreview(items: FileInfo[]) {
+			if (!data.isReadOnly) return deleteItems(items);
+		},
 
 		openFile(file: FileInfo) {
 			if (isNativePath(file.path)) {
@@ -520,7 +524,7 @@ export function useBrowseActions(
 					if (only) {
 						location.navigate(parentFolder(only.path));
 						// After the change clears the selection; the folder keeps it once it lists the file.
-						selection.set(new SvelteSet([only.path]));
+						selection.reveal(only.path);
 					}
 					break;
 				case 'use-as-templates':

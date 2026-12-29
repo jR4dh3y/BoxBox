@@ -32,8 +32,8 @@ export function useFileActions(
 		get busy() {
 			return pasteController?.busy ?? false;
 		},
-		async paste(into?: string) {
-			return (await loadPaste()).paste(into);
+		async paste(...args) {
+			return (await loadPaste()).paste(...args);
 		},
 		async transfer(operation: TransferOperation, items: TransferSource[], destination: string) {
 			return (await loadPaste()).transfer(operation, items, destination);
@@ -76,6 +76,7 @@ export function useFileActions(
 
 	return {
 		paste,
+		run,
 		get controller() {
 			return controller;
 		},

@@ -8,6 +8,7 @@
 	import type { FileDropHandler } from '#lib/browse/fileDrag.js';
 	import { browseRequests } from '#lib/browse/requests.svelte.js';
 	import { isNativePath } from '#lib/api/desktop.js';
+	import type { BrowsePanel } from './BrowseOverlays.svelte';
 	import type { BrowsePaneState } from '#lib/browse/pane.svelte.js';
 	import type { RemoteCatalogSnapshot } from '#lib/browse/catalog.js';
 	import type { BrowseRuntime } from '#lib/browse/runtime.js';
@@ -102,8 +103,7 @@
 	const inRecent = $derived(location.place.kind === 'recent');
 	const inSharedWithMe = $derived(location.place.kind === 'shared-with-me');
 	const inServerTrash = $derived(location.place.kind === 'trash');
-	let settingsOpen = $state(false);
-	let settingsSection = $state<'general' | 'connections'>('general');
+	let panel = $state<BrowsePanel>(null);
 	let sidebarOpen = $state(false);
 	let toolbar: Toolbar | undefined;
 	function handleAdd(action: AddAction) {
@@ -200,6 +200,8 @@
 		items: data.displayItems,
 		emptyMessage: data.emptyListMessage,
 		selectedPaths: selection.paths,
+		revealPath: location.isSearchActive || inRecent ? null : selection.revealPath,
+		onRevealed: selection.revealed,
 		isLoading: data.isFileListLoading,
 		cutPaths: files.cutPaths,
 		favoritePaths: files.favoritePaths,
@@ -220,7 +222,42 @@
 		onContextMenuAction: files.handleContextMenuAction
 	});
 
-	let shortcutsOpen = $state(false);
+	let initialQuery = $state('');
+	let paletteRequested = false;
+	function openPalette() {
+		initialQuery = '';
+		// Browsers can retain a failed import after the network returns.
+		if (!paletteRequested && !navigator.onLine && !isLocalDesktop()) {
+			panel = 'offline';
+			return;
+		}
+		sidebarOpen = false;
+		paletteRequested = true;
+		panel = 'palette';
+	}
+
+	// Capture typing before the lazy dialog takes focus, including keys the grid would act on.
+	function pendingPaletteKey(event: KeyboardEvent) {
+		if (!focused || (panel !== 'palette' && panel !== 'offline')) return;
+		if (
+			document.activeElement?.closest('dialog') ||
+			(event.key !== 'Escape' && document.activeElement?.closest('[role="alert"]'))
+		)
+			return;
+		event.preventDefault();
+		event.stopPropagation();
+		if (event.key === 'Escape') panel = null;
+		else if (
+			panel === 'palette' &&
+			!event.ctrlKey &&
+			!event.metaKey &&
+			!event.altKey &&
+			!event.isComposing
+		) {
+			if (event.key === 'Backspace') initialQuery = initialQuery.slice(0, -1);
+			else if (event.key.length === 1) initialQuery += event.key;
+		}
+	}
 	// Presses of Refresh still loading; the icon turns while any is.
 	let refreshes = $state(0);
 	async function refreshAll() {
@@ -327,7 +364,6 @@
 		node.addEventListener('wheel', wheel, { passive: false });
 		return { destroy: () => node.removeEventListener('wheel', wheel) };
 	}
-	let patternOpen = $state(false);
 	// The last pattern comes back, as the desktop app keeps it for the session.
 	let lastPattern = $state('');
 
@@ -345,6 +381,7 @@
 		if (
 			editable &&
 			shortcut !== 'focus-location' &&
+			shortcut !== 'palette' &&
 			shortcut !== 'search' &&
 			shortcut !== 'shortcuts'
 		)
@@ -356,6 +393,10 @@
 			flushSync();
 		}
 		switch (shortcut) {
+			case 'palette':
+				if (event.isComposing || renameEditor) return;
+				openPalette();
+				break;
 			case 'focus-location':
 				toolbar?.focusLocation();
 				break;
@@ -364,7 +405,7 @@
 				toolbar?.focusSearch();
 				break;
 			case 'shortcuts':
-				shortcutsOpen = true;
+				panel = 'shortcuts';
 				break;
 			case 'details':
 				toggleDetails();
@@ -395,7 +436,7 @@
 				break;
 			case 'select-pattern':
 				if (!inFolder) return;
-				patternOpen = true;
+				panel = 'pattern';
 				break;
 			case 'zoom-in':
 			case 'zoom-out':
@@ -446,14 +487,14 @@
 		onPlaceMenu={openPlaceMenu}
 		onNavigate={location.navigate}
 		onRefresh={refresh}
+		onPalette={openPalette}
 		{refreshDisabled}
 		refreshing={refreshes > 0}
 		actions={extraActions}
 		onToggleDetails={paneState ? undefined : toggleDetails}
 		detailsOpen={settings.detailsPanel}
 		onSettings={() => {
-			settingsSection = 'general';
-			settingsOpen = true;
+			panel = 'general';
 		}}
 		onToggleSidebar={() => (onToggleSidebar ? onToggleSidebar() : (sidebarOpen = !sidebarOpen))}
 		onAdd={handleAdd}
@@ -481,6 +522,7 @@
 			recent={inRecent}
 			favoritePaths={files.favoritePaths}
 			onSelectAll={() => selection.set(new Set(data.displayItems.map((item) => item.path)))}
+			onPalette={openPalette}
 			onClear={selection.clear}
 			onAction={(action, items) => files.handleContextMenuAction(action, items)}
 		/>
@@ -490,6 +532,10 @@
 {/snippet}
 
 <svelte:window
+	onkeydowncapture={pendingPaletteKey}
+	ononline={() => {
+		if (panel === 'offline') openPalette();
+	}}
 	onkeydown={(event) => {
 		hideHoverCard();
 		keydown(event);
@@ -606,8 +652,7 @@
 							data-variant="primary"
 							data-size="md"
 							onclick={() => {
-								settingsSection = 'connections';
-								settingsOpen = true;
+								panel = 'connections';
 							}}
 						>
 							Open Connections
@@ -709,7 +754,22 @@
 	</div>
 </div>
 
-{#if (actions?.previewFile && focused) || hasOpenDialog || actions?.permanentDeleteDialog.open || actions?.openWithFile || actions?.customizeFolder || actions?.shareItem || (focused && shelfStore.open) || dropQuestion || placeMenu || historyMenu || shortcutsOpen || patternOpen || settingsOpen || hover.cards?.shown}
+{#if panel === 'offline'}
+	<div
+		role="alert"
+		class="fixed top-4 left-1/2 z-[110] flex -translate-x-1/2 items-center gap-3 rounded-lg bg-surface-elevated px-4 py-3 text-sm shadow-lg"
+	>
+		Offline. Waiting to reconnect…
+		<button
+			class="app-button"
+			data-variant="secondary"
+			data-size="sm"
+			onclick={() => (panel = null)}
+		>
+			Cancel
+		</button>
+	</div>
+{:else if (actions?.previewFile && focused) || hasOpenDialog || actions?.permanentDeleteDialog.open || actions?.openWithFile || actions?.customizeFolder || actions?.shareItem || (focused && shelfStore.open) || dropQuestion || placeMenu || historyMenu || panel || hover.cards?.shown}
 	{#await import('./BrowseOverlays.svelte') then { default: BrowseOverlays }}
 		<BrowseOverlays
 			{actions}
@@ -733,15 +793,12 @@
 			onCloseDrop={() => (dropQuestion = null)}
 			onClosePlace={() => (placeMenu = null)}
 			onCloseHistory={() => (historyMenu = null)}
-			{shortcutsOpen}
-			onCloseShortcuts={() => (shortcutsOpen = false)}
-			{patternOpen}
+			bind:panel
+			{initialQuery}
+			{selectedItems}
+			{catalog}
 			{lastPattern}
 			rememberPattern={(pattern) => (lastPattern = pattern)}
-			onClosePattern={() => (patternOpen = false)}
-			{settingsOpen}
-			{settingsSection}
-			onCloseSettings={() => (settingsOpen = false)}
 		/>
 	{:catch}
 		<LoadError label="file browser controls" />

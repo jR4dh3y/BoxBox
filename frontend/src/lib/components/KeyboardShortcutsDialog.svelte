@@ -38,6 +38,8 @@
 		{
 			title: 'Browse',
 			shortcuts: [
+				['Ctrl/Cmd + K', 'Open the command palette'],
+				['Alt + Enter in the palette', 'Show a result in its folder'],
 				['Ctrl/Cmd + L', 'Edit location'],
 				['Ctrl/Cmd + F', 'Search this folder'],
 				['Alt + Left · Right', 'Back · Forward'],
@@ -68,15 +70,15 @@
 	<div class="grid gap-6 text-xs sm:grid-cols-2">
 		{#each groups as group (group.title)}
 			<table class="w-full border-collapse self-start">
-				<caption class="pb-1.5 text-left text-[13px] font-medium text-text-primary"
-					>{group.title}</caption
-				>
+				<caption class="pb-1.5 text-left text-[13px] font-medium text-text-primary">
+					{group.title}
+				</caption>
 				<tbody>
 					{#each group.shortcuts as [keys, description] (keys)}
 						<tr class="border-t border-border-secondary">
-							<th scope="row" class="py-1.5 pr-3 text-left font-normal whitespace-nowrap"
-								><kbd class="font-sans text-text-primary">{keys}</kbd></th
-							>
+							<th scope="row" class="py-1.5 pr-3 text-left font-normal whitespace-nowrap">
+								<kbd class="font-sans text-text-primary">{keys}</kbd>
+							</th>
 							<td class="py-1.5 text-text-secondary">{description}</td>
 						</tr>
 					{/each}

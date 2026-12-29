@@ -232,6 +232,16 @@ impl RemoteApi {
         parse_directory(self.get::<FileList>(&endpoint)?)
     }
 
+    /// A single shared file need not grant access to list its parent.
+    pub(super) fn file_info(&self, path: &str) -> Result<FileInfo> {
+        validate_remote_path(path)?;
+        let item: FileInfo = self.get(&format!("/files/{}", encode_path(path)))?;
+        if item.is_dir || item.path != path {
+            bail!("The server returned a different file");
+        }
+        Ok(item)
+    }
+
     /// The server matches one piece of text anywhere in the name, so it is asked for
     /// the query's longest word and the answer is matched and ranked here.
     pub(super) fn search(&self, request: &crate::search::Request) -> Result<Vec<FileInfo>> {

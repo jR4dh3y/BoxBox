@@ -231,7 +231,20 @@ pub struct RemoteAccessEntry {
     pub granted_by: Option<String>,
     pub available: bool,
     #[serde(default)]
+    pub capabilities: RemoteCapabilities,
+    #[serde(default)]
     pub read_only_reason: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq)]
+#[serde(default)]
+pub struct RemoteCapabilities {
+    pub view: bool,
+    pub download: bool,
+    pub upload: bool,
+    pub edit: bool,
+    pub delete: bool,
+    pub manage: bool,
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
@@ -775,8 +788,8 @@ impl Api {
         }
     }
 
-    /// One entry's details. A server has no single-entry call, so its entry is
-    /// found in the parent's listing; a drive itself has no parent to list.
+    /// The parent listing describes a server entry itself, including links.
+    /// A direct file share can omit the parent, so it uses `shared_file`.
     pub fn stat(&self, path: &str) -> Result<FileInfo> {
         let _span = crate::profile::span("api.stat").with(|| path.to_string());
         match &self.provider {
@@ -923,6 +936,13 @@ impl Api {
         match &self.provider {
             Provider::Remote(remote) => remote.my_access(),
             Provider::Local(_) | Provider::Drive(_) | Provider::Bucket(_) => Ok(Vec::new()),
+        }
+    }
+
+    pub(crate) fn shared_file(&self, path: &str) -> Result<FileInfo> {
+        match &self.provider {
+            Provider::Remote(remote) => remote.file_info(path),
+            _ => self.stat(path),
         }
     }
 

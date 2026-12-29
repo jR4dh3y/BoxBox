@@ -14,6 +14,7 @@ export function selectedFileBytes(
 /** Paths selected in the current folder or its search results. */
 export function useBrowseSelection() {
 	let paths = $state.raw<Set<string>>(new SvelteSet());
+	let revealPath = $state<string | null>(null);
 
 	return {
 		get paths() {
@@ -23,7 +24,19 @@ export function useBrowseSelection() {
 			return paths.size;
 		},
 		set(next: Set<string>) {
+			revealPath = null;
 			paths = next;
+		},
+		/** Reveal only an explicit jump. Ordinary selection must not steal focus or scroll. */
+		reveal(path: string) {
+			paths = new SvelteSet([path]);
+			revealPath = path;
+		},
+		get revealPath() {
+			return revealPath && paths.has(revealPath) ? revealPath : null;
+		},
+		revealed() {
+			revealPath = null;
 		},
 		/**
 		 * Prune missing children only in the confirmed folder, including hidden files. Without a
@@ -43,6 +56,7 @@ export function useBrowseSelection() {
 			});
 		},
 		clear() {
+			revealPath = null;
 			paths = new SvelteSet();
 		}
 	};

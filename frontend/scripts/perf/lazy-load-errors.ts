@@ -8,7 +8,7 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 	return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
-function chunkPath(source: string): string {
+export function chunkPath(source: string): string {
 	const manifest: unknown = JSON.parse(
 		readFileSync(join(repo, 'frontend/.svelte-kit/output/client/.vite/manifest.json'), 'utf8')
 	);
@@ -35,6 +35,13 @@ type LoadCase = {
 };
 
 const cases: LoadCase[] = [
+	{
+		label: 'command palette',
+		source: 'src/lib/components/CommandPalette.svelte',
+		path: '/browse?path=perf',
+		enter: (page) => page.getByRole('button', { name: 'Command palette', exact: true }).click(),
+		ready: (page) => page.getByRole('dialog', { name: 'Command palette' }).waitFor()
+	},
 	{
 		label: 'grid view',
 		source: 'src/lib/components/FileGrid.svelte',
@@ -164,6 +171,6 @@ export async function verifyLazyLoadErrors(
 		}
 	}
 	console.log(
-		'PASS: failed grid, wallpaper, shared-link and share-status chunks show errors and recover on reload'
+		'PASS: failed palette, grid, wallpaper, shared-link and share-status chunks show errors and recover on reload'
 	);
 }
