@@ -9,10 +9,16 @@
 	import { driveAdvice } from '#lib/onboarding/driveCheck.js';
 	import { copyText } from '#lib/utils/clipboard.js';
 
-	let { path = $bindable(), readOnly = $bindable() }: { path: string; readOnly: boolean } =
-		$props();
+	let {
+		path = $bindable(),
+		readOnly = $bindable(),
+		check = $bindable<Promise<MissingDriveDiagnostic> | null>(null)
+	}: {
+		path: string;
+		readOnly: boolean;
+		check?: Promise<MissingDriveDiagnostic> | null;
+	} = $props();
 	let checking = $state(false);
-	let check = $state<Promise<MissingDriveDiagnostic> | null>(null);
 	let copy = $state<Promise<void> | null>(null);
 </script>
 
@@ -32,11 +38,14 @@
 		aria-label="Folder path on the server"
 		placeholder="/mnt/photos"
 		autocomplete="off"
+		data-bwignore="true"
+		data-1p-ignore="true"
+		data-lpignore="true"
 		spellcheck="false"
 		required
 		bind:value={path}
 		oninput={() => (check = null)}
-		class="h-10 min-w-0 rounded-lg border border-border-primary bg-surface-secondary px-3 text-sm text-text-primary focus:border-accent focus:outline-none"
+		class="welcome-input min-w-0 text-sm"
 	/>
 	<div class="flex items-center justify-between gap-2">
 		<Toggle bind:checked={readOnly} label="Mount as read-only" onchange={() => (check = null)} />
@@ -50,7 +59,7 @@
 	{#if check}
 		{#await check then result}
 			{@const advice = driveAdvice(result)}
-			<p class="mt-3 [@media(max-height:580px)]:mt-1">
+			<p class="mt-2">
 				<strong class="font-medium text-text-primary">
 					{result.pathStatus === 'read_only'
 						? 'Read only for the server'
@@ -60,7 +69,7 @@
 			</p>
 			{#if advice.preview}
 				{@const preview = advice.preview}
-				<div class="mt-3 rounded-xl bg-surface-secondary p-2.5">
+				<div class="mt-2 rounded-xl bg-surface-primary px-3 py-2">
 					<details
 						class="group"
 						ontoggle={(event) => {
@@ -93,7 +102,7 @@
 							</Button>
 						</summary>
 						<pre
-							class="m-0 mt-2 max-h-36 overflow-y-auto text-xs leading-5 whitespace-pre-wrap text-text-primary select-text max-[380px]:text-[11px]">{preview.text}</pre>
+							class="m-0 mt-1 max-h-24 overflow-y-auto text-xs leading-4 whitespace-pre-wrap text-text-primary select-text max-[380px]:text-[11px]">{preview.text}</pre>
 					</details>
 				</div>
 			{/if}

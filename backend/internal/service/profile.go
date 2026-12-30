@@ -21,6 +21,18 @@ import (
 
 var ErrInvalidProfileArt = errors.New("invalid profile photo or cover")
 
+var avatarPresets = []string{
+	"cat", "bear", "fox", "bunny", "frog", "panda", "shiba", "koala", "tiger", "wolf", "deer", "otter",
+	"owl", "penguin", "duck", "octopus", "axolotl",
+	"bot", "astro", "alien", "catbot",
+	"dragon", "unicorn", "mushroom",
+}
+
+// ValidAvatarPreset reports whether avatar is empty (default) or one of the active built-in presets.
+func ValidAvatarPreset(avatar string) bool {
+	return avatar == "" || slices.Contains(avatarPresets, avatar)
+}
+
 // Keep images out of the account store and login response. A recreated GUI
 // account must never inherit its predecessor's pictures.
 func (s *PeopleService) profilePathLocked(user string) string {
@@ -65,21 +77,37 @@ func (s *PeopleService) SetProfileArt(user string, art model.ProfileArt) error {
 	return savePeopleJSON(s.fs, s.profilePathLocked(user), art)
 }
 
-// UpdateOwnDisplayName updates the signed-in user's own display name without altering role, grants, or CreatedAt.
-func (s *PeopleService) UpdateOwnDisplayName(user, displayName string) (string, error) {
-	trimmed := strings.TrimSpace(displayName)
-	if trimmed == "" || utf8.RuneCountInString(trimmed) > 80 || strings.ContainsFunc(trimmed, unicode.IsControl) {
-		return "", ErrInvalidProfile
+// UpdateOwnProfile updates the signed-in user's own display name and/or avatar preset without altering role, grants, or CreatedAt.
+func (s *PeopleService) UpdateOwnProfile(user string, displayName, avatar *string) (string, string, error) {
+	if displayName == nil && avatar == nil {
+		return "", "", ErrInvalidProfile
+	}
+	var trimmed string
+	if displayName != nil {
+		trimmed = strings.TrimSpace(*displayName)
+		if trimmed == "" || utf8.RuneCountInString(trimmed) > 80 || strings.ContainsFunc(trimmed, unicode.IsControl) {
+			return "", "", ErrInvalidProfile
+		}
+	}
+	if avatar != nil && !ValidAvatarPreset(*avatar) {
+		return "", "", ErrInvalidProfile
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if !s.devMode && !s.accountExistsLocked(user) {
-		return "", ErrPersonNotFound
+		return "", "", ErrPersonNotFound
 	}
 	prev, existed := s.store.People[user]
 	next := prev
 	next.Username = user
-	next.DisplayName = trimmed
+	if displayName != nil {
+		next.DisplayName = trimmed
+	} else if next.DisplayName == "" {
+		next.DisplayName = user
+	}
+	if avatar != nil {
+		next.Avatar = *avatar
+	}
 	next.UpdatedAt = s.now().UTC()
 	s.store.People[user] = next
 	if err := s.saveStoreLocked(); err != nil {
@@ -88,9 +116,9 @@ func (s *PeopleService) UpdateOwnDisplayName(user, displayName string) (string, 
 		} else {
 			delete(s.store.People, user)
 		}
-		return "", err
+		return "", "", err
 	}
-	return trimmed, nil
+	return next.DisplayName, next.Avatar, nil
 }
 
 func validCover(c model.ProfileCover) bool {

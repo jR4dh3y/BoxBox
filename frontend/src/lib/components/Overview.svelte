@@ -6,10 +6,23 @@
 	import { accountStore } from '#lib/stores/account.svelte.js';
 	import { startingPoint } from '#lib/onboarding/startingPoint.svelte.js';
 	import { isLocalDesktop } from '#lib/api/desktop.js';
-	import type { ComponentProps } from 'svelte';
+	import { onMount, type ComponentProps } from 'svelte';
+	import { CONFIG } from '#lib/config.js';
+	import { createDelayedFlag } from '#lib/utils/delayedFlag.svelte.js';
 	import DrivesView from './DrivesView.svelte';
 
 	let drives: ComponentProps<typeof DrivesView> = $props();
+
+	// Always paint ready drives immediately. Only the spinner waits for the reveal.
+	let arriving = $state(true);
+	onMount(async () => {
+		await document.activeViewTransition?.finished;
+		arriving = false;
+	});
+	const showSpinner = createDelayedFlag(
+		() => !arriving && drives.isLoading,
+		CONFIG.ui.spinnerDelayMs
+	);
 
 	// Leave explicit folder, search and special-page links at their destination.
 	$effect(() => {
@@ -30,5 +43,7 @@
 </script>
 
 <div class="h-full overflow-auto outline-none" tabindex="-1">
-	<DrivesView {...drives} />
+	{#if !drives.isLoading || showSpinner.value}
+		<DrivesView {...drives} />
+	{/if}
 </div>

@@ -261,7 +261,10 @@ func TestV07GrantsSiblingIsolationRestartAndLastOwner(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	peopleGUIOnly.NoteSetupOwner("solo")
+	peopleGUIOnly.NoteSetupOwner("solo", "otter")
+	if _, avatar := peopleGUIOnly.ProfileOf("solo"); avatar != "otter" {
+		t.Fatalf("expected setup owner avatar otter, got %q", avatar)
+	}
 	if err := peopleGUIOnly.DeletePerson(ctx, "solo", "solo"); !errors.Is(err, ErrLastOwner) {
 		t.Fatalf("expected ErrLastOwner deleting last GUI owner, got %v", err)
 	}

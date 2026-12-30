@@ -16,7 +16,12 @@
 
 	let { drives, isLoading, viewMode, zoom, onOpen, onFolderHover }: Props = $props();
 	// Fixed tracks let the Details pane slide in without stretching the remaining cards.
-	const cardWidth = $derived([320, 360, 408, 472, 552][zoom] ?? 360);
+	// A lone drive gets wider tracks so it doesn't sit as a tiny stub in an empty Overview.
+	const MULTI_DRIVE_WIDTHS = [360, 420, 480, 540, 600] as const;
+	const LONE_DRIVE_WIDTHS = [460, 540, 600, 660, 720] as const;
+	const cardWidth = $derived(
+		drives.length === 1 ? (LONE_DRIVE_WIDTHS[zoom] ?? 540) : (MULTI_DRIVE_WIDTHS[zoom] ?? 420)
+	);
 </script>
 
 <!-- The drive cards, or a drive list when the list view is chosen. The Overview scrolls them. -->

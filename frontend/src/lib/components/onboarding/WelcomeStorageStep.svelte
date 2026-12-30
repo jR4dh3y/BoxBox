@@ -1,115 +1,129 @@
 <script lang="ts">
-	import { ChevronDown, HelpCircle } from 'lucide-svelte';
+	import { tick } from 'svelte';
+	import { ArrowLeft, ChevronRight, HelpCircle } from 'lucide-svelte';
 	import DriveCheck from './DriveCheck.svelte';
 	import RescanButton from '../RescanButton.svelte';
-	import { rescanStorage, storageDrives, type StorageDrive } from '#lib/api/storage.js';
 	import { formatFileSize } from '#lib/utils/format.js';
-	import { browseRequests } from '#lib/browse/requests.svelte.js';
-	import { accountStore } from '#lib/stores/account.svelte.js';
+	import type { WelcomeStorage } from '#lib/onboarding/storage.svelte.js';
 
-	let drives = $state<StorageDrive[] | null>(null);
-	let busy = $state(false);
-	let error = $state('');
-	let expanded = $state(false);
-	let path = $state('');
-	let readOnly = $state(false);
+	let { storage }: { storage: WelcomeStorage } = $props();
 
-	async function refresh(rescan: boolean, signal?: AbortSignal) {
-		busy = true;
-		error = '';
-		try {
-			if (rescan) await rescanStorage();
-			const result = await storageDrives(signal);
-			if (!signal?.aborted) drives = result;
-			if (rescan) void browseRequests.changed();
-			return true;
-		} catch (err) {
-			if (!signal?.aborted) error = err instanceof Error ? err.message : 'Unable to check storage.';
-			return false;
-		} finally {
-			if (!signal?.aborted) busy = false;
-		}
+	let trigger = $state<HTMLButtonElement>();
+	let back = $state<HTMLButtonElement>();
+
+	async function showDiagnostics(expanded: boolean) {
+		storage.expanded = expanded;
+		await tick();
+		(expanded ? back : trigger)?.focus({ preventScroll: true });
 	}
-
-	$effect(() => {
-		void accountStore.storageRevision;
-		const controller = new AbortController();
-		void refresh(false, controller.signal);
-		return () => controller.abort();
-	});
 </script>
 
-<div class="relative">
-	<h1 tabindex="-1" class="pr-24">Server storage</h1>
-	<div class="absolute top-0 right-0">
-		<RescanButton variant="ghost" disabled={busy} onrescan={() => refresh(true)} />
-	</div>
-</div>
-{#if error}
-	<p role="alert" class="my-3 text-sm text-danger">{error}</p>
-{/if}
-{#if drives?.length}
-	<ul
-		class="m-0 max-h-60 list-none divide-y divide-border-secondary overflow-y-auto p-0"
-		aria-live="polite"
-	>
-		{#each drives as drive (drive.mountPoint)}
-			{@const used = drive.totalBytes ? 100 * (1 - drive.freeBytes / drive.totalBytes) : 0}
-			<li class="flex items-center gap-3 first:pt-1 last:pb-1 {expanded ? 'py-2' : 'py-3'}">
-				<span class="disk shrink-0" class:readonly={drive.readOnly} aria-hidden="true"></span>
-				<div class="min-w-0 flex-1">
-					<div class="flex items-center justify-between gap-2">
-						<span class="truncate font-semibold" title={drive.mountPoint}>
-							{drive.mountPoint === '/' ? 'System' : drive.device.replace('/dev/', '')}
-						</span>
-						<span class="shrink-0 text-xs text-text-secondary tabular-nums">
-							{formatFileSize(drive.freeBytes, 1)} free of {formatFileSize(drive.totalBytes, 1)}
-						</span>
-					</div>
-					<div
-						class:hidden={expanded}
-						class="capacity my-1.5 h-2 overflow-hidden rounded-sm bg-surface-elevated"
-						aria-hidden="true"
-					>
-						<div
-							class="h-full {used > 90 ? 'bg-warning' : 'bg-accent'}"
-							style:width={used + '%'}
-						></div>
-					</div>
-					<div
-						class="truncate text-xs text-text-muted"
-						title={drive.device + ' at ' + drive.mountPoint}
-					>
-						{drive.mountPoint === '/' ? drive.device : drive.mountPoint} · {drive.fsType}{drive.readOnly
-							? ' · Read only'
-							: ''}
-					</div>
-				</div>
-			</li>
-		{/each}
-	</ul>
-{:else if drives}
-	<p class="text-sm text-text-secondary">No physical drives detected.</p>
-{/if}
+<div class="-mx-[10px] h-full overflow-clip">
+	<div class="welcome-track" style:--step={storage.expanded ? 1 : 0}>
+		<div
+			class="flex min-w-0 shrink-0 basis-full flex-col gap-4 px-[10px] pb-1"
+			inert={storage.expanded}
+		>
+			<header class="flex items-center justify-between gap-2">
+				<h1 tabindex="-1" class="mb-0!">Server storage</h1>
+				<RescanButton disabled={storage.busy} onrescan={() => storage.refresh(true)} />
+			</header>
+			{#if storage.error}
+				<p role="alert" class="text-sm text-danger">{storage.error}</p>
+			{/if}
+			{#if storage.drives?.length}
+				<ul
+					class="m-0 min-h-0 list-none divide-y divide-border-secondary overflow-y-auto p-0"
+					aria-live="polite"
+				>
+					{#each storage.drives as drive (drive.mountPoint)}
+						{@const usedBytes = Math.max(0, drive.totalBytes - drive.freeBytes)}
+						{@const used = drive.totalBytes ? (100 * usedBytes) / drive.totalBytes : 0}
+						{@const total = formatFileSize(drive.totalBytes, 1)}
+						<li class="flex items-center gap-3 py-3 first:pt-1 last:pb-1">
+							<span class="disk shrink-0" class:readonly={drive.readOnly} aria-hidden="true"></span>
+							<div class="min-w-0 flex-1">
+								<div class="flex items-center justify-between gap-2">
+									<span class="truncate font-semibold" title={drive.mountPoint}>
+										{drive.mountPoint === '/' ? 'System' : drive.device.replace('/dev/', '')}
+									</span>
+									<span
+										class="shrink-0 text-xs text-text-secondary tabular-nums"
+										title="{formatFileSize(drive.freeBytes, 1)} free of {total}"
+									>
+										<span class="sr-only">Used </span>{formatFileSize(usedBytes, 1)} / {total}
+									</span>
+								</div>
+								<div
+									class="capacity my-1.5 h-2 overflow-hidden rounded-sm bg-surface-elevated"
+									aria-hidden="true"
+								>
+									<div
+										class="h-full {used > 90 ? 'bg-warning' : 'bg-accent'}"
+										style:width={used + '%'}
+									></div>
+								</div>
+								<div class="flex items-center justify-between gap-3">
+									<span
+										class="min-w-0 truncate text-xs text-text-muted"
+										title={drive.device + ' at ' + drive.mountPoint}
+									>
+										{drive.mountPoint === '/' ? drive.device : drive.mountPoint}
+									</span>
+									<span
+										class="flex shrink-0 items-center gap-2 font-mono text-[11px] tracking-wide text-text-muted uppercase"
+									>
+										{drive.fsType}
+										{#if drive.readOnly}
+											<span
+												class="rounded bg-surface-elevated px-1 text-[10px] font-medium text-text-secondary"
+												title="Read only"
+											>
+												<span aria-hidden="true">RO</span><span class="sr-only">Read only</span>
+											</span>
+										{/if}
+									</span>
+								</div>
+							</div>
+						</li>
+					{/each}
+				</ul>
+			{:else if storage.drives}
+				<p class="text-sm text-text-secondary">No physical drives detected.</p>
+			{/if}
 
-<div class="mt-4 rounded-2xl bg-surface-primary">
-	<button
-		type="button"
-		class="flex min-h-11 w-full cursor-pointer items-center gap-2.5 rounded-2xl px-4 text-left text-sm font-medium transition-colors hover:bg-surface-tertiary"
-		aria-expanded={expanded}
-		onclick={() => (expanded = !expanded)}
-	>
-		<HelpCircle size={17} class="text-accent" />
-		Missing a drive?
-		<ChevronDown size={16} class="ml-auto text-text-secondary {expanded ? 'rotate-180' : ''}" />
-	</button>
-	{#if expanded}
-		<div class="px-4 pt-1 pb-3">
-			{#key drives}
-				<DriveCheck bind:path bind:readOnly />
-			{/key}
+			{#if storage.drives !== null || storage.error}
+				<button
+					type="button"
+					bind:this={trigger}
+					class="mt-auto flex min-h-11 w-full shrink-0 cursor-pointer items-center gap-2.5 rounded-2xl bg-surface-primary px-4 text-left text-sm font-medium transition-colors hover:bg-surface-tertiary"
+					onclick={() => showDiagnostics(true)}
+				>
+					<HelpCircle size={17} class="text-accent" />
+					Missing a drive?
+					<ChevronRight size={16} class="ml-auto text-text-secondary" />
+				</button>
+			{/if}
 		</div>
-	{/if}
+		<div class="flex min-w-0 shrink-0 basis-full flex-col px-[10px]" inert={!storage.expanded}>
+			<button
+				type="button"
+				bind:this={back}
+				class="mb-2 flex min-h-8 cursor-pointer items-center gap-1.5 self-start rounded-lg text-sm font-medium text-text-secondary transition-colors hover:text-text-primary"
+				onclick={() => showDiagnostics(false)}
+			>
+				<ArrowLeft size={16} /> Server storage
+			</button>
+			<div class="-mx-[3px] min-h-0 overflow-y-auto px-[3px]">
+				<h1 class="mb-3!" tabindex="-1">Missing a drive?</h1>
+				<DriveCheck
+					bind:path={storage.path}
+					bind:readOnly={storage.readOnly}
+					bind:check={storage.check}
+				/>
+			</div>
+		</div>
+	</div>
 </div>
 
 <style>

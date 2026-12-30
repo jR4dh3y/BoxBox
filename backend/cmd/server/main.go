@@ -397,11 +397,11 @@ func initializeServerWithResult(loadResult *config.LoadResult, devMode, desktopM
 		if err != nil {
 			return nil, err
 		}
-		onAccount := func(username string) {
+		onAccount := func(username, avatar string) {
 			if connectService != nil {
 				connectService.NoteAccount(username)
 			}
-			peopleService.NoteSetupOwner(username)
+			peopleService.NoteSetupOwner(username, avatar)
 		}
 		setup = service.NewSetup(fs, cfg.DataDir, authService, token, onAccount)
 		logSetup(token, generated)

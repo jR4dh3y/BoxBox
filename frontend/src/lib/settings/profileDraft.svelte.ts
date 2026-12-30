@@ -1,6 +1,6 @@
 import {
 	saveProfileArt,
-	updateOwnDisplayName,
+	updateOwnProfile,
 	type ProfileArt,
 	type Cover,
 	type EmojiCover
@@ -11,6 +11,7 @@ import { preparePhoto } from './profilePhoto.js';
 
 export class ProfileDraft {
 	displayName = $state('');
+	avatar = $state('');
 	photo = $state('');
 	cover = $state.raw<Cover>({ kind: 'default' });
 	pattern = $state.raw<EmojiCover>(initialPattern);
@@ -18,11 +19,14 @@ export class ProfileDraft {
 	busy = $state<'photo' | 'cover' | 'saving' | null>(null);
 	error = $state('');
 	readonly #initialDisplayName: string;
+	readonly #initialAvatar: string;
 	readonly #session = settingsStore.sessionSignal;
 
-	constructor(art: ProfileArt, displayName: string) {
+	constructor(art: ProfileArt, displayName: string, avatar = '') {
 		this.#initialDisplayName = displayName.trim();
+		this.#initialAvatar = avatar;
 		this.displayName = displayName;
+		this.avatar = avatar;
 		this.photo = art.photo;
 		this.cover = art.cover;
 		if (art.cover.kind === 'emoji') this.pattern = art.cover;
@@ -36,6 +40,11 @@ export class ProfileDraft {
 
 	get invalidEmoji() {
 		return this.cover.kind === 'emoji' && !splitEmoji(this.text).length;
+	}
+
+	chooseAvatar(id: string) {
+		this.avatar = id;
+		this.photo = '';
 	}
 
 	setEmoji(text: string) {
@@ -81,19 +90,30 @@ export class ProfileDraft {
 		}
 	}
 
-	async save(onsaved: (saved: { art: ProfileArt; displayName: string }) => void) {
+	async save(onsaved: (saved: { art: ProfileArt; displayName: string; avatar: string }) => void) {
 		if (this.busy || this.invalidEmoji || this.invalidName) return;
 		const art = { photo: this.photo, cover: this.cover };
 		const nextName = this.displayName.trim();
 		const nameChanged = nextName !== this.#initialDisplayName;
+		const avatarChanged = this.avatar !== this.#initialAvatar;
 		this.busy = 'saving';
 		this.error = '';
 		try {
-			const savedName = nameChanged
-				? await updateOwnDisplayName(nextName, this.#session)
-				: nextName;
+			let savedName = nextName;
+			let savedAvatar = this.avatar;
+			if (nameChanged || avatarChanged) {
+				const updated = await updateOwnProfile(
+					{
+						...(nameChanged ? { displayName: nextName } : {}),
+						...(avatarChanged ? { avatar: this.avatar } : {})
+					},
+					this.#session
+				);
+				savedName = updated.displayName;
+				savedAvatar = updated.avatar;
+			}
 			await saveProfileArt(art, this.#session);
-			if (!this.#session.aborted) onsaved({ art, displayName: savedName });
+			if (!this.#session.aborted) onsaved({ art, displayName: savedName, avatar: savedAvatar });
 		} catch (error) {
 			this.error = error instanceof Error ? error.message : 'Could not save your profile.';
 		} finally {

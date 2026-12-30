@@ -7,10 +7,10 @@
 	role="progressbar"
 	aria-label="Setup"
 	aria-valuenow={current}
-	aria-valuemin="0"
+	aria-valuemin="1"
 	aria-valuemax={total}
 >
 	{#each Array(total).keys() as i (i)}
-		<span class:active={i < current}></span>
+		<span class:complete={i < current - 1} class:current={i === current - 1}></span>
 	{/each}
 </div>

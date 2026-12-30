@@ -6,6 +6,8 @@
 	import { photoTypes } from '#lib/settings/profilePhoto.js';
 	import { ProfileDraft } from '#lib/settings/profileDraft.svelte.js';
 	import { patternPresets } from '#lib/settings/emojiCover.js';
+	import { avatarFor } from '#lib/onboarding/avatar.js';
+	import AvatarPickerGrid from '../onboarding/AvatarPickerGrid.svelte';
 	import EmojiPattern from '../onboarding/EmojiPattern.svelte';
 	import PatternEditor from './PatternEditor.svelte';
 	import ProfileCover from '../onboarding/ProfileCover.svelte';
@@ -24,20 +26,52 @@
 		avatar?: string;
 		art: ProfileArt;
 		onback: () => void;
-		onsaved: (value: { art: ProfileArt; displayName: string }) => void;
+		onsaved: (value: { art: ProfileArt; displayName: string; avatar: string }) => void;
 	} = $props();
 	const draft = new ProfileDraft(
 		untrack(() => art),
-		untrack(() => displayName)
+		untrack(() => displayName),
+		untrack(() => avatar ?? '')
 	);
+	const currentAvatarId = $derived(avatarFor(name, draft.avatar || undefined).id);
 	let profileInput: HTMLInputElement;
 	let coverInput: HTMLInputElement;
 </script>
 
+{#snippet avatarSection()}
+	<div class="mb-4">
+		<div class="mb-2.5 flex items-center justify-between gap-2">
+			<h4 class="m-0 text-sm font-medium">Avatar</h4>
+			<Button
+				variant="tonal"
+				size="sm"
+				disabled={!!draft.busy}
+				onclick={() => profileInput.click()}
+			>
+				<Camera size={15} />
+				{draft.photo ? 'Change photo' : 'Upload photo'}
+			</Button>
+		</div>
+		<div class="rounded-2xl bg-surface-primary p-2.5">
+			<AvatarPickerGrid
+				selected={draft.photo ? '' : currentAvatarId}
+				size={36}
+				columns="grid-cols-6 sm:grid-cols-8"
+				disabled={!!draft.busy}
+				onselect={(id) => draft.chooseAvatar(id)}
+			/>
+		</div>
+	</div>
+{/snippet}
+
 <div class="@container flex min-h-full flex-col">
 	<PaneHeader title="Edit profile" {onback} />
 	<div class="mt-2">
-		<ProfileCover {name} {avatar} art={{ photo: draft.photo, cover: draft.cover }}>
+		<ProfileCover
+			{name}
+			avatar={draft.avatar || undefined}
+			art={{ photo: draft.photo, cover: draft.cover }}
+		>
 			{#snippet photoAction()}
 				<button
 					type="button"
@@ -141,19 +175,10 @@
 	</div>
 
 	{#if draft.cover.kind === 'emoji'}
-		<div class="mb-3"><PatternEditor {draft} /></div>
+		<div class="mb-4"><PatternEditor {draft} /></div>
+		{@render avatarSection()}
 	{:else}
-		<div
-			class="mb-4 flex flex-wrap items-center justify-between gap-3 rounded-2xl bg-surface-primary p-4 [@media(max-height:670px)]:hidden"
-		>
-			<div class="flex items-center gap-3">
-				<Camera size={18} class="text-text-secondary" />
-				<span class="text-sm font-medium">Profile photo</span>
-			</div>
-			<Button variant="tonal" disabled={!!draft.busy} onclick={() => profileInput.click()}>
-				{draft.photo ? 'Change' : 'Upload'}
-			</Button>
-		</div>
+		{@render avatarSection()}
 		<h4 class="mb-3 text-sm font-medium">Emoji covers</h4>
 		<div class="mb-4 grid grid-cols-3 gap-3" role="group" aria-label="Emoji covers">
 			{#each patternPresets as preset (preset.name)}

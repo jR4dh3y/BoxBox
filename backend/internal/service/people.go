@@ -213,7 +213,7 @@ func (s *PeopleService) AccountExists(username string) bool {
 }
 
 // NoteSetupOwner marks the newly created first-run setup account as a migrated owner.
-func (s *PeopleService) NoteSetupOwner(username string) {
+func (s *PeopleService) NoteSetupOwner(username, avatar string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	now := s.now().UTC()
@@ -221,6 +221,9 @@ func (s *PeopleService) NoteSetupOwner(username string) {
 	rec.Username = username
 	if rec.DisplayName == "" {
 		rec.DisplayName = username
+	}
+	if avatar != "" && ValidAvatarPreset(avatar) {
+		rec.Avatar = avatar
 	}
 	rec.Role = model.RoleOwner
 	if rec.CreatedAt.IsZero() {
@@ -981,7 +984,7 @@ func (s *PeopleService) RedeemInvite(ctx context.Context, token string, req Rede
 	username := strings.TrimSpace(req.Username)
 	displayName := strings.TrimSpace(req.DisplayName)
 	if utf8.RuneCountInString(displayName) > 80 || strings.ContainsFunc(displayName, unicode.IsControl) ||
-		!slices.Contains([]string{"", "cat", "bear", "bunny", "frog", "fox", "bot"}, req.Avatar) {
+		!ValidAvatarPreset(req.Avatar) {
 		return nil, nil, ErrInvalidProfile
 	}
 	if err := validateSetupAccount(username, req.Password, req.Confirm); err != nil {

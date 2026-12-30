@@ -8,8 +8,9 @@
 	import { authStore } from '#lib/stores/auth.svelte.js';
 	import { accountStore } from '#lib/stores/account.svelte.js';
 	import ProfileCover from './onboarding/ProfileCover.svelte';
-	import PersonAvatar from './onboarding/PersonAvatar.svelte';
-	import { avatarFor, avatarPresets } from '#lib/onboarding/avatar.js';
+	import AvatarPickerGrid from './onboarding/AvatarPickerGrid.svelte';
+	import { avatarFor } from '#lib/onboarding/avatar.js';
+	import { shakeElement } from '#lib/utils/shake.js';
 
 	let { token }: { token: string } = $props();
 
@@ -25,7 +26,14 @@
 	let displayName = $state('');
 	let avatar = $state('');
 	let submitting = $state(false);
-	let submitError = $state<string | null>(null);
+	let submitError = $state<{
+		field: 'displayName' | 'username' | 'password' | 'confirm' | 'form';
+		message: string;
+	} | null>(null);
+	let nameEl = $state<HTMLInputElement | null>(null);
+	let usernameEl = $state<HTMLInputElement | null>(null);
+	let passwordEl = $state<HTMLInputElement | null>(null);
+	let confirmEl = $state<HTMLInputElement | null>(null);
 
 	onMount(() => {
 		void loadInvite();
@@ -50,6 +58,13 @@
 	async function handleRedeem(event: SubmitEvent) {
 		event.preventDefault();
 		if (submitting) return;
+		if (password !== confirm) {
+			confirm = '';
+			submitError = { field: 'confirm', message: 'Passwords do not match' };
+			shakeElement(confirmEl);
+			confirmEl?.focus({ preventScroll: true });
+			return;
+		}
 		submitting = true;
 		submitError = null;
 		try {
@@ -64,7 +79,27 @@
 			authStore.adoptActiveSession();
 			await goto(resolve('welcome') + '?from=invite', { replace: true });
 		} catch (err) {
-			submitError = err instanceof Error ? err.message : 'Unable to complete invitation.';
+			const message = err instanceof Error ? err.message : 'Unable to complete invitation.';
+			if (/match/i.test(message)) {
+				confirm = '';
+				submitError = { field: 'confirm', message };
+				shakeElement(confirmEl);
+				confirmEl?.focus({ preventScroll: true });
+			} else if (/password/i.test(message)) {
+				submitError = { field: 'password', message };
+				shakeElement(passwordEl);
+				passwordEl?.focus({ preventScroll: true });
+			} else if (/username/i.test(message)) {
+				submitError = { field: 'username', message };
+				shakeElement(usernameEl);
+				usernameEl?.focus({ preventScroll: true });
+			} else if (/name/i.test(message)) {
+				submitError = { field: 'displayName', message };
+				shakeElement(nameEl);
+				nameEl?.focus({ preventScroll: true });
+			} else {
+				submitError = { field: 'form', message };
+			}
 		} finally {
 			submitting = false;
 		}
@@ -114,52 +149,78 @@
 				<form onsubmit={handleRedeem}>
 					<ProfileCover name={username} {avatar} centered />
 					<div class="pb-4">
-						<div
-							class="flex max-w-full flex-wrap justify-center gap-1.5 max-[370px]:gap-0"
-							role="group"
-							aria-label="Avatar"
-						>
-							{#each avatarPresets as preset (preset.id)}
-								<button
-									type="button"
-									class="cursor-pointer rounded-full border-2 border-transparent p-0.5 hover:bg-surface-tertiary aria-pressed:border-accent"
-									aria-label={`Use ${preset.id} avatar`}
-									aria-pressed={avatar === preset.id}
-									onclick={() => (avatar = preset.id)}
-								>
-									<PersonAvatar name={preset.id} avatar={preset.id} size={34} />
-								</button>
-							{/each}
+						<div class="max-h-28 overflow-y-auto py-0.5">
+							<AvatarPickerGrid
+								selected={avatar}
+								size={34}
+								columns="grid-cols-6 sm:grid-cols-8"
+								onselect={(id) => (avatar = id)}
+							/>
 						</div>
 					</div>
 					<div class="grid gap-3 text-[13px] font-medium text-text-secondary">
 						<label class="grid gap-1">
-							Name<input
+							<span class="flex items-baseline justify-between gap-2">
+								<span>Name</span>
+								{#if submitError?.field === 'displayName'}
+									<span role="alert" class="truncate text-xs font-normal text-danger">
+										{submitError.message}
+									</span>
+								{/if}
+							</span>
+							<input
+								bind:this={nameEl}
 								class="welcome-input"
 								autocomplete="name"
 								required
 								maxlength="80"
+								aria-invalid={submitError?.field === 'displayName' ? 'true' : undefined}
 								bind:value={displayName}
+								oninput={() => {
+									if (submitError?.field === 'displayName') submitError = null;
+								}}
 							/>
 						</label>
 						{#if preview.username}
 							<input type="hidden" name="username" autocomplete="username" value={username} />
 						{:else}
 							<label class="grid gap-1">
-								Username<input
+								<span class="flex items-baseline justify-between gap-2">
+									<span>Username</span>
+									{#if submitError?.field === 'username'}
+										<span role="alert" class="truncate text-xs font-normal text-danger">
+											{submitError.message}
+										</span>
+									{/if}
+								</span>
+								<input
+									bind:this={usernameEl}
 									class="welcome-input"
 									name="username"
 									type="text"
 									required
 									autocomplete="username"
 									autocapitalize="none"
+									aria-invalid={submitError?.field === 'username' ? 'true' : undefined}
 									bind:value={username}
+									oninput={() => {
+										if (submitError?.field === 'username') submitError = null;
+									}}
 								/>
 							</label>
 						{/if}
 						<div class="grid gap-3 min-[460px]:grid-cols-2">
 							<label class="grid min-w-0 gap-1">
-								Password<input
+								<span class="flex items-baseline justify-between gap-2">
+									<span>Password</span>
+									{#if submitError?.field === 'password'}
+										<span role="alert" class="truncate text-xs font-normal text-danger">
+											{submitError.message}
+										</span>
+									{/if}
+								</span>
+								<input
+									bind:this={passwordEl}
 									class="welcome-input min-w-0"
 									name="password"
 									type="password"
@@ -167,23 +228,42 @@
 									required
 									minlength="8"
 									placeholder="At least 8 characters"
+									aria-invalid={submitError?.field === 'password' ? 'true' : undefined}
 									bind:value={password}
+									oninput={() => {
+										if (submitError?.field === 'password') submitError = null;
+									}}
 								/>
 							</label>
 							<label class="grid min-w-0 gap-1">
-								Confirm password<input
+								<span class="flex items-baseline justify-between gap-2">
+									<span>Confirm password</span>
+									{#if submitError?.field === 'confirm'}
+										<span role="alert" class="truncate text-xs font-normal text-danger">
+											{submitError.message}
+										</span>
+									{/if}
+								</span>
+								<input
+									bind:this={confirmEl}
 									class="welcome-input min-w-0"
 									name="confirm"
 									type="password"
 									autocomplete="new-password"
 									required
 									minlength="8"
+									aria-invalid={submitError?.field === 'confirm' ? 'true' : undefined}
 									bind:value={confirm}
+									oninput={() => {
+										if (submitError?.field === 'confirm') submitError = null;
+									}}
 								/>
 							</label>
 						</div>
 					</div>
-					{#if submitError}<p role="alert" class="mt-3 text-sm text-danger">{submitError}</p>{/if}
+					{#if submitError?.field === 'form'}
+						<p role="alert" class="mt-3 text-sm text-danger">{submitError.message}</p>
+					{/if}
 					<button
 						class="welcome-next mt-5 w-full"
 						type="submit"

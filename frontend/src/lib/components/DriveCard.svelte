@@ -25,9 +25,12 @@
 	const freeFormatted = $derived(formatFileSize(drive.freeBytes));
 
 	const cardClass =
-		'relative flex w-full cursor-pointer flex-wrap items-stretch gap-3 rounded-lg border border-border-primary bg-surface-secondary p-4 text-left transition-colors duration-150 hover:border-border-focus hover:bg-surface-tertiary';
+		'relative flex w-full cursor-pointer flex-wrap items-stretch gap-4 rounded-lg border border-border-primary bg-surface-secondary p-4 text-left transition-colors duration-150 hover:border-border-focus hover:bg-surface-tertiary';
+	const distinctFsType = $derived(
+		drive.fsType && drive.fsType !== drive.device ? drive.fsType : ''
+	);
 	const details = $derived(
-		[drive.device || drive.serverName, drive.fsType].filter(Boolean).join(' · ')
+		[drive.device || drive.serverName, distinctFsType].filter(Boolean).join(' · ')
 	);
 	const usageLevel = $derived(driveUsageLevel(drive.usedPct));
 	// A drive that cannot say its size keeps every row, as the desktop app's cards do.
@@ -42,13 +45,13 @@
 
 {#snippet contents()}
 	<div
-		style:width={`min(24%, ${56 + zoom * 16}px)`}
-		class="flex aspect-square shrink-0 items-center justify-center self-center rounded bg-surface-elevated text-text-secondary"
+		style:width={`min(24%, ${64 + zoom * 16}px)`}
+		class="flex aspect-square shrink-0 items-center justify-center self-center rounded-md bg-surface-elevated text-text-secondary"
 	>
 		{#if drive.serverName}<DeploymentIcon
 				icon={drive.serverIcon}
-				size={20 + zoom * 3}
-			/>{:else}<HardDrive size={20 + zoom * 3} />{/if}
+				size={22 + zoom * 3}
+			/>{:else}<HardDrive size={22 + zoom * 3} />{/if}
 	</div>
 
 	<div class="flex min-w-0 flex-1 basis-36 flex-col gap-1.5">
@@ -85,8 +88,8 @@
 				{#if drive.device}<span class="font-mono">
 						{drive.device}
 					</span>{:else}{drive.serverName}{/if}
-				{#if drive.fsType}
-					<span class="text-text-secondary"> · {drive.fsType}</span>
+				{#if distinctFsType}
+					<span class="text-text-secondary"> · {distinctFsType}</span>
 				{/if}
 			</div>
 		{/if}

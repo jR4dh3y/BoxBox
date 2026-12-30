@@ -48,6 +48,7 @@ type SetupRequest struct {
 	Password string `json:"password"`
 	Confirm  string `json:"confirm"`
 	Token    string `json:"token"`
+	Avatar   string `json:"avatar,omitempty"`
 }
 
 // Setup handles first-run account creation.
@@ -66,7 +67,7 @@ func (h *AuthHandler) Setup(w http.ResponseWriter, r *http.Request) {
 		writeError(w, "Invalid request body", "VALIDATION_ERROR", http.StatusBadRequest)
 		return
 	}
-	tokenPair, err := h.setup.Complete(r.Context(), req.Username, req.Password, req.Confirm, req.Token)
+	tokenPair, err := h.setup.Complete(r.Context(), req.Username, req.Password, req.Confirm, req.Token, req.Avatar)
 	if err != nil {
 		HandleServiceError(w, err)
 		return

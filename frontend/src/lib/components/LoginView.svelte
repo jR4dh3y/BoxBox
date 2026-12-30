@@ -9,12 +9,14 @@
 	import { SSO_LOGIN_PATH } from '#lib/api/authConfig.js';
 	import { LoginMethodsStore } from '#lib/auth/loginMethods.svelte.js';
 	import { ssoErrorMessage } from '#lib/auth/ssoError.js';
+	import { shakeElement } from '#lib/utils/shake.js';
 
 	let { loginMethods: initialLoginMethods }: { loginMethods?: LoginMethodsStore } = $props();
 
 	let username = $state('');
 	let password = $state('');
 	let passwordInput = $state<HTMLInputElement>();
+	let credentialBox = $state<HTMLDivElement>();
 	const fallbackLoginMethods = new LoginMethodsStore();
 	const loginMethods = $derived(initialLoginMethods ?? fallbackLoginMethods);
 	const methods = $derived(loginMethods.state.kind === 'ready' ? loginMethods.state.methods : null);
@@ -57,6 +59,7 @@
 		}
 		// The fields were disabled while the request ran; hand the password back for a retry.
 		await tick();
+		shakeElement(credentialBox);
 		passwordInput?.focus();
 		passwordInput?.select();
 	}
@@ -102,6 +105,7 @@
 		{:else if methods.kind !== 'sso'}
 			<!-- One box for both fields, like a desktop sign-in; the arrow submits. -->
 			<div
+				bind:this={credentialBox}
 				class="w-full overflow-hidden rounded border bg-surface-secondary {error
 					? 'border-danger'
 					: 'border-border-primary focus-within:border-border-focus'}"

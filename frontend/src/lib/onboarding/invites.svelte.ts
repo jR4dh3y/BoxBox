@@ -22,12 +22,14 @@ export class WelcomeInvites {
 	role = $state<UserRole>('member');
 
 	async load(signal?: AbortSignal) {
-		this.directory = { kind: 'loading' };
+		if (this.directory.kind !== 'ready') {
+			this.directory = { kind: 'loading' };
+		}
 		try {
 			const overview = await listPeople(signal);
 			if (!signal?.aborted) this.directory = { kind: 'ready', overview };
 		} catch (err) {
-			if (!signal?.aborted)
+			if (!signal?.aborted && this.directory.kind !== 'ready')
 				this.directory = {
 					kind: 'error',
 					message: err instanceof Error ? err.message : 'Unable to load people.'

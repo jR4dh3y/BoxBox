@@ -33,17 +33,18 @@ func (h *PeopleHandler) SetProfileArt(w http.ResponseWriter, r *http.Request) {
 
 func (h *PeopleHandler) UpdateMe(w http.ResponseWriter, r *http.Request) {
 	var req struct {
-		DisplayName string `json:"displayName"`
+		DisplayName *string `json:"displayName"`
+		Avatar      *string `json:"avatar"`
 	}
 	if err := decodeJSONBody(w, r, &req); err != nil {
 		HandleServiceError(w, service.ErrInvalidProfile)
 		return
 	}
-	name, err := h.people.UpdateOwnDisplayName(authcontext.Username(r.Context()), req.DisplayName)
+	name, avatar, err := h.people.UpdateOwnProfile(authcontext.Username(r.Context()), req.DisplayName, req.Avatar)
 	if err != nil {
 		HandleServiceError(w, err)
 		return
 	}
 	w.Header().Set("Cache-Control", "no-store")
-	writeJSON(w, map[string]string{"displayName": name}, http.StatusOK)
+	writeJSON(w, map[string]string{"displayName": name, "avatar": avatar}, http.StatusOK)
 }

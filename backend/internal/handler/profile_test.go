@@ -102,10 +102,13 @@ func TestUpdateOwnDisplayName(t *testing.T) {
 	}
 
 	for _, bad := range []string{
+		`{}`,
 		`{"displayName":""}`,
 		`{"displayName":"   "}`,
 		`{"displayName":"bad\nname"}`,
 		`{"displayName":"` + strings.Repeat("a", 81) + `"}`,
+		`{"avatar":"cloud"}`,
+		`{"avatar":"whale"}`,
 		`{"displayName":"Alice","role":"owner"}`,
 	} {
 		rec := httptest.NewRecorder()
@@ -116,15 +119,23 @@ func TestUpdateOwnDisplayName(t *testing.T) {
 	}
 
 	rec := httptest.NewRecorder()
-	router.ServeHTTP(rec, newShareManagementRequestForUser("alice", http.MethodPatch, "/auth/me", strings.NewReader(`{"displayName":"  Alice Chen  "}`)))
+	router.ServeHTTP(rec, newShareManagementRequestForUser("alice", http.MethodPatch, "/auth/me", strings.NewReader(`{"displayName":"  Alice Chen  ","avatar":"catbot"}`)))
 	if rec.Code != http.StatusOK {
-		t.Fatalf("update name: got %d: %s", rec.Code, rec.Body.String())
+		t.Fatalf("update profile: got %d: %s", rec.Code, rec.Body.String())
 	}
 	var updated struct {
 		DisplayName string `json:"displayName"`
+		Avatar      string `json:"avatar"`
 	}
-	if err := json.Unmarshal(rec.Body.Bytes(), &updated); err != nil || updated.DisplayName != "Alice Chen" {
+	if err := json.Unmarshal(rec.Body.Bytes(), &updated); err != nil || updated.DisplayName != "Alice Chen" || updated.Avatar != "catbot" {
 		t.Fatalf("unexpected update response: %s (%v)", rec.Body.String(), err)
+	}
+
+	// Avatar-only update keeps the existing display name intact.
+	avatarOnly := httptest.NewRecorder()
+	router.ServeHTTP(avatarOnly, newShareManagementRequestForUser("alice", http.MethodPatch, "/auth/me", strings.NewReader(`{"avatar":"unicorn"}`)))
+	if avatarOnly.Code != http.StatusOK {
+		t.Fatalf("update avatar only: got %d: %s", avatarOnly.Code, avatarOnly.Body.String())
 	}
 
 	// Reopen from disk to confirm persistence, isolation, and preserved profile art.
@@ -132,11 +143,11 @@ func TestUpdateOwnDisplayName(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if name, _ := reopened.ProfileOf("alice"); name != "Alice Chen" {
-		t.Fatalf("alice displayName = %q, want Alice Chen", name)
+	if name, avatar := reopened.ProfileOf("alice"); name != "Alice Chen" || avatar != "unicorn" {
+		t.Fatalf("alice profile = (%q, %q), want (Alice Chen, unicorn)", name, avatar)
 	}
-	if name, _ := reopened.ProfileOf("bob"); name != "bob" {
-		t.Fatalf("bob displayName = %q, want bob", name)
+	if name, avatar := reopened.ProfileOf("bob"); name != "bob" || avatar != "" {
+		t.Fatalf("bob profile = (%q, %q), want (bob, \"\")", name, avatar)
 	}
 	art, err := reopened.ProfileArt("alice")
 	if err != nil || art.Cover.Kind != "emoji" {

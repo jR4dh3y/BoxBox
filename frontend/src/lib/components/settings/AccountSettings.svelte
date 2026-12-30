@@ -236,11 +236,11 @@
 			avatar={accountStore.me?.avatar}
 			art={pane.art}
 			onback={goBackToRoot}
-			onsaved={({ art: nextArt, displayName: nextName }) => {
+			onsaved={({ art: nextArt, displayName: nextName, avatar: nextAvatar }) => {
 				profileArtStore.set(nextArt);
 				const me = accountStore.me;
-				if (me && me.displayName !== nextName) {
-					accountStore.me = { ...me, displayName: nextName };
+				if (me && (me.displayName !== nextName || (me.avatar ?? '') !== nextAvatar)) {
+					accountStore.me = { ...me, displayName: nextName, avatar: nextAvatar || undefined };
 					if (!me.isDevelopment && me.username) {
 						rememberIdentity({
 							serverOrigin: currentOrigin(),

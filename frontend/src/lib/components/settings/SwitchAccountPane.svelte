@@ -6,6 +6,7 @@
 	import { AlertTriangle, Check, Trash2 } from 'lucide-svelte';
 	import { Button, Spinner } from '#lib/components/ui/index.js';
 	import { accountStore } from '#lib/stores/account.svelte.js';
+	import { shakeElement } from '#lib/utils/shake.js';
 	import { authStore } from '#lib/stores/auth.svelte.js';
 	import { jobsStore } from '#lib/stores/jobs.svelte.js';
 	import { uploadQueue } from '#lib/stores/uploadQueue.svelte.js';
@@ -30,6 +31,7 @@
 
 	let selectedUsername = $state('');
 	let password = $state('');
+	let passwordEl = $state<HTMLInputElement | null>(null);
 	let switching = $state(false);
 	let error = $state<string | null>(null);
 	let showOtherForm = $state(false);
@@ -69,8 +71,8 @@
 		const targetUser = selectedUsername.trim();
 		if (!targetUser || !password || switching) return;
 		if (activeTransfers > 0 && !confirmActiveTransfers) {
-			error =
-				'Active transfers or uploads are running. Check the confirmation box to cancel them and switch accounts.';
+			error = 'Confirm canceling active transfers first.';
+			shakeElement(passwordEl);
 			return;
 		}
 		switching = true;
@@ -199,20 +201,29 @@
 				/>
 			</label>
 			<label class="flex flex-col gap-1.5 text-[13px] text-text-secondary">
-				<span>Password</span>
+				<span class="flex items-baseline justify-between gap-2">
+					<span>Password</span>
+					{#if error}
+						<span class="truncate text-xs text-danger" role="alert">{error}</span>
+					{/if}
+				</span>
 				<input
+					bind:this={passwordEl}
 					name="password"
 					type="password"
 					autocomplete="current-password"
 					required
+					aria-invalid={error ? 'true' : undefined}
 					bind:value={password}
 					disabled={switching}
-					class="h-10 rounded-lg border border-border-primary bg-surface-secondary px-2.5 text-[13px] text-text-primary focus:border-accent focus:outline-none"
+					oninput={() => {
+						if (error) error = null;
+					}}
+					class="h-10 rounded-lg border bg-surface-secondary px-2.5 text-[13px] text-text-primary focus:outline-none {error
+						? 'border-danger focus:border-danger'
+						: 'border-border-primary focus:border-accent'}"
 				/>
 			</label>
-			{#if error}
-				<p class="m-0 text-xs text-danger" role="alert">{error}</p>
-			{/if}
 			<div class="flex justify-end gap-2">
 				<Button
 					variant="secondary"

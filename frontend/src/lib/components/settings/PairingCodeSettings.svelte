@@ -4,10 +4,13 @@
 	import type { AccountPairing } from '#lib/settings/pairing.svelte.js';
 	import type { PairedDeviceInfo } from '#lib/api/people.js';
 	import { settingsStore } from '#lib/stores/settings.svelte.js';
+	import { accountStore } from '#lib/stores/account.svelte.js';
 	import { fullDate } from '#lib/utils/dateFormat.js';
+	import { shakeElement } from '#lib/utils/shake.js';
 
 	let { pairing, devices }: { pairing: AccountPairing; devices: PairedDeviceInfo[] } = $props();
 	const dateFormat = $derived(settingsStore.current.dateFormat);
+	let passwordEl = $state<HTMLInputElement | null>(null);
 
 	function formatRemaining(seconds: number): string {
 		const mins = Math.floor(seconds / 60);
@@ -54,13 +57,15 @@
 
 <section class="flex flex-col gap-3 rounded-2xl bg-surface-primary p-4">
 	<div class="flex items-center justify-between gap-3">
-		<h4 class="flex items-center gap-2 text-[15px] font-semibold">
+		<h4 class="flex shrink-0 items-center gap-2 text-[15px] font-semibold">
 			<Laptop size={18} class="text-accent" />Pair a desktop
 		</h4>
 		{#if pairing.state.kind === 'ready'}
 			<span class="text-xs text-text-secondary tabular-nums" role="timer">
 				{formatRemaining(pairing.remainingSeconds)}
 			</span>
+		{:else if pairing.error}
+			<span class="truncate text-xs text-danger" role="alert">{pairing.error}</span>
 		{/if}
 	</div>
 	{#if pairing.state.kind === 'ready'}
@@ -85,26 +90,44 @@
 		{@const prompt = expired ? 'Expired — enter password again' : 'Confirm your password'}
 		<form
 			class="flex flex-wrap items-center gap-2.5"
-			onsubmit={(event) => {
+			onsubmit={async (event) => {
 				event.preventDefault();
-				void pairing.generate();
+				await pairing.generate();
+				if (pairing.error) {
+					shakeElement(passwordEl);
+					passwordEl?.focus({ preventScroll: true });
+				}
 			}}
 		>
+			{#if accountStore.me?.username}
+				<input
+					type="hidden"
+					name="username"
+					autocomplete="username"
+					value={accountStore.me.username}
+				/>
+			{/if}
 			<input
+				bind:this={passwordEl}
 				name="password"
 				type="password"
 				autocomplete="current-password"
 				required
+				aria-invalid={pairing.error ? 'true' : undefined}
 				bind:value={pairing.password}
 				disabled={pairing.state.kind === 'generating'}
+				oninput={() => {
+					if (pairing.error) pairing.error = '';
+				}}
 				aria-label={prompt}
 				placeholder={prompt}
-				class="h-10 min-w-0 flex-1 basis-44 rounded-lg border border-border-primary bg-surface-secondary px-3 text-sm focus:border-accent focus:outline-none"
+				class="h-10 min-w-0 flex-1 basis-44 rounded-lg border bg-surface-secondary px-3 text-sm focus:outline-none {pairing.error
+					? 'border-danger focus:border-danger'
+					: 'border-border-primary focus:border-accent'}"
 			/>
 			<Button type="submit" disabled={pairing.state.kind === 'generating' || !pairing.password}>
 				{pairing.state.kind === 'generating' ? 'Generating…' : 'Generate code'}
 			</Button>
 		</form>
 	{/if}
-	{#if pairing.error}<p class="text-[13px] text-danger" role="alert">{pairing.error}</p>{/if}
 </section>

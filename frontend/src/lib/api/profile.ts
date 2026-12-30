@@ -70,13 +70,13 @@ export function saveProfileArt(body: ProfileArt, signal: AbortSignal): Promise<v
 	return apiRequest('/auth/me/profile', { method: 'PUT', body, signal });
 }
 
-export async function updateOwnDisplayName(
-	displayName: string,
+export async function updateOwnProfile(
+	body: { displayName?: string; avatar?: string },
 	signal: AbortSignal
-): Promise<string> {
-	const data = record(
-		await apiRequest('/auth/me', { method: 'PATCH', body: { displayName }, signal }),
-		'profile'
-	);
-	return nonEmptyString(data.displayName, 'displayName');
+): Promise<{ displayName: string; avatar: string }> {
+	const data = record(await apiRequest('/auth/me', { method: 'PATCH', body, signal }), 'profile');
+	return {
+		displayName: nonEmptyString(data.displayName, 'displayName'),
+		avatar: string(data.avatar ?? '', 'avatar')
+	};
 }
