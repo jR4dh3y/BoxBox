@@ -227,3 +227,20 @@ export function matchingRows(rows: Row[], input: string, scope: Scope, selected:
 	};
 	return filtered.sort((a, b) => rank(a) - rank(b));
 }
+
+/** Odd parts are literal matches. Keep original spelling and offsets in filenames. */
+export function labelParts(label: string, input: string): string[] {
+	const query = input.trim();
+	if (!query) return [label];
+	const fold = (text: string) => text.replace(/[A-Z]/g, (letter) => letter.toLowerCase());
+	const text = fold(label);
+	const term = fold(query);
+	const parts: string[] = [];
+	let from = 0;
+	for (let at = text.indexOf(term); at !== -1; at = text.indexOf(term, from)) {
+		parts.push(label.slice(from, at), label.slice(at, at + term.length));
+		from = at + term.length;
+	}
+	parts.push(label.slice(from));
+	return parts;
+}

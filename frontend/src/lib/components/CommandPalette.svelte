@@ -1,19 +1,16 @@
 <script lang="ts">
 	import { onMount, tick } from 'svelte';
 	import {
-		ArrowDown,
-		ArrowUp,
 		ChevronDown,
 		ChevronLeft,
 		CornerDownLeft,
 		FolderOpen,
 		LoaderCircle,
 		Search,
-		SearchX,
-		X
+		SearchX
 	} from 'lucide-svelte';
 	import { usePalette, type PaletteProps } from '#lib/browse/palette/palette.svelte.js';
-	import { rowId, scopes } from '#lib/browse/palette/rows.js';
+	import { labelParts, rowId, scopes } from '#lib/browse/palette/rows.js';
 	import { summarizeSelection } from '#lib/browse/details.js';
 	import { formatFileSize } from '#lib/utils/format.js';
 	import { getFileIcon } from '#lib/utils/fileTypes.js';
@@ -34,6 +31,7 @@
 	let results = $state<HTMLDivElement>();
 	const active = $derived(palette.active);
 	const review = $derived(palette.review);
+	const grouped = $derived(palette.rows.some((row) => row.group !== palette.rows[0].group));
 	const alert = $derived(
 		palette.error ||
 			lookup.unavailable ||
@@ -112,13 +110,13 @@
 		field?.focus();
 	}
 	const keyClass =
-		'rounded border border-border-primary bg-surface-primary px-1.5 py-0.5 font-sans text-[11px] leading-4 text-text-secondary';
+		'shrink-0 rounded bg-surface-tertiary px-[5px] py-px font-sans text-[11px] leading-4 text-text-secondary';
 </script>
 
 <dialog
 	bind:this={dialog}
 	aria-label="Command palette"
-	class="fixed inset-x-0 top-[min(13dvh,88px)] mx-auto my-0 max-h-none w-[min(640px,calc(100%-24px))] max-w-none overflow-hidden rounded-2xl border border-border-primary bg-surface-primary p-0 text-[13px] text-text-primary shadow-2xl backdrop:bg-black/45 max-sm:top-3 pointer-coarse:top-3"
+	class="fixed inset-x-0 top-[min(10dvh,72px)] mx-auto my-0 max-h-none w-[min(580px,calc(100%-24px))] max-w-none overflow-hidden rounded-xl border border-border-primary bg-surface-primary p-0 text-[13px] text-text-primary shadow-2xl backdrop:bg-black/45 max-sm:top-3 pointer-coarse:top-3"
 	onkeydown={keydown}
 	oncancel={(event) => {
 		event.preventDefault();
@@ -129,12 +127,12 @@
 	}}
 >
 	<div
-		class="flex max-h-[min(540px,76dvh)] flex-col max-sm:max-h-[calc(var(--visible-height,100dvh)-26px)] pointer-coarse:max-h-[min(540px,calc(var(--visible-height,100dvh)-26px))]"
+		class="flex max-h-[min(420px,72dvh)] flex-col max-sm:max-h-[min(420px,calc(var(--visible-height,100dvh)-26px))] pointer-coarse:max-h-[min(420px,calc(var(--visible-height,100dvh)-26px))]"
 	>
 		<div
-			class="flex shrink-0 items-center gap-2 border-b border-border-secondary bg-surface-primary px-3 {review
-				? 'py-3 max-sm:px-1 max-sm:py-2.5'
-				: 'py-2.5 max-sm:px-2.5 max-sm:py-2'}"
+			class="flex min-h-[49px] shrink-0 items-center border-b border-border-secondary bg-surface-primary {review
+				? 'gap-1.5 px-2 py-1.5 max-sm:px-1'
+				: 'gap-2 py-2 pr-2 pl-4 max-sm:pl-3'}"
 		>
 			{#if review}
 				{@const destructive =
@@ -146,7 +144,7 @@
 					title="Back"
 					disabled={palette.running}
 					data-initial={destructive ? '' : undefined}
-					class="app-button shrink-0"
+					class="app-button mx-0.5 shrink-0 focus-visible:outline-1 focus-visible:outline-offset-1"
 					data-variant="ghost"
 					data-size="icon"
 					onclick={palette.back}
@@ -183,31 +181,21 @@
 					type="button"
 					disabled={palette.running || !!lookup.reason}
 					data-initial={destructive ? undefined : ''}
-					class="app-button shrink-0"
+					class="app-button mx-0.5 shrink-0 focus-visible:outline-1 focus-visible:outline-offset-1"
 					data-variant={destructive ? 'danger' : 'primary'}
 					data-size="sm"
 					onclick={palette.confirm}
 				>
 					{review.label}
 				</button>
-				<button
-					type="button"
-					class="grid size-7 shrink-0 cursor-pointer place-items-center rounded-full border border-border-primary bg-surface-secondary text-text-secondary shadow-sm transition-colors hover:bg-surface-tertiary hover:text-text-primary focus-visible:ring-2 focus-visible:ring-accent-solid focus-visible:outline-none"
-					aria-label="Close command palette"
-					onclick={palette.close}
-				>
-					<X size={16} />
-				</button>
 			{:else}
-				<div
-					class="flex min-w-0 flex-1 items-center gap-2 rounded-lg border border-border-primary bg-surface-secondary px-2.5 py-1.5"
-				>
+				<div class="flex h-8 min-w-0 flex-1 items-center gap-2.5 pointer-coarse:h-9">
 					{#if waiting.value || lookup.loading}<LoaderCircle
 							size={16}
 							class="shrink-0 text-accent-icon motion-safe:animate-spin"
 							aria-label="Loading"
 							role="status"
-						/>{:else}<Search size={18} />{/if}
+						/>{:else}<Search size={16} class="shrink-0 text-text-secondary" />{/if}
 					<input
 						bind:this={field}
 						role="combobox"
@@ -226,15 +214,6 @@
 						readonly={palette.running}
 						oninput={(event) => palette.filter(event.currentTarget.value)}
 					/>
-					<kbd class={keyClass + ' max-sm:hidden'}>Ctrl K</kbd>
-					<button
-						type="button"
-						class="grid size-6 shrink-0 cursor-pointer place-items-center rounded-full border border-border-primary bg-surface-primary text-text-secondary shadow-sm transition-colors hover:bg-surface-tertiary hover:text-text-primary focus-visible:ring-2 focus-visible:ring-accent-solid focus-visible:outline-none"
-						aria-label="Close command palette"
-						onclick={palette.close}
-					>
-						<X size={15} />
-					</button>
 				</div>
 				<div
 					class="relative hidden shrink-0 gap-0.5 self-stretch rounded-lg border border-border-primary bg-surface-secondary p-0.5 min-[540px]:flex"
@@ -276,6 +255,14 @@
 					/>
 				</div>
 			{/if}
+			<button
+				type="button"
+				class="hidden h-9 shrink-0 cursor-pointer items-center px-1 text-xs font-medium text-text-secondary hover:text-text-primary pointer-coarse:flex"
+				aria-label="Close command palette"
+				onclick={palette.close}
+			>
+				Close
+			</button>
 		</div>
 		{#if alert}
 			<div
@@ -299,13 +286,13 @@
 		{/if}
 
 		{#if review}
-			<ul class="m-0 min-h-0 list-none overflow-y-auto px-5 py-2 max-sm:px-3">
+			<ul class="m-0 min-h-0 list-none overflow-y-auto px-4 py-1.5">
 				{#each review.items.slice(0, 50) as item (item.path)}
 					{@const Icon = getFileIcon(item.name, item.isDir)}
 					<li
-						class="flex items-center gap-3 border-b border-border-secondary py-2.5 last:border-b-0"
+						class="flex h-[34px] items-center gap-2.5 border-b border-border-secondary last:border-b-0"
 					>
-						<Icon size={17} class="shrink-0 text-text-secondary" />
+						<Icon size={16} class="shrink-0 text-text-secondary" />
 						<span class="min-w-0 truncate" title={item.path}>{item.name}</span>
 						<span
 							class="ml-auto max-w-[48%] truncate text-xs text-text-secondary"
@@ -326,18 +313,23 @@
 				role="listbox"
 				aria-label="Results"
 				aria-busy={lookup.pending}
-				class="min-h-0 overflow-y-auto overscroll-contain bg-surface-secondary p-2"
+				class="min-h-0 overflow-y-auto overscroll-contain p-1.5"
 				class:hidden={!!alert && !active}
 			>
 				{#each palette.rows as row, index (rowId(row))}
 					{@const current = index === palette.index}
 					{@const Icon = row.icon}
-					{#if index === 0 || palette.rows[index - 1].group !== row.group}
+					{@const detail = row.reason
+						? current && row.reason !== lookup.unavailable && row.reason
+						: row.detail !== row.label && row.detail}
+					{@const selection =
+						index === 0 && row.group === 'Selection' && props.selectedItems.length > 0}
+					{#if selection || (grouped && (index === 0 || palette.rows[index - 1].group !== row.group))}
 						<div
-							class="px-3 pt-2 pb-1 text-[11px] leading-[17px] font-medium tracking-wide text-text-muted uppercase"
+							class="flex h-6 items-center px-2.5 text-xs font-medium text-text-secondary"
 							aria-hidden="true"
 						>
-							{#if index === 0 && row.group === 'Selection' && props.selectedItems.length}
+							{#if selection}
 								{props.selectedItems.length} selected
 							{:else}
 								{row.group}
@@ -349,42 +341,56 @@
 						role="option"
 						aria-selected={current}
 						aria-disabled={!!row.reason}
+						title={!current && row.reason ? row.reason : undefined}
 						tabindex="-1"
 						type="button"
-						class="flex min-h-10 w-full items-center gap-3 rounded-[10px] border border-transparent px-3 py-1.5 text-left transition-colors pointer-coarse:min-h-11 {current
-							? 'border-border-primary bg-surface-elevated shadow-sm'
-							: 'hover:border-border-secondary hover:bg-surface-tertiary'} {row.reason
-							? 'cursor-default text-text-secondary'
-							: 'cursor-pointer'}"
+						class="flex min-h-8 w-full items-center gap-2.5 rounded-md px-2.5 py-1 text-left pointer-coarse:min-h-11 {current
+							? 'bg-[color-mix(in_srgb,var(--color-accent-base)_30%,#15171c)]'
+							: 'hover:bg-surface-tertiary'} {row.reason ? 'cursor-default' : 'cursor-pointer'}"
+						class:text-text-secondary={!!row.reason && !current}
 						onmousedown={(event) => event.preventDefault()}
 						onclick={() => void palette.choose(row)}
 					>
 						<Icon
-							size={17}
-							class="shrink-0 {current && !row.reason ? 'text-accent-icon' : 'text-text-secondary'}"
+							size={16}
+							class="shrink-0 {current && !row.reason
+								? 'text-text-primary'
+								: 'text-text-secondary'}"
 						/>
-						<span class="min-w-0 flex-1">
-							<span class="block truncate font-medium" title={row.label}>{row.label}</span>
-							{#if row.detail || (row.reason && row.reason !== lookup.unavailable)}
+						<span
+							class="flex min-w-0 flex-1 {row.reason
+								? 'flex-col'
+								: 'items-center gap-2 max-sm:flex-col max-sm:items-start max-sm:gap-0'}"
+						>
+							<span class="max-w-full truncate" title={row.reason ? undefined : row.label}>
+								{#each labelParts(row.label, row.reason ? '' : palette.text) as part, i (i)}{#if i % 2}<mark
+											class="bg-transparent font-semibold text-search-match"
+										>
+											{part}
+										</mark>{:else}{part}{/if}{/each}
+							</span>
+							{#if detail}
 								<span
-									class="block text-xs {current
-										? 'text-text-primary'
-										: 'text-text-secondary'} {row.reason ? '' : 'truncate'}"
-									title={row.detail}
+									class="text-xs {current ? 'text-text-primary' : 'text-text-secondary'} {row.reason
+										? ''
+										: 'max-w-[48%] truncate max-sm:max-w-full'}"
+									title={detail}
 								>
-									{row.reason || row.detail}
+									{detail}
 								</span>
 							{/if}
 						</span>
-						{#if row.shortcut}<kbd class={keyClass + ' max-sm:hidden'}>{row.shortcut}</kbd>
-						{:else if current && !row.reason}<CornerDownLeft
+						{#if row.shortcut}<kbd class={keyClass + ' max-sm:hidden pointer-coarse:hidden'}>
+								{row.shortcut}
+							</kbd>
+						{:else if current && !row.reason && row.target.kind !== 'file'}<CornerDownLeft
 								size={14}
-								class="text-text-secondary"
+								class="shrink-0 text-text-primary pointer-coarse:hidden"
 							/>{/if}
 					</button>
 				{:else}
 					<div
-						class="flex min-h-28 flex-col items-center justify-center gap-2 px-4 py-6 text-center text-text-secondary"
+						class="flex min-h-20 flex-col items-center justify-center gap-2 px-4 py-3 text-center text-text-secondary"
 					>
 						{#if !lookup.pending && !alert}
 							<SearchX size={23} />
@@ -400,32 +406,28 @@
 						Refine your search to see more files.
 					</p>{/if}
 			</div>
-			{#if active}
+			{#if active?.target.kind === 'file'}
 				<div
-					class="flex min-h-11 shrink-0 items-center gap-1.5 border-t border-border-secondary bg-surface-primary px-5 py-2 text-xs text-text-secondary max-sm:px-3 {active
-						.target.kind === 'file'
-						? ''
-						: 'pointer-coarse:hidden'}"
+					class="flex h-9 shrink-0 items-center justify-between gap-3 border-t border-border-secondary px-4 text-xs text-text-secondary pointer-coarse:h-11"
 				>
-					<span class="flex items-center gap-1.5 max-sm:hidden pointer-coarse:hidden">
-						<ArrowUp size={12} /><ArrowDown size={12} /> Navigate
-					</span>
-					<span class="ml-3 flex items-center gap-1.5 max-sm:ml-0 pointer-coarse:hidden">
-						<CornerDownLeft size={13} />
-						{active.reason ? 'Unavailable' : active.target.kind === 'command' ? 'Choose' : 'Open'}
-					</span>
-					{#if active.target.kind === 'file'}
-						{#if active.target.reveal}
-							<button
-								class="ml-auto flex cursor-pointer items-center gap-2 hover:text-text-primary pointer-coarse:min-h-9"
-								type="button"
-								onclick={() => void palette.choose(active, true)}
-							>
-								<FolderOpen size={14} /> Show in folder
-								<kbd class={keyClass + ' max-sm:hidden pointer-coarse:hidden'}>Alt+Enter</kbd>
-							</button>
-						{:else}<span class="ml-auto">Containing folder isn’t shared</span>{/if}
-					{/if}
+					{#if active.target.reveal}
+						<button
+							class="flex h-full cursor-pointer items-center gap-1.5 hover:text-text-primary"
+							type="button"
+							aria-label="Show in folder"
+							onclick={() => void palette.choose(active, true)}
+						>
+							<FolderOpen size={14} /> Show in folder
+							<kbd class={keyClass + ' max-sm:hidden pointer-coarse:hidden'}>Alt+Enter</kbd>
+						</button>
+					{:else}<span>Containing folder isn’t shared</span>{/if}
+					<button
+						type="button"
+						class="flex h-full cursor-pointer items-center gap-1.5 text-text-primary hover:text-accent-icon"
+						onclick={() => void palette.choose(active)}
+					>
+						Open <CornerDownLeft size={14} class="pointer-coarse:hidden" />
+					</button>
 				</div>
 			{/if}
 		{/if}

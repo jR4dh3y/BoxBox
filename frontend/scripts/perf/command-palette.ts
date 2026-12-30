@@ -53,7 +53,15 @@ async function navigation(page: Page, url: string) {
 		await key('Enter');
 		assert.equal(await input.isVisible(), true);
 		await input.fill('brief 499');
-		await option('Brief 499.txt').waitFor();
+		const result = option('Brief 499.txt');
+		await result.waitFor();
+		assert.equal(await result.locator('mark').innerText(), 'Brief 499');
+		assert.equal((await result.boundingBox())?.height, 32);
+		const reveal = await dialog
+			.getByRole('button', { name: 'Show in folder', exact: true })
+			.boundingBox();
+		const open = await dialog.getByRole('button', { name: 'Open', exact: true }).boundingBox();
+		assert.ok(reveal && open && reveal.y === open.y && reveal.x + reveal.width < open.x);
 		assert.equal(
 			await dialog.getByRole('option').count(),
 			1,
@@ -92,6 +100,11 @@ async function checkHeader(page: Page, role: 'group' | 'combobox') {
 	assert.ok(search && filters && search.x + search.width <= filters.x);
 	assert.equal(filters.y, search.y);
 	assert.equal(filters.height, search.height);
+	if (role === 'group') {
+		const panel = await dialog.boundingBox();
+		assert.ok(panel && panel.width <= 580 && panel.height <= 422);
+		assert.equal(search.height, 32);
+	}
 }
 
 async function checkReview(page: Page, action: string, initial: string) {
@@ -159,8 +172,13 @@ async function firstOpen(page: Page, url: string) {
 		assert.deepEqual(thumb, await segment.boundingBox());
 	}
 	await option('Settings').waitFor();
-	await key('ArrowDown');
+	const reason = dialog.getByText('Select a file or folder first.', { exact: true });
+	assert.equal(await reason.count(), 0);
 	await key('ArrowUp');
+	await reason.waitFor();
+	assert.equal(await reason.count(), 1);
+	await key('ArrowDown');
+	assert.equal(await reason.count(), 0);
 	await cancel();
 	await choose('list view', 'List view');
 	await page.waitForURL(/view=list/);

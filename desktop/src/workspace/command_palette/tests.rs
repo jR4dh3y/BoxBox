@@ -63,8 +63,9 @@ fn toolbar_and_keyboard_do_not_act_on_the_folder_behind_the_palette(cx: &mut Tes
     let tabs = cx.debug_bounds("palette-scopes").unwrap();
     assert!(input.right() <= tabs.left());
     assert_eq!(input.top(), tabs.top());
+    assert_eq!(input.size.height, gpui::px(32.));
     assert_eq!(input.bottom(), tabs.bottom());
-    assert!(cx.debug_bounds("palette-panel").unwrap().size.height <= gpui::px(542.));
+    assert!(cx.debug_bounds("palette-panel").unwrap().size.height <= gpui::px(422.));
     cx.update(|_, app| app.set_global(crate::components::motion::Motion { enabled: false }));
     for label in ["palette-scope-All", "palette-scope-Files", "palette-scope-Places", "palette-scope-Actions"] {
         click(cx, label);
@@ -119,6 +120,12 @@ fn capped_search_and_empty_filter(cx: &mut TestAppContext) {
 fn click_show_in_folder(cx: &mut TestAppContext) {
     let (view, cx, _fixture) = open(cx, &["Folder/project.txt"]);
     query(cx, "project");
+    let result = cx.debug_bounds("palette-row-project.txt").unwrap();
+    assert_eq!(result.size.height, gpui::px(32.));
+    let open = cx.debug_bounds("palette-open").unwrap();
+    let reveal = cx.debug_bounds("palette-reveal").unwrap();
+    assert_eq!(open.top(), reveal.top());
+    assert!(reveal.right() < open.left());
     click(cx, "palette-reveal");
     settle(cx);
     view.read_with(cx, |workspace, _| {

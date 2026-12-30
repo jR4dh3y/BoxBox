@@ -256,6 +256,11 @@ impl Workspace {
     pub(crate) fn click_palette_row(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
         let Some(palette) = self.command_palette.as_mut() else { return };
         palette.cursor = index;
+        if palette.rows.get(index).is_some_and(|row| row.reason.is_some()) {
+            palette.scroll_to_cursor();
+            cx.notify();
+            return;
+        }
         self.choose_palette(false, window, cx);
     }
 

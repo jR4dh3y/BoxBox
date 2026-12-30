@@ -11,7 +11,7 @@ import {
 	targets,
 	type CommandContext
 } from './commands.js';
-import { commandRows, matchingRows, placeRows, rowId } from './rows.js';
+import { commandRows, labelParts, matchingRows, placeRows, rowId } from './rows.js';
 
 const drive: Grant = {
 	path: 'Team',
@@ -171,4 +171,10 @@ test('Saved views respect the current grants, and paths never collide with actio
 	assert.equal(matchingRows(rows, 'delete', 'All', true)[0]?.key, 'delete');
 	assert.equal(matchingRows(rows, 'preview', 'Actions', true)[0]?.key, 'preview');
 	assert.equal(matchingRows(rows, 'copy', 'Files', true).length, 0);
+});
+
+test('palette highlights literal matches without changing the filename', () => {
+	assert.deepEqual(labelParts('🗂 A.[a.].txt', ' a. '), ['🗂 ', 'A.', '[', 'a.', '].txt']);
+	assert.deepEqual(labelParts('Photo.jpg', '   '), ['Photo.jpg']);
+	assert.deepEqual(labelParts('İstanbul.txt', 'TXT'), ['İstanbul.', 'txt', '']);
 });
