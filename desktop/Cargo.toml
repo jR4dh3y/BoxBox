@@ -25,6 +25,8 @@ gpui_platform = { version = "0.3.0", features = ["wayland", "x11"] }
 # No grammars: they tripled the binary, and a real editor is one key away.
 gpui-component = "1.0.0"
 hex = "0.4"
+# S3 request signing (SigV4); already in the tree through oo7.
+hmac = "0.13"
 image = { version = "=0.25.10", default-features = false, features = ["jpeg", "png", "gif", "webp", "bmp", "tiff", "ico", "qoi"] }
 libc = "=0.2.191"
 # GStreamer, Poppler and libarchive (on Windows, archiveint.dll) open at run time; already in the tree.

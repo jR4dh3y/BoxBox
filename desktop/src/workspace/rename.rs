@@ -78,7 +78,11 @@ impl Workspace {
         let Some(api) = self.pane_by_id(target.0).map(|pane| pane.api.clone()) else { return };
         let parent = path.rsplit_once('/').map_or("", |(parent, _)| parent);
         let renamed = if parent.is_empty() { name.clone() } else { format!("{parent}/{name}") };
-        let generation = self.begin_operation(format!("Renaming to {name}…"));
+        // A bucket renames by copying, and says so.
+        let generation = match api.capabilities().copy_then_delete {
+            true => self.begin_operation(format!("Copying to {name}, then deleting the original…")),
+            false => self.begin_operation(format!("Renaming to {name}…")),
+        };
         let (request_api, from, to) = (api.clone(), path.clone(), renamed.clone());
         cx.spawn(async move |this, cx| {
             let result = cx.background_executor().spawn(async move { request_api.rename(&from, &to) }).await;

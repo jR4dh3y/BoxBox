@@ -97,8 +97,8 @@ impl Startup {
         let api = Arc::new(api);
         let saved = Preferences::saved();
         let mut desktop_settings = DesktopSettings::load();
-        // A profile that saved preferences, a server, a Google account or an rclone location has run BoxBox before.
-        let places = !desktop_settings.connections.is_empty() || !desktop_settings.google_drives.is_empty() || !desktop_settings.rclone_drives.is_empty();
+        // A profile that saved preferences or a place to open (a server, a Google account, an rclone location or a bucket) has run BoxBox before.
+        let places = !desktop_settings.connections.is_empty() || !desktop_settings.google_drives.is_empty() || !desktop_settings.rclone_drives.is_empty() || !desktop_settings.buckets.is_empty();
         if saved.is_some() || places {
             desktop_settings.starting_point = StartingPoint::Answered;
         }

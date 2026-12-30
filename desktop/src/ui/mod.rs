@@ -2,6 +2,7 @@
 
 mod about;
 mod browser;
+mod bucket;
 mod details;
 mod transfer_question;
 mod confirm;

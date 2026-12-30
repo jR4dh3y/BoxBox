@@ -1,7 +1,8 @@
 //! A location a pane opens once its provider answers: a server's drive
 //! while the server connects, a Google account's My Drive while Google
-//! does, or an rclone location while rclone answers. A pane waits for its
-//! latest choice only, so an earlier choice that answers first does not open.
+//! does, an rclone location while rclone answers, or a bucket while it
+//! checks its key. A pane waits for its latest choice only, so an earlier
+//! choice that answers first does not open.
 
 use std::collections::HashMap;
 
@@ -14,6 +15,7 @@ pub(crate) enum PendingOpen {
     ServerDrive { server: String, drive: Option<String> },
     GoogleDrive { connection: String },
     Rclone { id: String },
+    Bucket { id: String },
 }
 
 /// Each pane's one pending open.
@@ -53,6 +55,12 @@ impl PendingOpens {
     /// Takes the panes still waiting for the rclone location `id`.
     pub fn take_rclone(&mut self, id: &str) -> Vec<PaneTarget> {
         let taken = self.take(|open| matches!(open, PendingOpen::Rclone { id: waiting } if waiting == id).then_some(()));
+        taken.into_iter().map(|(pane, ())| pane).collect()
+    }
+
+    /// Takes the panes still waiting for the bucket `id`.
+    pub fn take_bucket(&mut self, id: &str) -> Vec<PaneTarget> {
+        let taken = self.take(|open| matches!(open, PendingOpen::Bucket { id: waiting } if waiting == id).then_some(()));
         taken.into_iter().map(|(pane, ())| pane).collect()
     }
 

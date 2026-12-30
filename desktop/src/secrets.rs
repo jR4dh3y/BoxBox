@@ -10,14 +10,16 @@ use std::collections::HashMap;
 
 use anyhow::{Context as _, Result};
 
-/// Whose secret an item holds. Each kind has its own schema, so a Google
-/// connection never reads a server's credential, nor the reverse.
+/// Whose secret an item holds. Each kind has its own schema, so one kind of
+/// connection never reads another's credential.
 #[derive(Clone, Copy, Debug)]
 pub enum Owner<'a> {
     /// A paired BoxBox server, by its saved connection's id.
     Server(&'a str),
     /// A Google Drive connection, by its id.
     GoogleDrive(&'a str),
+    /// An S3-compatible bucket's secret access key, by its connection's id.
+    Bucket(&'a str),
 }
 
 /// The attributes libsecret writes, so keyring browsers group the items.
@@ -25,6 +27,7 @@ fn attributes(owner: Owner<'_>) -> HashMap<&'static str, &str> {
     match owner {
         Owner::Server(id) => HashMap::from([("xdg:schema", "app.boxbox.Server"), ("server", id)]),
         Owner::GoogleDrive(id) => HashMap::from([("xdg:schema", "app.boxbox.GoogleDrive"), ("connection", id)]),
+        Owner::Bucket(id) => HashMap::from([("xdg:schema", "app.boxbox.S3Bucket"), ("connection", id)]),
     }
 }
 
@@ -70,5 +73,8 @@ mod tests {
         let google = attributes(Owner::GoogleDrive("a1"));
         assert_eq!(google.get("xdg:schema"), Some(&"app.boxbox.GoogleDrive"));
         assert!(!google.contains_key("server"), "a server lookup by the same id cannot find it");
+        let bucket = attributes(Owner::Bucket("a1"));
+        assert_eq!(bucket.get("xdg:schema"), Some(&"app.boxbox.S3Bucket"));
+        assert_ne!(bucket, google, "a bucket's key is not a Google sign-in");
     }
 }

@@ -9,7 +9,7 @@
 //! is renamed or deleted; files and folders are added once the engine and
 //! the sign-in allow it.
 
-mod formats;
+pub(super) mod formats;
 pub(crate) mod search;
 mod twins;
 #[cfg(test)]
@@ -1107,7 +1107,7 @@ fn check(parent: &str, file: DriveFile) -> Result<(String, FileInfo, Known)> {
 /// become U+FFFD and a slash becomes U+2215, so a name cannot break a line,
 /// reorder what follows it, or pass for a path. Names that match stay as
 /// they are; their IDs keep them apart.
-fn display_name(raw: &str) -> String {
+pub(super) fn display_name(raw: &str) -> String {
     let name: String = raw
         .chars()
         .map(|letter| match letter {

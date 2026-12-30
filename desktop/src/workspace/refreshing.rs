@@ -48,8 +48,8 @@ impl Workspace {
         let refreshing = self.refreshing.as_ref().filter(|refreshing| refreshing.target == target)?;
         let pane = self.pane_by_id(target.0)?;
         // Everything Refresh started: the pane's listing, drives and search, and
-        // on the Overview every server's drives and Google Drive's space.
-        let busy = pane.loading() || (pane.is_at_root() && (self.servers.busy() || self.google_drives.busy() || self.rclone.busy()));
+        // on the Overview every server's drives, Google Drive's space and bucket.
+        let busy = pane.loading() || (pane.is_at_root() && (self.servers.busy() || self.google_drives.busy() || self.rclone.busy() || self.buckets.busy()));
         refreshing.turn(busy)
     }
 }

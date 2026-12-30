@@ -39,7 +39,7 @@ impl FavoriteProvider {
         match api.identity() {
             ProviderId::Local => Some(Self::Local),
             ProviderId::Server { url } => Some(Self::Remote(url)),
-            ProviderId::GoogleDrive { .. } => None,
+            ProviderId::GoogleDrive { .. } | ProviderId::Bucket { .. } => None,
         }
     }
 }

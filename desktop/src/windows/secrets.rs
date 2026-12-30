@@ -6,14 +6,16 @@ use std::ptr::null_mut;
 use anyhow::{Context as _, Result};
 use windows_sys::Win32::{Foundation::ERROR_NOT_FOUND, Security::Credentials::*};
 
-/// Whose secret an item holds. Each kind has its own target prefix, so a
-/// Google connection never reads a server's credential, nor the reverse.
+/// Whose secret an item holds. Each kind has its own target prefix, so one
+/// kind of connection never reads another's credential.
 #[derive(Clone, Copy, Debug)]
 pub enum Owner<'a> {
     /// A paired BoxBox server, by its saved connection's id.
     Server(&'a str),
     /// A Google Drive connection, by its id.
     GoogleDrive(&'a str),
+    /// An S3-compatible bucket's secret access key, by its connection's id.
+    Bucket(&'a str),
 }
 
 /// Server items keep the target earlier versions wrote.
@@ -21,6 +23,7 @@ fn target_name(owner: Owner<'_>) -> String {
     match owner {
         Owner::Server(id) => format!("BoxBox/Server/{id}"),
         Owner::GoogleDrive(id) => format!("BoxBox/GoogleDrive/{id}"),
+        Owner::Bucket(id) => format!("BoxBox/S3Bucket/{id}"),
     }
 }
 
@@ -91,5 +94,6 @@ mod tests {
     fn servers_keep_their_target_and_google_has_its_own() {
         assert_eq!(target_name(Owner::Server("a1")), "BoxBox/Server/a1");
         assert_eq!(target_name(Owner::GoogleDrive("a1")), "BoxBox/GoogleDrive/a1");
+        assert_eq!(target_name(Owner::Bucket("a1")), "BoxBox/S3Bucket/a1");
     }
 }

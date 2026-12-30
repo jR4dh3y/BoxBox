@@ -867,6 +867,7 @@ dependencies = [
  "gpui_platform",
  "gpui_renderer_wgpu",
  "hex",
+ "hmac 0.13.0",
  "image",
  "libc",
  "libloading",
