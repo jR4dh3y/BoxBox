@@ -44,8 +44,9 @@ impl Workspace {
 
     fn palette_escape(&self, size: f32, cx: &mut Context<Self>) -> impl IntoElement {
         div().id("palette-escape").size(px(size)).flex_none().flex().items_center().justify_center().cursor_pointer()
-            .rounded(px(4.)).hover(|s| s.bg(c(SURFACE_TERTIARY)))
-            .child(icon("x", 15., c(TEXT_MUTED)))
+            .rounded_full().border_1().border_color(c(BORDER_PRIMARY)).bg(c(SURFACE_SECONDARY)).shadow_sm()
+            .text_color(c(TEXT_SECONDARY)).hover(|s| s.bg(c(SURFACE_TERTIARY)).text_color(c(TEXT_PRIMARY)))
+            .child(icon("x", 14., c(TEXT_SECONDARY)))
             .on_click(cx.listener(|this, _, window, cx| this.close_palette(window, cx)))
     }
 

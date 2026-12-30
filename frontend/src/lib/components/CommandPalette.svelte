@@ -192,7 +192,7 @@
 				</button>
 				<button
 					type="button"
-					class="grid size-7 shrink-0 cursor-pointer place-items-center rounded text-text-muted hover:bg-surface-tertiary hover:text-text-primary"
+					class="grid size-7 shrink-0 cursor-pointer place-items-center rounded-full border border-border-primary bg-surface-secondary text-text-secondary shadow-sm transition-colors hover:bg-surface-tertiary hover:text-text-primary focus-visible:ring-2 focus-visible:ring-accent-solid focus-visible:outline-none"
 					aria-label="Close command palette"
 					onclick={palette.close}
 				>
@@ -229,7 +229,7 @@
 					<kbd class={keyClass + ' max-sm:hidden'}>Ctrl K</kbd>
 					<button
 						type="button"
-						class="grid size-6 shrink-0 cursor-pointer place-items-center rounded text-text-muted hover:bg-surface-tertiary hover:text-text-primary"
+						class="grid size-6 shrink-0 cursor-pointer place-items-center rounded-full border border-border-primary bg-surface-primary text-text-secondary shadow-sm transition-colors hover:bg-surface-tertiary hover:text-text-primary focus-visible:ring-2 focus-visible:ring-accent-solid focus-visible:outline-none"
 						aria-label="Close command palette"
 						onclick={palette.close}
 					>
