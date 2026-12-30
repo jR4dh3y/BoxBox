@@ -43,6 +43,26 @@ test('profileArtStore caches per session, revalidates, and clears on session tea
 		await refreshPromise;
 		assert.deepEqual(profileArtStore.art, nextArt);
 
+		// A newer set() published while a background load() is still in flight wins over the stale read.
+		let releaseStale!: (res: Response) => void;
+		const staleResponse = new Promise<Response>((resolve) => {
+			releaseStale = resolve;
+		});
+		const savedArt: ProfileArt = {
+			photo: '',
+			cover: { kind: 'emoji', emoji: ['🦊'], layout: 'grid', color: 'peach', size: 5 }
+		};
+		server.reload({
+			fetch() {
+				return staleResponse;
+			}
+		});
+		const staleLoad = profileArtStore.load();
+		profileArtStore.set(savedArt);
+		releaseStale(Response.json(roseArt));
+		await staleLoad;
+		assert.deepEqual(profileArtStore.art, savedArt);
+
 		// Clearing the session (logout / account switch) immediately drops cached art.
 		settingsStore.clearSession();
 		assert.equal(profileArtStore.current.kind, 'idle');

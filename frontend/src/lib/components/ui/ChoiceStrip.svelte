@@ -2,12 +2,14 @@
 	let {
 		label,
 		tabs = false,
+		disabled = false,
 		options,
 		value,
 		onchange
 	}: {
 		label: string;
 		tabs?: boolean;
+		disabled?: boolean;
 		options: readonly { value: T; label: string }[];
 		value: T;
 		onchange: (value: T) => void;
@@ -54,7 +56,8 @@
 	{#each options as option (option.value)}
 		<button
 			type="button"
-			class="min-h-8 cursor-pointer rounded-full px-2 text-[13px] font-medium text-text-secondary transition-colors hover:text-text-primary aria-pressed:text-text-primary aria-selected:text-text-primary"
+			{disabled}
+			class="min-h-8 cursor-pointer rounded-full px-2 text-[13px] font-medium text-text-secondary transition-colors hover:text-text-primary disabled:pointer-events-none disabled:opacity-50 aria-pressed:text-text-primary aria-selected:text-text-primary"
 			role={tabs ? 'tab' : undefined}
 			aria-pressed={tabs ? undefined : option.value === value}
 			aria-selected={tabs ? option.value === value : undefined}

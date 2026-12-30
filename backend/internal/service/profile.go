@@ -34,11 +34,12 @@ func ValidAvatarPreset(avatar string) bool {
 }
 
 // Keep images out of the account store and login response. A recreated GUI
-// account must never inherit its predecessor's pictures.
+// account must never inherit its predecessor's pictures, while declarative/SSO
+// accounts keep a stable key across later role or metadata edits.
 func (s *PeopleService) profilePathLocked(user string) string {
 	key := user
-	if created := s.store.People[user].CreatedAt; !created.IsZero() {
-		key += "\x00" + created.UTC().Format(time.RFC3339Nano)
+	if rec := s.store.People[user]; rec.PasswordHash != "" && !rec.CreatedAt.IsZero() {
+		key += "\x00" + rec.CreatedAt.UTC().Format(time.RFC3339Nano)
 	}
 	return filepath.Join(filepath.Dir(s.storePath), "profiles", fmt.Sprintf("%x.json", sha256.Sum256([]byte(key))))
 }

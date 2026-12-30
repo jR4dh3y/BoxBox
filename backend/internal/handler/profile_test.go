@@ -16,6 +16,7 @@ import (
 	"github.com/jR4dh3y/BoxBox/backend/internal/model"
 	"github.com/jR4dh3y/BoxBox/backend/internal/pkg/filesystem"
 	"github.com/jR4dh3y/BoxBox/backend/internal/service"
+	"golang.org/x/crypto/bcrypt"
 )
 
 func TestAccountProfileArt(t *testing.T) {
@@ -152,5 +153,76 @@ func TestUpdateOwnDisplayName(t *testing.T) {
 	art, err := reopened.ProfileArt("alice")
 	if err != nil || art.Cover.Kind != "emoji" {
 		t.Fatalf("alice profile art lost after rename: %+v (%v)", art, err)
+	}
+
+	// Owner edit through UpdatePerson populating CreatedAt must not shift the profile art key.
+	reopenedWithOwner, err := service.NewPeopleService(filesystem.NewOsFS(), service.PeopleServiceConfig{
+		DataDir:          cfg.DataDir,
+		SSOUsers:         []string{"alice", "bob"},
+		DeclarativeOwner: []string{"bob"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := reopenedWithOwner.UpdatePerson(t.Context(), "bob", "alice", service.UpdatePersonRequest{
+		DisplayName: "Alice C.",
+		Role:        model.RoleMember,
+	}); err != nil {
+		t.Fatalf("update person: %v", err)
+	}
+	artAfterUpdate, err := reopenedWithOwner.ProfileArt("alice")
+	if err != nil || artAfterUpdate.Cover.Kind != "emoji" {
+		t.Fatalf("alice profile art lost after owner edit: %+v (%v)", artAfterUpdate, err)
+	}
+
+	// Removing a configured user after they edited their profile must revoke paired desktop access on restart.
+	hash, err := bcrypt.GenerateFromPassword([]byte("alice-secret"), bcrypt.MinCost)
+	if err != nil {
+		t.Fatal(err)
+	}
+	aliceUsers := map[string]string{"alice": string(hash)}
+	authBefore, err := service.NewAuthService(filesystem.NewOsFS(), service.AuthServiceConfig{
+		DataDir:   cfg.DataDir,
+		JWTSecret: "0123456789abcdef0123456789abcdef",
+		Users:     aliceUsers,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	connectBefore, err := service.NewConnectService(filesystem.NewOsFS(), authBefore, service.ConnectServiceConfig{
+		DataDir: cfg.DataDir,
+		Users:   aliceUsers,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	pairing, err := connectBefore.EnablePairing(t.Context(), "alice", "alice-secret")
+	if err != nil {
+		t.Fatalf("enable pairing: %v", err)
+	}
+	redeemed, err := connectBefore.Redeem(pairing.Code, "Alice Desktop")
+	if err != nil {
+		t.Fatalf("redeem pairing: %v", err)
+	}
+	// Simulate restart after removing alice from config: only bob remains.
+	connectAfter, err := service.NewConnectService(filesystem.NewOsFS(), nil, service.ConnectServiceConfig{
+		DataDir: cfg.DataDir,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	afterRemoval, err := service.NewPeopleService(filesystem.NewOsFS(), service.PeopleServiceConfig{
+		DataDir:  cfg.DataDir,
+		SSOUsers: []string{"bob"},
+		Connect:  connectAfter,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if afterRemoval.AccountExists("alice") {
+		t.Fatal("removed configured user with profile edits should not still exist as an account")
+	}
+	if _, err := connectAfter.ValidateClientCredential(redeemed.Credential); err == nil {
+		t.Fatal("removed configured user's paired desktop credential must not remain valid")
 	}
 }

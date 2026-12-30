@@ -8,12 +8,14 @@ class ProfileArtStore {
 	private state = $state.raw<ProfileArtState>({ kind: 'idle' });
 	private ownerSignal: AbortSignal | null = null;
 	private inFlight: Promise<ProfileArt | null> | null = null;
+	private version = 0;
 
 	private ensureSession(): AbortSignal {
 		const signal = settingsStore.sessionSignal;
 		if (this.ownerSignal !== signal) {
 			this.ownerSignal = signal;
 			this.inFlight = null;
+			this.version += 1;
 			this.state = { kind: 'idle' };
 			signal.addEventListener(
 				'abort',
@@ -21,6 +23,7 @@ class ProfileArtStore {
 					if (this.ownerSignal === signal) {
 						this.ownerSignal = null;
 						this.inFlight = null;
+						this.version += 1;
 						this.state = { kind: 'idle' };
 					}
 				},
@@ -54,15 +57,21 @@ class ProfileArtStore {
 		if (this.state.kind !== 'ready') {
 			this.state = { kind: 'loading' };
 		}
+		const requestVersion = this.version;
 		const request = getProfileArt(signal)
 			.then((art) => {
-				if (this.ownerSignal === signal && !signal.aborted) {
+				if (this.ownerSignal === signal && !signal.aborted && this.version === requestVersion) {
 					this.state = { kind: 'ready', art };
 				}
 				return art;
 			})
 			.catch(() => {
-				if (this.ownerSignal === signal && !signal.aborted && this.state.kind !== 'ready') {
+				if (
+					this.ownerSignal === signal &&
+					!signal.aborted &&
+					this.version === requestVersion &&
+					this.state.kind !== 'ready'
+				) {
 					this.state = { kind: 'failed' };
 				}
 				return null;
@@ -77,6 +86,8 @@ class ProfileArtStore {
 	set(art: ProfileArt): void {
 		const signal = this.ensureSession();
 		if (!signal.aborted) {
+			this.version += 1;
+			this.inFlight = null;
 			this.state = { kind: 'ready', art };
 		}
 	}

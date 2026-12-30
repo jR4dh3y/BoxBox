@@ -1,5 +1,4 @@
 <script lang="ts">
-	import { copyText } from '#lib/utils/clipboard.js';
 	/**
 	 * Browse page - the file browser. The logic lives in `#lib/browse`; this page wires it to the UI.
 	 */
@@ -242,14 +241,9 @@
 	let detailsMounted = $state(untrack(() => settingsStore.current.detailsPanel && !paneState));
 	let detailsSlot = $state<HTMLDivElement>();
 	$effect(() => {
-		if (detailsVisible) {
-			detailsMounted = true;
-		} else if (
-			typeof window !== 'undefined' &&
-			(window.matchMedia('(prefers-reduced-motion: reduce)').matches || !detailsSlot?.offsetParent)
-		) {
+		if (detailsVisible) detailsMounted = true;
+		else if (!detailsSlot?.offsetParent || matchMedia('(prefers-reduced-motion: reduce)').matches)
 			detailsMounted = false;
-		}
 	});
 	/** A path as the path bar names it: the drive's label, then the folders under it. */
 	function locationLabel(path: string): string {
@@ -280,6 +274,7 @@
 				break;
 			case 'copy-path':
 				try {
+					const { copyText } = await import('#lib/utils/clipboard.js');
 					await copyText(place.path);
 				} catch {
 					toastStore.error('The path could not be copied');

@@ -18,8 +18,8 @@ export class ProfileDraft {
 	text = $state('');
 	busy = $state<'photo' | 'cover' | 'saving' | null>(null);
 	error = $state('');
-	readonly #initialDisplayName: string;
-	readonly #initialAvatar: string;
+	#initialDisplayName: string;
+	#initialAvatar: string;
 	readonly #session = settingsStore.sessionSignal;
 
 	constructor(art: ProfileArt, displayName: string, avatar = '') {
@@ -111,6 +111,8 @@ export class ProfileDraft {
 				);
 				savedName = updated.displayName;
 				savedAvatar = updated.avatar;
+				this.#initialDisplayName = savedName;
+				this.#initialAvatar = savedAvatar;
 			}
 			await saveProfileArt(art, this.#session);
 			if (!this.#session.aborted) onsaved({ art, displayName: savedName, avatar: savedAvatar });

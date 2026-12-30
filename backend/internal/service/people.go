@@ -190,7 +190,10 @@ func NewPeopleService(fsys filesystem.FS, cfg PeopleServiceConfig) (*PeopleServi
 		if _, isDecl := s.declarativeUsers[username]; isDecl {
 			continue
 		}
-		if rec.PasswordHash != "" && s.auth != nil {
+		if rec.PasswordHash == "" {
+			continue
+		}
+		if s.auth != nil {
 			_ = s.auth.AdoptPasswordUser(username, rec.PasswordHash)
 		}
 		if s.connect != nil {
@@ -1839,8 +1842,11 @@ func (s *PeopleService) accountExistsLocked(username string) bool {
 	if _, ok := s.ssoUsers[username]; ok {
 		return true
 	}
-	_, ok := s.store.People[username]
-	return ok
+	if s.declarativeSrc[username] == model.ConfigSourceSetup {
+		return true
+	}
+	rec, ok := s.store.People[username]
+	return ok && rec.PasswordHash != ""
 }
 
 func (s *PeopleService) allAccountNamesLocked() []string {
@@ -1851,8 +1857,15 @@ func (s *PeopleService) allAccountNamesLocked() []string {
 	for u := range s.ssoUsers {
 		set[u] = struct{}{}
 	}
-	for u := range s.store.People {
-		set[u] = struct{}{}
+	for u, src := range s.declarativeSrc {
+		if src == model.ConfigSourceSetup {
+			set[u] = struct{}{}
+		}
+	}
+	for u, rec := range s.store.People {
+		if rec.PasswordHash != "" {
+			set[u] = struct{}{}
+		}
 	}
 	names := make([]string, 0, len(set))
 	for u := range set {

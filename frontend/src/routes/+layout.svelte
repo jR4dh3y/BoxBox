@@ -21,7 +21,6 @@
 		getWallpaperBackgroundStyle,
 		normalizeBackgroundImageMode
 	} from '#lib/utils/wallpaper.js';
-	import { preloadLogin } from '#lib/auth/loginLoader.js';
 	import { syncShareWallpaperOnLogin } from '#lib/utils/wallpaperSync.js';
 
 	let { children } = $props();
@@ -108,9 +107,11 @@
 		const currentPath = page.url.pathname;
 
 		if (!authStore.isAuthenticated && !isPublicRoute) {
-			void preloadLogin().finally(() => {
-				if (!authStore.isAuthenticated) void goto(resolve('login'));
-			});
+			void import('#lib/auth/loginLoader.js')
+				.then(({ preloadLogin }) => preloadLogin())
+				.finally(() => {
+					if (!authStore.isAuthenticated) void goto(resolve('login'));
+				});
 		} else if (authStore.isAuthenticated && currentPath.startsWith('/login')) {
 			goto(resolve('browse'));
 		}

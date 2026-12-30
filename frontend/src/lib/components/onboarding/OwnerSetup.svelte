@@ -85,7 +85,10 @@
 
 <div class="-mx-[10px] h-full overflow-clip">
 	<div class="welcome-track" style:--step={pickingAvatar ? 1 : 0}>
-		<div class="flex min-w-0 shrink-0 basis-full flex-col px-[10px]" inert={pickingAvatar}>
+		<div
+			class="flex h-full min-w-0 shrink-0 basis-full flex-col overflow-y-auto px-[10px]"
+			inert={pickingAvatar}
+		>
 			<form
 				bind:this={formEl}
 				id="setup"
@@ -228,7 +231,10 @@
 			</form>
 		</div>
 
-		<div class="flex min-w-0 shrink-0 basis-full flex-col gap-3 px-[10px]" inert={!pickingAvatar}>
+		<div
+			class="flex h-full min-w-0 shrink-0 basis-full flex-col gap-3 overflow-y-auto px-[10px]"
+			inert={!pickingAvatar}
+		>
 			<header class="flex items-center justify-between gap-2">
 				<h1 bind:this={pickerHeading} tabindex="-1" class="mb-0!">Choose avatar</h1>
 				<span class="flex items-center gap-2 text-xs font-medium text-text-secondary">

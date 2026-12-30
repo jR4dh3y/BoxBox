@@ -26,94 +26,25 @@ export type PreviewType =
  * Centralized file extension definitions
  * This is the ONLY place where file extensions should be defined
  */
+const words = (list: string) => list.split(' ');
+
 const FILE_EXTENSIONS = {
-	video: ['mp4', 'webm', 'mkv', 'avi', 'mov', 'wmv', 'flv', 'm4v', 'ogv'],
-	audio: ['mp3', 'wav', 'flac', 'aac', 'ogg', 'm4a', 'wma', 'opus'],
-	image: [
-		'jpg',
-		'jpeg',
-		'png',
-		'gif',
-		'webp',
-		'svg',
-		'bmp',
-		'ico',
-		'avif',
-		'tiff',
-		'tif',
-		'raw',
-		'qoi'
-	],
+	video: words('mp4 webm mkv avi mov wmv flv m4v ogv'),
+	audio: words('mp3 wav flac aac ogg m4a wma opus'),
+	image: words('jpg jpeg png gif webp svg bmp ico avif tiff tif raw qoi'),
 	pdf: ['pdf'],
-	code: [
-		// JavaScript/TypeScript
-		'js',
-		'jsx',
-		'ts',
-		'tsx',
-		'mjs',
-		'cjs',
-		// Backend languages
-		'py',
-		'go',
-		'rs',
-		'java',
-		'kt',
-		'scala',
-		'rb',
-		'php',
-		'cs',
-		'fs',
-		// Systems languages
-		'c',
-		'cpp',
-		'cc',
-		'cxx',
-		'h',
-		'hpp',
-		'hxx',
-		// Shell/Scripts
-		'sh',
-		'bash',
-		'zsh',
-		'fish',
-		'ps1',
-		'bat',
-		'cmd',
-		// Config files
-		'ini',
-		'conf',
-		'cfg',
-		'env',
-		// Documentation
-		'md',
-		'mdx',
-		'rst',
-		'tex',
-		// Database
-		'sql',
-		'graphql',
-		'gql',
-		// Other
-		'dockerfile',
-		'makefile',
-		'cmake',
-		'gradle',
-		'swift',
-		'r',
-		'lua',
-		'vim',
-		'asm'
-	],
-	text: ['txt', 'log', 'csv', 'tsv'],
-	archive: ['zip', 'rar', '7z', 'tar', 'gz', 'bz2', 'xz'],
-	spreadsheet: ['xls', 'xlsx', 'xlsm', 'xlsb', 'xlt', 'xltx', 'xltm', 'ods', 'ots'],
-	document: ['doc', 'docx', 'docm', 'dot', 'dotx', 'dotm', 'odt', 'ott', 'rtf'],
-	presentation: ['ppt', 'pptx', 'pptm', 'pot', 'potx', 'potm', 'pps', 'ppsx', 'ppsm', 'odp', 'otp'],
+	code: words(
+		'js jsx ts tsx mjs cjs py go rs java kt scala rb php cs fs c cpp cc cxx h hpp hxx sh bash zsh fish ps1 bat cmd ini conf cfg env md mdx rst tex sql graphql gql dockerfile makefile cmake gradle swift r lua vim asm'
+	),
+	text: words('txt log csv tsv'),
+	archive: words('zip rar 7z tar gz bz2 xz'),
+	spreadsheet: words('xls xlsx xlsm xlsb xlt xltx xltm ods ots'),
+	document: words('doc docx docm dot dotx dotm odt ott rtf'),
+	presentation: words('ppt pptx pptm pot potx potm pps ppsx ppsm odp otp'),
 	notebook: ['ipynb'],
-	web: ['html', 'htm', 'xml'],
-	style: ['css', 'scss', 'sass', 'less'],
-	data: ['json', 'yaml', 'yml', 'toml']
+	web: words('html htm xml'),
+	style: words('css scss sass less'),
+	data: words('json yaml yml toml')
 } as const;
 
 const OFFICE_PREVIEW_EXTENSIONS = new Set<string>([
@@ -122,30 +53,15 @@ const OFFICE_PREVIEW_EXTENSIONS = new Set<string>([
 	...FILE_EXTENSIONS.presentation
 ]);
 
-const SPECIAL_CODE_FILENAMES = new Set<string>([
-	'dockerfile',
-	'makefile',
-	'gnumakefile',
-	'cmakelists.txt',
-	'gemfile',
-	'rakefile'
-]);
+const SPECIAL_CODE_FILENAMES = new Set<string>(
+	words('dockerfile makefile gnumakefile cmakelists.txt gemfile rakefile')
+);
 
-export const SHELL_DOTFILES = new Set<string>([
-	'.bashrc',
-	'.bash_profile',
-	'.bash_login',
-	'.bash_logout',
-	'.profile',
-	'.zshrc',
-	'.zprofile',
-	'.zshenv',
-	'.zlogin',
-	'.zlogout',
-	'.kshrc',
-	'.cshrc',
-	'.tcshrc'
-]);
+export const SHELL_DOTFILES = new Set<string>(
+	words(
+		'.bashrc .bash_profile .bash_login .bash_logout .profile .zshrc .zprofile .zshenv .zlogin .zlogout .kshrc .cshrc .tcshrc'
+	)
+);
 
 export const DOTFILE_LANGUAGE_MAP: Record<string, string> = {
 	'.env': 'dotenv',
@@ -213,6 +129,87 @@ export function canPreview(filename: string): boolean {
 	return getPreviewType(filename) !== 'unsupported';
 }
 
+const TYPE_DESCRIPTIONS: Record<string, string> = {
+	pdf: 'PDF Document',
+	txt: 'Text File',
+	rtf: 'Rich Text',
+	odt: 'OpenDocument Text',
+	ott: 'OpenDocument Template',
+	ods: 'OpenDocument Spreadsheet',
+	ots: 'OpenDocument Spreadsheet Template',
+	odp: 'OpenDocument Presentation',
+	otp: 'OpenDocument Presentation Template',
+	ipynb: 'Jupyter Notebook',
+	bmp: 'Bitmap Image',
+	webp: 'WebP Image',
+	ico: 'Icon File',
+	mov: 'QuickTime Video',
+	flv: 'Flash Video',
+	webm: 'WebM Video',
+	opus: 'Opus Audio',
+	'7z': '7-Zip Archive',
+	gz: 'GZip Archive',
+	bz2: 'BZip2 Archive',
+	js: 'JavaScript',
+	ts: 'TypeScript',
+	jsx: 'React JSX',
+	tsx: 'React TSX',
+	py: 'Python',
+	java: 'Java',
+	c: 'C Source',
+	cpp: 'C++ Source',
+	h: 'C Header',
+	hpp: 'C++ Header',
+	cs: 'C#',
+	go: 'Go',
+	rs: 'Rust',
+	rb: 'Ruby',
+	php: 'PHP',
+	swift: 'Swift',
+	kt: 'Kotlin',
+	scala: 'Scala',
+	sass: 'Sass',
+	less: 'Less',
+	env: 'Environment File',
+	exe: 'Windows Executable',
+	msi: 'Windows Installer',
+	dmg: 'macOS Disk Image',
+	deb: 'Debian Package',
+	rpm: 'RPM Package',
+	sh: 'Shell Script',
+	bat: 'Batch File',
+	ps1: 'PowerShell',
+	log: 'Log File',
+	md: 'Markdown',
+	lock: 'Lock File'
+};
+for (const [label, list] of [
+	['Word Document', 'doc docx docm'],
+	['Word Template', 'dot dotx dotm'],
+	['Excel Spreadsheet', 'xls xlsx xlsm xlsb'],
+	['Excel Template', 'xlt xltx xltm'],
+	['PowerPoint', 'ppt pptx pptm'],
+	['PowerPoint Template', 'pot potx potm'],
+	['PowerPoint Slideshow', 'pps ppsx ppsm'],
+	['JPEG Image', 'jpg jpeg'],
+	['TIFF Image', 'tiff tif'],
+	['HTML', 'html htm'],
+	['YAML', 'yaml yml'],
+	['Config File', 'ini conf cfg'],
+	['Disk Image', 'iso img']
+] as const) {
+	for (const ext of words(list)) TYPE_DESCRIPTIONS[ext] = label;
+}
+for (const [suffix, list] of [
+	[' Image', 'png gif svg raw avif'],
+	[' Video', 'mp4 mkv avi wmv m4v ogv'],
+	[' Audio', 'mp3 wav flac aac ogg wma m4a'],
+	[' Archive', 'zip rar tar xz'],
+	['', 'css scss json xml csv sql toml']
+] as const) {
+	for (const ext of words(list)) TYPE_DESCRIPTIONS[ext] = ext.toUpperCase() + suffix;
+}
+
 /**
  * Get a file type description based on extension
  */
@@ -225,137 +222,7 @@ export function getFileTypeDescription(filename: string): string {
 	if (isSingleDotfile(lowerName)) return 'Dotfile';
 	if (!ext) return SPECIAL_CODE_FILENAMES.has(lowerName) ? 'Code File' : 'File';
 
-	const typeMap: Record<string, string> = {
-		// Documents
-		pdf: 'PDF Document',
-		doc: 'Word Document',
-		docx: 'Word Document',
-		docm: 'Word Document',
-		dot: 'Word Template',
-		dotx: 'Word Template',
-		dotm: 'Word Template',
-		xls: 'Excel Spreadsheet',
-		xlsx: 'Excel Spreadsheet',
-		xlsm: 'Excel Spreadsheet',
-		xlsb: 'Excel Spreadsheet',
-		xlt: 'Excel Template',
-		xltx: 'Excel Template',
-		xltm: 'Excel Template',
-		ppt: 'PowerPoint',
-		pptx: 'PowerPoint',
-		pptm: 'PowerPoint',
-		pot: 'PowerPoint Template',
-		potx: 'PowerPoint Template',
-		potm: 'PowerPoint Template',
-		pps: 'PowerPoint Slideshow',
-		ppsx: 'PowerPoint Slideshow',
-		ppsm: 'PowerPoint Slideshow',
-		txt: 'Text File',
-		rtf: 'Rich Text',
-		odt: 'OpenDocument Text',
-		ott: 'OpenDocument Template',
-		ods: 'OpenDocument Spreadsheet',
-		ots: 'OpenDocument Spreadsheet Template',
-		odp: 'OpenDocument Presentation',
-		otp: 'OpenDocument Presentation Template',
-		ipynb: 'Jupyter Notebook',
-		// Images
-		jpg: 'JPEG Image',
-		jpeg: 'JPEG Image',
-		png: 'PNG Image',
-		gif: 'GIF Image',
-		bmp: 'Bitmap Image',
-		svg: 'SVG Image',
-		webp: 'WebP Image',
-		ico: 'Icon File',
-		tiff: 'TIFF Image',
-		tif: 'TIFF Image',
-		raw: 'RAW Image',
-		avif: 'AVIF Image',
-		// Video
-		mp4: 'MP4 Video',
-		mkv: 'MKV Video',
-		avi: 'AVI Video',
-		mov: 'QuickTime Video',
-		wmv: 'WMV Video',
-		flv: 'Flash Video',
-		webm: 'WebM Video',
-		m4v: 'M4V Video',
-		ogv: 'OGV Video',
-		// Audio
-		mp3: 'MP3 Audio',
-		wav: 'WAV Audio',
-		flac: 'FLAC Audio',
-		aac: 'AAC Audio',
-		ogg: 'OGG Audio',
-		wma: 'WMA Audio',
-		m4a: 'M4A Audio',
-		opus: 'Opus Audio',
-		// Archives
-		zip: 'ZIP Archive',
-		rar: 'RAR Archive',
-		'7z': '7-Zip Archive',
-		tar: 'TAR Archive',
-		gz: 'GZip Archive',
-		bz2: 'BZip2 Archive',
-		xz: 'XZ Archive',
-		// Code
-		js: 'JavaScript',
-		ts: 'TypeScript',
-		jsx: 'React JSX',
-		tsx: 'React TSX',
-		py: 'Python',
-		java: 'Java',
-		c: 'C Source',
-		cpp: 'C++ Source',
-		h: 'C Header',
-		hpp: 'C++ Header',
-		cs: 'C#',
-		go: 'Go',
-		rs: 'Rust',
-		rb: 'Ruby',
-		php: 'PHP',
-		swift: 'Swift',
-		kt: 'Kotlin',
-		scala: 'Scala',
-		// Web
-		html: 'HTML',
-		htm: 'HTML',
-		css: 'CSS',
-		scss: 'SCSS',
-		sass: 'Sass',
-		less: 'Less',
-		// Data
-		json: 'JSON',
-		xml: 'XML',
-		yaml: 'YAML',
-		yml: 'YAML',
-		csv: 'CSV',
-		sql: 'SQL',
-		toml: 'TOML',
-		// Config
-		ini: 'Config File',
-		conf: 'Config File',
-		cfg: 'Config File',
-		env: 'Environment File',
-		// Executables
-		exe: 'Windows Executable',
-		msi: 'Windows Installer',
-		dmg: 'macOS Disk Image',
-		deb: 'Debian Package',
-		rpm: 'RPM Package',
-		sh: 'Shell Script',
-		bat: 'Batch File',
-		ps1: 'PowerShell',
-		// Other
-		iso: 'Disk Image',
-		img: 'Disk Image',
-		log: 'Log File',
-		md: 'Markdown',
-		lock: 'Lock File'
-	};
-
-	return typeMap[ext] || `${ext.toUpperCase()} File`;
+	return TYPE_DESCRIPTIONS[ext] || `${ext.toUpperCase()} File`;
 }
 
 const CODE_TINT = '#60a5fa';

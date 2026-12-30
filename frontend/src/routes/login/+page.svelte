@@ -1,19 +1,17 @@
 <script lang="ts">
-	import { getLoadedLogin, preloadLogin } from '#lib/auth/loginLoader.js';
+	import type { LoadedLogin } from '#lib/auth/loginLoader.js';
 
-	const initial = getLoadedLogin();
-	let loaded = $state(initial);
+	let loaded = $state<LoadedLogin | null>(null);
 	let failed = $state(false);
 
-	if (!initial) {
-		void preloadLogin()
-			.then((result) => {
-				loaded = result;
-			})
-			.catch(() => {
-				failed = true;
-			});
-	}
+	void import('#lib/auth/loginLoader.js')
+		.then(({ getLoadedLogin, preloadLogin }) => getLoadedLogin() ?? preloadLogin())
+		.then((result) => {
+			loaded = result;
+		})
+		.catch(() => {
+			failed = true;
+		});
 </script>
 
 <svelte:head>

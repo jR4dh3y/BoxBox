@@ -77,6 +77,9 @@
 				<Copy size={14} />{pairing.copied ? 'Copied' : 'Copy code'}
 			</Button>
 		</div>
+		{#if pairing.error}
+			<p class="m-0 text-xs text-danger" role="alert">{pairing.error}</p>
+		{/if}
 	{:else if pairing.state.kind === 'paired'}
 		<div class="flex flex-wrap items-center justify-between gap-3" role="status">
 			<span class="flex items-center gap-2 text-sm text-text-primary">
