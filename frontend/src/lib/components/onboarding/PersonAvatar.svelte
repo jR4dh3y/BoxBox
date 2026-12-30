@@ -1,3 +1,8 @@
+<script module lang="ts">
+	let nextAvatarId = 0;
+	const createAvatarId = () => `av-${++nextAvatarId}`;
+</script>
+
 <script lang="ts">
 	import { avatarFor } from '#lib/onboarding/avatar.js';
 	import AvatarCritters from './AvatarCritters.svelte';
@@ -10,7 +15,7 @@
 		size = 36
 	}: { name: string; avatar?: string; photo?: string; size?: number } = $props();
 	const face = $derived(avatarFor(name, avatar));
-	const id = $props.id();
+	const id = createAvatarId();
 </script>
 
 {#if photo}

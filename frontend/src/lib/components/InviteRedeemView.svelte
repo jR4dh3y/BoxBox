@@ -149,7 +149,7 @@
 				<form onsubmit={handleRedeem}>
 					<ProfileCover name={username} {avatar} centered />
 					<div class="pb-4">
-						<div class="max-h-28 overflow-y-auto py-0.5">
+						<div class="py-0.5">
 							<AvatarPickerGrid
 								selected={avatar}
 								size={34}

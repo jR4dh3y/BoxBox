@@ -1,5 +1,5 @@
 <script lang="ts">
-	import { tick } from 'svelte';
+	import { tick, untrack } from 'svelte';
 	import { Pencil } from 'lucide-svelte';
 	import type { SetupErrorField, SetupFieldError } from '#lib/api/setup.js';
 	import { avatarFor } from '#lib/onboarding/avatar.js';
@@ -57,7 +57,7 @@
 
 	$effect(() => {
 		if (!shakeSeq || !error) return;
-		if (pickingAvatar) pickingAvatar = false;
+		if (untrack(() => pickingAvatar)) pickingAvatar = false;
 		const target =
 			error.field === 'username'
 				? usernameEl

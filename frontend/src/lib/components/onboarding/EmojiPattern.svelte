@@ -33,6 +33,8 @@
 		['❤️', Heart],
 		['🎵', Music]
 	]);
+	let nextPatternId = 0;
+	const createPatternId = () => `ep-${++nextPatternId}`;
 </script>
 
 <script lang="ts">
@@ -40,7 +42,7 @@
 	import type { EmojiCover } from '#lib/api/profile.js';
 
 	let { cover, thumbnail = false }: { cover: EmojiCover; thumbnail?: boolean } = $props();
-	const id = $props.id();
+	const id = createPatternId();
 	const tile = $derived(patternTile(cover));
 </script>
 

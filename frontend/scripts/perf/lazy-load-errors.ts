@@ -47,7 +47,7 @@ const cases: LoadCase[] = [
 		path: '/browse?path=perf',
 		enter: async (page) => {
 			await openSection(page, 'Appearance');
-			await page.getByRole('button', { name: 'Choose', exact: true }).click();
+			await page.getByRole('button', { name: 'Choose wallpaper', exact: true }).click();
 		},
 		ready: (page) => page.getByRole('button', { name: /This Server/ }).waitFor()
 	},
