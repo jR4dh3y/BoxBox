@@ -1,5 +1,6 @@
 //! File-manager operations backed by a native filesystem, a remote BoxBox
-//! HTTP server, or a Google Drive reached directly from this device.
+//! HTTP server, or a Google Drive reached directly from this device, through
+//! Google's API or through rclone.
 
 use std::path::{Path, PathBuf};
 
@@ -251,7 +252,8 @@ pub enum ProviderId {
     Local,
     /// A BoxBox server by its credential-free URL; empty when the URL is invalid.
     Server { url: String },
-    /// A Google Drive connection by its saved id.
+    /// A Google Drive connection by its saved id: an account signed in here,
+    /// or an rclone remote used as a location.
     GoogleDrive { connection: String },
 }
 
@@ -268,11 +270,14 @@ impl ProviderId {
 }
 
 /// Whether `error` says the provider stopped serving this computer: Google
-/// refused its sign-in, or the account was disconnected. Nothing after it
-/// can work, so a transfer ends rather than asking about each item.
-/// A download cut off part way carries it inside its read error.
+/// refused its sign-in, the account was disconnected, or the rclone
+/// location was removed. Nothing after it can work, so a transfer ends
+/// rather than asking about each item. A download cut off part way carries
+/// it inside its read error.
 pub fn stopped(error: &anyhow::Error) -> bool {
-    let ended = |cause: &(dyn std::error::Error + 'static)| cause.is::<crate::google::Refused>() || cause.is::<crate::google::Disconnected>();
+    let ended = |cause: &(dyn std::error::Error + 'static)| {
+        cause.is::<crate::google::Refused>() || cause.is::<crate::google::Disconnected>() || cause.is::<crate::rclone::Removed>()
+    };
     error.chain().any(|cause| ended(cause) || cause.downcast_ref::<std::io::Error>().and_then(std::io::Error::get_ref).is_some_and(|inner| ended(inner)))
 }
 
@@ -351,6 +356,14 @@ impl Api {
         }
     }
 
+    /// A Google Drive remote of rclone's, read through `engine`; its top is
+    /// called after the remote.
+    pub(crate) fn rclone_drive(connection: String, remote: String, engine: Box<dyn DriveEngine>) -> Self {
+        Self {
+            provider: Provider::Drive(DriveApi::new(connection, format!("rclone remote “{remote}”"), engine).with_top(remote)),
+        }
+    }
+
     pub fn is_local(&self) -> bool {
         matches!(&self.provider, Provider::Local(_))
     }
@@ -367,8 +380,11 @@ impl Api {
         match &self.provider {
             Provider::Local(_) => Capabilities { writable: true, trash: true, shares: false, thumbnails: true, download: true, search: true, filters: false, unique_names: true },
             Provider::Remote(_) => Capabilities { writable: true, trash: false, shares: true, thumbnails: true, download: true, search: true, filters: false, unique_names: true },
-            // Read-only: files are looked at, copied out and found by Drive's own search, nothing is changed.
-            Provider::Drive(_) => Capabilities { writable: false, trash: false, shares: false, thumbnails: true, download: true, search: true, filters: true, unique_names: false },
+            // Read-only: files are looked at, copied out and, where the engine can, found by Drive's own search; nothing is changed.
+            Provider::Drive(drive) => {
+                let offers = drive.offers();
+                Capabilities { writable: false, trash: false, shares: false, thumbnails: offers.thumbnails, download: true, search: offers.search, filters: offers.search, unique_names: false }
+            }
         }
     }
 
@@ -1213,11 +1229,14 @@ mod tests {
         fn quota(&self) -> Result<drive::Quota> {
             anyhow::bail!("offline")
         }
-        fn open(&self, _: &str, _: Option<&str>) -> Result<Box<dyn std::io::Read + Send>> {
+        fn open(&self, _: &str, _: Option<&str>, _: &std::path::Path) -> Result<drive::Bytes> {
             anyhow::bail!("offline")
         }
         fn thumbnail(&self, _: &str, _: u32) -> Result<Vec<u8>> {
             anyhow::bail!("offline")
+        }
+        fn offers(&self) -> drive::Offers {
+            drive::Offers { thumbnails: true, search: true }
         }
     }
 

@@ -391,12 +391,15 @@ impl crate::api::drive::DriveEngine for Arc<Nested> {
     fn quota(&self) -> anyhow::Result<crate::api::drive::Quota> {
         Ok(crate::api::drive::Quota { limit: None, usage: 0 })
     }
-    fn open(&self, id: &str, export: Option<&str>) -> anyhow::Result<Box<dyn std::io::Read + Send>> {
+    fn open(&self, id: &str, export: Option<&str>, _: &std::path::Path) -> anyhow::Result<crate::api::drive::Bytes> {
         anyhow::ensure!(id == "after" && export.is_none(), "only after.txt has bytes");
-        Ok(Box::new(&b"after"[..]))
+        Ok(crate::api::drive::Bytes::Stream(Box::new(&b"after"[..])))
     }
     fn thumbnail(&self, _: &str, _: u32) -> anyhow::Result<Vec<u8>> {
         anyhow::bail!("no thumbnails")
+    }
+    fn offers(&self) -> crate::api::drive::Offers {
+        crate::api::drive::Offers { thumbnails: false, search: false }
     }
     fn shared_with_me(&self) -> anyhow::Result<Vec<crate::api::drive::DriveFile>> {
         Ok(Vec::new())
@@ -481,15 +484,18 @@ impl crate::api::drive::DriveEngine for Arc<Exporting> {
     fn quota(&self) -> anyhow::Result<crate::api::drive::Quota> {
         Ok(crate::api::drive::Quota { limit: None, usage: 0 })
     }
-    fn open(&self, id: &str, export: Option<&str>) -> anyhow::Result<Box<dyn std::io::Read + Send>> {
+    fn open(&self, id: &str, export: Option<&str>, _: &std::path::Path) -> anyhow::Result<crate::api::drive::Bytes> {
         match (id, export) {
-            ("small", None) => Ok(Box::new(&b"small"[..])),
-            ("plan", Some(_)) => Ok(Box::new(Sampled { engine: self.clone(), left: EXPORTED })),
+            ("small", None) => Ok(crate::api::drive::Bytes::Stream(Box::new(&b"small"[..]))),
+            ("plan", Some(_)) => Ok(crate::api::drive::Bytes::Stream(Box::new(Sampled { engine: self.clone(), left: EXPORTED }))),
             _ => anyhow::bail!("{id} has no such bytes"),
         }
     }
     fn thumbnail(&self, _: &str, _: u32) -> anyhow::Result<Vec<u8>> {
         anyhow::bail!("no thumbnails")
+    }
+    fn offers(&self) -> crate::api::drive::Offers {
+        crate::api::drive::Offers { thumbnails: false, search: false }
     }
     fn shared_with_me(&self) -> anyhow::Result<Vec<crate::api::drive::DriveFile>> {
         Ok(Vec::new())

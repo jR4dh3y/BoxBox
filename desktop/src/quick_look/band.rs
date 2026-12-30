@@ -95,14 +95,14 @@ const SEEK_MIN: f32 = 80.;
 const VOLUME_WIDTH: f32 = 72.;
 
 /// What Open does: a folder opens here, a file in its app, and one that
-/// gives no bytes on its provider's website.
-fn open_label(subject: &super::Subject) -> &'static str {
+/// gives no bytes on its provider's website, when it has one there.
+fn open_label(subject: &super::Subject) -> Option<&'static str> {
     if subject.item.is_dir {
-        "Open"
+        Some("Open")
     } else if subject.api.representation(&subject.item, crate::api::Purpose::Copy).unavailable().is_some() {
-        "Open in Google Drive"
+        subject.api.web_link(&subject.item.path).map(|_| "Open in Google Drive")
     } else {
-        "Open in App"
+        Some("Open in App")
     }
 }
 
@@ -199,7 +199,7 @@ impl QuickLook {
             .items_center()
             .justify_end()
             .gap(px(10.))
-            .child(glass_button("quick-look-open", GlassFace::Words(open_label(&self.subject)), true).on_click(|_, window, cx| window.dispatch_action(OpenInApp.boxed_clone(), cx)))
+            .children(open_label(&self.subject).map(|label| glass_button("quick-look-open", GlassFace::Words(label), true).on_click(|_, window, cx| window.dispatch_action(OpenInApp.boxed_clone(), cx))))
             .child(glass_button("quick-look-close", GlassFace::Glyph("x"), true).on_click(|_, window, cx| window.dispatch_action(Close.boxed_clone(), cx)));
         div()
             .flex_none()

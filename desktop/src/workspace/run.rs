@@ -44,10 +44,15 @@ impl Workspace {
     }
 
     /// Opens an item on its provider's website, as Open in Google Drive does.
+    /// A provider that gives no web address, such as rclone, says why the
+    /// item does not open here instead.
     pub(crate) fn open_on_web(&mut self, api: &crate::api::Api, item: &FileInfo, cx: &mut Context<Self>) {
         match api.web_link(&item.path) {
             Some(link) => cx.open_url(&link),
-            None => self.report(Err(format!("“{}” has no web address to open", item.name)), cx),
+            None => {
+                let reason = api.representation(item, crate::api::Purpose::Copy).unavailable().map_or_else(|| "it has no web address to open".to_string(), |reason| reason.to_string());
+                self.report(Err(format!("“{}”: {reason}", item.name)), cx);
+            }
         }
     }
 

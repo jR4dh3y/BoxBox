@@ -1,18 +1,22 @@
-//! Settings → Connections → Google Drive: signing in with BoxBox's own Google
-//! client or, under Advanced, the user's own; the accounts signed in on this
-//! computer; and disconnecting one.
+//! Settings → Connections → Google Drive: the Google Drives rclone on this
+//! computer already has, signing in with BoxBox's own Google client or, under
+//! Advanced, the user's own; the accounts and rclone locations on this
+//! computer; and disconnecting or removing one.
 
 use gpui::{div, prelude::*, px, AnyElement, Context, Window};
 
 use super::{icon, SettingsField, TextScale};
 use crate::components::{Button, ButtonVariant};
 use crate::google::Client;
-use crate::settings_state::{GoogleSignIn, SettingsDialog};
+use crate::rclone::detect::Found;
+use crate::settings_state::{GoogleSignIn, RcloneLocation, SettingsDialog};
 use crate::theme::*;
 use crate::workspace::google_drive::{DriveState, DIRECT_LABEL, DIRECT_ROUTE};
+use crate::workspace::rclone_drives::{self, RcloneState};
 use crate::workspace::Workspace;
 
 const PROMISE: &str = "BoxBox can view and download your Drive files. Your Google sign-in stays on this computer.";
+const THROUGH_RCLONE: &str = "Opens through rclone on this computer. Nothing in rclone changes.";
 
 impl Workspace {
     /// The section: a button to add an account, then a row per account.
@@ -57,7 +61,8 @@ impl Workspace {
                         })),
                 )
         });
-        let rows: Vec<_> = rows.collect();
+        let mut rows: Vec<_> = rows.map(IntoElement::into_any_element).collect();
+        rows.extend(self.desktop_settings.rclone_drives.clone().into_iter().map(|location| self.render_rclone_location(location, cx).into_any_element()));
         div()
             .flex()
             .flex_col()
@@ -72,6 +77,91 @@ impl Workspace {
                     .child(self.settings_button("google-add".into(), "Add Google Drive".into(), true, cx, |this, cx| this.open_google_sign_in(None, cx))),
             )
             .children(rows)
+    }
+
+    /// A row for an rclone remote used as a location: Open, and Remove from BoxBox.
+    fn render_rclone_location(&self, location: RcloneLocation, cx: &mut Context<Self>) -> impl IntoElement {
+        let status = match self.rclone.state(&location.id) {
+            Some(RcloneState::Ready { .. }) => DIRECT_ROUTE.to_string(),
+            Some(RcloneState::Connecting) | None => "Connecting…".to_string(),
+            Some(RcloneState::Missing(reason)) => reason.clone(),
+            Some(RcloneState::Offline(reason)) => format!("Can’t reach Google: {reason}"),
+        };
+        let (open_id, remove_id) = (format!("rclone-open-{}", location.id), format!("rclone-remove-{}", location.id));
+        let (opened, leaving) = (location.clone(), location.clone());
+        div()
+            .w_full()
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap(px(10.))
+            .py(px(8.))
+            .border_b_1()
+            .border_color(c(BORDER_SECONDARY))
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .flex_1()
+                    .min_w_0()
+                    .child(div().text_13().text_color(c(TEXT_PRIMARY)).truncate().child(rclone_drives::label(&location.remote)))
+                    .child(div().text_xs_tw().text_color(c(TEXT_SECONDARY)).truncate().child(rclone_drives::THROUGH))
+                    .child(div().text_xs_tw().text_color(c(TEXT_MUTED)).truncate().child(status)),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(5.))
+                    .child(self.settings_button(open_id, "Open".into(), true, cx, move |this, cx| this.open_rclone_drive(opened.clone(), cx)))
+                    .child(self.settings_button(remove_id, "Remove from BoxBox".into(), true, cx, move |this, cx| {
+                        this.settings_panel.dialog = Some(SettingsDialog::RemoveRcloneDrive { id: leaving.id.clone(), remote: leaving.remote.clone() });
+                        cx.notify();
+                    })),
+            )
+    }
+
+    /// "Already connected on this computer": each Google Drive remote rclone
+    /// has that is not a location yet, with Use. Nothing shows without one,
+    /// so someone without rclone never sees it.
+    fn render_rclone_remotes(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let note = |text: &'static str| div().text_xs_tw().text_color(c(TEXT_MUTED)).child(text);
+        let rows: Vec<AnyElement> = match self.rclone.found()? {
+            Found::Nothing => return None,
+            // Encrypted: BoxBox asks for no password, so it only says why there is nothing.
+            Found::Locked => vec![note("rclone on this computer keeps its settings locked with a password, so BoxBox can’t use its connections.").into_any_element()],
+            Found::Remotes(_) => {
+                let offered = self.rclone.offered(&self.desktop_settings.rclone_drives);
+                if offered.is_empty() {
+                    return None;
+                }
+                let rows = offered.into_iter().enumerate().map(|(index, remote)| {
+                    let name = remote.name.clone();
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap(px(10.))
+                        .child(div().flex_1().min_w_0().truncate().text_13().text_color(c(TEXT_PRIMARY)).child(name.clone()))
+                        .child(self.settings_button(format!("rclone-use-{index}"), format!("Use {name}"), true, cx, move |this, cx| this.use_rclone_remote(remote.clone(), cx)))
+                        .into_any_element()
+                });
+                rows.chain(std::iter::once(note(THROUGH_RCLONE).into_any_element())).collect()
+            }
+        };
+        Some(
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(8.))
+                .pb(px(12.))
+                .border_b_1()
+                .border_color(c(BORDER_SECONDARY))
+                .debug_selector(|| "rclone-remotes".into())
+                .child(div().text_13().text_color(c(TEXT_SECONDARY)).child("Already connected on this computer"))
+                .children(rows)
+                .into_any_element(),
+        )
     }
 
     /// The sign-in dialog's body and its confirm button.
@@ -132,6 +222,7 @@ impl Workspace {
             .flex()
             .flex_col()
             .gap(px(12.))
+            .children(self.render_rclone_remotes(cx))
             .when(built_in, |body| body.child(note(PROMISE)))
             .child(fold)
             .children(own)

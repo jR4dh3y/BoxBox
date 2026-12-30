@@ -22,6 +22,7 @@ pub(crate) mod confirm;
 pub(crate) mod devices;
 pub(crate) mod servers;
 pub(crate) mod google_drive;
+pub(crate) mod rclone_drives;
 pub(crate) mod drive_search;
 pub(crate) mod pending_open;
 pub(crate) mod overview;
@@ -381,7 +382,8 @@ pub struct Workspace {
     pub(crate) home: overview::Home,
     pub(crate) servers: servers::Servers,
     pub(crate) google_drives: google_drive::GoogleDrives,
-    /// What each pane opens once a server or Google answers.
+    pub(crate) rclone: rclone_drives::RcloneDrives,
+    /// What each pane opens once a server, Google or rclone answers.
     pub(crate) pending_opens: pending_open::PendingOpens,
     /// The toolbar Refresh that was pressed last, while its icon turns.
     pub(crate) refreshing: Option<refreshing::Refreshing>,
@@ -589,6 +591,7 @@ impl Workspace {
             home: overview::Home::new(api.clone()),
             servers: Default::default(),
             google_drives: Default::default(),
+            rclone: Default::default(),
             pending_opens: Default::default(),
             refreshing: None,
             last_location,
@@ -707,6 +710,7 @@ impl Workspace {
         workspace.load_special_folders(cx);
         workspace.connect_servers(cx);
         workspace.connect_google_drives(cx);
+        workspace.connect_rclone_drives(cx);
         workspace.watch_trash(cx);
         workspace.load_bookmarks(cx);
         #[cfg(target_os = "linux")]
@@ -1164,7 +1168,7 @@ impl Workspace {
 
     /// Opens `path` on `api` in a pane, moving it to that provider if it is another.
     pub(crate) fn navigate_to(&mut self, target: PaneTarget, api: Arc<Api>, path: String, cx: &mut Context<Self>) {
-        // Going somewhere drops what the pane still waited for a server or Google to open.
+        // Going somewhere drops what the pane still waited for a server, Google or rclone to open.
         self.pending_opens.forget(target);
         self.trash_open = false;
         self.trash_error = None;
@@ -1228,9 +1232,10 @@ impl Workspace {
             self.folder_looks.invalidate_paths();
             if self.pane().is_at_root() {
                 self.load_drives(target, cx);
-                // The Overview lists every server's drives and every Google account's space too.
+                // The Overview lists every server's drives and every Google Drive's space too.
                 self.refresh_servers(cx);
                 self.refresh_google_drives(cx);
+                self.refresh_rclone_drives(cx);
             } else {
                 self.load_pane(target, cx);
                 self.refresh_labels(target, cx);
@@ -1864,5 +1869,7 @@ mod google_drive_test;
 mod drive_search_test;
 #[cfg(all(test, target_os = "linux"))]
 mod google_drive_files_test;
+#[cfg(all(test, target_os = "linux"))]
+mod rclone_drives_test;
 #[cfg(all(test, target_os = "linux"))]
 mod release_check_test;

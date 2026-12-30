@@ -1552,11 +1552,14 @@ mod tests {
         fn quota(&self) -> anyhow::Result<crate::api::drive::Quota> {
             anyhow::bail!("offline")
         }
-        fn open(&self, _: &str, _: Option<&str>) -> anyhow::Result<Box<dyn std::io::Read + Send>> {
+        fn open(&self, _: &str, _: Option<&str>, _: &std::path::Path) -> anyhow::Result<crate::api::drive::Bytes> {
             anyhow::bail!("offline")
         }
         fn thumbnail(&self, _: &str, _: u32) -> anyhow::Result<Vec<u8>> {
             anyhow::bail!("offline")
+        }
+        fn offers(&self) -> crate::api::drive::Offers {
+            crate::api::drive::Offers { thumbnails: true, search: true }
         }
     }
 
