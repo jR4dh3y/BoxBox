@@ -17,6 +17,7 @@ use crate::api::{Api, DriveStats, ProviderId};
 use crate::google::oauth;
 use crate::google::session::{Credentials, Session};
 use crate::google::{Client, Endpoints, Refused};
+use crate::rclone::detect::Remote;
 use crate::secrets::Owner;
 use crate::settings_state::{DriveConnection, GoogleSignIn, SettingsDialog, SignInCancel};
 use crate::workspace::pending_open::PendingOpen;
@@ -165,6 +166,12 @@ impl GoogleDrives {
         !self.refreshing.is_empty() || self.states.values().any(|state| matches!(state, DriveState::Connecting(_)))
     }
 
+    /// Whether Connect Google Drive is offered outside Settings: a person can
+    /// finish it with clicks alone, because this build has BoxBox's own
+    /// client or rclone on this computer has `remotes` not in BoxBox yet.
+    pub fn connect_offered(&self, remotes: &[Remote]) -> bool {
+        self.config.built_in.is_some() || !remotes.is_empty()
+    }
     /// An account's sign-in, made on first use. It tells the window when
     /// Google stops accepting it.
     fn session(&mut self, id: &str) -> Arc<Session> {

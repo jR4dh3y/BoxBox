@@ -24,9 +24,15 @@ impl Drop for Fixture {
 /// A workspace on a fresh folder holding `files` (names ending in `/` are folders),
 /// opened at its root.
 pub(super) fn open<'a>(cx: &'a mut TestAppContext, files: &[&str]) -> (Entity<Workspace>, &'a mut VisualTestContext, Fixture) {
+    open_on(cx, files, TestConfig::new)
+}
+
+/// `open` on the settings `profile` starts with: `TestConfig::fresh` is a
+/// first launch.
+pub(super) fn open_on<'a>(cx: &'a mut TestAppContext, files: &[&str], profile: fn(PathBuf) -> TestConfig) -> (Entity<Workspace>, &'a mut VisualTestContext, Fixture) {
     let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
     let root = std::env::temp_dir().join(format!("boxbox-features-{}-{stamp}", std::process::id()));
-    let config = TestConfig::new(root.with_extension("config"));
+    let config = profile(root.with_extension("config"));
     for file in files {
         let path = root.join(file);
         if file.ends_with('/') {

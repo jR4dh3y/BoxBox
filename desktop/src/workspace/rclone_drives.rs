@@ -33,8 +33,9 @@ pub(crate) enum RcloneState {
     Offline(String),
 }
 
-/// How long after launch saved locations connect: past the first frames.
-const AFTER_LAUNCH: std::time::Duration = std::time::Duration::from_secs(1);
+/// How long after launch saved locations connect, and the first launch's
+/// card looks for rclone: past the first frames.
+pub(crate) const AFTER_LAUNCH: std::time::Duration = std::time::Duration::from_secs(1);
 
 /// How rclone is found: on this computer, or a test's fake.
 pub(crate) type Finder = Arc<dyn Fn() -> Option<Box<dyn Launch>> + Send + Sync>;

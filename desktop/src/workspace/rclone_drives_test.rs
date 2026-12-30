@@ -29,12 +29,12 @@ use crate::transfer::server_moves_test::{Behaviour, FakeServer as BoxBoxServer};
 const READS: [&str; 10] = ["core/pid", "core/version", "config/providers", "config/listremotes", "config/get", "operations/list", "operations/about", "backend/command", "job/status", "job/stop"];
 
 /// The window finds `rclone` where it would look for the real one.
-fn find(view: &Entity<Workspace>, cx: &mut VisualTestContext, rclone: &FakeRclone) {
+pub(super) fn find(view: &Entity<Workspace>, cx: &mut VisualTestContext, rclone: &FakeRclone) {
     let rclone = rclone.clone();
     view.update(cx, |workspace, _| workspace.rclone.finder = Arc::new(move || Some(rclone.launcher())));
 }
 
-fn wait_for(view: &Entity<Workspace>, cx: &mut VisualTestContext, what: &str, done: impl Fn(&Workspace) -> bool) {
+pub(super) fn wait_for(view: &Entity<Workspace>, cx: &mut VisualTestContext, what: &str, done: impl Fn(&Workspace) -> bool) {
     let deadline = Instant::now() + Duration::from_secs(10);
     loop {
         settle(cx);

@@ -663,13 +663,7 @@ impl Workspace {
                         "Add server".to_string(),
                         true,
                         cx,
-                        |this, cx| {
-                            this.open_settings_dialog(
-                                SettingsDialog::EditConnection { index: None },
-                                &[(SettingsField::First, String::new()), (SettingsField::Second, String::new()), (SettingsField::Code, String::new())],
-                                cx,
-                            );
-                        },
+                        |this, cx| this.open_add_server(cx),
                     )),
             )
             .child(local)
