@@ -408,6 +408,13 @@ impl Pane {
         self.moved_from(&previous.api)
     }
 
+    /// Drops the places `gone` picks from both histories, as for a provider
+    /// that was disconnected.
+    pub fn forget_places(&mut self, gone: impl Fn(&Place) -> bool) {
+        self.back.retain(|place| !gone(place));
+        self.forward.retain(|place| !gone(place));
+    }
+
     /// Shows the Overview in place of the folder the pane started on, keeping no
     /// history: for a remembered start folder that is gone.
     pub fn start_on_overview(&mut self) {

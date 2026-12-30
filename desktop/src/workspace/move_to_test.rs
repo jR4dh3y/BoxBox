@@ -13,7 +13,7 @@ use super::parity_test::click;
 use super::servers::ServerState;
 use super::Workspace;
 use crate::api::Api;
-use crate::settings_state::SavedConnection;
+use crate::settings_state::ServerConnection;
 use crate::transfer::server_moves_test::{Behaviour, FakeServer};
 
 /// Pairs the window with `server`, whose one drive is `media`.
@@ -21,7 +21,7 @@ fn pair(view: &Entity<Workspace>, cx: &mut VisualTestContext, server: &FakeServe
     let api = server.api();
     let drive = crate::api::DriveStats { name: "media".into(), label: None, device: None, fs_type: None, total_bytes: 100, free_bytes: 60, used_bytes: 40, used_pct: 40., read_only: false };
     view.update(cx, |workspace, cx| {
-        workspace.desktop_settings.connections.push(SavedConnection { id: "nas".into(), name: "nas".into(), url: server.url.clone() });
+        workspace.desktop_settings.connections.push(ServerConnection { id: "nas".into(), name: "nas".into(), url: server.url.clone() });
         workspace.servers.set("nas", ServerState::Ready { api: api.clone(), drives: vec![drive] });
         cx.notify();
     });

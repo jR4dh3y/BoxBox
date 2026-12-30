@@ -155,10 +155,7 @@ impl Workspace {
     }
 }
 
-/// A path is only unique together with the server it is on.
+/// A path is only unique together with the provider it is on.
 fn key(api: &Api, path: &str) -> String {
-    match api.server_url() {
-        Some(url) => format!("{url} {path}"),
-        None => path.to_string(),
-    }
+    api.identity().scoped(path)
 }

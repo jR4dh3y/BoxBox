@@ -9,6 +9,7 @@ use gpui::{
 };
 
 use super::{icon, TextScale};
+use crate::api::Api;
 use crate::pane::Search;
 use crate::theme::*;
 use crate::workspace::operations::PaneTarget;
@@ -65,16 +66,18 @@ fn under(path: &str, root: &str) -> bool {
     path == root || path.strip_prefix(root).is_some_and(|rest| rest.starts_with('/'))
 }
 
-/// `root`, then a crumb for each folder of `rest` below it.
-fn trail(root: Crumb, rest: &str) -> Vec<Crumb> {
+/// `root`, then a crumb for each folder of `rest` below it, named as `api` names it.
+fn trail(api: &Api, root: Crumb, rest: &str) -> Vec<Crumb> {
     let prefix = root.path.clone();
-    trail_segments(vec![root], prefix, rest)
+    trail_segments(api, vec![root], prefix, rest)
 }
 
-fn trail_segments(mut crumbs: Vec<Crumb>, mut prefix: String, rest: &str) -> Vec<Crumb> {
+fn trail_segments(api: &Api, mut crumbs: Vec<Crumb>, mut prefix: String, rest: &str) -> Vec<Crumb> {
     for segment in rest.split('/').filter(|segment| !segment.is_empty()) {
         prefix = if prefix.is_empty() { segment.to_string() } else { format!("{prefix}/{segment}") };
-        crumbs.push(Crumb { label: segment.to_string(), path: prefix.clone() });
+        // A Drive folder's segment is its ID; until a listing names it, the ID shows.
+        let label = api.label(&prefix).unwrap_or_else(|| segment.to_string());
+        crumbs.push(Crumb { label, path: prefix.clone() });
     }
     crumbs
 }
@@ -93,18 +96,19 @@ impl Workspace {
             .filter_map(|volume| Some((self.volume_name(volume).to_string(), pane.api.virtual_path(volume.mount_point()?)?)))
             .filter(|(_, root)| under(path, root))
             .max_by_key(|(_, root)| root.len());
+        let api = &pane.api;
         if let Some((label, root)) = volume {
-            return trail(Crumb { label, path: root.clone() }, &path[root.len()..]);
+            return trail(api, Crumb { label, path: root.clone() }, &path[root.len()..]);
         }
         let Some((label, root)) = self.provider_root(target, path) else {
-            return trail_segments(Vec::new(), String::new(), path);
+            return trail_segments(api, Vec::new(), String::new(), path);
         };
         let above = pane.api.place_parent(&root).and_then(|parent| {
             let (label, holder) = self.provider_root(target, &parent)?;
-            Some(trail(Crumb { label, path: holder.clone() }, &parent[holder.len()..]))
+            Some(trail(api, Crumb { label, path: holder.clone() }, &parent[holder.len()..]))
         });
         let mut crumbs = above.unwrap_or_default();
-        crumbs.extend(trail(Crumb { label, path: root.clone() }, &path[root.len()..]));
+        crumbs.extend(trail(api, Crumb { label, path: root.clone() }, &path[root.len()..]));
         crumbs
     }
 
@@ -559,7 +563,7 @@ impl Workspace {
         let toolbar_width = self.browser_width(window);
         // Trash keeps the toolbar; what does not apply there is greyed out.
         let trash = self.trash_open;
-        let can_add = !pane.is_at_root() && !trash;
+        let can_add = !pane.is_at_root() && !trash && pane.api.capabilities().writable;
         div()
             .flex_none()
             .flex()
@@ -605,7 +609,7 @@ impl Workspace {
                     )),
             )
             .child(self.render_path_bar(target, window, cx))
-            .children((!pane.is_at_root() && !self.trash_open).then(|| self.render_search(target, toolbar_width, window, cx)))
+            .children((!pane.is_at_root() && !self.trash_open && pane.api.capabilities().search).then(|| self.render_search(target, toolbar_width, window, cx)))
             .child(
                 div()
                     .flex()

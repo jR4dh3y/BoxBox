@@ -284,7 +284,7 @@ pub(super) fn drag(cx: &mut VisualTestContext, from: &'static str, to: &'static 
 
 #[gpui::test]
 fn servers_drives_sit_beside_this_computers(cx: &mut TestAppContext) {
-    use crate::settings_state::SavedConnection;
+    use crate::settings_state::ServerConnection;
     use servers::ServerState;
     let (view, cx, _fixture) = open(cx, &["a.txt"]);
     let server = Arc::new(Api::new("http://nas:8080", None));
@@ -300,8 +300,8 @@ fn servers_drives_sit_beside_this_computers(cx: &mut TestAppContext) {
         read_only: false,
     };
     view.update(cx, |workspace, _| {
-        workspace.desktop_settings.connections.push(SavedConnection { id: "nas".into(), name: "nas".into(), url: "http://nas:8080".into() });
-        workspace.desktop_settings.connections.push(SavedConnection { id: "office".into(), name: "office".into(), url: "http://office:8080".into() });
+        workspace.desktop_settings.connections.push(ServerConnection { id: "nas".into(), name: "nas".into(), url: "http://nas:8080".into() });
+        workspace.desktop_settings.connections.push(ServerConnection { id: "office".into(), name: "office".into(), url: "http://office:8080".into() });
         workspace.servers.set("nas", ServerState::Ready { api: server.clone(), drives: vec![drive("media"), drive("backups")] });
         workspace.servers.set("office", ServerState::Offline("cannot reach BoxBox server".into()));
     });
@@ -335,10 +335,10 @@ fn server_drive(name: &str) -> crate::api::DriveStats {
 
 #[gpui::test]
 fn remembered_server_drives_hold_their_places_until_the_server_answers(cx: &mut TestAppContext) {
-    use crate::settings_state::SavedConnection;
+    use crate::settings_state::ServerConnection;
     use servers::ServerState;
     let (view, cx, _fixture) = open(cx, &["a.txt"]);
-    let pico = SavedConnection { id: "pico".into(), name: "pico".into(), url: "http://127.0.0.1:9".into() };
+    let pico = ServerConnection { id: "pico".into(), name: "pico".into(), url: "http://127.0.0.1:9".into() };
     view.update(cx, |workspace, cx| {
         workspace.desktop_settings.connections.push(pico.clone());
         // What the last run saw, as the start-up thread reads it back.
@@ -433,7 +433,7 @@ fn stats_server(bodies: Vec<String>) -> (String, Arc<std::sync::atomic::AtomicUs
 
 #[gpui::test]
 fn refresh_on_the_overview_lists_a_servers_drives_again(cx: &mut TestAppContext) {
-    use crate::settings_state::SavedConnection;
+    use crate::settings_state::ServerConnection;
     use servers::ServerState;
     let (view, cx, _fixture) = open(cx, &["a.txt"]);
     let drive = |name: &str, free: u64| format!(r#"{{"name":"{name}","totalBytes":100,"freeBytes":{free},"usedBytes":{},"usedPct":{}}}"#, 100 - free, 100 - free);
@@ -441,7 +441,7 @@ fn refresh_on_the_overview_lists_a_servers_drives_again(cx: &mut TestAppContext)
     let (url, hits) = stats_server(vec![listed.clone(), listed.clone(), listed]);
     let server = Arc::new(Api::new(&url, None));
     view.update(cx, |workspace, cx| {
-        workspace.desktop_settings.connections.push(SavedConnection { id: "nas".into(), name: "nas".into(), url: url.clone() });
+        workspace.desktop_settings.connections.push(ServerConnection { id: "nas".into(), name: "nas".into(), url: url.clone() });
         workspace.servers.set("nas", ServerState::Ready { api: server.clone(), drives: vec![server_drive("media")] });
         workspace.navigate(String::new(), cx);
     });
@@ -514,10 +514,10 @@ fn refresh_waits_on_everything_it_started(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn leaving_a_server_closes_its_tabs_even_after_it_went_offline(cx: &mut TestAppContext) {
-    use crate::settings_state::SavedConnection;
+    use crate::settings_state::ServerConnection;
     use servers::ServerState;
     let (view, cx, _fixture) = open(cx, &["a.txt"]);
-    let nas = SavedConnection { id: "nas".into(), name: "nas".into(), url: "http://127.0.0.1:9/".into() };
+    let nas = ServerConnection { id: "nas".into(), name: "nas".into(), url: "http://127.0.0.1:9/".into() };
     // The tab holds the `Api` it opened with; the state lost it when a refresh failed.
     let server = Arc::new(Api::new("http://127.0.0.1:9", None));
     view.update(cx, |workspace, cx| {

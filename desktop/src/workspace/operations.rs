@@ -479,6 +479,7 @@ impl Workspace {
             self.connect_location(target, path, cx);
             return;
         }
+        let path = super::location_completion::submitted(&path).to_string();
         if path.contains('\0') || path.split('/').any(|part| part == "..") {
             self.set_operation_error("Enter a valid provider path.", cx);
             return;
@@ -580,6 +581,10 @@ impl Workspace {
             return;
         }
         if mode == ClipboardMode::Cut && !self.ensure_writable(target, cx) {
+            return;
+        }
+        if !api.capabilities().download {
+            self.notify(crate::components::ToastKind::Info, "Items here can be opened, but not copied", cx);
             return;
         }
         self.publish_files(api.clone(), &items, mode, cx);
@@ -763,7 +768,7 @@ impl Workspace {
     ) {
         let requires_confirmation = clipboard.mode == ClipboardMode::Cut
             && clipboard.entries.iter().any(|entry| {
-                !entry.api.is_local() && !same_provider(&entry.api, &destination)
+                !entry.api.capabilities().trash && !same_provider(&entry.api, &destination)
             });
         if requires_confirmation {
             let confirm = Confirm::new(
@@ -835,7 +840,7 @@ impl Workspace {
             return;
         };
         // A move to Trash can be undone from its notice, so only a deletion asks, as in Nautilus and Dolphin.
-        if api.is_local() && !permanent {
+        if api.capabilities().trash && !permanent {
             self.run_delete(target, api, items, false, cx);
             return;
         }
@@ -855,7 +860,7 @@ impl Workspace {
             return;
         }
         let count = items.len();
-        let to_trash = api.is_local() && !permanent;
+        let to_trash = api.capabilities().trash && !permanent;
         let generation = self.begin_operation(if to_trash {
             format!("Moving {count} item(s) to Trash…")
         } else {
@@ -863,7 +868,7 @@ impl Workspace {
         });
         let refresh_api = api.clone();
         cx.spawn(async move |this, cx| {
-            let is_local = api.is_local();
+            let has_trash = api.capabilities().trash;
             let result = cx
                 .background_executor()
                 .spawn(async move {
@@ -890,7 +895,7 @@ impl Workspace {
                     }
                 });
                 this.refresh_provider(refresh_api.clone(), cx);
-                if is_local {
+                if has_trash {
                     this.refresh_trash_state(cx);
                 }
                 if this.pane_by_id(target.0).is_none() && result.is_ok() {
@@ -929,6 +934,10 @@ impl Workspace {
         };
         if items.is_empty() {
             self.set_operation_error("Select at least one item to download.", cx);
+            return;
+        }
+        if !api.capabilities().download {
+            self.notify(crate::components::ToastKind::Info, "Items here can be opened, but not copied", cx);
             return;
         }
         self.operation_status = OperationStatus::Running("Choose a download folder…".into());
@@ -1105,13 +1114,17 @@ impl Workspace {
 
     /// Adds a folder of `api` to Favorites; the caller saves them.
     pub(crate) fn pin_folder(&mut self, api: &Api, name: String, path: String, cx: &mut Context<Self>) {
+        let Some(provider) = FavoriteProvider::for_api(api) else {
+            self.notify(crate::components::ToastKind::Info, "Folders here cannot be pinned to Favorites", cx);
+            return;
+        };
         let connection_id = self
             .desktop_settings
             .connections
             .iter()
             .find(|connection| api.server_url() == Some(connection.url.as_str()))
             .map(|connection| connection.id.clone());
-        self.favorites.add(Favorite { name, path, provider: FavoriteProvider::for_api(api), connection_id, uri: None });
+        self.favorites.add(Favorite { name, path, provider, connection_id, uri: None });
         cx.notify();
     }
 
@@ -1161,7 +1174,7 @@ impl Workspace {
                     .tabs
                     .iter()
                     .chain(self.split_panes.values())
-                    .find(|pane| pane.api.server_url() == Some(url.as_str()))
+                    .find(|pane| pane.api.identity() == crate::api::ProviderId::Server { url: url.clone() })
                     .map(|pane| pane.id);
                 if let Some(id) = target {
                     self.activate_pane_id(id, cx);
@@ -1205,8 +1218,12 @@ impl Workspace {
 
     /// The menu for the folder a pane shows, which clears the selection first.
     pub(crate) fn show_folder_context_menu(&mut self, target: PaneTarget, position: gpui::Point<gpui::Pixels>, window: &Window, cx: &mut Context<Self>) {
-        if let Some(pane) = self.pane_mut_by_id(target.0) {
-            pane.clear_selection();
+        let Some(pane) = self.pane_mut_by_id(target.0) else { return };
+        pane.clear_selection();
+        // Everything that menu offers puts something into the folder.
+        if !pane.api.capabilities().writable {
+            cx.notify();
+            return;
         }
         self.open_submenu = None;
         self.refresh_templates(cx);
@@ -1258,7 +1275,7 @@ impl Workspace {
     pub(crate) fn context_favorite_index(&self) -> Option<usize> {
         let (target, items) = self.context_selection()?;
         let [item] = items.as_slice() else { return None; };
-        let provider = FavoriteProvider::for_api(&self.pane_by_id(target.0)?.api);
+        let provider = FavoriteProvider::for_api(&self.pane_by_id(target.0)?.api)?;
         self.favorites.entries.iter().position(|favorite| favorite.path == item.path && favorite.provider == provider)
     }
 
@@ -1352,7 +1369,7 @@ impl Workspace {
         let Some((target, items)) = self.context_selection() else { return; };
         let [item] = items.as_slice() else { return; };
         let Some(pane) = self.pane_by_id(target.0) else { return; };
-        if pane.api.is_local() { return; }
+        if !pane.api.capabilities().shares { return; }
         let path = item.path.clone();
         self.active_pane = target;
         self.context_menu = None;
@@ -1476,7 +1493,7 @@ impl Workspace {
         let Some(pane) = self.pane_by_id(target.0) else {
             return;
         };
-        if !has_inline_thumbnail(&item.name) {
+        if !has_inline_thumbnail(&item.name) || !pane.api.capabilities().thumbnails {
             return;
         }
         let api = pane.api.clone();

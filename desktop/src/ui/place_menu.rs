@@ -24,13 +24,15 @@ impl Workspace {
         let folder_items = |pane: PaneTarget, path: String, cx: &mut Context<Self>| -> Vec<MenuItem> {
             let listing = path.is_empty() || path == crate::local::RECENT || path == crate::local::NETWORK;
             let local = self.pane_by_id(pane.0).is_some_and(|pane| pane.api.is_local());
+            let writable = self.pane_by_id(pane.0).is_some_and(|pane| pane.api.capabilities().writable);
             let (tab, paste, properties) = (path.clone(), path.clone(), path);
-            vec![
-                item("place-new-tab", "Open in New Tab", "plus", Box::new(move |this, _, cx| this.open_in_new_tab(pane, tab.clone(), cx)), cx),
-                item("place-paste", "Paste Into Folder", "clipboard-paste", Box::new(move |this, _, cx| this.paste_into_folder(pane, paste.clone(), cx)), cx).disabled(listing),
-                MenuItem::Separator,
-                item("place-properties", "Properties", "info", Box::new(move |this, _, cx| this.folder_properties(pane, properties.clone(), cx)), cx).disabled(listing || !local),
-            ]
+            let mut items = vec![item("place-new-tab", "Open in New Tab", "plus", Box::new(move |this, _, cx| this.open_in_new_tab(pane, tab.clone(), cx)), cx)];
+            if writable {
+                items.push(item("place-paste", "Paste Into Folder", "clipboard-paste", Box::new(move |this, _, cx| this.paste_into_folder(pane, paste.clone(), cx)), cx).disabled(listing));
+            }
+            items.push(MenuItem::Separator);
+            items.push(item("place-properties", "Properties", "info", Box::new(move |this, _, cx| this.folder_properties(pane, properties.clone(), cx)), cx).disabled(listing || !local));
+            items
         };
         let items = match &menu.place {
             Place::Folder { pane, path } => folder_items(*pane, path.clone(), cx),

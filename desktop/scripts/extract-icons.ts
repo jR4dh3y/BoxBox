@@ -17,7 +17,7 @@ const ICONS = [
 	'FileTerminal', 'FileCog', 'FileMusic', 'FilePlay', 'FileType', 'FileKey', 'FileLock', 'FileBox',
 	'Presentation', 'Disc3', 'Database', 'FileDiff', 'FolderDown', 'FolderSymlink', 'Heart',
 	'Eye', 'EyeOff', 'Pause', 'Volume1', 'Volume2', 'VolumeX', 'Minus', 'RotateCw', 'AArrowDown', 'AArrowUp',
-	'FolderOutput', 'PackageOpen', 'RotateCcw', 'WrapText'
+	'FolderOutput', 'PackageOpen', 'RotateCcw', 'WrapText', 'Cloud'
 ];
 
 const root = join(import.meta.dir, '../../frontend/node_modules/lucide-svelte/dist');

@@ -13,7 +13,7 @@ use crate::pane::ViewMode;
 use crate::sort::{SortDir, SortField};
 use crate::api::{Api, SharePermissions, ShareSummary};
 use crate::settings_state::{
-    validate_connection, AccentColor, DesktopSettings, SavedConnection, SettingsDialog, ShareExpiry,
+    validate_connection, AccentColor, DesktopSettings, ServerConnection, SettingsDialog, ShareExpiry,
     ShareListState, WallpaperFit,
 };
 use crate::theme::*;
@@ -50,6 +50,10 @@ pub(crate) enum SettingsField {
     Second,
     /// The pairing code a server's Settings show.
     Code,
+    /// An own Google OAuth client's ID, under Advanced.
+    ClientId,
+    /// Its secret.
+    ClientSecret,
 }
 
 #[derive(Clone, Copy)]
@@ -69,7 +73,8 @@ impl Workspace {
                 this.preferences = Preferences::default();
                 this.commit_preferences(cx);
                 let connections = std::mem::take(&mut this.desktop_settings.connections);
-                this.desktop_settings = DesktopSettings { connections, ..DesktopSettings::default() };
+                let google_drives = std::mem::take(&mut this.desktop_settings.google_drives);
+                this.desktop_settings = DesktopSettings { connections, google_drives, ..DesktopSettings::default() };
                 this.favorites.entries.retain(|favorite| favorite.provider == crate::workspace::favorites::FavoriteProvider::Local);
                 this.save_favorites(false, cx);
                 this.reload_wallpaper(cx);
@@ -393,7 +398,7 @@ impl Workspace {
         self.save_desktop_settings(cx);
     }
 
-    fn settings_button(
+    pub(super) fn settings_button(
         &self,
         id: String,
         label: String,
@@ -417,6 +422,8 @@ impl Workspace {
             SettingsField::First => &self.settings_fields[0],
             SettingsField::Second => &self.settings_fields[1],
             SettingsField::Code => &self.settings_fields[2],
+            SettingsField::ClientId => &self.settings_fields[3],
+            SettingsField::ClientSecret => &self.settings_fields[4],
         }
     }
 
@@ -443,7 +450,7 @@ impl Workspace {
     }
 
     /// A labelled field (`text-xs` label over the input).
-    fn settings_text_field(&self, id: &'static str, label: &'static str, field: SettingsField, window: &Window, cx: &App) -> impl IntoElement {
+    pub(super) fn settings_text_field(&self, id: &'static str, label: &'static str, field: SettingsField, window: &Window, cx: &App) -> impl IntoElement {
         let entity = self.settings_field(field).clone();
         let focused = entity.read(cx).is_focused(window);
         div()
@@ -666,6 +673,7 @@ impl Workspace {
             )
             .child(local)
             .children(connections)
+            .child(self.render_google_drives(cx))
     }
     fn open_local_provider(&mut self, cx: &mut Context<Self>) {
         match Api::local() {
@@ -700,11 +708,11 @@ impl Workspace {
     /// connection; on failure the dialog comes back with the server's reason.
     fn pair_connection(
         &mut self,
-        connection: SavedConnection,
+        connection: ServerConnection,
         code: String,
         dialog: SettingsDialog,
         cx: &mut Context<Self>,
-        done: impl FnOnce(&mut Self, SavedConnection, &mut Context<Self>) + 'static,
+        done: impl FnOnce(&mut Self, ServerConnection, &mut Context<Self>) + 'static,
     ) {
         self.settings_panel.busy = true;
         self.settings_panel.error = None;
@@ -786,7 +794,7 @@ impl Workspace {
             cx.notify();
             return;
         }
-        let connection = SavedConnection { id: existing.as_ref().map_or(connection.id.clone(), |existing| existing.id.clone()), ..connection };
+        let connection = ServerConnection { id: existing.as_ref().map_or(connection.id.clone(), |existing| existing.id.clone()), ..connection };
         let code = self.settings_field(SettingsField::Code).read(cx).text().trim().to_string();
         // A credential belongs to one server, so a new address needs a new code.
         let paired = existing.as_ref().is_some_and(|existing| existing.url == connection.url);
@@ -811,7 +819,7 @@ impl Workspace {
     }
 
     /// Saves a connection over the one with its id, or as a new one.
-    fn keep_connection(&mut self, connection: SavedConnection, cx: &mut Context<Self>) {
+    fn keep_connection(&mut self, connection: ServerConnection, cx: &mut Context<Self>) {
         match self.desktop_settings.connections.iter_mut().find(|existing| existing.id == connection.id) {
             Some(existing) => *existing = connection,
             None => self.desktop_settings.connections.push(connection),
@@ -847,6 +855,12 @@ impl Workspace {
                 self.remove_saved_connection(index, cx);
             }
             Some(SettingsDialog::RevokeShare { .. }) => self.revoke_share(cx),
+            Some(SettingsDialog::GoogleDrive(crate::settings_state::GoogleSignIn::Choosing { advanced: true })) => self.sign_in_with_own_client(cx),
+            Some(SettingsDialog::DisconnectGoogleDrive { id, .. }) => {
+                let id = id.clone();
+                self.settings_panel.dialog = None;
+                self.disconnect_google_drive(&id, cx);
+            }
             _ => {}
         }
     }
@@ -856,7 +870,7 @@ impl Workspace {
         &mut self,
     ) -> Option<(std::sync::Arc<Api>, String, u64)> {
         let api = self.active_api();
-        if api.is_local() {
+        if !api.capabilities().shares {
             self.settings_panel.error =
                 Some("Public sharing requires a connected BoxBox server.".into());
             return None;
@@ -874,7 +888,7 @@ impl Workspace {
     }
     fn render_share_management(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let api = self.active_api();
-        if api.is_local() {
+        if !api.capabilities().shares {
             return div()
                 .flex()
                 .flex_col()
@@ -885,12 +899,12 @@ impl Workspace {
                         .text_color(c(TEXT_PRIMARY))
                         .child("Shared links require a connected BoxBox server."),
                 )
-                .child(
+                .when(api.is_local(), |notice| notice.child(
                     div()
                         .text_13()
                         .text_color(c(TEXT_SECONDARY))
                         .child("The local provider does not host a reachable public sharing service. No public links can be created in local mode."),
-                );
+                ));
         }
 
         let server = api.server_url().unwrap_or_default().to_string();
@@ -1100,7 +1114,7 @@ impl Workspace {
 
     fn load_shares(&mut self, cx: &mut Context<Self>) {
         let api = self.active_api();
-        if api.is_local() {
+        if !api.capabilities().shares {
             self.settings_panel.share_request = self.settings_panel.share_request.wrapping_add(1);
             self.settings_panel.shares = ShareListState::Idle;
             self.settings_panel.busy = false;
@@ -1559,6 +1573,21 @@ impl Workspace {
                     .child(format!("Revoke the link for “{label}”? Anyone using it will lose access."))
                     .into_any_element(),
                 confirm("settings-share-revoke-confirm", "Revoke link", !busy, ButtonVariant::Danger, cx),
+            ),
+            SettingsDialog::GoogleDrive(sign_in) => {
+                let (body, confirm) = self.render_google_sign_in(sign_in, window, cx);
+                ("Google Drive", body, confirm)
+            }
+            SettingsDialog::DisconnectGoogleDrive { account, .. } => (
+                "Disconnect Google Drive",
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(6.))
+                    .child(div().text_13().text_color(c(TEXT_PRIMARY)).child(account.clone()))
+                    .child(div().text_13().text_color(c(TEXT_SECONDARY)).child("This removes access on this computer. Your files stay in Google Drive."))
+                    .into_any_element(),
+                confirm("settings-google-disconnect-confirm", "Disconnect Google Drive", true, ButtonVariant::Danger, cx),
             ),
         };
         div()

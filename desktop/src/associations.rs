@@ -1,11 +1,12 @@
 //! Tells when file associations change, so icons drawn from the apps that open
 //! each type are made again: a `mimeapps.list` written (by BoxBox's Open With,
 //! `gio mime`, `xdg-mime` or another file manager) or an app installed or
-//! removed. One inotify descriptor on a thread of its own, which blocks on it.
+//! removed. One inotify descriptor for the process, on a thread of its own, which blocks on it.
 
 use std::ffi::CString;
 use std::os::unix::ffi::OsStrExt as _;
 use std::path::PathBuf;
+use std::sync::{Mutex, Once, PoisonError};
 use std::time::Duration;
 
 /// Writes come in bursts (a package installs dozens of launchers); one signal covers them.
@@ -30,8 +31,17 @@ fn matters(name: &[u8], applications: bool) -> bool {
     name.ends_with("mimeapps.list") || (applications && (name.ends_with(".desktop") || name == "mimeinfo.cache"))
 }
 
-/// Sends once after each burst of changes, until the receiver is gone.
+/// Sends once after each burst of changes to every receiver still there. One
+/// thread and descriptor serve the process however many windows ask, as an
+/// inotify instance per window would last as long as the process.
 pub fn watch(changed: async_channel::Sender<()>) {
+    static LISTENERS: Mutex<Vec<async_channel::Sender<()>>> = Mutex::new(Vec::new());
+    static STARTED: Once = Once::new();
+    LISTENERS.lock().unwrap_or_else(PoisonError::into_inner).push(changed);
+    STARTED.call_once(|| start(|| LISTENERS.lock().unwrap_or_else(PoisonError::into_inner).retain(|listener| listener.try_send(()).is_ok())));
+}
+
+fn start(notify: impl Fn() + Send + 'static) {
     let started = std::thread::Builder::new().name("associations".into()).spawn(move || {
         // Blocking: the thread waits in `read` until something changes.
         let fd = unsafe { libc::inotify_init1(libc::IN_CLOEXEC) };
@@ -65,9 +75,7 @@ pub fn watch(changed: async_channel::Sender<()>) {
             // A replaced mimeapps.list can keep its own modification time, so drop that cache too.
             crate::open_with::forget_installed();
             crate::open_with::forget_associations();
-            if changed.send_blocking(()).is_err() {
-                break;
-            }
+            notify();
         }
         unsafe { libc::close(fd) };
     });

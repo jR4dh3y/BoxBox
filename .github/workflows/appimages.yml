@@ -6,6 +6,12 @@ on:
       tag:
         required: true
         type: string
+    # BoxBox's Google client, compiled into the desktop app; without it there is no built-in sign-in.
+    secrets:
+      BOXBOX_GOOGLE_CLIENT_ID:
+        required: false
+      BOXBOX_GOOGLE_CLIENT_SECRET:
+        required: false
   workflow_dispatch:
     inputs:
       tag:
@@ -78,6 +84,9 @@ jobs:
           TOOL_SHA256: ${{ matrix.tool_sha256 }}
           RUNTIME_SHA256: ${{ matrix.runtime_sha256 }}
       - name: Build native desktop
+        env:
+          BOXBOX_GOOGLE_CLIENT_ID: ${{ secrets.BOXBOX_GOOGLE_CLIENT_ID }}
+          BOXBOX_GOOGLE_CLIENT_SECRET: ${{ secrets.BOXBOX_GOOGLE_CLIENT_SECRET }}
         run: bun run build:desktop
       - name: Package AppImage
         run: bun tooling/scripts/package-appimage.ts

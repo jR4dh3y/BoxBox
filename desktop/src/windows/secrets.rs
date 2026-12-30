@@ -1,4 +1,4 @@
-//! Paired server credentials in the current user's Windows Credential Manager.
+//! Connection secrets in the current user's Windows Credential Manager.
 
 use std::io;
 use std::ptr::null_mut;
@@ -6,12 +6,30 @@ use std::ptr::null_mut;
 use anyhow::{Context as _, Result};
 use windows_sys::Win32::{Foundation::ERROR_NOT_FOUND, Security::Credentials::*};
 
-fn target(server: &str) -> Vec<u16> {
-    crate::windows::wide(format!("BoxBox/Server/{server}"))
+/// Whose secret an item holds. Each kind has its own target prefix, so a
+/// Google connection never reads a server's credential, nor the reverse.
+#[derive(Clone, Copy, Debug)]
+pub enum Owner<'a> {
+    /// A paired BoxBox server, by its saved connection's id.
+    Server(&'a str),
+    /// A Google Drive connection, by its id.
+    GoogleDrive(&'a str),
 }
 
-pub fn store(server: &str, label: &str, credential: &str) -> Result<()> {
-    let mut target = target(server);
+/// Server items keep the target earlier versions wrote.
+fn target_name(owner: Owner<'_>) -> String {
+    match owner {
+        Owner::Server(id) => format!("BoxBox/Server/{id}"),
+        Owner::GoogleDrive(id) => format!("BoxBox/GoogleDrive/{id}"),
+    }
+}
+
+fn target(owner: Owner<'_>) -> Vec<u16> {
+    crate::windows::wide(target_name(owner))
+}
+
+pub fn store(owner: Owner<'_>, label: &str, credential: &str) -> Result<()> {
+    let mut target = target(owner);
     let mut label = crate::windows::wide(label);
     let mut bytes = credential.as_bytes().to_vec();
     let record = CREDENTIALW {
@@ -27,8 +45,8 @@ pub fn store(server: &str, label: &str, credential: &str) -> Result<()> {
         .context("Windows Credential Manager could not save the credential")
 }
 
-pub fn lookup(server: &str) -> Result<Option<String>> {
-    let target = target(server);
+pub fn lookup(owner: Owner<'_>) -> Result<Option<String>> {
+    let target = target(owner);
     let mut record = null_mut();
     if let Err(error) = crate::windows::ensure_win32(unsafe {
         CredReadW(target.as_ptr(), CRED_TYPE_GENERIC, 0, &mut record)
@@ -53,8 +71,8 @@ pub fn lookup(server: &str) -> Result<Option<String>> {
     Ok(Some(value.context("the saved credential is not UTF-8")?))
 }
 
-pub fn delete(server: &str) -> Result<()> {
-    let target = target(server);
+pub fn delete(owner: Owner<'_>) -> Result<()> {
+    let target = target(owner);
     match crate::windows::ensure_win32(unsafe {
         CredDeleteW(target.as_ptr(), CRED_TYPE_GENERIC, 0)
     }) {
@@ -62,5 +80,16 @@ pub fn delete(server: &str) -> Result<()> {
             Err(io::Error::from(error).into())
         }
         _ => Ok(()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn servers_keep_their_target_and_google_has_its_own() {
+        assert_eq!(target_name(Owner::Server("a1")), "BoxBox/Server/a1");
+        assert_eq!(target_name(Owner::GoogleDrive("a1")), "BoxBox/GoogleDrive/a1");
     }
 }

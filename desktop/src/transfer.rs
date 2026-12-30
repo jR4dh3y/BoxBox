@@ -339,10 +339,10 @@ impl Run<'_> {
         }
         Self::between_providers(job, fat, source, item, parent, name)?;
         // Across providers a move is a copy, then the original goes: to Trash
-        // locally, for good on a server.
+        // where there is one, else for good.
         if job.mode == Mode::Move {
             crate::progress::check()?;
-            match source.is_local() {
+            match source.capabilities().trash {
                 true => source.move_to_trash(&item.path).map(|_| ()).with_context(|| format!("cannot move {} to Trash", item.name))?,
                 false => source.delete(&item.path, true).with_context(|| format!("cannot delete {}", item.name))?,
             }
@@ -478,7 +478,7 @@ fn entry_identity(path: &std::path::Path) -> Option<(u64, u64)> {
 }
 
 pub fn same_provider(left: &Api, right: &Api) -> bool {
-    left.is_local() == right.is_local() && left.server_url() == right.server_url()
+    left.identity() == right.identity()
 }
 
 fn join(parent: &str, name: &str) -> String {

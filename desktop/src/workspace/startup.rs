@@ -119,6 +119,10 @@ pub(super) fn start_path(api: &Api, start: StartLocation) -> String {
 
 /// Runs off the UI thread.
 pub(super) fn read_listing(api: &Api, path: &str, view: View) -> ListingRead {
+    // The path bar names the folders on the way, which a typed path has not listed.
+    if let Err(error) = api.resolve_labels(path) {
+        log::debug!("no names for {path}: {error:#}");
+    }
     let items = api.list(path).map(|items| {
         let _span = crate::profile::span("arrange").with(|| format!("{} entries", items.len()));
         crate::pane::arrange(items, view)
@@ -127,7 +131,7 @@ pub(super) fn read_listing(api: &Api, path: &str, view: View) -> ListingRead {
     // A local listing with no folder behind it, such as Recent, takes nothing.
     let writable = match &real {
         Some(real) => crate::local::writable(real),
-        None => !api.is_local(),
+        None => !api.is_local() && api.capabilities().writable,
     };
     ListingRead { items, real, writable }
 }

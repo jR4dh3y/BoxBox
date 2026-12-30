@@ -36,6 +36,7 @@ impl Workspace {
         let Some(menu) = &self.context_menu else { return div().into_any_element() };
         let Some(pane) = self.pane_by_id(menu.target_id) else { return div().into_any_element() };
         let local = pane.api.is_local();
+        let can = pane.api.capabilities();
         let read_only = self.read_only(crate::workspace::operations::PaneTarget(pane.id)) || self.operation_status.is_busy();
         let can_create = !pane.path.is_empty();
         let can_paste = self.file_clipboard.is_some();
@@ -63,8 +64,18 @@ impl Workspace {
                     }
                 }, cx));
             }
-            if single_file {
+            if single_file && can.download {
                 entries.push(self.menu_item("context-quick-look", "Quick Look", "eye", |this, window, cx| this.context_quick_look(window, cx), cx).shortcut("Space"));
+            }
+            // Files BoxBox cannot fetch open on the provider's website.
+            if single && !can.download && pane.api.web_link(&items[0].path).is_some() {
+                entries.push(self.menu_item("context-open-web", "Open in Google Drive", "external-link", |this, _, cx| {
+                    if let Some((target, items)) = this.context_selection() {
+                        if let (Some(api), [item]) = (this.pane_by_id(target.0).map(|pane| pane.api.clone()), items.as_slice()) {
+                            this.open_on_web(&api, item, cx);
+                        }
+                    }
+                }, cx));
             }
             #[cfg(target_os = "linux")]
             if single_file && local {
@@ -100,46 +111,56 @@ impl Workspace {
         if !entries.is_empty() {
             entries.push(MenuItem::Separator);
         }
-        entries.extend([
-            self.menu_item("context-file", "New File", "file-plus", |this, window, cx| this.context_create_file(window, cx), cx)
-                .disabled(read_only || !can_create),
-            self.menu_item("context-folder", "New Folder", "folder-plus", |this, window, cx| this.context_create_folder(window, cx), cx)
-                .disabled(read_only || !can_create),
-        ]);
-        if items_empty {
-            entries.extend(self.template_menu(crate::workspace::operations::PaneTarget(pane.id), |this| this.context_menu = None, cx));
+        // A provider that takes nothing offers nothing that changes it.
+        if can.writable {
+            entries.extend([
+                self.menu_item("context-file", "New File", "file-plus", |this, window, cx| this.context_create_file(window, cx), cx)
+                    .disabled(read_only || !can_create),
+                self.menu_item("context-folder", "New Folder", "folder-plus", |this, window, cx| this.context_create_folder(window, cx), cx)
+                    .disabled(read_only || !can_create),
+            ]);
+            if items_empty {
+                entries.extend(self.template_menu(crate::workspace::operations::PaneTarget(pane.id), |this| this.context_menu = None, cx));
+            }
+            entries.push(MenuItem::Separator);
         }
-        entries.push(MenuItem::Separator);
-        let paste = self
-            .menu_item("context-paste", "Paste", "clipboard-paste", |this, window, cx| this.context_paste(window, cx), cx)
-            .shortcut("Ctrl+V")
-            .disabled(read_only || !can_paste);
+        let paste = can.writable.then(|| {
+            self.menu_item("context-paste", "Paste", "clipboard-paste", |this, window, cx| this.context_paste(window, cx), cx)
+                .shortcut("Ctrl+V")
+                .disabled(read_only || !can_paste)
+        });
         #[cfg(target_os = "linux")]
         let actions = self.custom_action_entries(&menu.extras, terminal, cx);
         #[cfg(not(target_os = "linux"))]
         let actions: Vec<MenuItem> = Vec::new();
         if items.is_empty() {
-            entries.push(paste);
+            entries.extend(paste);
             if !actions.is_empty() {
                 entries.push(MenuItem::Separator);
                 entries.extend(actions);
             }
         } else {
-            entries.push(self.menu_item("context-copy", "Copy", "copy", |this, _, cx| this.context_copy(cx), cx).shortcut("Ctrl+C"));
-            entries.push(
-                self.menu_item("context-cut", "Cut", "scissors", |this, _, cx| this.context_cut(cx), cx).shortcut("Ctrl+X").disabled(read_only),
-            );
-            entries.push(paste);
-            entries.extend(self.move_to_menu(crate::workspace::operations::PaneTarget(pane.id), items, read_only, cx));
+            if can.download {
+                entries.push(self.menu_item("context-copy", "Copy", "copy", |this, _, cx| this.context_copy(cx), cx).shortcut("Ctrl+C"));
+            }
+            if can.writable {
+                entries.push(
+                    self.menu_item("context-cut", "Cut", "scissors", |this, _, cx| this.context_cut(cx), cx).shortcut("Ctrl+X").disabled(read_only),
+                );
+                entries.extend(paste);
+                entries.extend(self.move_to_menu(crate::workspace::operations::PaneTarget(pane.id), items, read_only, cx));
+            }
             if single_folder {
-                let pinned = self.context_favorite_index().is_some();
-                entries.push(self.menu_item(
-                    "context-favorite",
-                    if pinned { "Unpin from Favorites" } else { "Pin to Favorites" },
-                    if pinned { "pin-off" } else { "pin" },
-                    |this, _, cx| this.context_toggle_favorite(cx),
-                    cx,
-                ));
+                if crate::workspace::favorites::FavoriteProvider::for_api(&pane.api).is_some() {
+                    let pinned = self.context_favorite_index().is_some();
+                    entries.push(self.menu_item(
+                        "context-favorite",
+                        if pinned { "Unpin from Favorites" } else { "Pin to Favorites" },
+                        if pinned { "pin-off" } else { "pin" },
+                        |this, _, cx| this.context_toggle_favorite(cx),
+                        cx,
+                    ));
+                }
                 if self.folder_looks_shown() {
                     entries.push(self.menu_item("context-customize", "Customize Folder…", "palette", |this, window, cx| this.context_customize_folder(window, cx), cx));
                 }
@@ -157,35 +178,39 @@ impl Workspace {
                 entries.extend(self.send_to_menu(crate::workspace::operations::PaneTarget(pane.id), items, cx));
                 entries.extend(actions);
             }
-            entries.push(MenuItem::Separator);
-            entries.push(
-                self.menu_item("context-rename", "Rename", "pencil", |this, window, cx| this.context_rename(window, cx), cx)
-                    .shortcut("F2")
-                    .disabled(read_only || !single),
-            );
-            let hidden = crate::api::HiddenChange::of(items);
-            let (label, glyph) = match hidden {
-                crate::api::HiddenChange::Hide(_) => ("Hide", "eye-off"),
-                crate::api::HiddenChange::Unhide(_) => ("Unhide", "eye"),
-            };
-            entries.push(
-                self.menu_item("context-hide", label, glyph, |this, _, cx| this.context_change_hidden(cx), cx)
-                    // Unhide is greyed out for a dot name, which only a rename shows again.
-                    .disabled(read_only || hidden.paths().is_empty()),
-            );
-            entries.push(
-                self.menu_item(
-                    "context-delete",
-                    if local { "Move to Trash" } else { "Delete" },
-                    "trash-2",
-                    |this, window, cx| this.context_delete(window, cx),
-                    cx,
-                )
-                .shortcut("Del")
-                .disabled(read_only),
-            );
-            entries.push(MenuItem::Separator);
-            if !local {
+            if can.writable {
+                entries.push(MenuItem::Separator);
+                entries.push(
+                    self.menu_item("context-rename", "Rename", "pencil", |this, window, cx| this.context_rename(window, cx), cx)
+                        .shortcut("F2")
+                        .disabled(read_only || !single),
+                );
+                let hidden = crate::api::HiddenChange::of(items);
+                let (label, glyph) = match hidden {
+                    crate::api::HiddenChange::Hide(_) => ("Hide", "eye-off"),
+                    crate::api::HiddenChange::Unhide(_) => ("Unhide", "eye"),
+                };
+                entries.push(
+                    self.menu_item("context-hide", label, glyph, |this, _, cx| this.context_change_hidden(cx), cx)
+                        // Unhide is greyed out for a dot name, which only a rename shows again.
+                        .disabled(read_only || hidden.paths().is_empty()),
+                );
+                entries.push(
+                    self.menu_item(
+                        "context-delete",
+                        if can.trash { "Move to Trash" } else { "Delete" },
+                        "trash-2",
+                        |this, window, cx| this.context_delete(window, cx),
+                        cx,
+                    )
+                    .shortcut("Del")
+                    .disabled(read_only),
+                );
+            }
+            if !matches!(entries.last(), None | Some(MenuItem::Separator)) {
+                entries.push(MenuItem::Separator);
+            }
+            if !local && can.download {
                 let has_folder = items.iter().any(|item| item.is_dir);
                 entries.push(
                     self.menu_item(
@@ -197,6 +222,8 @@ impl Workspace {
                     )
                     .disabled(has_folder && !single_folder),
                 );
+            }
+            if can.shares {
                 entries.push(
                     self.menu_item(
                         "context-share",
