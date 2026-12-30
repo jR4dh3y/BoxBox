@@ -17,7 +17,7 @@
 	let { drives, isLoading, viewMode, compact = false, onOpen, onFolderHover }: Props = $props();
 </script>
 
-<!-- Overview: the drive cards, or a drive list when the list view is chosen. -->
+<!-- The drive cards, or a drive list when the list view is chosen. The Overview scrolls them. -->
 {#if isLoading}
 	<div class="flex items-center gap-2 p-6 text-sm text-text-secondary">
 		<Spinner size="sm" />
@@ -28,7 +28,7 @@
 {:else if viewMode === 'list'}
 	<DriveList {drives} {compact} {onOpen} {onFolderHover} />
 {:else}
-	<div class="@container h-full overflow-auto p-4 sm:p-6">
+	<div class="@container p-4 sm:p-6">
 		<!-- Cap at three columns; narrower panes keep each card readable. -->
 		<div class="grid grid-cols-1 gap-4 @min-[49rem]:grid-cols-2 @min-[74rem]:grid-cols-3">
 			{#each drives as drive, index (drive.name)}

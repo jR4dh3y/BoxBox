@@ -26,7 +26,7 @@
 </script>
 
 <!-- The drives page's list view; it has the file list's header and row sizes. -->
-<div class="file-surface @container h-full w-full overflow-auto bg-surface-primary">
+<div class="file-surface @container w-full bg-surface-primary">
 	<div class="min-w-0">
 		<div
 			data-file-header="true"
