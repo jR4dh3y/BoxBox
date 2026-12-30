@@ -22,6 +22,7 @@ mod overlays;
 mod place_menu;
 mod properties;
 mod pointer;
+mod search_filters;
 mod select_menu;
 mod selectable;
 mod settings;

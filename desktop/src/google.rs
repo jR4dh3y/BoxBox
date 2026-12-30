@@ -5,6 +5,7 @@
 
 pub(crate) mod drive;
 pub(crate) mod oauth;
+pub(crate) mod query;
 pub(crate) mod session;
 #[cfg(test)]
 pub(crate) mod fake;

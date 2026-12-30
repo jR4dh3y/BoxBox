@@ -50,7 +50,8 @@ impl Workspace {
                         .gap(px(8.))
                         .py(px(48.))
                         .child(icon(glyph, 32., alpha(TEXT_MUTED, 0.5)))
-                        .child(div().text_13().text_color(c(TEXT_MUTED)).child(message)),
+                        .child(div().text_13().text_color(c(TEXT_MUTED)).child(message))
+                        .children(self.search_actions(target, cx)),
                 )
             })
             .when(!empty, |list| {
@@ -59,6 +60,7 @@ impl Workspace {
                         "file-list",
                         count,
                         cx.processor(move |this, range: std::ops::Range<usize>, _window, cx| {
+                            this.request_more_results(target, range.end, cx);
                             let specs = specs.clone();
                             let _span = crate::profile::span("list rows").with(|| format!("{} rows", range.len()));
                             let size = crate::components::ListMetrics::new(this.preferences.list_zoom).icon + 4.;
@@ -138,11 +140,7 @@ impl Workspace {
             .icon(style.glyph)
             .tint(style.tint, style.emblem)
             .image(image)
-            // A search result says where it is; an item sharing its name with another, what sets it apart.
-            .location(match pane.shows_locations() {
-                true => crate::search::location(&pane.path, &item.path).to_string(),
-                false => pane.api.twin(&item.path).map(|twin| twin.hint(item)).unwrap_or_default(),
-            })
+            .location(pane.item_note(item).unwrap_or_default())
             .value(Column::Type, kind)
             .value(Column::Size, if is_dir { SharedString::from("—") } else { SharedString::from(file_size(item.size)) })
             .value(Column::Modified, file_date_at(item.mod_time, today, year))

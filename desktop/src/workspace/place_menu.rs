@@ -23,6 +23,8 @@ pub(crate) enum Place {
     /// A table's header: the columns it can show.
     Columns(crate::components::Table),
     Sort(PaneTarget),
+    /// A filter of the Google Drive search under a pane's toolbar.
+    SearchFilter { pane: PaneTarget, menu: super::drive_search::FilterMenu },
     /// The selected items of the Trash page.
     TrashItems,
 }

@@ -22,6 +22,7 @@ pub(crate) mod confirm;
 pub(crate) mod devices;
 pub(crate) mod servers;
 pub(crate) mod google_drive;
+pub(crate) mod drive_search;
 pub(crate) mod pending_open;
 pub(crate) mod overview;
 pub(crate) mod drag_drop;
@@ -1402,10 +1403,13 @@ impl Workspace {
     }
 
     fn run_search(&mut self, pane_id: usize, cx: &mut Context<Self>) {
+        if self.pane_by_id(pane_id).is_some_and(|pane| pane.api.capabilities().filters) {
+            return self.run_drive_search(pane_id, cx);
+        }
         let Some(pane) = self.pane_mut_by_id(pane_id) else {
             return;
         };
-        let Some((generation, query, cancel)) = pane.begin_search() else {
+        let Some((generation, query, run)) = pane.begin_search() else {
             return;
         };
         let path = pane.path.clone();
@@ -1439,7 +1443,7 @@ impl Workspace {
                 .background_executor()
                 .spawn(async move {
                     let query = search::Query::parse(&query);
-                    let request = search::Request { path: &path, query: &query, hidden: view.show_hidden_files, cancel: &cancel };
+                    let request = search::Request { path: &path, query: &query, hidden: view.show_hidden_files, cancel: &run.cancel };
                     let mut progress = |items| {
                         let _ = partial.send_blocking(crate::pane::arrange(items, view));
                     };
@@ -1857,4 +1861,8 @@ mod move_to_test;
 #[cfg(all(test, target_os = "linux"))]
 mod google_drive_test;
 #[cfg(all(test, target_os = "linux"))]
+mod drive_search_test;
+#[cfg(all(test, target_os = "linux"))]
 mod google_drive_files_test;
+#[cfg(all(test, target_os = "linux"))]
+mod release_check_test;
