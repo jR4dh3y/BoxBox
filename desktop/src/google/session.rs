@@ -14,7 +14,7 @@ use std::time::Instant;
 use anyhow::Result;
 
 use super::oauth::{self, AccessToken};
-use super::{failure, Client, Endpoints, Refused, SIGN_IN_AGAIN};
+use super::{failure, Client, Disconnected, Endpoints, Refused, SIGN_IN_AGAIN};
 
 /// What a sign-in leaves to send with.
 pub(crate) struct Credentials {
@@ -92,6 +92,17 @@ impl Session {
         match &*self.state() {
             State::SignedOut(reason) => Some(reason.clone()),
             State::SignedIn(..) | State::Ended => None,
+        }
+    }
+
+    /// Why nothing more can be sent: Google refused the sign-in, or the
+    /// account was disconnected. A download in flight checks it between
+    /// chunks; a sign-in made since it began lets it go on.
+    pub(crate) fn stopped(&self) -> Option<Box<dyn std::error::Error + Send + Sync>> {
+        match &*self.state() {
+            State::SignedIn(..) => None,
+            State::SignedOut(reason) => Some(Box::new(Refused(reason.clone()))),
+            State::Ended => Some(Box::new(Disconnected)),
         }
     }
 
@@ -173,7 +184,7 @@ impl Session {
                 })
             }
             State::SignedOut(reason) => Err(Refused(reason.clone()).into()),
-            State::Ended => anyhow::bail!("This Google account was disconnected on this computer."),
+            State::Ended => Err(Disconnected.into()),
         }
     }
 

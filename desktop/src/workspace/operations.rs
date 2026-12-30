@@ -953,7 +953,14 @@ impl Workspace {
             let _ = this.update(cx, |this, cx| match result {
                 Ok(Ok(Some(paths))) if !paths.is_empty() => {
                     this.operation_status = OperationStatus::Idle;
-                    this.run_download(api, items, paths[0].clone(), cx);
+                    let directory = paths[0].clone();
+                    // Where names can meet in a folder, as in Google Drive, a
+                    // folder has no download of its own: the items arrive as a
+                    // paste does, a Doc as `Plan.docx` and folders walked.
+                    match api.capabilities().unique_names {
+                        true => this.run_download(api, items, directory, cx),
+                        false => this.download_into(items.into_iter().map(|item| (api.clone(), item)).collect(), directory, cx),
+                    }
                 }
                 Ok(Ok(None)) => {
                     this.operation_status = OperationStatus::Idle;
@@ -1068,8 +1075,6 @@ impl Workspace {
         if self.operation_status.is_busy() || paths.is_empty() {
             return;
         }
-        let count = paths.len();
-        let generation = self.begin_operation(format!("Importing {count} item(s)…"));
         let title = match paths.as_slice() {
             [path] => path.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default(),
             paths => format!("{} items", paths.len()),
@@ -1089,7 +1094,7 @@ impl Workspace {
                 .await;
             let _ = this.update(cx, |this, cx| {
                 this.refresh_provider(refresh_api, cx);
-                this.finish_transfer(job, generation, result, cx);
+                this.finish_transfer(job, result, cx);
             });
         })
         .detach();
@@ -1463,15 +1468,24 @@ impl Workspace {
         let Some((_, api, _)) = self.operation_target(target) else {
             return;
         };
-        let generation = self.begin_operation(format!("Opening {}…", item.name));
+        let generation = self.begin_operation(format!("Opening {}…", api.representation(&item, crate::api::Purpose::Copy).name));
         cx.spawn(async move |this, cx| {
+            let (opened, shown) = (api.clone(), item.clone());
             let result = cx
                 .background_executor()
                 .spawn(async move {
-                    crate::media::open_file(&api, &item).map(|_| ())
+                    crate::media::open_file(&opened, &shown).map(|_| ())
                 })
                 .await;
-            let _ = this.update(cx, |this, cx| this.finish_operation(generation, result, cx));
+            let _ = this.update(cx, |this, cx| match result.as_ref().err().and_then(crate::api::unavailable) {
+                // Google would not convert it after all: its page opens instead.
+                Some(crate::api::Unavailable::WebOnly(reason)) => {
+                    this.finish_operation(generation, Ok(()), cx);
+                    this.notify(crate::components::ToastKind::Info, format!("“{}”: {}", item.name, crate::api::Unavailable::WebOnly(reason)), cx);
+                    this.open_on_web(&api, &item, cx);
+                }
+                _ => this.finish_operation(generation, result, cx),
+            });
         })
         .detach();
     }
@@ -1493,7 +1507,7 @@ impl Workspace {
         let Some(pane) = self.pane_by_id(target.0) else {
             return;
         };
-        if !has_inline_thumbnail(&item.name) || !pane.api.capabilities().thumbnails {
+        if !pane.api.has_thumbnail(&item) {
             return;
         }
         let api = pane.api.clone();

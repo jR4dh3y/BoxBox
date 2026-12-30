@@ -356,11 +356,14 @@ impl Workspace {
         if !api.capabilities().writable || (!same && !source.api.capabilities().download) {
             return false;
         }
+        // A read-only provider's items are copied, never moved.
+        let moves = source.api.capabilities().writable;
         match request {
             Request::Link => links(&source.api, &api) && takes_files(&folder),
             // The menu offers a copy, which any folder takes.
             Request::Ask | Request::Copy => accepts(&source.items, same, &folder, false),
-            Request::Move | Request::Auto => accepts(&source.items, same, &folder, true),
+            Request::Move => moves && accepts(&source.items, same, &folder, true),
+            Request::Auto => accepts(&source.items, same, &folder, moves),
         }
     }
 
@@ -377,6 +380,7 @@ impl Workspace {
         let request = request(window.modifiers());
         let Some((pane, destination, folder)) = self.drop_destination(&target) else { return };
         let same = same_provider(&source.api, &destination);
+        let moves = source.api.capabilities().writable;
         // The keys may have changed since the pointer last moved.
         match request {
             Request::Link if links(&source.api, &destination) && takes_files(&folder) => {
@@ -384,7 +388,7 @@ impl Workspace {
             }
             Request::Ask if accepts(&source.items, same, &folder, false) => {
                 self.drop_menu = Some(DropMenu {
-                    can_move: accepts(&source.items, same, &folder, true),
+                    can_move: moves && accepts(&source.items, same, &folder, true),
                     can_link: links(&source.api, &destination),
                     source,
                     pane,
@@ -397,10 +401,10 @@ impl Workspace {
             Request::Copy if accepts(&source.items, same, &folder, false) => {
                 self.drop_with(pane, source, destination, folder, ClipboardMode::Copy, cx);
             }
-            Request::Move if accepts(&source.items, same, &folder, true) => {
+            Request::Move if moves && accepts(&source.items, same, &folder, true) => {
                 self.drop_with(pane, source, destination, folder, ClipboardMode::Cut, cx);
             }
-            Request::Auto if accepts(&source.items, same, &folder, true) => {
+            Request::Auto if accepts(&source.items, same, &folder, moves) => {
                 let first = source.items.first().map(|item| item.path.clone()).unwrap_or_default();
                 let (from, to, inside) = (source.api.clone(), destination.clone(), folder.clone());
                 cx.spawn(async move |this, cx| {

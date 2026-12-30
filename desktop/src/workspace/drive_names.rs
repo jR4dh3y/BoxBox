@@ -83,7 +83,7 @@ impl Workspace {
         let mut info = storage.info();
         if let Some((key, _)) = self.drive_key(storage) {
             if let Some(name) = self.drive_names.0.get(&key.0) {
-                info.name = name.clone().into();
+                info.name = storage.routed(name).into();
             }
         }
         info

@@ -33,6 +33,19 @@ pub(super) struct Mount {
     pub(super) path: PathBuf,
 }
 
+/// Which file an entry is, whatever its name, and how it stood: its device
+/// and inode on Unix, its creation time elsewhere (a rename keeps both),
+/// with its size and modification time.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Identity {
+    #[cfg(unix)]
+    file: (u64, u64),
+    #[cfg(not(unix))]
+    file: Option<std::time::SystemTime>,
+    size: u64,
+    modified: Option<std::time::SystemTime>,
+}
+
 /// Local files exposed through the same virtual paths as the remote file API.
 pub struct LocalFiles {
     pub(super) mounts: Vec<Mount>,
@@ -250,12 +263,39 @@ impl LocalFiles {
     }
 
     pub fn create_directory(&self, parent: &str, name: &str) -> Result<FileInfo> {
+        self.create_directory_with(parent, name, &fs::DirBuilder::new())
+    }
+
+    /// As `create_directory`, for a copy to fill: only this user can open it
+    /// until `set_permissions` gives it its source's, as `cp -a` does.
+    pub fn create_private_directory(&self, parent: &str, name: &str) -> Result<FileInfo> {
+        let mut builder = fs::DirBuilder::new();
+        #[cfg(unix)]
+        std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
+        self.create_directory_with(parent, name, &builder)
+    }
+
+    fn create_directory_with(&self, parent: &str, name: &str, builder: &fs::DirBuilder) -> Result<FileInfo> {
         validate_name(name)?;
         let (mount, directory) = self.resolve_directory(parent)?;
         let target = directory.join(name);
         self.ensure_mutable_target(&target, true)?;
-        fs::create_dir(&target).with_context(|| format!("cannot create directory {name:?}"))?;
+        builder.create(&target).with_context(|| format!("cannot create directory {name:?}"))?;
         self.info_for_path(&mount, parent, &target)
+    }
+
+    /// The permissions of the entry at `path` itself, not of a link's target.
+    pub fn permissions(&self, path: &str) -> Result<fs::Permissions> {
+        let (_, entry) = self.resolve_entry(path)?;
+        Ok(fs::symlink_metadata(&entry).with_context(|| format!("cannot inspect {path}"))?.permissions())
+    }
+
+    /// Gives the folder at `path` the permissions a copy's source had.
+    pub fn set_permissions(&self, path: &str, permissions: fs::Permissions) -> Result<()> {
+        let (_, entry) = self.resolve_entry(path)?;
+        ensure!(fs::symlink_metadata(&entry)?.is_dir(), "{path} is not a real directory");
+        self.ensure_mutable_target(&entry, false)?;
+        fs::set_permissions(&entry, permissions).with_context(|| format!("cannot set the permissions of {path}"))
     }
 
     pub fn rename(&self, old_path: &str, new_path: &str) -> Result<FileInfo> {
@@ -467,6 +507,21 @@ impl LocalFiles {
             return self.local_path(path);
         }
         Ok(self.resolve_entry(path)?.1)
+    }
+
+    /// The entry at `path` itself, a final link not followed, as a move
+    /// checks it before deleting it.
+    pub fn identity(&self, path: &str) -> Result<Identity> {
+        let entry = self.entry_path(path)?;
+        let metadata = fs::symlink_metadata(&entry).with_context(|| format!("cannot inspect {path}"))?;
+        #[cfg(unix)]
+        let file = {
+            use std::os::unix::fs::MetadataExt as _;
+            (metadata.dev(), metadata.ino())
+        };
+        #[cfg(not(unix))]
+        let file = metadata.created().ok();
+        Ok(Identity { file, size: metadata.len(), modified: metadata.modified().ok() })
     }
 
     pub fn create_file(&self, parent: &str, name: &str, content: &str) -> Result<FileInfo> {

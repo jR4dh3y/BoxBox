@@ -138,7 +138,11 @@ impl Workspace {
             .icon(style.glyph)
             .tint(style.tint, style.emblem)
             .image(image)
-            .location(if pane.shows_locations() { crate::search::location(&pane.path, &item.path).to_string() } else { String::new() })
+            // A search result says where it is; an item sharing its name with another, what sets it apart.
+            .location(match pane.shows_locations() {
+                true => crate::search::location(&pane.path, &item.path).to_string(),
+                false => pane.api.twin(&item.path).map(|twin| twin.hint(item)).unwrap_or_default(),
+            })
             .value(Column::Type, kind)
             .value(Column::Size, if is_dir { SharedString::from("—") } else { SharedString::from(file_size(item.size)) })
             .value(Column::Modified, file_date_at(item.mod_time, today, year))

@@ -67,8 +67,8 @@ impl Workspace {
             if single_file && can.download {
                 entries.push(self.menu_item("context-quick-look", "Quick Look", "eye", |this, window, cx| this.context_quick_look(window, cx), cx).shortcut("Space"));
             }
-            // Files BoxBox cannot fetch open on the provider's website.
-            if single && !can.download && pane.api.web_link(&items[0].path).is_some() {
+            // A provider's item also opens on its website.
+            if single && pane.api.web_link(&items[0].path).is_some() {
                 entries.push(self.menu_item("context-open-web", "Open in Google Drive", "external-link", |this, _, cx| {
                     if let Some((target, items)) = this.context_selection() {
                         if let (Some(api), [item]) = (this.pane_by_id(target.0).map(|pane| pane.api.clone()), items.as_slice()) {
@@ -148,6 +148,8 @@ impl Workspace {
                     self.menu_item("context-cut", "Cut", "scissors", |this, _, cx| this.context_cut(cx), cx).shortcut("Ctrl+X").disabled(read_only),
                 );
                 entries.extend(paste);
+            }
+            if can.writable || can.download {
                 entries.extend(self.move_to_menu(crate::workspace::operations::PaneTarget(pane.id), items, read_only, cx));
             }
             if single_folder {
@@ -210,7 +212,8 @@ impl Workspace {
             if !matches!(entries.last(), None | Some(MenuItem::Separator)) {
                 entries.push(MenuItem::Separator);
             }
-            if !local && can.download {
+            // A server sends a file, or a folder as its ZIP archive.
+            if pane.api.server_url().is_some() {
                 let has_folder = items.iter().any(|item| item.is_dir);
                 entries.push(
                     self.menu_item(

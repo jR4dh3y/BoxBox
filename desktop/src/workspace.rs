@@ -75,7 +75,7 @@ use favorites::{Favorite, FavoriteProvider, Favorites};
 use operations::{
     ContextMenuState, FileClipboard, LocationEditor, OperationDialog, OperationStatus, PaneTarget,
 };
-use thumbnails::{has_inline_thumbnail, ThumbnailCache};
+use thumbnails::ThumbnailCache;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum SettingsSection {
@@ -422,7 +422,8 @@ pub struct Workspace {
     pub(crate) file_clipboard: Option<FileClipboard>,
     system_file_clipboard: Arc<crate::clipboard::Writer>,
     system_file_contents: operations::SystemFileClipboard,
-    pub(crate) transfer_question: Option<transfers::PendingQuestion>,
+    /// Running transfers' questions, each keyed by its job, shown one at a time.
+    pub(crate) transfer_questions: std::collections::VecDeque<transfers::PendingQuestion>,
     pub(crate) confirm: Option<confirm::Confirm>,
     /// The last move to Trash or rename, for Ctrl+Z.
     pub(crate) last_undo: Option<undo::Undo>,
@@ -643,7 +644,7 @@ impl Workspace {
             file_clipboard: None,
             system_file_clipboard,
             system_file_contents: operations::SystemFileClipboard::Ready(None),
-            transfer_question: None,
+            transfer_questions: Default::default(),
             confirm: None,
             last_undo: None,
             shortcuts_open: false,
@@ -1571,7 +1572,7 @@ impl Workspace {
         open_with
             || self.confirm.is_some()
             || self.devices.prompt.is_some()
-            || self.transfer_question.is_some()
+            || !self.transfer_questions.is_empty()
             || self.shortcuts_open
             || self.settings_open
             || self.properties.is_some()
@@ -1584,7 +1585,7 @@ impl Workspace {
         // Escape closes the topmost dialog first, as the web Modal does.
         if self.confirm.is_some() { self.answer(false, cx); }
         else if self.devices.prompt.is_some() { self.cancel_credentials(window, cx); }
-        else if self.transfer_question.is_some() { self.answer_transfer(crate::transfer::Answer::Cancel, cx); }
+        else if !self.transfer_questions.is_empty() { self.answer_transfer(crate::transfer::Answer::Cancel, cx); }
         else if self.shortcuts_open { self.shortcuts_open = false; }
         else if self.settings_open { self.settings_open = false; self.settings_panel.dialog = None; }
         else if self.customize.take().is_some() {}
@@ -1836,7 +1837,7 @@ impl Render for Workspace {
                 let root = root.when(self.open_with.is_some(), |root| root.child(self.render_open_with(window, cx)));
                 root
             })
-            .when(self.transfer_question.is_some(), |root| root.child(self.render_transfer_question(cx)))
+            .when(!self.transfer_questions.is_empty(), |root| root.child(self.render_transfer_question(cx)))
             .when(self.customize.is_some(), |root| root.child(self.render_customize_folder(window, cx)))
             .when(self.confirm.is_some(), |root| root.child(self.render_confirm(cx)))
             .when(self.shortcuts_open, |root| root.child(self.render_shortcuts(cx)))
@@ -1855,3 +1856,5 @@ mod features_test;
 mod move_to_test;
 #[cfg(all(test, target_os = "linux"))]
 mod google_drive_test;
+#[cfg(all(test, target_os = "linux"))]
+mod google_drive_files_test;

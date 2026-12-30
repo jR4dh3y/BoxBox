@@ -1,8 +1,11 @@
 //! A copy or move of items into a folder, run on its own thread, that asks as
 //! it goes, as Thunar and Nautilus do: a name already taken (Skip, Rename,
 //! Replace, or Merge for two folders), an item that failed (Retry or Skip),
-//! and too little space before it starts. A remembered "Apply to all" answers
-//! the rest of the same kind. Names are made valid on FAT and exFAT drives.
+//! a shortcut to a folder (Skip or Copy the folder), an item that gives no
+//! bytes (Skip), and too little space before it starts. A remembered "Apply
+//! to all" answers the rest of the same kind. Names are made valid on FAT
+//! and exFAT drives. Items arrive under their representation's name, so a
+//! Google Doc lands as `Report.docx`.
 
 use std::collections::HashSet;
 use std::fs;
@@ -12,7 +15,7 @@ use std::sync::Arc;
 
 use anyhow::{bail, Context as _, Result};
 
-use crate::api::{Api, FileInfo};
+use crate::api::{Api, FileInfo, Form, Purpose};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Mode {
@@ -24,13 +27,14 @@ pub enum Mode {
 #[derive(Clone, Debug)]
 pub struct Side {
     pub is_dir: bool,
-    pub size: u64,
+    /// Unknown for a file its provider converts on the way.
+    pub size: Option<u64>,
     pub mod_time: Option<i64>,
 }
 
 impl Side {
     fn of(item: &FileInfo) -> Self {
-        Self { is_dir: item.is_dir, size: item.size, mod_time: item.mod_time }
+        Self { is_dir: item.is_dir, size: Some(item.size), mod_time: item.mod_time }
     }
 }
 
@@ -39,6 +43,11 @@ pub enum Question {
     /// `name` is taken in the folder at virtual path `parent`. `rename_to` is the free name Rename uses.
     Conflict { name: String, parent: String, existing: Side, incoming: Side, rename_to: String },
     Failed { name: String, error: String },
+    /// `name` is a shortcut to a folder, named `target` once known; copying
+    /// it copies that folder.
+    Shortcut { name: String, target: Option<String> },
+    /// `name` cannot be copied, for a reason a retry does not change.
+    Unavailable { name: String, reason: String },
     /// The items need `needed` bytes and the destination has `free`.
     NoSpace { needed: u64, free: u64 },
 }
@@ -50,6 +59,8 @@ pub enum Answer {
     Replace,
     Merge,
     Retry,
+    /// Copy the folder a shortcut leads to.
+    Follow,
     /// Go on despite too little space.
     Continue,
     Cancel,
@@ -57,6 +68,12 @@ pub enum Answer {
 
 /// Asks the user and waits; the bool is "Apply to all", offered when `more` is set.
 pub type Ask<'a> = dyn Fn(Question, bool) -> (Answer, bool) + 'a;
+
+/// The most folders a walk goes down from an item it copies. Google Drive
+/// nests folders at most 100 deep, but a chain of its folder shortcuts, a
+/// bucket's key prefixes or a hostile server can go on for ever, and each
+/// level is a few calls on the transfer thread's stack and a listing held.
+const MAX_DEPTH: usize = 256;
 
 pub struct Job {
     pub mode: Mode,
@@ -70,6 +87,29 @@ pub struct Job {
 pub struct Outcome {
     pub done: usize,
     pub skipped: usize,
+    /// Folders a move kept, by name, because items arrived in them while it ran.
+    pub kept: Vec<String>,
+}
+
+/// A move copied an item, then found its original changed, or another item
+/// at its path, so it kept the original.
+#[derive(Debug)]
+struct ChangedMeanwhile(String);
+
+impl std::fmt::Display for ChangedMeanwhile {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(formatter, "“{}” changed while BoxBox was moving it, so the original was kept. The copy may be out of date.", self.0)
+    }
+}
+
+impl std::error::Error for ChangedMeanwhile {}
+
+/// How `transfer_one` left an item.
+enum Moved {
+    Whole,
+    /// A folder whose rename would cross filesystems. It is walked instead,
+    /// so only what was copied leaves.
+    Walk,
 }
 
 /// Adds the job's bytes to the current progress before it runs. A server's
@@ -86,7 +126,7 @@ pub fn measure(job: &Job) {
 }
 
 pub fn run(job: &Job, ask: &Ask) -> Result<Outcome> {
-    let mut run = Run { job, ask, policy: Policy::default(), outcome: Outcome::default(), fat: false };
+    let mut run = Run { job, ask, policy: Policy::default(), outcome: Outcome::default(), fat: false, walking: Vec::new() };
     if let Ok(Some(folder)) = job.destination.local_path(&job.parent) {
         run.fat = is_fat(&folder);
         run.check_space(&folder)?;
@@ -99,12 +139,58 @@ pub fn run(job: &Job, ask: &Ask) -> Result<Outcome> {
     Ok(run.outcome)
 }
 
+/// What `copy_out` put in its folder.
+#[derive(Debug)]
+pub struct CopiedOut {
+    /// What landed in the folder, if anything did.
+    pub path: Option<PathBuf>,
+    /// Shortcuts to folders and items that give no bytes, by name.
+    pub left_out: Vec<String>,
+}
+
+/// Copies `item` into `folder` on this computer for another app, as a drag
+/// out of the window does. Nobody is there to ask, so shortcuts to folders
+/// and items that give no bytes are left out, names that meet inside a
+/// folder are both kept, and an item that fails fails the copy.
+pub fn copy_out(source: &Arc<Api>, item: &FileInfo, folder: &Path) -> Result<CopiedOut> {
+    let destination = Arc::new(Api::local_with_root(folder.to_path_buf())?);
+    let job = Job { mode: Mode::Copy, items: vec![(source.clone(), item.clone())], destination, parent: "home".into() };
+    let left_out = std::cell::RefCell::new(Vec::new());
+    let failure = std::cell::RefCell::new(None);
+    let answer = |question: Question, _| match question {
+        Question::Conflict { .. } => (Answer::Rename, true),
+        // Each is asked about, so each is named.
+        Question::Shortcut { name, .. } | Question::Unavailable { name, .. } => {
+            left_out.borrow_mut().push(name);
+            (Answer::Skip, false)
+        }
+        // A folder that arrived without it would pass for a whole copy.
+        Question::Failed { name, error } => {
+            *failure.borrow_mut() = Some(anyhow::anyhow!("“{name}” could not be copied: {error}"));
+            (Answer::Cancel, false)
+        }
+        Question::NoSpace { needed, free } => {
+            let (needed, free) = (crate::format::file_size(needed), crate::format::file_size(free));
+            *failure.borrow_mut() = Some(anyhow::anyhow!("There is not enough free space: it needs {needed}, and {free} is free."));
+            (Answer::Cancel, false)
+        }
+    };
+    let ran = run(&job, &answer);
+    if let Some(error) = failure.into_inner() {
+        return Err(error);
+    }
+    ran?;
+    Ok(CopiedOut { path: fs::read_dir(folder)?.flatten().map(|entry| entry.path()).next(), left_out: left_out.into_inner() })
+}
+
 /// Answers kept by "Apply to all", one per kind of question.
 #[derive(Default)]
 struct Policy {
     file_conflict: Option<Answer>,
     folder_conflict: Option<Answer>,
     failure: Option<Answer>,
+    shortcut: Option<Answer>,
+    unavailable: Option<Answer>,
 }
 
 struct Run<'a> {
@@ -114,6 +200,11 @@ struct Run<'a> {
     outcome: Outcome,
     /// The destination is FAT or exFAT, so names lose what those refuse.
     fat: bool,
+    /// Each folder this copy has entered and not left, outermost first, by
+    /// what names it where the provider can say: one met again is a circle
+    /// of shortcuts. The folders above a chosen item do not count, so a
+    /// chosen shortcut to one of them copies it.
+    walking: Vec<Option<String>>,
 }
 
 impl Run<'_> {
@@ -148,14 +239,30 @@ impl Run<'_> {
     /// Puts `item` into `parent` on the destination, asking about a taken name.
     /// `more` is whether items of this kind may follow, so "Apply to all" helps.
     fn put(&mut self, source: &Arc<Api>, item: &FileInfo, parent: &str, more: bool) -> Result<()> {
-        let mut name = if self.fat { fat_safe(&item.name) } else { item.name.clone() };
+        let Some(item) = self.through_shortcut(source, item, more)? else { return Ok(()) };
+        let item = &item;
+        let representation = source.representation(item, Purpose::Copy);
+        if let Some(unavailable) = representation.unavailable() {
+            return self.leave_out(&item.name, unavailable.to_string(), more);
+        }
+        if item.is_dir && self.leads_back(source, item) {
+            let reason = "It leads back into a folder this copy is already in, so copying it would go round in a circle.";
+            return self.leave_out(&item.name, reason.into(), more);
+        }
+        if item.is_dir && self.walking.len() >= MAX_DEPTH {
+            return self.leave_out(&item.name, format!("It is nested too deeply to copy, more than {MAX_DEPTH} folders down."), more);
+        }
+        let converted = representation.form == Form::Export;
+        let mut name = if self.fat { fat_safe(&representation.name) } else { representation.name };
         let target = join(parent, &name);
         let same = same_provider(source, self.dest());
         // Before anything is replaced or copied; a folder link is pasted as a link.
         if item.is_dir && !is_link(source, &item.path) && self.goes_into_itself(source, item, parent)? {
             return Ok(());
         }
-        if self.fat && item.is_dir && !self.attempt(&item.name, || require_real_folder(source, &item.path))? {
+        // A move to another provider copies, then removes only what it copied.
+        let copies_to_move = self.job.mode == Mode::Move && !same;
+        if (self.fat || copies_to_move) && item.is_dir && !self.attempt(&item.name, || require_real_folder(source, &item.path))? {
             return Ok(());
         }
         if let Ok(existing) = self.dest().stat(&target) {
@@ -168,7 +275,7 @@ impl Run<'_> {
             let answer = if itself {
                 Answer::Rename
             } else {
-                self.conflict(item, &existing, parent, &name, more)?
+                self.conflict(item, converted, &existing, parent, &name, more)?
             };
             match answer {
                 Answer::Skip => {
@@ -197,18 +304,101 @@ impl Run<'_> {
                 _ => bail!("Cancelled"),
             }
         }
-        // FAT needs every name inside checked too, so folders are walked there.
-        if self.fat && item.is_dir {
-            if !self.attempt(&item.name, || self.job.destination.create_directory(parent, &name).map(|_| ()))? {
-                return Ok(());
-            }
-            return self.merge_into(source, item, &join(parent, &name));
+        // FAT needs every name inside checked too, a provider whose names can
+        // meet needs each one asked about, and a move by copying must not
+        // remove what arrived during it, so folders are walked there.
+        if item.is_dir && (self.fat || !source.capabilities().unique_names || copies_to_move) {
+            return self.walk_into(source, item, parent, &name);
         }
         let (job, fat) = (self.job, self.fat);
-        if self.attempt(&item.name, || Self::transfer_one(job, fat, source, item, parent, &name))? {
-            self.outcome.done += 1;
+        match self.attempt_value(&item.name, || Self::transfer_one(job, fat, source, item, parent, &name))? {
+            Some(Moved::Whole) => self.outcome.done += 1,
+            Some(Moved::Walk) => return self.walk_into(source, item, parent, &name),
+            None => {}
         }
         Ok(())
+    }
+
+    /// Makes the folder `name` in `parent` and puts `item`'s contents in it one by one.
+    fn walk_into(&mut self, source: &Arc<Api>, item: &FileInfo, parent: &str, name: &str) -> Result<()> {
+        // A folder of this computer copied to another of its filesystems keeps
+        // its permissions, and only this user can open the copy until its
+        // contents are in, as `cp -a` and Nautilus do. FAT keeps none, and
+        // Windows keeps its own behaviour.
+        let model = if cfg!(unix) && !self.fat && self.dest().is_local() { source.permissions(&item.path) } else { None };
+        let destination = self.job.destination.clone();
+        let created = self.attempt(&item.name, || match model {
+            Some(_) => destination.create_private_directory(parent, name).map(|_| ()),
+            None => destination.create_directory(parent, name).map(|_| ()),
+        })?;
+        if !created {
+            return Ok(());
+        }
+        let target = join(parent, name);
+        self.merge_into(source, item, &target)?;
+        if let Some(permissions) = model {
+            self.attempt(&item.name, || destination.set_permissions(&target, permissions.clone()))?;
+        }
+        Ok(())
+    }
+
+    /// What a shortcut stands for: its target, fetched by ID, under the
+    /// shortcut's name. One to a folder is copied only when the user says
+    /// so; `None` when it is left out.
+    fn through_shortcut(&mut self, source: &Arc<Api>, item: &FileInfo, more: bool) -> Result<Option<FileInfo>> {
+        let Some(shortcut) = source.shortcut(&item.path) else { return Ok(Some(item.clone())) };
+        if shortcut.folder {
+            let answer = match self.policy.shortcut {
+                Some(answer) => answer,
+                None => {
+                    let (answer, all) = (self.ask)(Question::Shortcut { name: item.name.clone(), target: shortcut.target }, more);
+                    if all {
+                        self.policy.shortcut = Some(answer);
+                    }
+                    answer
+                }
+            };
+            match answer {
+                Answer::Follow => {}
+                Answer::Skip => {
+                    self.outcome.skipped += 1;
+                    return Ok(None);
+                }
+                _ => bail!("Cancelled"),
+            }
+        }
+        let resolved = self.attempt_value(&item.name, || source.resolve(item))?;
+        // The total counted the shortcut's own size; its target's bytes are what arrive.
+        if let Some(target) = resolved.as_ref().filter(|target| !target.is_dir && !same_provider(source, self.dest())) {
+            crate::progress::add_total(target.size.saturating_sub(item.size));
+        }
+        Ok(resolved)
+    }
+
+    /// Whether walking the folder `item` would enter one this walk is already in.
+    fn leads_back(&self, source: &Api, item: &FileInfo) -> bool {
+        source.folder_identity(&item.path).is_some_and(|identity| self.walking.contains(&Some(identity)))
+    }
+
+    /// Says why `name` is left out, unless "Apply to all" already did.
+    fn leave_out(&mut self, name: &str, reason: String, more: bool) -> Result<()> {
+        let answer = match self.policy.unavailable {
+            Some(answer) => answer,
+            None => {
+                let (answer, all) = (self.ask)(Question::Unavailable { name: name.to_string(), reason }, more);
+                if all && answer == Answer::Skip {
+                    self.policy.unavailable = Some(answer);
+                }
+                answer
+            }
+        };
+        match answer {
+            Answer::Skip => {
+                self.outcome.skipped += 1;
+                Ok(())
+            }
+            _ => bail!("Cancelled"),
+        }
     }
 
     /// Whether `item` would go into `parent`, itself or inside it, which reports
@@ -228,38 +418,48 @@ impl Run<'_> {
         let Some(children) = self.attempt_value(&item.name, || {
             require_real_folder(source, &item.path)?;
             require_real_folder(&destination, target)?;
+            // Listings leave such a name out, so the folder would never be wholly copied.
+            if let Some(unlisted) = unlisted_name(source, &item.path) {
+                bail!("{} holds {unlisted:?}, a name that is not UTF-8, which BoxBox cannot copy", item.name);
+            }
             source.list(&item.path)
         })? else { return Ok(()) };
         // Bytes are counted only when they cross to another provider.
         if !source.is_local() && !same_provider(source, &destination) {
             crate::progress::add_total(children.iter().filter(|child| !child.is_dir).map(|child| child.size).sum());
         }
+        let depth = self.walking.len();
+        self.walking.push(source.folder_identity(&item.path));
         for child in &children {
             crate::progress::check()?;
             self.put(source, child, target, true)?;
         }
-        // A moved folder is gone once everything left it; a skipped item keeps it.
+        self.walking.truncate(depth);
+        // A moved folder is gone once everything left it, and only then: a
+        // skipped item keeps it, and so does one that arrived during the move.
         if self.job.mode == Mode::Move {
             crate::progress::check()?;
-            if !self.attempt(&item.name, || {
+            let Some(left) = self.attempt_value(&item.name, || {
                 require_real_folder(source, &item.path)?;
-                let empty = match source.entry_path(&item.path)? {
-                    Some(path) => fs::read_dir(path)?.next().transpose()?.is_none(),
-                    None => source.list(&item.path)?.is_empty(),
+                let left: Vec<String> = match source.entry_path(&item.path)? {
+                    Some(path) => fs::read_dir(path)?.map(|entry| entry.map(|entry| entry.file_name().to_string_lossy().into_owned())).collect::<std::io::Result<_>>()?,
+                    None => source.list(&item.path)?.into_iter().map(|child| child.name).collect(),
                 };
-                if empty {
+                if left.is_empty() {
                     source.remove_empty_directory(&item.path)?;
                 }
-                Ok(())
-            })? {
-                return Ok(());
+                Ok(left)
+            })? else { return Ok(()) };
+            let listed: HashSet<&str> = children.iter().map(|child| child.name.as_str()).collect();
+            if left.iter().any(|name| !listed.contains(name.as_str())) {
+                self.outcome.kept.push(item.name.clone());
             }
         }
         self.outcome.done += 1;
         Ok(())
     }
 
-    fn conflict(&mut self, item: &FileInfo, existing: &FileInfo, parent: &str, name: &str, more: bool) -> Result<Answer> {
+    fn conflict(&mut self, item: &FileInfo, converted: bool, existing: &FileInfo, parent: &str, name: &str, more: bool) -> Result<Answer> {
         let folders = item.is_dir && existing.is_dir;
         let remembered = if folders { self.policy.folder_conflict } else { self.policy.file_conflict };
         if let Some(answer) = remembered {
@@ -269,7 +469,7 @@ impl Run<'_> {
             name: name.to_string(),
             parent: parent.to_string(),
             existing: Side::of(existing),
-            incoming: Side::of(item),
+            incoming: Side { size: (!converted).then_some(item.size), ..Side::of(item) },
             rename_to: self.free_name(parent, name)?,
         };
         let (mut answer, all) = (self.ask)(question, more);
@@ -298,6 +498,20 @@ impl Run<'_> {
                 Err(error) => error,
             };
             crate::progress::check()?;
+            // A sign-in that ended stops the whole transfer: every item would fail.
+            if crate::api::stopped(&error) {
+                return Err(error);
+            }
+            // A provider's refusal that a retry does not change only asks to skip.
+            if let Some(unavailable) = crate::api::unavailable(&error) {
+                self.leave_out(name, unavailable.to_string(), true)?;
+                return Ok(None);
+            }
+            // The copy is made and the original stays; a retry cannot change that.
+            if let Some(changed) = error.chain().find_map(|cause| cause.downcast_ref::<ChangedMeanwhile>()) {
+                self.leave_out(name, changed.to_string(), true)?;
+                return Ok(None);
+            }
             let answer = match self.policy.failure {
                 Some(answer) => answer,
                 None => {
@@ -320,34 +534,38 @@ impl Run<'_> {
     }
 
     /// One item to `parent/name`, which is free.
-    fn transfer_one(job: &Job, fat: bool, source: &Arc<Api>, item: &FileInfo, parent: &str, name: &str) -> Result<()> {
+    fn transfer_one(job: &Job, fat: bool, source: &Arc<Api>, item: &FileInfo, parent: &str, name: &str) -> Result<Moved> {
         let target = join(parent, name);
         let dest = &job.destination;
         if same_provider(source, dest) {
             return match job.mode {
-                Mode::Copy => dest.copy(&item.path, &target).with_context(|| format!("cannot copy {}", item.name)),
+                Mode::Copy => dest.copy(&item.path, &target).map(|_| Moved::Whole).with_context(|| format!("cannot copy {}", item.name)),
                 Mode::Move => match dest.rename(&item.path, &target) {
-                    Ok(_) => Ok(()),
+                    Ok(_) => Ok(Moved::Whole),
                     // Another filesystem on the same provider, such as a USB drive.
+                    Err(error) if crosses_devices(&error) && item.is_dir && !is_link(source, &item.path) => Ok(Moved::Walk),
                     Err(error) if crosses_devices(&error) => {
-                        dest.copy(&item.path, &target).with_context(|| format!("cannot copy {}", item.name))?;
-                        dest.delete(&item.path, true).with_context(|| format!("cannot remove the original {}", item.name))
+                        let copy = || dest.copy(&item.path, &target).with_context(|| format!("cannot copy {}", item.name));
+                        move_by_copy(source, item, copy, || dest.delete(&item.path, true).with_context(|| format!("cannot remove the original {}", item.name)))?;
+                        Ok(Moved::Whole)
                     }
                     Err(error) => Err(error).with_context(|| format!("cannot move {}", item.name)),
                 },
             };
         }
-        Self::between_providers(job, fat, source, item, parent, name)?;
-        // Across providers a move is a copy, then the original goes: to Trash
-        // where there is one, else for good.
-        if job.mode == Mode::Move {
-            crate::progress::check()?;
-            match source.capabilities().trash {
-                true => source.move_to_trash(&item.path).map(|_| ()).with_context(|| format!("cannot move {} to Trash", item.name))?,
-                false => source.delete(&item.path, true).with_context(|| format!("cannot delete {}", item.name))?,
-            }
+        // A folder moved to another provider is walked (`put`), so only a file gets here to be removed.
+        anyhow::ensure!(job.mode == Mode::Copy || !item.is_dir, "{} is a folder, which a move walks", item.name);
+        let copy = || Self::between_providers(job, fat, source, item, parent, name);
+        match job.mode {
+            Mode::Copy => copy()?,
+            // Across providers a move is a copy, then the original goes: to
+            // Trash where there is one, else for good.
+            Mode::Move => move_by_copy(source, item, copy, || match source.capabilities().trash {
+                true => source.move_to_trash(&item.path).map(drop).with_context(|| format!("cannot move {} to Trash", item.name)),
+                false => source.delete(&item.path, true).with_context(|| format!("cannot delete {}", item.name)),
+            })?,
         }
-        Ok(())
+        Ok(Moved::Whole)
     }
 
     /// Copies `item` into `parent` on another provider, as `name`.
@@ -385,7 +603,9 @@ impl Run<'_> {
                 fs::copy(&path, &staged).with_context(|| format!("cannot stage {}", item.name))?;
             }
             None => {
-                let download = || source.download(item, &stage);
+                // Under the name it gets, which is safe and has its type's extension.
+                let named = FileInfo { name: name.to_string(), ..item.clone() };
+                let download = || source.download(&named, &stage);
                 let downloaded = match dest.is_local() {
                     true => download(),
                     false => crate::progress::uncounted(download),
@@ -552,6 +772,19 @@ fn tree_size(path: &Path) -> u64 {
     bytes
 }
 
+/// A move as a copy, then the original's removal. The original goes only
+/// while it is still the item that was copied: one that changed, or another
+/// item renamed to its path meanwhile, was never copied and stays.
+fn move_by_copy(source: &Api, item: &FileInfo, copy: impl FnOnce() -> Result<()>, remove: impl FnOnce() -> Result<()>) -> Result<()> {
+    let before = source.fingerprint(item)?;
+    copy()?;
+    crate::progress::check()?;
+    if !source.unchanged(item, &before)? {
+        return Err(ChangedMeanwhile(item.name.clone()).into());
+    }
+    remove()
+}
+
 fn crosses_devices(error: &anyhow::Error) -> bool {
     error.chain().any(|cause| cause.downcast_ref::<std::io::Error>().is_some_and(|io| io.kind() == std::io::ErrorKind::CrossesDevices))
 }
@@ -587,6 +820,8 @@ fn temp_dir() -> Result<TempDir> {
 
 #[cfg(test)]
 pub(crate) mod server_moves_test;
+#[cfg(test)]
+pub(crate) mod drive_copy_test;
 
 #[cfg(test)]
 mod tests {
@@ -660,8 +895,8 @@ mod tests {
             answers.borrow_mut().next().unwrap()
         };
         let outcome = run(&job, &ask).unwrap();
-        assert!(matches!(&asked.borrow()[..], [Question::Conflict { name, existing, .. }] if name == "a.txt" && existing.size == 7));
-        assert_eq!(outcome, Outcome { done: 0, skipped: 1 });
+        assert!(matches!(&asked.borrow()[..], [Question::Conflict { name, existing, .. }] if name == "a.txt" && existing.size == Some(7)));
+        assert_eq!(outcome, Outcome { done: 0, skipped: 1, kept: Vec::new() });
         let sent: Vec<String> = requests.try_iter().collect();
         assert!(sent.iter().all(|line| line.starts_with("GET ")), "skipped, so nothing was sent: {sent:?}");
     }
@@ -677,7 +912,7 @@ mod tests {
         let outcome = run(&job(&api, Mode::Copy, &["src/a.txt", "src/b.txt", "src/c.txt"], "dst"), &ask).unwrap();
         // The second answer applied to the third item without asking.
         assert_eq!(asked.borrow().len(), 2);
-        assert_eq!(outcome, Outcome { done: 3, skipped: 0 });
+        assert_eq!(outcome, Outcome { done: 3, skipped: 0, kept: Vec::new() });
         assert_eq!(fs::read_to_string(root.0.join("dst/a (copy 1).txt")).unwrap(), "src/a.txt");
         assert_eq!(fs::read_to_string(root.0.join("dst/a.txt")).unwrap(), "dst/a.txt");
         assert_eq!(fs::read_to_string(root.0.join("dst/c.txt")).unwrap(), "src/c.txt");
@@ -746,16 +981,99 @@ mod tests {
         assert!(!root.0.join("src/docs").exists());
     }
 
+    /// Home with `files`, and a Desktop on another filesystem, as a USB drive
+    /// mounted there is; `None` where the temporary folders share one.
+    #[cfg(target_os = "linux")]
+    fn across_filesystems(files: &[&str]) -> Option<(Fixture, Fixture, Arc<Api>)> {
+        let other = Fixture(Path::new("/dev/shm").join(format!("boxbox-transfer-test-{}-{}", std::process::id(), next_stage())));
+        fs::create_dir_all(&other.0).ok()?;
+        let (root, _) = fixture(files);
+        if same_device(&root.0, &other.0) {
+            return None;
+        }
+        std::os::unix::fs::symlink(&other.0, root.0.join("Desktop")).unwrap();
+        let api = Arc::new(Api::local_with_root(root.0.clone()).unwrap());
+        Some((root, other, api))
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_move_across_filesystems_deletes_only_the_file_it_copied() {
+        let Some((root, other, api)) = across_filesystems(&["a.txt", "b.txt"]) else {
+            eprintln!("/dev/shm shares the temporary folder's filesystem; nothing to cross");
+            return;
+        };
+        let renamed = api.rename("home/a.txt", "desktop/a.txt").unwrap_err();
+        assert!(crosses_devices(&renamed), "the move copies: {renamed:#}");
+        let item = api.stat("home/a.txt").unwrap();
+        // While it is copied, a.txt is renamed away and b.txt takes its name.
+        let copy = || {
+            api.copy("home/a.txt", "desktop/a.txt")?;
+            fs::rename(root.0.join("a.txt"), root.0.join("old.txt"))?;
+            fs::rename(root.0.join("b.txt"), root.0.join("a.txt"))?;
+            Ok(())
+        };
+        let error = move_by_copy(&api, &item, copy, || api.delete("home/a.txt", true)).unwrap_err();
+        assert_eq!(error.to_string(), "“a.txt” changed while BoxBox was moving it, so the original was kept. The copy may be out of date.");
+        let read = |path: PathBuf| fs::read_to_string(path).unwrap();
+        assert_eq!((read(root.0.join("a.txt")), read(root.0.join("old.txt")), read(other.0.join("a.txt"))), ("b.txt".into(), "a.txt".into(), "a.txt".into()), "the file that took its name stays");
+
+        // Unchanged, the move removes what it copied.
+        let ask = |question, _| panic!("unexpected question: {question:?}");
+        let job = Job { mode: Mode::Move, items: vec![(api.clone(), api.stat("home/old.txt").unwrap())], destination: api.clone(), parent: "desktop".into() };
+        assert_eq!(run(&job, &ask).unwrap().done, 1);
+        assert!(!root.0.join("old.txt").exists() && other.0.join("old.txt").is_file());
+    }
+
     #[test]
     fn a_fat_move_removes_empty_sources_after_walking_the_tree() {
         let (root, api) = fixture(&["src/docs/sub/notes.txt", "dst/"]);
         let job = job(&api, Mode::Move, &["src/docs"], "dst");
         let ask = |question, _| panic!("unexpected question: {question:?}");
-        let mut run = Run { job: &job, ask: &ask, policy: Policy::default(), outcome: Outcome::default(), fat: true };
+        let mut run = Run { job: &job, ask: &ask, policy: Policy::default(), outcome: Outcome::default(), fat: true, walking: Vec::new() };
         let (source, item) = &job.items[0];
         run.put(source, item, &job.parent, false).unwrap();
         assert!(root.0.join("dst/docs/sub/notes.txt").is_file());
         assert!(!root.0.join("src/docs").exists());
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_walked_folder_keeps_its_permissions_and_its_files() {
+        use std::os::unix::fs::PermissionsExt as _;
+        // A move across filesystems walks the folder, as does any copy that walks it.
+        for (mode, folder) in [(Mode::Move, 0o700), (Mode::Copy, 0o700), (Mode::Move, 0o750)] {
+            let (root, api) = fixture(&["src/private/secret.txt", "dst/"]);
+            let set = |path: &str, bits| fs::set_permissions(root.0.join(path), fs::Permissions::from_mode(bits)).unwrap();
+            set("src/private/secret.txt", 0o600);
+            set("src/private", folder);
+            let job = job(&api, mode, &["src/private"], "dst");
+            let ask = |question, _| panic!("unexpected question: {question:?}");
+            let mut run = Run { job: &job, ask: &ask, policy: Policy::default(), outcome: Outcome::default(), fat: false, walking: Vec::new() };
+            let (source, item) = &job.items[0];
+            run.walk_into(source, item, &job.parent, &item.name).unwrap();
+            let bits = |path: &str| fs::symlink_metadata(root.0.join(path)).unwrap().permissions().mode() & 0o777;
+            assert_eq!((bits("dst/private"), bits("dst/private/secret.txt")), (folder, 0o600), "{mode:?} of a {folder:o} folder");
+            assert_eq!(root.0.join("src/private").exists(), mode == Mode::Copy);
+        }
+    }
+
+    #[test]
+    fn a_move_that_skips_a_large_folder_keeps_it_without_a_note() {
+        let (root, api) = fixture(&["src/many/", "dst/many/"]);
+        for index in 0..3000 {
+            for side in ["src", "dst"] {
+                fs::write(root.0.join(format!("{side}/many/{index}.txt")), "x").unwrap();
+            }
+        }
+        let ask = |question, _| match question {
+            Question::Conflict { existing, .. } if existing.is_dir => (Answer::Merge, false),
+            Question::Conflict { .. } => (Answer::Skip, true),
+            other => panic!("unexpected question: {other:?}"),
+        };
+        let outcome = run(&job(&api, Mode::Move, &["src/many"], "dst"), &ask).unwrap();
+        assert_eq!((outcome.skipped, outcome.kept.len()), (3000, 0), "what was skipped is no news");
+        assert_eq!(fs::read_dir(root.0.join("src/many")).unwrap().count(), 3000, "and it stays where it was");
     }
 
     #[cfg(target_os = "linux")]
@@ -773,7 +1091,7 @@ mod tests {
                 other => panic!("unexpected question: {other:?}"),
             };
             let outcome = run(&job(&api, Mode::Move, &["src/docs"], "dst"), &ask).unwrap();
-            assert_eq!(outcome, Outcome { done: 0, skipped: 1 });
+            assert_eq!(outcome, Outcome { done: 0, skipped: 1, kept: Vec::new() });
             assert!(root.0.join("real/keep.txt").is_file());
             assert!(!root.0.join("real/untouched").exists());
             assert!(root.0.join(folder).join("untouched").is_file());
@@ -802,7 +1120,7 @@ mod tests {
             }
         };
         let outcome = run(&job(&api, Mode::Copy, &["src/a.txt", "src/b.txt"], "dst"), &ask).unwrap();
-        assert_eq!(outcome, Outcome { done: 1, skipped: 1 });
+        assert_eq!(outcome, Outcome { done: 1, skipped: 1, kept: Vec::new() });
         assert!(!root.0.join("dst/a.txt").exists());
         assert!(root.0.join("dst/b.txt").exists());
     }
@@ -913,7 +1231,7 @@ mod tests {
             asked.borrow_mut().push(question);
             (Answer::Skip, false)
         };
-        assert_eq!(run(&job, &ask).unwrap(), Outcome { done: 0, skipped: 1 });
+        assert_eq!(run(&job, &ask).unwrap(), Outcome { done: 0, skipped: 1, kept: Vec::new() });
         assert!(matches!(&asked.borrow()[..], [Question::Failed { error, .. }] if error.contains("link")));
         let sent: Vec<String> = requests.try_iter().collect();
         assert!(sent.iter().all(|line| line.starts_with("GET ")), "nothing was created: {sent:?}");

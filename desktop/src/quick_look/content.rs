@@ -11,11 +11,11 @@ use super::pdf::Document;
 use super::picture::{self, Picture};
 use super::player::Player;
 use super::text::{self, Text};
-use crate::api::{Api, FileInfo};
+use crate::api::{Api, FileInfo, Purpose, Representation};
 use crate::format::Kind;
 use crate::progress::Progress;
 
-/// Files on a server are copied here to be shown; past this they are not.
+/// Files on a server or in Google Drive are copied here to be shown; past this they are not.
 const REMOTE_LIMIT: u64 = 256 << 20;
 /// The edge asked of a system thumbnailer drawing a picture the app cannot read.
 #[cfg(target_os = "linux")]
@@ -103,13 +103,16 @@ fn read(subject: &Subject, room: Room) -> Load {
     if item.is_dir {
         return Load { loaded: Loaded::Folder, _staged: None };
     }
-    // A server file is copied only when its type can be previewed; an archive shows its poster.
-    if !subject.api.is_local() && !previewable(kind(&item.name, Path::new(&item.name)), Path::new(&item.name)) {
-        return Load { loaded: Loaded::Other { poster: poster(subject), note: None }, _staged: None };
+    // Named as it is staged: a Google Doc is previewed as a PDF.
+    let representation = subject.api.representation(item, Purpose::Preview);
+    let name = Path::new(&representation.name);
+    // One that gives no bytes says why; its page opens in Google Drive.
+    if let Some(unavailable) = representation.unavailable() {
+        return Load { loaded: Loaded::Other { poster: poster(subject), note: Some(unavailable.to_string()) }, _staged: None };
     }
-    // A provider that hands over no bytes shows the file's icon.
-    if !subject.api.capabilities().download {
-        return Load { loaded: Loaded::Other { poster: None, note: None }, _staged: None };
+    // A provider's file is copied only when its type can be previewed; an archive shows its poster.
+    if !subject.api.is_local() && !previewable(kind(&representation, name), name) {
+        return Load { loaded: Loaded::Other { poster: poster(subject), note: None }, _staged: None };
     }
     let found = file(&subject.api, item);
     // Superseded while it was copied: neither its poster nor the file is read.
@@ -118,13 +121,18 @@ fn read(subject: &Subject, room: Room) -> Load {
     }
     let (path, staged) = match found {
         Ok(found) => found,
-        Err(error) => return Load { loaded: Loaded::Other { poster: poster(subject), note: Some(format!("{error:#}")) }, _staged: None },
+        Err(error) => {
+            let note = crate::api::unavailable(&error).map_or_else(|| format!("{error:#}"), |unavailable| unavailable.to_string());
+            return Load { loaded: Loaded::Other { poster: poster(subject), note: Some(note) }, _staged: None };
+        }
     };
     // A pipe or device named like a file would block the read, or never end.
     if !std::fs::metadata(&path).is_ok_and(|metadata| metadata.is_file()) {
         return Load { loaded: Loaded::Other { poster: None, note: Some("This is not a regular file.".into()) }, _staged: staged };
     }
-    let loaded = match kind(&item.name, &path) {
+    // Re-read after `file()` resolved any shortcut target and learned its real name and type.
+    let representation = subject.api.representation(item, Purpose::Preview);
+    let loaded = match kind(&representation, &path) {
         Kind::Image => match picture::decode(&path, room.picture_edge) {
             Ok(picture) => Loaded::Picture(Shown::new(picture)),
             Err(error) => {
@@ -152,12 +160,29 @@ fn read(subject: &Subject, room: Room) -> Load {
     Load { loaded, _staged: staged }
 }
 
-/// What the file is: by its name, and for a name the app does not know, by
-/// its MIME type, so HEIF and camera RAW reach the system's thumbnailer.
-fn kind(name: &str, path: &Path) -> Kind {
-    match Kind::of(name, false) {
+/// What the file is: by the type its provider gives, so a shortcut named
+/// `Paper` to a PDF opens as one; else by its name, and for a name the app
+/// does not know, by the MIME type the name implies, so HEIF and camera RAW
+/// reach the system's thumbnailer.
+fn kind(representation: &Representation, path: &Path) -> Kind {
+    if let Some(kind) = representation.mime_type.as_deref().and_then(drawn_as) {
+        return kind;
+    }
+    match Kind::of(&representation.name, false) {
         Kind::Other if crate::local::mime::from_name(path).is_some_and(|mime| mime.starts_with("image/")) => Kind::Image,
         kind => kind,
+    }
+}
+
+/// The kind of file a MIME type is, where it is one Quick Look draws.
+pub(crate) fn drawn_as(mime_type: &str) -> Option<Kind> {
+    match mime_type.split_once('/')? {
+        ("application", "pdf") => Some(Kind::Pdf),
+        ("image", _) => Some(Kind::Image),
+        ("video", _) => Some(Kind::Video),
+        ("audio", _) => Some(Kind::Audio),
+        ("text", _) => Some(Kind::Text),
+        _ => None,
     }
 }
 
@@ -176,16 +201,16 @@ fn previewable(kind: Kind, path: &Path) -> bool {
     matches!(kind, Kind::Image | Kind::Pdf | Kind::Video | Kind::Audio) || textual(kind, path).is_some()
 }
 
-/// The file on this computer, or a private copy of a server's file.
+/// The file on this computer, or a private copy of a provider's file.
 fn file(api: &Api, item: &FileInfo) -> Result<(PathBuf, Option<Staged>)> {
     if let Some(path) = api.local_path(&item.path)? {
         return Ok((path, None));
     }
     if item.size > REMOTE_LIMIT {
-        bail!("This file is too large to preview from the server. Open it to download it.");
+        bail!("This file is too large to preview here. Open it to download it.");
     }
-    // The listing's size may be stale; the copy stops at the limit too.
-    let path = crate::media::prepare_file_at_most(api, item, Some(REMOTE_LIMIT))?;
+    // The listing's size may be stale, and a conversion's is unknown; the copy stops at the limit too.
+    let path = crate::media::prepare_file_at_most(api, item, Purpose::Preview, Some(REMOTE_LIMIT))?;
     let staged = path.parent().map(|folder| Staged(folder.to_path_buf()));
     Ok((path, staged))
 }
@@ -247,6 +272,20 @@ fn system_picture(_: &Path) -> Option<Picture> {
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_type_a_provider_gives_picks_the_preview_before_the_name() {
+        let given = |name: &str, mime_type: Option<&str>, form| Representation { name: name.into(), mime_type: mime_type.map(str::to_string), form };
+        let own = crate::api::Form::Own;
+        // A shortcut named `Paper` to a PDF, and a Doc converted to one.
+        assert_eq!(kind(&given("Paper", Some("application/pdf"), own), Path::new("Paper")), Kind::Pdf);
+        assert_eq!(kind(&given("Plan.pdf", Some("application/pdf"), crate::api::Form::Export), Path::new("Plan.pdf")), Kind::Pdf);
+        assert_eq!(kind(&given("IMG_0001", Some("image/jpeg"), own), Path::new("IMG_0001")), Kind::Image);
+        // A type the app does not draw leaves it to the name.
+        assert_eq!(kind(&given("notes.md", Some("application/octet-stream"), own), Path::new("notes.md")), Kind::of("notes.md", false));
+        // This computer's files have no given type and go by their names.
+        assert_eq!(kind(&given("app.ts", None, own), Path::new("app.ts")), Kind::Code);
+    }
 
     #[test]
     fn a_pipe_is_refused_without_waiting_for_a_writer() {

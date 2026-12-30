@@ -37,16 +37,36 @@ impl Request {
 
 pub(crate) struct Reply {
     pub status: u16,
-    pub body: String,
+    pub content_type: &'static str,
+    pub body: Vec<u8>,
+    pub delivery: Delivery,
+}
+
+/// How the body goes out.
+#[derive(Clone, Copy)]
+pub(crate) enum Delivery {
+    Whole,
+    /// Promises the whole body, sends this many bytes, then hangs up.
+    Cut(usize),
+    /// 64 KB at a time with a pause between, as a slow network sends it.
+    Trickle,
 }
 
 impl Reply {
     pub fn json(body: impl Into<String>) -> Self {
-        Self { status: 200, body: body.into() }
+        Self::status(200, body)
     }
 
     pub fn status(status: u16, body: impl Into<String>) -> Self {
-        Self { status, body: body.into() }
+        Self { status, content_type: "application/json", body: body.into().into_bytes(), delivery: Delivery::Whole }
+    }
+
+    pub fn bytes(content_type: &'static str, body: impl Into<Vec<u8>>) -> Self {
+        Self { status: 200, content_type, body: body.into(), delivery: Delivery::Whole }
+    }
+
+    pub fn delivered(self, delivery: Delivery) -> Self {
+        Self { delivery, ..self }
     }
 }
 
@@ -67,13 +87,23 @@ impl FakeServer {
                 let Some(request) = read(&stream) else { continue };
                 let reply = handler(&request);
                 log.lock().unwrap().push(request);
-                let _ = write!(
-                    stream,
-                    "HTTP/1.1 {} Fake\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                let head = format!(
+                    "HTTP/1.1 {} Fake\r\nContent-Type: {}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
                     reply.status,
-                    reply.body.len(),
-                    reply.body
+                    reply.content_type,
+                    reply.body.len()
                 );
+                if stream.write_all(head.as_bytes()).is_err() {
+                    continue;
+                }
+                let _ = match reply.delivery {
+                    Delivery::Whole => stream.write_all(&reply.body),
+                    Delivery::Cut(sent) => stream.write_all(&reply.body[..sent.min(reply.body.len())]),
+                    Delivery::Trickle => reply.body.chunks(64 << 10).try_for_each(|chunk| {
+                        std::thread::sleep(std::time::Duration::from_millis(5));
+                        stream.write_all(chunk)
+                    }),
+                };
             }
         });
         Self { url, requests }

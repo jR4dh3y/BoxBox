@@ -119,9 +119,11 @@ impl Workspace {
             .map(|(index, entry)| {
                 let info = self.drive_info(&entry);
                 let (detail, waiting, tooltip) = match &entry {
-                    Storage::ServerDrive { server, .. } => (server.name.clone(), false, server.url.clone()),
+                    Storage::ServerDrive { server, .. } => (server.name.clone(), false, entry.route().unwrap_or_else(|| server.url.clone())),
                     Storage::Server { server, status, reason } => ((*status).to_string(), true, reason.clone().unwrap_or_else(|| server.url.clone())),
-                    Storage::Remembered { server, status, reason, .. } => (server.name.clone(), true, reason.clone().unwrap_or_else(|| (*status).to_string())),
+                    Storage::Remembered { server, status, reason, .. } => {
+                        (server.name.clone(), true, reason.clone().or_else(|| entry.route()).unwrap_or_else(|| (*status).to_string()))
+                    }
                     Storage::GoogleDrive { account, .. } => (account.account_email.clone(), false, DIRECT_ROUTE.to_string()),
                     Storage::GoogleAccount { status, reason, .. } => ((*status).to_string(), true, reason.clone().unwrap_or_else(|| DIRECT_ROUTE.to_string())),
                     Storage::Drive(_) | Storage::Volume(_) => unreachable!("filtered above"),
