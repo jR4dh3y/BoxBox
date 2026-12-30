@@ -1,6 +1,7 @@
 <script lang="ts">
 	import PaneHeader from './PaneHeader.svelte';
-	import { onMount } from 'svelte';
+	import { untrack } from 'svelte';
+	import RescanButton from '../RescanButton.svelte';
 	import {
 		AlertTriangle,
 		ChevronDown,
@@ -10,7 +11,6 @@
 		HelpCircle,
 		Lock,
 		Plus,
-		RefreshCw,
 		Trash2
 	} from 'lucide-svelte';
 	import { Button, Spinner } from '#lib/components/ui/index.js';
@@ -25,7 +25,6 @@
 		statusLabel,
 		type StorageOverview,
 		type StorageRootInfo,
-		type StorageSubfolderEntry,
 		type TrashPolicy,
 		type TrashPolicyPreview
 	} from '#lib/api/storage.js';
@@ -46,12 +45,10 @@
 		| { kind: 'error'; message: string }
 		| { kind: 'ready'; overview: StorageOverview }
 	>({ kind: 'loading' });
-	let rescanning = $state(false);
 	let announcement = $state<string | null>(null);
 	let actionError = $state<string | null>(null);
 
 	let expanded = $state<Record<string, boolean>>({});
-	let subfolders = $state<Record<string, StorageSubfolderEntry[]>>({});
 
 	let showAddForm = $state(false);
 	let newName = $state('');
@@ -69,11 +66,9 @@
 	let savingPolicy = $state(false);
 
 	async function load() {
-		view = { kind: 'loading' };
-		actionError = null;
 		try {
 			const overview = await fetchStorageOverview();
-			view = { kind: 'ready', overview };
+			applyOverview(overview);
 		} catch (err) {
 			view = {
 				kind: 'error',
@@ -82,32 +77,23 @@
 		}
 	}
 
-	async function handleRescan() {
-		if (rescanning) return;
-		rescanning = true;
-		actionError = null;
-		try {
-			const res = await rescanStorage();
-			view = { kind: 'ready', overview: res.overview };
-			announcement = res.summary;
-			void browseRequests.changed();
-		} catch (err) {
-			actionError = err instanceof Error ? err.message : 'Unable to rescan storage.';
-		} finally {
-			rescanning = false;
-		}
+	function applyOverview(overview: StorageOverview) {
+		if (view.kind === 'ready' && view.overview.rescanVersion > overview.rescanVersion) return;
+		view = { kind: 'ready', overview };
 	}
 
-	async function toggleExpand(path: string) {
-		const next = !expanded[path];
-		expanded = { ...expanded, [path]: next };
-		if (next && !subfolders[path]) {
-			try {
-				const res = await listStorageSubfolders(path);
-				subfolders = { ...subfolders, [path]: res.entries };
-			} catch {
-				subfolders = { ...subfolders, [path]: [] };
-			}
+	async function handleRescan() {
+		actionError = null;
+		announcement = null;
+		try {
+			const res = await rescanStorage();
+			applyOverview(res.overview);
+			void browseRequests.changed();
+			if (res.added.length || res.removed.length || res.updated.length) announcement = res.summary;
+			return true;
+		} catch (err) {
+			actionError = err instanceof Error ? err.message : 'Unable to rescan storage.';
+			return false;
 		}
 	}
 
@@ -198,13 +184,9 @@
 		return 'BoxBox';
 	}
 
-	onMount(() => {
-		void load();
-	});
-
 	$effect(() => {
 		void accountStore.storageRevision;
-		if (accountStore.storageRevision > 0) void load();
+		untrack(() => void load());
 	});
 </script>
 
@@ -223,33 +205,18 @@
 					<Plus size={13} />
 					Add folder
 				</Button>
-				<Button
-					variant="secondary"
-					size="sm"
-					disabled={rescanning}
-					onclick={() => void handleRescan()}
-				>
-					<RefreshCw size={13} class={rescanning ? 'animate-spin' : ''} />
-					{rescanning ? 'Rescanning…' : 'Rescan'}
-				</Button>
+				<RescanButton onrescan={handleRescan} />
 			</div>
 		{/if}
 	</PaneHeader>
 
-	{#if announcement}
-		<p
-			class="m-0 rounded bg-surface-secondary px-2.5 py-1.5 text-xs text-text-primary"
-			role="status"
-		>
-			{announcement}
-		</p>
-	{/if}
+	<span class="sr-only" role="status">{announcement ?? ''}</span>
 	{#if actionError}
 		<p class="m-0 text-xs text-danger" role="alert">{actionError}</p>
 	{/if}
 
 	{#if trashMount}
-		<div class="flex flex-col gap-3 rounded-xl bg-surface-primary p-4">
+		<div class="flex flex-col gap-3 rounded-xl bg-surface-primary p-4 motion-safe:animate-fade-in">
 			<label class="flex items-center gap-2 text-[13px] text-text-primary">
 				<input
 					type="checkbox"
@@ -321,7 +288,10 @@
 		</div>
 	{:else}
 		{#if showAddForm}
-			<form class="flex flex-col gap-4 rounded-xl bg-surface-primary p-4" onsubmit={handleAddMount}>
+			<form
+				class="flex flex-col gap-4 rounded-xl bg-surface-primary p-4 motion-safe:animate-fade-in"
+				onsubmit={handleAddMount}
+			>
 				<div class="grid gap-2.5 sm:grid-cols-2">
 					<label class="flex flex-col gap-1.5 text-[13px] text-text-secondary">
 						<span>Name</span>
@@ -360,7 +330,7 @@
 					</Button>
 					<Button variant="primary" size="sm" type="submit" disabled={adding}>
 						{#if adding}<Spinner size="sm" />{/if}
-						Save root
+						Add folder
 					</Button>
 				</div>
 			</form>
@@ -372,7 +342,9 @@
 			<p class="m-0 text-[13px] text-danger" role="alert">{view.message}</p>
 		{:else}
 			<div class="flex flex-wrap items-center justify-between gap-2 text-xs text-text-secondary">
-				<span>Checked as {view.overview.checkedAs}</span>
+				<span>
+					{view.overview.roots.length} storage location{view.overview.roots.length === 1 ? '' : 's'}
+				</span>
 				{#if view.overview.nasEnabled}
 					<span>NAS mapping enabled</span>
 				{/if}
@@ -409,7 +381,8 @@
 										aria-label={expanded[root.name]
 											? `Collapse ${root.name}`
 											: `Expand ${root.name}`}
-										onclick={() => void toggleExpand(root.name)}
+										aria-expanded={!!expanded[root.name]}
+										onclick={() => (expanded[root.name] = !expanded[root.name])}
 									>
 										{#if expanded[root.name]}
 											<ChevronDown size={13} />
@@ -437,9 +410,6 @@
 										{#if root.statusReason}
 											<div class="mt-0.5 text-xs text-text-secondary">{root.statusReason}</div>
 										{/if}
-										{#if root.configHint}
-											<div class="mt-0.5 text-[11px] text-text-muted">{root.configHint}</div>
-										{/if}
 									</div>
 								</div>
 								<div class="flex shrink-0 items-center gap-1.5">
@@ -460,26 +430,33 @@
 							</div>
 
 							{#if expanded[root.name]}
-								<div class="mt-2 ml-7 border-l border-border-secondary pl-3">
-									{#if !subfolders[root.name]}
-										<div class="py-1 text-xs text-text-secondary">Loading subfolders…</div>
-									{:else if subfolders[root.name].length === 0}
-										<div class="py-1 text-xs text-text-muted">No subfolders.</div>
-									{:else}
-										<ul class="m-0 list-none space-y-1 p-0">
-											{#each subfolders[root.name] as sub (sub.path)}
-												<li class="flex items-center justify-between gap-2 text-xs">
-													<span class="flex min-w-0 items-center gap-1.5 text-text-primary">
-														<Folder size={13} class="shrink-0 text-text-secondary" />
-														<span class="truncate">{sub.name}</span>
-													</span>
-													<span class="shrink-0 text-text-secondary">
-														{statusLabel(sub.status)}
-													</span>
-												</li>
-											{/each}
-										</ul>
-									{/if}
+								{@const folderName = root.name}
+								<div
+									class="mt-2 ml-7 border-l border-border-secondary pl-3 motion-safe:animate-fade-in"
+								>
+									{#key view.overview.rescanVersion}
+										{#await listStorageSubfolders(folderName)}
+											<div class="py-1 text-xs text-text-secondary">Loading subfolders…</div>
+										{:then result}
+											<ul class="m-0 list-none space-y-1 p-0">
+												{#each result.entries as sub (sub.path)}
+													<li class="flex items-center justify-between gap-2 text-xs">
+														<span class="flex min-w-0 items-center gap-1.5 text-text-primary">
+															<Folder size={13} class="shrink-0 text-text-secondary" />
+															<span class="truncate">{sub.name}</span>
+														</span>
+														<span class="shrink-0 text-text-secondary">
+															{statusLabel(sub.status)}
+														</span>
+													</li>
+												{:else}<li class="py-1 text-xs text-text-muted">No subfolders.</li>{/each}
+											</ul>
+										{:catch}
+											<p role="alert" class="py-1 text-xs text-danger">
+												Couldn’t load subfolders. Reopen this folder to try again.
+											</p>
+										{/await}
+									{/key}
 								</div>
 							{/if}
 						</li>

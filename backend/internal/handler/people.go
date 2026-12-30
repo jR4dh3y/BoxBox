@@ -59,6 +59,9 @@ func (h *PeopleHandler) RegisterRoutes(r chi.Router) {
 // RegisterSessionRoutes mounts authenticated /api/v1/auth/me and /api/v1/auth/sessions routes.
 func (h *PeopleHandler) RegisterSessionRoutes(r chi.Router) {
 	r.Get("/me", h.Me)
+	r.Patch("/me", h.UpdateMe)
+	r.Get("/me/profile", h.GetProfileArt)
+	r.Put("/me/profile", h.SetProfileArt)
 	r.Get("/sessions", h.ListSessions)
 	r.Delete("/sessions/{id}", h.RevokeSession)
 }

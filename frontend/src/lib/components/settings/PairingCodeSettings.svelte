@@ -1,13 +1,19 @@
 <script lang="ts">
-	import { Laptop, Copy } from 'lucide-svelte';
+	import { Check, Copy, Laptop } from 'lucide-svelte';
 	import { Button } from '#lib/components/ui/index.js';
 	import type { AccountPairing } from '#lib/settings/pairing.svelte.js';
 	import type { PairedDeviceInfo } from '#lib/api/people.js';
 	import { settingsStore } from '#lib/stores/settings.svelte.js';
-	import { calendarDate, fullDate } from '#lib/utils/dateFormat.js';
+	import { fullDate } from '#lib/utils/dateFormat.js';
 
 	let { pairing, devices }: { pairing: AccountPairing; devices: PairedDeviceInfo[] } = $props();
 	const dateFormat = $derived(settingsStore.current.dateFormat);
+
+	function formatRemaining(seconds: number): string {
+		const mins = Math.floor(seconds / 60);
+		const secs = seconds % 60;
+		return `${mins}:${String(secs).padStart(2, '0')}`;
+	}
 </script>
 
 {#if pairing.clients.kind === 'ready' && pairing.clients.clients.length}
@@ -18,26 +24,25 @@
 				{@const activity = devices.find(
 					(device) => device.clientId === client.clientId
 				)?.lastActivityAt}
-				<li class="flex items-center gap-3 p-4">
-					<Laptop size={22} class="shrink-0 text-accent" />
-					<div class="min-w-0 flex-1">
-						<div class="truncate text-[13px] font-medium">{client.clientName}</div>
-						<p class="mt-1 text-xs text-text-secondary">
-							{activity ? 'Last activity' : 'Paired'}
-							{fullDate(activity ?? client.createdAt, dateFormat)} · Expires {calendarDate(
-								client.expiresAt,
-								dateFormat
-							)}
-						</p>
+				<li class="flex flex-wrap items-center justify-between gap-x-3 gap-y-1 px-3.5 py-2.5">
+					<div class="flex min-w-0 items-center gap-2.5">
+						<Laptop size={18} class="shrink-0 text-accent" />
+						<span class="truncate text-[13px] font-medium">{client.clientName}</span>
 					</div>
-					<Button
-						variant="secondary"
-						size="sm"
-						disabled={pairing.revoking !== null}
-						onclick={() => pairing.revoke(client.clientId)}
-					>
-						{pairing.revoking === client.clientId ? 'Revoking…' : 'Revoke'}
-					</Button>
+					<div class="flex shrink-0 items-center gap-3">
+						<span class="text-xs text-text-secondary tabular-nums">
+							{activity ? 'Last activity' : 'Paired'}
+							{fullDate(activity ?? client.createdAt, dateFormat)}
+						</span>
+						<Button
+							variant="secondary"
+							size="sm"
+							disabled={pairing.revoking !== null}
+							onclick={() => pairing.revoke(client.clientId)}
+						>
+							{pairing.revoking === client.clientId ? 'Revoking…' : 'Revoke'}
+						</Button>
+					</div>
 				</li>
 			{/each}
 		</ul>
@@ -47,49 +52,59 @@
 	<p class="text-[13px] text-danger" role="alert">{pairing.connectionError}</p>
 {/if}
 
-<section class="mt-2 flex flex-col gap-3 rounded-2xl bg-surface-primary p-5">
-	<h4 class="flex items-center gap-2 text-[15px] font-semibold">
-		<Laptop size={20} class="text-accent" />Pair a desktop
-	</h4>
+<section class="flex flex-col gap-3 rounded-2xl bg-surface-primary p-4">
+	<div class="flex items-center justify-between gap-3">
+		<h4 class="flex items-center gap-2 text-[15px] font-semibold">
+			<Laptop size={18} class="text-accent" />Pair a desktop
+		</h4>
+		{#if pairing.state.kind === 'ready'}
+			<span class="text-xs text-text-secondary tabular-nums" role="timer">
+				{formatRemaining(pairing.remainingSeconds)}
+			</span>
+		{/if}
+	</div>
 	{#if pairing.state.kind === 'ready'}
-		<div role="status">
-			<div class="flex flex-wrap items-center justify-between gap-3">
-				<code class="text-2xl tracking-wider select-all">{pairing.state.pairing.code}</code>
-				<Button variant="secondary" size="sm" onclick={() => pairing.copy()}>
-					<Copy size={14} />{pairing.copied ? 'Copied' : 'Copy code'}
-				</Button>
-			</div>
-			<p class="mt-2 text-xs text-text-secondary">
-				Enter in BoxBox Desktop by {new Date(pairing.state.pairing.expiresAt).toLocaleTimeString()}.
-			</p>
+		<div class="flex flex-wrap items-center justify-between gap-3" role="status">
+			<code class="text-2xl font-semibold tracking-wider select-all">
+				{pairing.state.pairing.code}
+			</code>
+			<Button variant="secondary" size="sm" onclick={() => pairing.copy()}>
+				<Copy size={14} />{pairing.copied ? 'Copied' : 'Copy code'}
+			</Button>
 		</div>
-	{:else if pairing.state.kind === 'closed'}
-		<p class="text-[13px] text-text-secondary" role="status">Code used or expired.</p>
+	{:else if pairing.state.kind === 'paired'}
+		<div class="flex flex-wrap items-center justify-between gap-3" role="status">
+			<span class="flex items-center gap-2 text-sm text-text-primary">
+				<Check size={16} class="shrink-0 text-accent" />
+				{pairing.state.clientName} paired
+			</span>
+			<Button variant="secondary" size="sm" onclick={() => pairing.reset()}>Pair another</Button>
+		</div>
+	{:else}
+		{@const expired = pairing.state.kind === 'expired'}
+		{@const prompt = expired ? 'Expired — enter password again' : 'Confirm your password'}
+		<form
+			class="flex flex-wrap items-center gap-2.5"
+			onsubmit={(event) => {
+				event.preventDefault();
+				void pairing.generate();
+			}}
+		>
+			<input
+				name="password"
+				type="password"
+				autocomplete="current-password"
+				required
+				bind:value={pairing.password}
+				disabled={pairing.state.kind === 'generating'}
+				aria-label={prompt}
+				placeholder={prompt}
+				class="h-10 min-w-0 flex-1 basis-44 rounded-lg border border-border-primary bg-surface-secondary px-3 text-sm focus:border-accent focus:outline-none"
+			/>
+			<Button type="submit" disabled={pairing.state.kind === 'generating' || !pairing.password}>
+				{pairing.state.kind === 'generating' ? 'Generating…' : 'Generate code'}
+			</Button>
+		</form>
 	{/if}
-	<form
-		class="flex flex-wrap items-center gap-3"
-		onsubmit={(event) => {
-			event.preventDefault();
-			void pairing.generate();
-		}}
-	>
-		<input
-			type="password"
-			autocomplete="current-password"
-			required
-			bind:value={pairing.password}
-			disabled={pairing.state.kind === 'generating'}
-			aria-label="Confirm your password"
-			placeholder="Confirm your password"
-			class="h-10 min-w-0 flex-1 basis-44 rounded-lg border border-border-primary bg-surface-secondary px-3 text-sm focus:border-accent focus:outline-none"
-		/>
-		<Button type="submit" disabled={pairing.state.kind === 'generating' || !pairing.password}>
-			{pairing.state.kind === 'generating'
-				? 'Generating…'
-				: pairing.state.kind === 'ready'
-					? 'Replace pairing code'
-					: 'Generate pairing code'}
-		</Button>
-	</form>
 	{#if pairing.error}<p class="text-[13px] text-danger" role="alert">{pairing.error}</p>{/if}
 </section>

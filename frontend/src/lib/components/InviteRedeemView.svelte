@@ -62,7 +62,7 @@
 			});
 			accountStore.teardownClientState();
 			authStore.adoptActiveSession();
-			await goto(resolve('welcome'), { replace: true });
+			await goto(resolve('welcome') + '?from=invite', { replace: true });
 		} catch (err) {
 			submitError = err instanceof Error ? err.message : 'Unable to complete invitation.';
 		} finally {
@@ -87,7 +87,7 @@
 			<a class="mt-4 block text-accent" href={resolve('login')}>Go to sign in</a>
 		{:else}
 			{@const preview = view.preview}
-			<section class="welcome-slide">
+			<section>
 				<div class="mb-5 flex items-center gap-3">
 					<img src="/logo-boxbox-3d.svg" width="52" height="38" alt="BoxBox" />
 					<div class="min-w-0">
@@ -143,11 +143,13 @@
 							/>
 						</label>
 						{#if preview.username}
-							<input type="hidden" autocomplete="username" value={username} />
+							<input type="hidden" name="username" autocomplete="username" value={username} />
 						{:else}
 							<label class="grid gap-1">
 								Username<input
 									class="welcome-input"
+									name="username"
+									type="text"
 									required
 									autocomplete="username"
 									autocapitalize="none"
@@ -159,6 +161,7 @@
 							<label class="grid min-w-0 gap-1">
 								Password<input
 									class="welcome-input min-w-0"
+									name="password"
 									type="password"
 									autocomplete="new-password"
 									required
@@ -170,6 +173,7 @@
 							<label class="grid min-w-0 gap-1">
 								Confirm password<input
 									class="welcome-input min-w-0"
+									name="confirm"
 									type="password"
 									autocomplete="new-password"
 									required

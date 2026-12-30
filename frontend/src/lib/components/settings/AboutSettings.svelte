@@ -1,8 +1,17 @@
+<script module lang="ts">
+	import type { ServerInfo } from '#lib/api/system.js';
+
+	let cachedServerInfo = $state<ServerInfo | null>(null);
+</script>
+
 <script lang="ts">
 	/** Settings → About: what BoxBox is, the server's build, and the project, as the desktop shows it. */
+	import { onMount } from 'svelte';
 	import { Bug, Heart, Star } from 'lucide-svelte';
 	import { fetchServerInfo } from '#lib/api/system.js';
+	import { profileArtStore } from '#lib/settings/profileArt.svelte.js';
 	import { versionLabel } from '#lib/settings/versionLabel.js';
+	import CoverArt from '../onboarding/CoverArt.svelte';
 
 	const REPOSITORY = 'https://github.com/jR4dh3y/BoxBox';
 	const SPONSOR = 'https://github.com/sponsors/jR4dh3y';
@@ -11,26 +20,47 @@
 	const linkClass =
 		'inline-flex items-center gap-2 rounded-xl border px-3 py-2.5 text-[13px] no-underline transition-colors';
 
-	// Asked each time About opens, so an upgraded server is never shown stale.
-	const serverInfo = fetchServerInfo();
+	let serverInfoFailed = $state(false);
+
+	onMount(() => {
+		void profileArtStore.load();
+		// Asked each time About opens, so an upgraded server is never shown stale.
+		void fetchServerInfo()
+			.then((info) => {
+				cachedServerInfo = info;
+				serverInfoFailed = false;
+			})
+			.catch(() => {
+				if (!cachedServerInfo) serverInfoFailed = true;
+			});
+	});
 </script>
 
 <div class="flex min-h-full flex-col items-center justify-center gap-7 text-center">
-	<div
-		class="relative mb-6 h-36 w-full rounded-2xl bg-[url('/alpine.svg')] bg-cover bg-center sm:h-48"
-	>
+	<div class="relative mb-6 h-36 w-full sm:h-48">
+		<div class="size-full overflow-hidden rounded-2xl bg-surface-primary">
+			{#if profileArtStore.current.kind === 'ready'}
+				<CoverArt cover={profileArtStore.current.art.cover} />
+			{:else if profileArtStore.current.kind === 'failed'}
+				<CoverArt cover={{ kind: 'default' }} />
+			{/if}
+		</div>
 		<img
 			src="/logo-boxbox-3d.svg"
 			alt=""
-			class="absolute -bottom-12 left-1/2 size-32 -translate-x-1/2 drop-shadow-xl motion-safe:transition-transform motion-safe:hover:-rotate-6"
+			class="absolute -bottom-12 left-1/2 size-32 -translate-x-1/2 drop-shadow-xl"
 		/>
 	</div>
 	<div>
 		<h3 class="text-3xl font-semibold tracking-tight">BoxBox</h3>
 		<p class="mt-1 text-sm text-text-secondary">
-			{#await serverInfo}<span aria-hidden="true">&nbsp;</span>{:then info}
-				Server {versionLabel(info.version)}
-			{:catch}Server version unavailable{/await}
+			{#if cachedServerInfo}
+				Server {versionLabel(cachedServerInfo.version)}
+			{:else if serverInfoFailed}
+				Server version unavailable
+			{:else}
+				<span aria-hidden="true">&nbsp;</span>
+			{/if}
 		</p>
 	</div>
 	<div class="flex flex-wrap justify-center gap-2">

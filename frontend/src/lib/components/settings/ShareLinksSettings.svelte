@@ -67,9 +67,9 @@
 		<p class="text-lg font-medium tracking-tight">No shared links.</p>
 	</div>
 {:else}
-	<h3 class="mb-5 text-xl font-semibold tracking-tight">
+	<p class="mb-3 text-[13px] text-text-secondary">
 		{shares.length} active {shares.length === 1 ? 'link' : 'links'}
-	</h3>
+	</p>
 	<div class="overflow-hidden rounded-xl bg-surface-primary">
 		<ShareLinkList
 			{shares}

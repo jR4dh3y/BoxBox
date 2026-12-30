@@ -1,6 +1,5 @@
 <script lang="ts">
 	import PaneHeader from './PaneHeader.svelte';
-	import { onMount } from 'svelte';
 	import { File as FileIcon, Folder, RefreshCw } from 'lucide-svelte';
 	import { Button, Spinner } from '#lib/components/ui/index.js';
 	import { listMyAccess, type EffectiveAccessEntry } from '#lib/api/people.js';
@@ -33,13 +32,9 @@
 		}
 	}
 
-	onMount(() => {
-		void load();
-	});
-
 	$effect(() => {
 		void accountStore.accessRevision;
-		if (accountStore.accessRevision > 0) void load();
+		void load();
 	});
 
 	function describeCapabilities(entry: EffectiveAccessEntry): string {

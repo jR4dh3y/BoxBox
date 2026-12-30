@@ -100,17 +100,36 @@ test('server clients reconcile redeemed codes and revoke with an empty 204 respo
 	const previous = globalThis.window;
 	Object.assign(globalThis, { window: { location: { origin: server.url.origin } } });
 	const controller = new AccountPairing();
+	const state = () => controller.state;
 	try {
 		assert.deepEqual(await listPairedClients(), [device]);
 		assert.deepEqual(await pairingStatus(), { enabled: true, expiresAt: device.expiresAt });
 		controller.password = 'test-password';
 		await controller.generate();
 		await controller.refresh();
-		assert.equal(controller.state.kind, 'ready');
+		assert.equal(state().kind, 'ready');
 		enabled = false;
 		await controller.refresh();
-		assert.equal(controller.state.kind, 'closed');
+		assert.equal(state().kind, 'expired');
 		assert.deepEqual(controller.clients, { kind: 'ready', clients: [device] });
+		enabled = true;
+		controller.password = 'test-password';
+		await controller.generate();
+		await controller.refresh();
+		assert.equal(state().kind, 'ready');
+		const pairedDesktop = {
+			...device,
+			clientId: 'client/two',
+			clientName: 'Studio Desktop'
+		};
+		clients = { clients: [device, pairedDesktop] };
+		enabled = false;
+		await controller.refresh();
+		assert.deepEqual(state(), { kind: 'paired', clientName: 'Studio Desktop' });
+		controller.reset();
+		assert.equal(state().kind, 'idle');
+		clients = { clients: [device] };
+		await controller.refresh();
 		await controller.revoke(device.clientId);
 		assert.equal(revocations, 1);
 		assert.deepEqual(controller.clients, { kind: 'ready', clients: [] });
@@ -203,7 +222,7 @@ test('server pairing status governs expiry with browser clocks ahead and behind'
 			await controller.refresh();
 			assert.equal(
 				controller.state.kind,
-				'closed',
+				'expired',
 				'server expiry must hide the code even when the browser clock is behind'
 			);
 		}

@@ -1,5 +1,5 @@
 <script lang="ts">
-	import { page } from '$app/state';
+	import LoadError from '#lib/components/LoadError.svelte';
 </script>
 
 <svelte:head>
@@ -10,7 +10,5 @@
 {#await import('#lib/components/onboarding/WelcomeWizard.svelte') then { default: WelcomeWizard }}
 	<WelcomeWizard />
 {:catch}
-	<p class="p-6 text-sm text-danger" role="alert">
-		Unable to load setup. <a href={page.url.href}>Reload</a>
-	</p>
+	<LoadError label="setup" inline />
 {/await}

@@ -100,38 +100,34 @@
 					class="m-0 list-none divide-y divide-border-secondary rounded-xl bg-surface-primary p-0"
 				>
 					{#each view.sessions as session (session.sessionId)}
-						<li class="flex items-center justify-between gap-3 px-4 py-4">
-							<div class="flex min-w-0 items-start gap-2.5">
-								<Monitor size={22} class="mt-1 shrink-0 text-accent" />
-								<div class="min-w-0">
-									<div class="flex items-center gap-2 text-[13px] font-medium text-text-primary">
-										<span class="truncate">{session.deviceLabel}</span>
-										{#if session.isCurrent}
-											<span
-												class="shrink-0 rounded bg-accent/15 px-1.5 py-0.5 text-[11px] text-text-secondary"
-											>
-												This device
-											</span>
-										{/if}
-									</div>
-									<p class="m-0 mt-0.5 text-xs text-text-secondary">
-										Last activity {fullDate(
-											session.lastActivityAt || session.expiresAt,
-											settingsStore.current.dateFormat
-										)}
-									</p>
-								</div>
+						<li class="flex flex-wrap items-center justify-between gap-x-3 gap-y-1 px-3.5 py-2.5">
+							<div class="flex min-w-0 items-center gap-2.5">
+								<Monitor size={18} class="shrink-0 text-accent" />
+								<span class="truncate text-[13px] font-medium text-text-primary">
+									{session.deviceLabel}
+								</span>
+								{#if session.isCurrent}
+									<span class="shrink-0 text-xs text-text-secondary">This device</span>
+								{/if}
 							</div>
-							{#if !session.isCurrent}
-								<Button
-									variant="secondary"
-									size="sm"
-									disabled={revokingId !== null}
-									onclick={() => void handleRevokeSession(session.sessionId)}
-								>
-									{revokingId === session.sessionId ? 'Revoking…' : 'Revoke'}
-								</Button>
-							{/if}
+							<div class="flex shrink-0 items-center gap-3">
+								<span class="text-xs text-text-secondary tabular-nums">
+									Last activity {fullDate(
+										session.lastActivityAt || session.expiresAt,
+										settingsStore.current.dateFormat
+									)}
+								</span>
+								{#if !session.isCurrent}
+									<Button
+										variant="secondary"
+										size="sm"
+										disabled={revokingId !== null}
+										onclick={() => void handleRevokeSession(session.sessionId)}
+									>
+										{revokingId === session.sessionId ? 'Revoking…' : 'Revoke'}
+									</Button>
+								{/if}
+							</div>
 						</li>
 					{/each}
 				</ul>

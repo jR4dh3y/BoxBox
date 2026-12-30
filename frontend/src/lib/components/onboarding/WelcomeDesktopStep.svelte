@@ -1,5 +1,6 @@
 <script lang="ts">
-	import { ArrowUpRight, Download } from 'lucide-svelte';
+	import WindowPreview from '../WindowPreview.svelte';
+	import { ArrowUpRight, Download, Package } from 'lucide-svelte';
 	import { fetchServerInfo } from '#lib/api/system.js';
 	import { desktopDownloads } from '#lib/onboarding/desktopDownloads.js';
 
@@ -11,42 +12,29 @@
 	const downloads = $derived(desktopDownloads(serverVersion));
 </script>
 
-<div class="group flex flex-col items-center">
+<div class="flex flex-col items-center">
 	<div
-		class="laptop relative mb-5 flex h-[116px] w-48 items-center justify-center rounded-xl border-[5px] border-[#32323b] bg-[url('/alpine.svg')] bg-cover bg-[65%] shadow-xl"
+		class="laptop relative mb-6 flex h-[116px] w-48 items-end justify-center rounded-xl border-[5px] border-[#32323b] bg-surface-primary shadow-lg"
 		aria-hidden="true"
 	>
-		<div
-			class="flex h-[72px] w-32 overflow-hidden rounded-md border border-white/60 bg-[#f4f3fd] shadow-lg motion-safe:transition-transform motion-safe:group-hover:-translate-y-1"
-		>
-			<div class="flex w-8 flex-col gap-1 bg-[#dfddec] px-1 py-2">
-				<span class="mb-1 h-1 w-4 rounded bg-[#b2afc1]"></span>
-				{#each [0, 1, 2, 3] as item (item)}<span
-						class="h-1 rounded {item === 1 ? 'bg-[#74aaff]' : 'bg-[#c6c3d6]'}"
-					></span>{/each}
-			</div>
-			<div class="flex-1">
-				<div class="flex h-3 items-center justify-end gap-0.5 border-b border-black/10 px-1">
-					{#each [0, 1, 2] as dot (dot)}<span class="size-[3px] rounded-full bg-black/25"
-						></span>{/each}
-				</div>
-				<div class="grid grid-cols-3 place-items-center gap-y-2 p-2">
-					{#each ['#5ba3ff', '#ffac54', '#8287fa', '#69ceab', '#5ba3ff', '#ec82a6'] as color, index (index)}
-						<span class="folder" style:background-color={color}></span>
-					{/each}
-				</div>
-			</div>
-		</div>
+		<WindowPreview compact view="grid" />
 	</div>
-	<h1 tabindex="-1">Download BoxBox</h1>
+	<h1 tabindex="-1" class="flex flex-wrap items-center justify-center gap-2">
+		Download BoxBox
+		<span
+			class="rounded-full bg-surface-elevated px-2.5 py-1 text-xs font-medium tracking-normal text-text-secondary"
+		>
+			Optional
+		</span>
+	</h1>
 </div>
-<div class="grid gap-2">
+<div class="flex flex-col divide-y divide-border-secondary rounded-2xl bg-surface-primary">
 	{#each ['Windows', 'Linux'] as os (os)}
 		<a
 			href={os === 'Windows' ? downloads.windows : downloads.linux}
 			target="_blank"
 			rel="noopener noreferrer"
-			class="group flex h-[52px] items-center gap-3 rounded-xl border border-border-primary px-4 text-sm font-medium text-text-primary transition-colors hover:bg-surface-tertiary"
+			class="group flex h-[52px] items-center gap-3 px-4 text-sm font-medium text-text-primary transition-colors first:rounded-t-2xl hover:bg-surface-tertiary"
 		>
 			{#if os === 'Windows'}
 				<svg width="22" height="22" viewBox="0 0 24 24" aria-hidden="true" fill="#439cff">
@@ -75,19 +63,27 @@
 			<Download size={17} class="ml-auto text-text-muted group-hover:text-text-primary" />
 		</a>
 	{/each}
-</div>
-<div class="mt-4 flex justify-center">
+
 	<a
-		class="inline-flex items-center gap-1 text-[13px] text-text-secondary hover:text-text-primary"
+		class="flex h-12 items-center gap-3 rounded-b-2xl px-4 text-sm font-medium text-text-secondary transition-colors hover:bg-surface-tertiary hover:text-text-primary"
 		href={downloads.release}
 		target="_blank"
 		rel="noopener noreferrer"
 	>
-		All downloads <ArrowUpRight size={14} />
+		<Package size={20} class="mx-px" /> All downloads <ArrowUpRight size={17} class="ml-auto" />
 	</a>
 </div>
 
 <style>
+	.laptop {
+		--color-surface-primary: #101113;
+		--color-surface-secondary: #1c1d20;
+		background-image: radial-gradient(
+			ellipse at 50% 110%,
+			var(--color-accent-muted),
+			transparent 90%
+		);
+	}
 	.laptop::after {
 		content: '';
 		position: absolute;
@@ -107,19 +103,5 @@
 		box-shadow:
 			inset 0 -3px #25273355,
 			0 4px 4px #0002;
-	}
-	.folder {
-		position: relative;
-		width: 18px;
-		height: 13px;
-		border-radius: 2px;
-		box-shadow: inset 0 -4px 6px #0001;
-	}
-	.folder::before {
-		content: '';
-		position: absolute;
-		inset: -2px 50% 80% 0;
-		border-radius: 2px 2px 0 0;
-		background: inherit;
 	}
 </style>

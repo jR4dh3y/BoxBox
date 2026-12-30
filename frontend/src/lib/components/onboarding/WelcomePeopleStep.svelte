@@ -1,12 +1,22 @@
 <script lang="ts">
 	import { onMount } from 'svelte';
 	import { Check, Copy, UserPlus } from 'lucide-svelte';
+	import { Button } from '#lib/components/ui/index.js';
+	import ChoiceStrip from '#lib/components/ui/ChoiceStrip.svelte';
 	import PersonAvatar from './PersonAvatar.svelte';
 	import { copyText } from '#lib/utils/clipboard.js';
 	import type { WelcomeInvites } from '#lib/onboarding/invites.svelte.js';
 
-	let { invitations }: { invitations: WelcomeInvites } = $props();
+	let {
+		invitations,
+		username,
+		photo
+	}: { invitations: WelcomeInvites; username: string; photo?: string } = $props();
 	const directory = $derived(invitations.directory);
+	const roles = [
+		{ value: 'member', label: 'Member' },
+		{ value: 'owner', label: 'Owner' }
+	] as const;
 
 	let copied = $state('');
 	let manual = $state('');
@@ -35,37 +45,38 @@
 
 <h1 tabindex="-1">Invite people</h1>
 <form
-	class="invite-bar mb-4 flex items-center gap-1 rounded-xl border border-border-primary bg-surface-primary p-1 focus-within:border-accent focus-within:ring-2 focus-within:ring-accent/15"
+	class="mb-4 flex flex-col gap-2.5 rounded-2xl bg-surface-primary p-3"
 	onsubmit={async (event) => {
 		event.preventDefault();
 		await invitations.invite();
 	}}
 >
-	<UserPlus size={17} class="ml-2 shrink-0 text-text-muted max-[370px]:hidden" /><input
-		aria-label="User ID"
-		placeholder="User ID"
-		required
-		autocomplete="off"
-		autocapitalize="none"
-		bind:value={invitations.name}
-		disabled={invitations.busy}
-		class="h-9 min-w-0 flex-1 bg-transparent px-2 text-sm focus:outline-none"
-	/>
-	<select
-		aria-label="Role"
-		bind:value={invitations.role}
-		disabled={invitations.busy}
-		class="h-7 cursor-pointer border-l border-border-primary bg-surface-primary px-1 text-[13px] text-text-secondary"
+	<div
+		class="flex items-center gap-2 rounded-lg border border-border-primary bg-surface-secondary px-3 focus-within:border-accent"
 	>
-		<option value="member">Member</option><option value="owner">Owner</option>
-	</select>
-	<button
-		type="submit"
-		class="h-9 cursor-pointer rounded-lg bg-accent-solid px-3 text-[13px] font-medium text-white hover:bg-accent-solid-hover disabled:bg-surface-tertiary disabled:text-text-secondary"
-		disabled={invitations.busy || !invitations.name.trim()}
-	>
-		Invite
-	</button>
+		<UserPlus size={16} class="shrink-0 text-text-muted" />
+		<input
+			aria-label="User ID"
+			placeholder="User ID"
+			required
+			autocomplete="off"
+			autocapitalize="none"
+			bind:value={invitations.name}
+			disabled={invitations.busy}
+			class="h-10 min-w-0 flex-1 bg-transparent text-sm text-text-primary focus:outline-none"
+		/>
+	</div>
+	<div class="flex flex-wrap items-center justify-between gap-2">
+		<div class="min-w-40 flex-1 sm:max-w-48">
+			<ChoiceStrip
+				label="Role"
+				options={roles}
+				value={invitations.role}
+				onchange={(role) => (invitations.role = role)}
+			/>
+		</div>
+		<Button type="submit" disabled={invitations.busy || !invitations.name.trim()}>Invite</Button>
+	</div>
 </form>
 {#if invitations.error || manual}
 	<p class="mt-2 text-xs text-danger" role="alert">
@@ -75,7 +86,7 @@
 {#if directory.kind === 'error'}
 	<div class="mb-3 flex items-center justify-between gap-2">
 		<p role="alert" class="text-sm text-danger">{directory.message}</p>
-		<button class="cursor-pointer text-accent" onclick={() => invitations.load()}>Retry</button>
+		<Button variant="ghost" size="sm" onclick={() => invitations.load()}>Retry</Button>
 	</div>
 {/if}
 <ul
@@ -101,13 +112,9 @@
 					</div>
 				{/if}
 			</div>
-			<button
-				type="button"
-				onclick={() => copy(invite.id, path)}
-				class="inline-flex cursor-pointer items-center gap-1.5 rounded-full bg-accent/10 px-2.5 py-1.5 text-[13px] font-medium text-accent hover:bg-accent/20"
-			>
+			<Button variant="tonal" size="sm" onclick={() => copy(invite.id, path)}>
 				{#if copied === invite.id}<Check size={14} /> Copied{:else}<Copy size={14} /> Copy link{/if}
-			</button>
+			</Button>
 		</li>
 	{/each}
 	{#if directory.kind === 'ready'}
@@ -123,20 +130,25 @@
 								: ''}
 						</div>
 					</div>
-					<button
-						type="button"
-						class="cursor-pointer rounded-full border border-border-primary bg-surface-tertiary px-4 py-1.5 text-[13px] font-medium transition-colors hover:bg-surface-elevated disabled:opacity-50"
+					<Button
+						variant="secondary"
+						size="sm"
 						disabled={invitations.busy}
 						onclick={() => invitations.invite(mapping)}
 					>
 						{invitations.pending(mapping.username) ? 'Replace' : 'Invite'}
-					</button>
+					</Button>
 				</li>
 			{/if}
 		{/each}
 		{#each directory.overview.people as person (person.username)}
 			<li class="flex min-h-[60px] items-center gap-3">
-				<PersonAvatar name={person.username} avatar={person.avatar} size={44} />
+				<PersonAvatar
+					name={person.username}
+					avatar={person.avatar}
+					photo={person.username === username ? photo : undefined}
+					size={44}
+				/>
 				<div class="min-w-0 flex-1">
 					<div class="truncate font-semibold">{person.displayName}</div>
 					{#if person.displayName !== person.username || person.nasMapped}
@@ -152,9 +164,3 @@
 		{/each}
 	{/if}
 </ul>
-
-<style>
-	:global(.welcome) .invite-bar input:focus-visible {
-		outline: none;
-	}
-</style>

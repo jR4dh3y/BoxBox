@@ -1,5 +1,6 @@
 import { settingsStore } from '#lib/stores/settings.svelte.js';
 import { storage } from '#lib/utils/storage.js';
+export type WelcomeEntry = 'automatic' | 'setup' | 'invite';
 export type WelcomeStep = 'welcome' | 'storage' | 'people' | 'desktop';
 
 export function welcomeStepsForRole(isOwner: boolean): WelcomeStep[] {
@@ -40,8 +41,11 @@ export class StartingPoint {
 		private session: () => AbortSignal = () => settingsStore.sessionSignal
 	) {}
 
-	shouldAutoOpen(user: string): boolean {
-		return this.#dismissed !== this.session() && !this.dismissals.has(user);
+	shouldShow(user: string, entry: WelcomeEntry = 'automatic'): boolean {
+		// Fresh accounts can reuse a username dismissed on a previous installation.
+		return (
+			this.#dismissed !== this.session() && (entry !== 'automatic' || !this.dismissals.has(user))
+		);
 	}
 
 	dismiss(user: string): void {

@@ -1,4 +1,6 @@
 <script lang="ts">
+	import { copyText } from '#lib/utils/clipboard.js';
+	import ChoiceStrip from '../ui/ChoiceStrip.svelte';
 	import PaneHeader from './PaneHeader.svelte';
 	import { onMount } from 'svelte';
 	import { ChevronDown, ChevronRight, Copy, Folder, Trash2 } from 'lucide-svelte';
@@ -44,7 +46,11 @@
 	let username = $state('');
 	let role = $state<UserRole>('member');
 	let searchQuery = $state('');
-	let deliveryMode = $state<'account' | 'invite'>('invite');
+	const deliveryOptions = [
+		{ value: 'invite', label: 'Single-use link' },
+		{ value: 'account', label: 'Set password' }
+	] as const;
+	let deliveryMode = $state<(typeof deliveryOptions)[number]['value']>('invite');
 	let password = $state('');
 	let confirm = $state('');
 	let expiresInHours = $state(72);
@@ -111,12 +117,14 @@
 		const next = !expanded[path];
 		expanded = { ...expanded, [path]: next };
 		if (next && !childrenByPath[path] && !loadingPath[path]) {
+			error = null;
 			loadingPath = { ...loadingPath, [path]: true };
 			try {
 				const res = await listStorageSubfolders(path);
 				childrenByPath = { ...childrenByPath, [path]: res.entries };
 			} catch {
-				childrenByPath = { ...childrenByPath, [path]: [] };
+				expanded[path] = false;
+				error = 'Couldn’t load subfolders. Reopen this folder to try again.';
 			} finally {
 				loadingPath = { ...loadingPath, [path]: false };
 			}
@@ -360,12 +368,13 @@
 
 	async function copyInviteLink() {
 		if (!createdInvite) return;
+		error = null;
 		try {
-			await navigator.clipboard.writeText(inviteAbsoluteUrl(createdInvite.path));
+			await copyText(inviteAbsoluteUrl(createdInvite.path));
 			copiedInvite = true;
 			setTimeout(() => (copiedInvite = false), 1800);
 		} catch {
-			// Ignore clipboard failures.
+			error = 'Couldn’t copy the invitation. Select the link and copy it manually.';
 		}
 	}
 
@@ -458,6 +467,7 @@
 			>
 				{inviteAbsoluteUrl(createdInvite.path)}
 			</code>
+			{#if error}<p class="m-0 text-xs text-danger" role="alert">{error}</p>{/if}
 			<div class="flex flex-wrap gap-2">
 				<Button variant="primary" size="sm" onclick={() => void copyInviteLink()}>
 					<Copy size={13} />
@@ -470,7 +480,7 @@
 			</div>
 		</div>
 	{:else if step === 1}
-		<div class="flex min-h-0 flex-1 flex-col gap-2.5">
+		<div class="flex min-h-0 flex-1 flex-col gap-2.5 motion-safe:animate-fade-in">
 			<div class="grid gap-2.5 sm:grid-cols-2">
 				<label class="flex flex-col gap-1.5 text-[13px] text-text-secondary">
 					<span>Name</span>
@@ -737,39 +747,22 @@
 			{/if}
 
 			{#if mode === 'add'}
-				<div class="flex gap-2" role="tablist" aria-label="Account creation method">
-					<button
-						type="button"
-						role="tab"
-						aria-selected={deliveryMode === 'invite'}
-						class="flex-1 cursor-pointer rounded border px-3 py-2 text-xs font-medium transition-colors {deliveryMode ===
-						'invite'
-							? 'border-accent bg-accent/10 text-text-primary'
-							: 'border-border-secondary text-text-secondary hover:bg-surface-elevated'}"
-						onclick={() => (deliveryMode = 'invite')}
-					>
-						Single-use invitation link
-					</button>
-					<button
-						type="button"
-						role="tab"
-						aria-selected={deliveryMode === 'account'}
-						class="flex-1 cursor-pointer rounded border px-3 py-2 text-xs font-medium transition-colors {deliveryMode ===
-						'account'
-							? 'border-accent bg-accent/10 text-text-primary'
-							: 'border-border-secondary text-text-secondary hover:bg-surface-elevated'}"
-						onclick={() => (deliveryMode = 'account')}
-					>
-						Credentials now
-					</button>
-				</div>
+				<ChoiceStrip
+					tabs
+					label="Account creation method"
+					options={deliveryOptions}
+					value={deliveryMode}
+					onchange={(choice) => (deliveryMode = choice)}
+				/>
 
 				<label class="flex flex-col gap-1.5 text-[13px] text-text-secondary">
 					<span>
 						Username {deliveryMode === 'invite' ? '(optional — recipient can choose)' : ''}
 					</span>
 					<input
+						name="username"
 						type="text"
+						autocomplete="username"
 						placeholder="sam"
 						bind:value={username}
 						class="h-10 min-w-0 rounded-lg border border-border-primary bg-surface-secondary px-2.5 text-[13px] text-text-primary focus:border-accent focus:outline-none"
@@ -794,6 +787,7 @@
 						<label class="flex flex-col gap-1.5 text-[13px] text-text-secondary">
 							<span>Password (min 8 chars)</span>
 							<input
+								name="password"
 								type="password"
 								autocomplete="new-password"
 								bind:value={password}
@@ -803,6 +797,7 @@
 						<label class="flex flex-col gap-1.5 text-[13px] text-text-secondary">
 							<span>Confirm password</span>
 							<input
+								name="confirm"
 								type="password"
 								autocomplete="new-password"
 								bind:value={confirm}

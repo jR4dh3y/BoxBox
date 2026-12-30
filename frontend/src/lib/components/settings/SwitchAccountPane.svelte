@@ -19,9 +19,11 @@
 	} from '#lib/settings/accountSwitch.js';
 
 	let {
+		photo,
 		onback,
 		onswitched
 	}: {
+		photo?: string;
 		onback: () => void;
 		onswitched: () => void;
 	} = $props();
@@ -129,6 +131,7 @@
 					>
 						<PersonAvatar
 							name={identity.username}
+							photo={isCurrent ? photo : undefined}
 							avatar={isCurrent ? accountStore.me?.avatar : undefined}
 						/>
 						<span class="order-last flex size-5 shrink-0 items-center justify-center text-accent">
@@ -186,6 +189,7 @@
 			<label class="flex flex-col gap-1.5 text-[13px] text-text-secondary">
 				<span>Username</span>
 				<input
+					name="username"
 					type="text"
 					autocomplete="username"
 					required
@@ -197,6 +201,7 @@
 			<label class="flex flex-col gap-1.5 text-[13px] text-text-secondary">
 				<span>Password</span>
 				<input
+					name="password"
 					type="password"
 					autocomplete="current-password"
 					required

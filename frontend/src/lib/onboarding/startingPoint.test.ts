@@ -8,14 +8,27 @@ describe('First-run welcome', () => {
 		assert.deepEqual(welcomeStepsForRole(false), ['welcome', 'desktop']);
 	});
 
+	test('a fresh account ignores old browser dismissals until Skip or Finish in this session', () => {
+		let session = new AbortController().signal;
+		const state = new StartingPoint({ has: () => true, add: () => {} }, () => session);
+		assert.equal(state.shouldShow('owner'), false);
+		for (const entry of ['setup', 'invite'] as const) {
+			session = new AbortController().signal;
+			assert.equal(state.shouldShow('owner', entry), true);
+			state.dismiss('owner');
+			assert.equal(state.shouldShow('owner', entry), false);
+			assert.equal(state.shouldShow('owner'), false);
+		}
+	});
+
 	test('a blocked storage write still dismisses this sign-in without hiding the next one', () => {
 		let session = new AbortController().signal;
 		const state = new StartingPoint({ has: () => false, add: () => {} }, () => session);
-		assert.equal(state.shouldAutoOpen('alice'), true);
+		assert.equal(state.shouldShow('alice'), true);
 		state.dismiss('alice');
-		assert.equal(state.shouldAutoOpen('alice'), false);
+		assert.equal(state.shouldShow('alice'), false);
 		session = new AbortController().signal;
-		assert.equal(state.shouldAutoOpen('bob'), true);
+		assert.equal(state.shouldShow('bob'), true);
 	});
 
 	test('dismissals are saved per account in browser storage', () => {

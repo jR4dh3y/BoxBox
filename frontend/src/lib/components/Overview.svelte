@@ -23,7 +23,7 @@
 		) {
 			return;
 		}
-		if (startingPoint.shouldAutoOpen(accountStore.me.username)) {
+		if (startingPoint.shouldShow(accountStore.me.username)) {
 			void goto(resolve('welcome'), { replace: true });
 		}
 	});

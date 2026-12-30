@@ -21,11 +21,15 @@ test('auth config parses into the sign-in methods the server accepts', () => {
 			oidc: null,
 			setup: { tokenRequired: false }
 		}),
-		{ kind: 'setup' }
+		{ kind: 'setup', tokenRequired: false }
 	);
-	assert.deepEqual(parseLoginMethods({ passwordLogin: true, oidc: null, setup: { tokenRequired: true } }), {
-		kind: 'setup'
-	});
+	assert.deepEqual(
+		parseLoginMethods({ passwordLogin: true, oidc: null, setup: { tokenRequired: true } }),
+		{
+			kind: 'setup',
+			tokenRequired: true
+		}
+	);
 	assert.deepEqual(parseLoginMethods({ passwordLogin: true, oidc: null, setup: null }), {
 		kind: 'password'
 	});
@@ -38,7 +42,8 @@ test('auth config parses into the sign-in methods the server accepts', () => {
 		{ passwordLogin: true },
 		{ passwordLogin: true, oidc: { name: '' } },
 		{ passwordLogin: true, oidc: 'SSO' },
-		{ passwordLogin: false, oidc: null, setup: [] }
+		{ passwordLogin: false, oidc: null, setup: [] },
+		{ setup: { tokenRequired: 'false' } }
 	]) {
 		assert.throws(() => parseLoginMethods(invalid), JSON.stringify(invalid));
 	}

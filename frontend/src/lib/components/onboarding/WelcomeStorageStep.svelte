@@ -1,7 +1,7 @@
 <script lang="ts">
-	import { ChevronDown, RefreshCw } from 'lucide-svelte';
+	import { ChevronDown, HelpCircle } from 'lucide-svelte';
 	import DriveCheck from './DriveCheck.svelte';
-	import { Button } from '#lib/components/ui/index.js';
+	import RescanButton from '../RescanButton.svelte';
 	import { rescanStorage, storageDrives, type StorageDrive } from '#lib/api/storage.js';
 	import { formatFileSize } from '#lib/utils/format.js';
 	import { browseRequests } from '#lib/browse/requests.svelte.js';
@@ -11,6 +11,8 @@
 	let busy = $state(false);
 	let error = $state('');
 	let expanded = $state(false);
+	let path = $state('');
+	let readOnly = $state(false);
 
 	async function refresh(rescan: boolean, signal?: AbortSignal) {
 		busy = true;
@@ -20,8 +22,10 @@
 			const result = await storageDrives(signal);
 			if (!signal?.aborted) drives = result;
 			if (rescan) void browseRequests.changed();
+			return true;
 		} catch (err) {
 			if (!signal?.aborted) error = err instanceof Error ? err.message : 'Unable to check storage.';
+			return false;
 		} finally {
 			if (!signal?.aborted) busy = false;
 		}
@@ -36,12 +40,9 @@
 </script>
 
 <div class="relative">
-	<h1 tabindex="-1" class="pr-20">Server storage</h1>
+	<h1 tabindex="-1" class="pr-24">Server storage</h1>
 	<div class="absolute top-0 right-0">
-		<Button variant="ghost" size="sm" disabled={busy} onclick={() => refresh(true)}>
-			<RefreshCw size={14} class={busy ? 'motion-safe:animate-spin' : ''} />
-			Rescan
-		</Button>
+		<RescanButton variant="ghost" disabled={busy} onrescan={() => refresh(true)} />
 	</div>
 </div>
 {#if error}
@@ -91,20 +92,25 @@
 	<p class="text-sm text-text-secondary">No physical drives detected.</p>
 {/if}
 
-<button
-	type="button"
-	class="mt-3 inline-flex h-8 cursor-pointer items-center gap-1 text-[13px] text-text-secondary hover:text-text-primary"
-	aria-expanded={expanded}
-	onclick={() => (expanded = !expanded)}
->
-	Missing a drive?
-	<ChevronDown size={14} class="transition-transform {expanded ? 'rotate-180' : ''}" />
-</button>
-{#if expanded}
-	{#key drives}
-		<DriveCheck />
-	{/key}
-{/if}
+<div class="mt-4 rounded-2xl bg-surface-primary">
+	<button
+		type="button"
+		class="flex min-h-11 w-full cursor-pointer items-center gap-2.5 rounded-2xl px-4 text-left text-sm font-medium transition-colors hover:bg-surface-tertiary"
+		aria-expanded={expanded}
+		onclick={() => (expanded = !expanded)}
+	>
+		<HelpCircle size={17} class="text-accent" />
+		Missing a drive?
+		<ChevronDown size={16} class="ml-auto text-text-secondary {expanded ? 'rotate-180' : ''}" />
+	</button>
+	{#if expanded}
+		<div class="px-4 pt-1 pb-3">
+			{#key drives}
+				<DriveCheck bind:path bind:readOnly />
+			{/key}
+		</div>
+	{/if}
+</div>
 
 <style>
 	.capacity {

@@ -13,15 +13,16 @@
 	import type { AccentColorSource } from '#lib/utils/appearance.js';
 	import { accentTheme } from '#lib/theme/accent.svelte.js';
 	import {
-		getWallpaperBackgroundStyle,
 		WALLPAPER_DISPLAY_OPTIONS,
 		normalizeBackgroundImageMode,
 		type BackgroundImageMode
 	} from '#lib/utils/wallpaper.js';
 	import { pickOption } from '#lib/settings/options.js';
 	import type { Preferences, PreferenceProblem } from '#lib/settings/preferences.js';
-	import { Check } from 'lucide-svelte';
+	import WallpaperPreview from './wallpaper/WallpaperPreview.svelte';
+	import { Check, ImagePlus, Trash2 } from 'lucide-svelte';
 	import SettingsRow from './SettingsRow.svelte';
+	import ChoiceStrip from '../ui/ChoiceStrip.svelte';
 
 	let { preferences }: { preferences: Preferences } = $props();
 	const accentSources: Array<{ value: AccentColorSource; label: string }> = [
@@ -49,9 +50,6 @@
 		settings.accentColorSource === 'manual'
 			? (settings.accentColor ?? DEFAULT_ACCENT_COLOR).toLowerCase()
 			: null
-	);
-	const fit = $derived(
-		getWallpaperBackgroundStyle(normalizeBackgroundImageMode(settings.backgroundImageMode))
 	);
 	// The text field can hold a half-typed color; only a complete one is applied.
 	let accentDraft = $state<string | null>(null);
@@ -136,192 +134,163 @@
 	{/if}
 {/if}
 
-<div class="mb-4 flex items-center justify-between gap-2 sm:pr-4">
-	<h3 class="text-xl font-semibold tracking-tight">Wallpaper</h3>
-	<div class="flex min-w-0 items-center gap-2">
+{#if nativePicker}
+	<input bind:this={nativeInput} type="file" class="hidden" onchange={handleNativeFile} />
+{/if}
+<WallpaperPreview
+	image={hasWallpaper ? 'var(--wallpaper-image)' : undefined}
+	mode={normalizeBackgroundImageMode(settings.backgroundImageMode)}
+/>
+<div class="mt-4 flex flex-wrap items-center justify-between gap-2">
+	<div class="min-w-0 flex-1">
+		<h4 class="text-base font-semibold">Wallpaper</h4>
 		{#if wallpaperLabel}
-			<span
-				class="max-w-20 truncate text-xs text-text-secondary sm:max-w-36"
-				title={wallpaperLabel}
-			>
+			<p class="truncate text-xs text-text-secondary" title={wallpaperLabel}>
 				{wallpaperLabel}
-			</span>
+			</p>
 		{/if}
-		{#if nativePicker}
-			<!-- No accept: see WALLPAPER_FILE_ACCEPT. -->
-			<input bind:this={nativeInput} type="file" class="hidden" onchange={handleNativeFile} />
-		{/if}
-		<Button variant="secondary" size="sm" onclick={chooseWallpaper} disabled={applying}>
-			{hasWallpaper ? 'Change' : 'Choose'}
-		</Button>
+	</div>
+	<div class="flex shrink-0 items-center gap-2">
 		{#if hasWallpaper}
 			<Button
 				variant="secondary"
-				size="sm"
+				size="icon"
+				title="Remove wallpaper"
 				onclick={() => void run(preferences.clearWallpaper())}
 				disabled={applying}
 			>
-				Remove
+				<Trash2 size={16} /><span class="sr-only">Remove</span>
 			</Button>
 		{/if}
-	</div>
-</div>
-<div
-	class="relative mb-5 h-36 overflow-hidden rounded-2xl bg-surface-primary sm:h-48"
-	style:background-image={hasWallpaper ? 'var(--wallpaper-image)' : "url('/alpine.svg')"}
-	style:background-position={fit.position}
-	style:background-size={fit.size}
-	style:background-repeat={fit.repeat}
-	aria-hidden="true"
->
-	<div
-		class="absolute bottom-0 left-1/2 flex h-[80%] w-3/5 max-w-80 -translate-x-1/2 overflow-hidden rounded-t-xl border border-b-0 border-white/20 bg-surface-secondary/90 shadow-2xl backdrop-blur-sm"
-	>
-		<div class="flex w-1/4 flex-col gap-3 bg-black/20 px-[4%] py-4">
-			<span class="h-1.5 w-2/3 rounded bg-text-muted/60"></span>
-			<span class="-mx-1 h-3 rounded bg-accent"></span>
-			<span class="h-1 rounded bg-text-muted/40"></span>
-			<span class="h-1 rounded bg-text-muted/40"></span>
-		</div>
-		<div class="flex flex-1 flex-col gap-2 px-[7%] pt-3">
-			<span class="mb-1 h-3 rounded bg-surface-primary"></span>
-			{#each ['#f1ad55', '#ff8195', '#65cfa4'] as color (color)}
-				<span class="flex items-center gap-2">
-					<span
-						class="size-3 rounded-sm sm:size-4"
-						style:background-color={settings.fileIconTints ? color : 'var(--color-accent)'}
-					></span>
-					<span class="h-1.5 flex-1 rounded bg-text-muted/35"></span>
-					<span class="h-1.5 w-1/5 rounded bg-text-muted/20"></span>
-				</span>
-			{/each}
-		</div>
+		<Button variant="tonal" onclick={chooseWallpaper} disabled={applying}>
+			<ImagePlus size={15} />{hasWallpaper ? 'Change' : 'Choose wallpaper'}
+		</Button>
 	</div>
 </div>
 {#if hasWallpaper}
-	<SettingsRow label="Wallpaper fit">
-		<div class="w-40">
-			<Select
-				label="Wallpaper fit"
-				options={WALLPAPER_DISPLAY_OPTIONS}
-				value={normalizeBackgroundImageMode(settings.backgroundImageMode)}
-				disabled={applying}
-				onchange={(value) => {
-					const mode = pickOption(WALLPAPER_DISPLAY_OPTIONS, value);
-					if (mode) void run(preferences.setWallpaperMode(mode));
-				}}
+	<div class="motion-safe:animate-fade-in">
+		<SettingsRow label="Wallpaper fit">
+			<div class="w-40">
+				<Select
+					label="Wallpaper fit"
+					options={WALLPAPER_DISPLAY_OPTIONS}
+					value={normalizeBackgroundImageMode(settings.backgroundImageMode)}
+					disabled={applying}
+					onchange={(value) => {
+						const mode = pickOption(WALLPAPER_DISPLAY_OPTIONS, value);
+						if (mode) void run(preferences.setWallpaperMode(mode));
+					}}
+				/>
+			</div>
+		</SettingsRow>
+		<SettingsRow label="Tint components from wallpaper">
+			<Toggle
+				checked={settings.wallpaperTint}
+				label="Tint components from wallpaper"
+				showLabel={false}
+				onchange={(wallpaperTint) => preferences.update({ wallpaperTint })}
 			/>
-		</div>
-	</SettingsRow>
-	<SettingsRow label="Tint components from wallpaper">
-		<Toggle
-			checked={settings.wallpaperTint}
-			label="Tint components from wallpaper"
-			showLabel={false}
-			onchange={(wallpaperTint) => preferences.update({ wallpaperTint })}
-		/>
-	</SettingsRow>
-	<SettingsRow label="Frosted glass">
-		<Toggle
-			checked={settings.frostedGlass}
-			label="Frosted glass"
-			showLabel={false}
-			disabled={applying}
-			onchange={(frosted) => void run(preferences.setFrostedGlass(frosted))}
-		/>
-	</SettingsRow>
+		</SettingsRow>
+		<SettingsRow label="Frosted glass">
+			<Toggle
+				checked={settings.frostedGlass}
+				label="Frosted glass"
+				showLabel={false}
+				disabled={applying}
+				onchange={(frosted) => void run(preferences.setFrostedGlass(frosted))}
+			/>
+		</SettingsRow>
+	</div>
 {/if}
 
-<SettingsRow label="Accent color">
+<section class="mt-5 mb-5" aria-labelledby="accent-title">
 	<div
-		class="w-40"
-		title={accentTheme.current.kind === 'ready'
-			? accentTheme.current.color.toUpperCase()
-			: undefined}
+		class="mb-3 flex flex-wrap items-center justify-between gap-2 max-sm:grid max-sm:grid-cols-1"
 	>
-		<label for="accent-color-source" class="sr-only">Accent color source</label>
-		<Select
-			id="accent-color-source"
+		<h3 id="accent-title" class="text-base font-semibold">Accent color</h3>
+		<ChoiceStrip
+			label="Accent color source"
 			options={accentSources}
 			value={settings.accentColorSource}
-			swatch={settings.accentColorSource === 'wallpaper' ? 'var(--color-accent-base)' : undefined}
-			onchange={(value) => {
-				const source = pickOption(accentSources, value);
-				if (source) preferences.setAccentColorSource(source);
+			onchange={(source) => {
+				accentDraft = null;
+				preferences.setAccentColorSource(source);
 			}}
 		/>
 	</div>
-</SettingsRow>
-<div
-	class="flex justify-between gap-1 py-4 sm:justify-start sm:gap-4"
-	role="group"
-	aria-label="Accent colors"
->
-	{#each palette as [name, color] (name)}
-		<button
-			type="button"
-			title={name}
-			aria-label={name}
-			aria-pressed={selectedColor === color}
-			onclick={() => {
-				accentDraft = null;
-				preferences.setAccentColor(color);
-			}}
-			class="grid size-7 cursor-pointer place-items-center rounded-full shadow-inner outline-offset-3 aria-pressed:outline-2 motion-safe:transition-transform motion-safe:hover:scale-110 sm:size-8"
-			style:background-color={color}
-			style:outline-color={color}
-		>
-			{#if selectedColor === color}
-				<Check size={16} strokeWidth={3} class="text-black/70" />
-			{/if}
-		</button>
-	{/each}
-</div>
-{#if settings.accentColorSource === 'wallpaper'}
-	<p
-		role="status"
-		class={!hasWallpaper || accentTheme.current.kind === 'ready'
-			? 'sr-only'
-			: 'm-0 py-2 text-xs text-text-secondary'}
-	>
-		{#if !hasWallpaper}
-			Choose a wallpaper first
-		{:else if accentTheme.current.kind === 'ready'}
-			Wallpaper accent {accentTheme.current.color.toUpperCase()}
-		{:else if accentTheme.current.kind === 'unavailable'}
-			No usable color; using {settings.accentColor ? 'your custom color' : 'default blue'}
-		{:else}
-			Matching wallpaper…
+	{#if settings.accentColorSource === 'wallpaper'}
+		{#if hasWallpaper && accentTheme.current.kind !== 'ready'}
+			<p role="status" class="text-[13px] text-text-secondary motion-safe:animate-fade-in">
+				{#if accentTheme.current.kind === 'unavailable'}
+					Couldn’t match this wallpaper. Using {settings.accentColor
+						? 'your custom color'
+						: 'default blue'}.
+				{:else}
+					Matching wallpaper…
+				{/if}
+			</p>
 		{/if}
-	</p>
-{:else}
-	<SettingsRow label="Custom color">
-		<div class="flex items-center gap-2">
-			<input
-				type="color"
-				value={normalizeAccentColor(settings.accentColor) ?? DEFAULT_ACCENT_COLOR}
-				oninput={handleAccentColor}
-				aria-label="Choose accent color"
-				class="h-8 w-9 cursor-pointer rounded border border-border-primary bg-surface-primary p-0.5"
-			/>
-			<input
-				type="text"
-				value={accentText}
-				placeholder={DEFAULT_ACCENT_COLOR}
-				oninput={handleAccentText}
-				onblur={() => (accentDraft = null)}
-				aria-label="Accent color hex value"
-				aria-invalid={!accentIsValid}
-				class="h-8 w-24 rounded border bg-surface-primary px-2 text-[13px] text-text-primary placeholder:text-text-muted focus:border-border-focus focus:outline-none {accentIsValid
-					? 'border-border-primary'
-					: 'border-danger'}"
-			/>
-			<Button variant="secondary" size="sm" onclick={resetAccent} disabled={!settings.accentColor}>
-				Default
-			</Button>
+	{:else}
+		<div class="flex flex-wrap items-center justify-between gap-3 motion-safe:animate-fade-in">
+			<div
+				class="flex max-w-full flex-wrap items-center gap-x-2 gap-y-3 py-1 sm:gap-3"
+				role="group"
+				aria-label="Accent colors"
+			>
+				{#each palette as [name, color] (name)}
+					<button
+						type="button"
+						title={name}
+						aria-label={name}
+						aria-pressed={selectedColor === color}
+						onclick={() => {
+							accentDraft = null;
+							preferences.setAccentColor(color);
+						}}
+						class="grid size-6 cursor-pointer place-items-center rounded-full shadow-inner outline-offset-3 aria-pressed:outline-2 motion-safe:transition-transform motion-safe:hover:scale-110 sm:size-7"
+						style:background-color={color}
+						style:outline-color={color}
+					>
+						{#if selectedColor === color}
+							<Check size={16} strokeWidth={3} class="text-black/70" />
+						{/if}
+					</button>
+				{/each}
+			</div>
+
+			<div class="flex items-center gap-2">
+				<input
+					type="color"
+					value={normalizeAccentColor(settings.accentColor) ?? DEFAULT_ACCENT_COLOR}
+					oninput={handleAccentColor}
+					aria-label="Choose accent color"
+					class="h-9 w-10 cursor-pointer rounded-xl bg-surface-primary p-1"
+				/>
+				<input
+					type="text"
+					value={accentText}
+					placeholder={DEFAULT_ACCENT_COLOR}
+					oninput={handleAccentText}
+					onblur={() => (accentDraft = null)}
+					aria-label="Accent color hex value"
+					aria-invalid={!accentIsValid}
+					class="h-9 w-24 rounded-xl border bg-surface-primary px-2 text-[13px] text-text-primary placeholder:text-text-muted focus:border-border-focus focus:outline-none {accentIsValid
+						? 'border-border-primary'
+						: 'border-danger'}"
+				/>
+				<Button
+					variant="secondary"
+					size="sm"
+					onclick={resetAccent}
+					disabled={!settings.accentColor}
+				>
+					Default
+				</Button>
+			</div>
 		</div>
-	</SettingsRow>
-{/if}
+	{/if}
+</section>
+<h3 class="mb-1 text-base font-semibold">Files and folders</h3>
 <SettingsRow label="Color file icons by type">
 	<Toggle
 		checked={settings.fileIconTints}
@@ -344,7 +313,6 @@
 		<WallpaperPickerModal
 			open
 			currentMode={normalizeBackgroundImageMode(settings.backgroundImageMode)}
-			frostedGlass={settings.frostedGlass}
 			showHiddenFiles={settings.showHiddenFiles}
 			file={nativeFile}
 			onapply={applyWallpaper}

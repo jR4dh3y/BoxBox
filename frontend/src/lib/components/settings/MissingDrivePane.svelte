@@ -1,7 +1,8 @@
 <script lang="ts">
+	import { copyText } from '#lib/utils/clipboard.js';
 	import PaneHeader from './PaneHeader.svelte';
 	import { Copy } from 'lucide-svelte';
-	import { Button, Spinner } from '#lib/components/ui/index.js';
+	import { Button, Toggle } from '#lib/components/ui/index.js';
 	import {
 		diagnoseMissingDrive,
 		statusLabel,
@@ -18,6 +19,12 @@
 	let error = $state<string | null>(null);
 	let result = $state<MissingDriveDiagnostic | null>(null);
 	let copiedKind = $state<'compose' | 'config' | null>(null);
+
+	function clearResult() {
+		result = null;
+		copiedKind = null;
+		error = null;
+	}
 
 	async function runCheck() {
 		if (!expectedPath.trim() || loading) return;
@@ -38,14 +45,15 @@
 	}
 
 	async function copySnippet(kind: 'compose' | 'config', text: string) {
+		error = null;
 		try {
-			await navigator.clipboard.writeText(text);
+			await copyText(text);
 			copiedKind = kind;
 			setTimeout(() => {
 				if (copiedKind === kind) copiedKind = null;
 			}, 1800);
 		} catch {
-			// Ignore clipboard failures in restricted environments.
+			error = 'Couldn’t copy the configuration. Select the text and copy it manually.';
 		}
 	}
 </script>
@@ -54,12 +62,8 @@
 	<PaneHeader title="Missing a drive?" {onback} back="Server storage" />
 
 	<form
-		class="flex flex-col gap-4 rounded-xl bg-surface-primary p-4"
-		oninput={() => {
-			result = null;
-			copiedKind = null;
-			error = null;
-		}}
+		class="flex flex-col gap-4 rounded-2xl bg-surface-primary p-4"
+		oninput={clearResult}
 		onsubmit={(event) => {
 			event.preventDefault();
 			void runCheck();
@@ -98,28 +102,31 @@
 				/>
 			</label>
 		</div>
-		<label class="flex items-center gap-2 text-xs text-text-primary">
-			<input type="checkbox" class="accent-accent" disabled={loading} bind:checked={readOnly} />
-			<span>Mount as read-only</span>
-		</label>
+		<div class="flex flex-wrap items-center justify-between gap-2">
+			<Toggle
+				label="Mount as read-only"
+				bind:checked={readOnly}
+				disabled={loading}
+				onchange={clearResult}
+			/>
+			<Button type="submit" disabled={loading || !expectedPath.trim()}>
+				{loading ? 'Checking…' : result ? 'Recheck' : 'Check'}
+			</Button>
+		</div>
 		{#if error}
 			<p class="m-0 text-xs text-danger" role="alert">{error}</p>
 		{/if}
-		<div class="flex justify-end">
-			<Button variant="primary" size="sm" type="submit" disabled={loading || !expectedPath.trim()}>
-				{#if loading}<Spinner size="sm" />{/if}
-				{result ? 'Recheck' : 'Check'}
-			</Button>
-		</div>
 	</form>
 
 	{#if result}
-		<div class="flex flex-col gap-3 rounded-xl bg-surface-primary p-4">
+		<div class="flex flex-col gap-3 rounded-2xl bg-surface-primary p-4">
 			<div>
 				<div class="text-[13px] font-medium text-text-primary">
 					{result.expectedPath} · {statusLabel(result.pathStatus)}
 				</div>
-				<div class="text-xs text-text-secondary">Checked as {result.checkedAs}</div>
+				{#if result.pathStatus === 'permission_denied'}
+					<div class="text-xs text-text-secondary">Access required for {result.checkedAs}</div>
+				{/if}
 			</div>
 
 			<div class="flex flex-col gap-2">

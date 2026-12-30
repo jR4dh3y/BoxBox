@@ -754,6 +754,7 @@ func (s *PeopleService) DeletePerson(ctx context.Context, actor, username string
 		s.mu.Unlock()
 		return ErrLastOwner
 	}
+	profilePath := s.profilePathLocked(username)
 	prevRec := s.store.People[username]
 	prevShares := maps.Clone(s.store.DirectShares)
 	delete(s.store.People, username)
@@ -766,6 +767,7 @@ func (s *PeopleService) DeletePerson(ctx context.Context, actor, username string
 		s.mu.Unlock()
 		return err
 	}
+	_ = s.fs.Remove(profilePath)
 	s.mu.Unlock()
 
 	if s.auth != nil {
@@ -1968,23 +1970,27 @@ func (s *PeopleService) loadStoreLocked() error {
 }
 
 func (s *PeopleService) saveStoreLocked() error {
-	dir := filepath.Dir(s.storePath)
-	if err := s.fs.MkdirAll(dir, 0o700); err != nil {
+	s.store.Version = 1
+	return savePeopleJSON(s.fs, s.storePath, s.store)
+}
+
+func savePeopleJSON[T peopleStoreData | model.ProfileArt](fsys filesystem.FS, path string, data T) error {
+	dir := filepath.Dir(path)
+	if err := fsys.MkdirAll(dir, 0o700); err != nil {
 		return err
 	}
-	tmp := s.storePath + ".tmp." + uuid.New().String()
-	f, err := s.fs.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	tmp := path + ".tmp." + uuid.New().String()
+	f, err := fsys.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
 	if err != nil {
 		return err
 	}
 	ok := false
 	defer func() {
 		if !ok {
-			_ = s.fs.Remove(tmp)
+			_ = fsys.Remove(tmp)
 		}
 	}()
-	s.store.Version = 1
-	if err := json.NewEncoder(f).Encode(s.store); err != nil {
+	if err := json.NewEncoder(f).Encode(data); err != nil {
 		_ = f.Close()
 		return err
 	}
@@ -1995,10 +2001,10 @@ func (s *PeopleService) saveStoreLocked() error {
 	if err := f.Close(); err != nil {
 		return err
 	}
-	if err := s.fs.Rename(tmp, s.storePath); err != nil {
+	if err := fsys.Rename(tmp, path); err != nil {
 		return err
 	}
 	ok = true
-	_ = syncDirectory(s.fs, dir)
+	_ = syncDirectory(fsys, dir)
 	return nil
 }

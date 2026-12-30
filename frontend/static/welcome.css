@@ -1,4 +1,4 @@
-/* Shared by the standalone setup form and the signed-in wizard. */
+/* Shared by setup, invitations and the signed-in wizard. */
 .welcome {
 	color-scheme: dark;
 	--color-surface-primary: #101113;
@@ -100,9 +100,6 @@ main.welcome-card section {
 .welcome-progress span.active::after {
 	transform: scaleX(1);
 }
-.welcome-progress span.current::after {
-	animation: fill-step 350ms ease-out;
-}
 .welcome-card h1 {
 	margin: 0 0 22px;
 	letter-spacing: -0.035em;
@@ -125,8 +122,7 @@ main.welcome-card section {
 	align-items: center;
 	gap: 10px;
 	margin-top: 22px;
-	padding-top: 16px;
-	border-top: 1px solid var(--color-border-secondary);
+	padding-top: 4px;
 }
 .welcome-back,
 .welcome-next {
@@ -134,12 +130,12 @@ main.welcome-card section {
 	justify-content: center;
 	align-items: center;
 	gap: 8px;
-	height: 38px;
-	padding: 0 16px;
-	border: 1px solid transparent;
-	border-radius: 10px;
+	height: 40px;
+	padding: 0 20px;
+	border: 0;
+	border-radius: 9999px;
 	font:
-		600 14px/1 'Inter',
+		500 14px/1 'Inter',
 		-apple-system,
 		BlinkMacSystemFont,
 		'Segoe UI',
@@ -148,28 +144,24 @@ main.welcome-card section {
 	cursor: pointer;
 	transition:
 		background-color 150ms,
-		transform 150ms,
-		box-shadow 150ms;
+		color 150ms;
 }
 .welcome-back {
 	background: transparent;
-	padding: 0 6px;
-	font-weight: 500;
+	padding: 0 14px;
 	color: var(--color-text-secondary);
 }
 .welcome-back:enabled:hover {
 	color: var(--color-text-primary);
-	background: var(--color-surface-elevated);
+	background: var(--color-surface-tertiary);
 }
 .welcome-next {
 	min-width: 108px;
-	background: var(--color-text-primary);
-	color: var(--color-surface-primary);
-	box-shadow: 0 1px 2px #0002;
+	background: var(--color-accent-solid);
+	color: #fff;
 }
 .welcome-next:enabled:hover {
-	background: var(--color-accent-solid);
-	color: white;
+	background: var(--color-accent-solid-hover);
 }
 .welcome-card .welcome-title {
 	margin: 0;
@@ -205,18 +197,6 @@ main.welcome-card section {
 	opacity: 0.55;
 	cursor: default;
 }
-.welcome-next svg,
-.welcome-back svg {
-	transition: transform 160ms ease;
-}
-@media (prefers-reduced-motion: no-preference) {
-	.welcome-next:enabled:hover svg {
-		transform: translateX(2px);
-	}
-	.welcome-back:enabled:hover svg {
-		transform: translateX(-2px);
-	}
-}
 @media (max-height: 680px) {
 	.welcome {
 		--welcome-top: 12px;
@@ -245,31 +225,11 @@ main.welcome-card section {
 		font-size: 20px;
 	}
 }
-.welcome button:enabled:active {
-	transform: scale(0.97);
-}
-.welcome-slide {
-	animation: enter-step 320ms cubic-bezier(0.2, 0.8, 0.2, 1) both;
-}
-@keyframes enter-step {
-	from {
-		opacity: 0;
-		transform: translateX(var(--direction, 18px));
-	}
-}
-@keyframes fill-step {
-	from {
-		transform: scaleX(0);
-	}
-}
 @media (prefers-reduced-motion: reduce) {
 	.welcome *,
 	.welcome *::after,
 	.welcome *::before {
 		animation: none !important;
 		transition: none !important;
-	}
-	.welcome button:enabled:active {
-		transform: none;
 	}
 }

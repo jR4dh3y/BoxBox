@@ -27,6 +27,9 @@
 		if (!initialLoginMethods) void loginMethods.load();
 		if (page.url.searchParams.has('sso_error')) replaceState(resolve('login'), {});
 	});
+	$effect(() => {
+		if (methods?.kind === 'setup') void goto(resolve('/setup.html'), { replace: true });
+	});
 	const authBusy = $derived(authStore.isLoading || authStore.isRestoringSession);
 	const canSubmit = $derived(!authBusy && username.trim() !== '' && password !== '');
 	const fieldClass =
@@ -65,7 +68,10 @@
 	}
 </script>
 
-<div class="flex min-h-screen items-center justify-center bg-surface-primary p-4">
+<div
+	hidden={methods?.kind === 'setup'}
+	class="flex min-h-screen items-center justify-center bg-surface-primary p-4"
+>
 	<form class="flex w-[300px] flex-col items-center" onsubmit={handleSubmit}>
 		<!-- The animated mark loads after the form; the box keeps its place meanwhile. -->
 		<div class="mb-8 aspect-[57/41] h-24">
@@ -90,7 +96,7 @@
 					Retry
 				</button>
 			</div>
-		{:else if methods === null}
+		{:else if methods === null || methods.kind === 'setup'}
 			<!-- Holds the form's place, so a hidden password form never flashes or shifts the page. -->
 			<div class="h-[74px] w-full"></div>
 		{:else if methods.kind !== 'sso'}
@@ -103,6 +109,7 @@
 				<label for="username" class="sr-only">Username</label>
 				<input
 					id="username"
+					name="username"
 					type="text"
 					placeholder="Username"
 					bind:value={username}
@@ -119,6 +126,7 @@
 					<label for="password" class="sr-only">Password</label>
 					<input
 						id="password"
+						name="password"
 						bind:this={passwordInput}
 						type="password"
 						placeholder="Password"

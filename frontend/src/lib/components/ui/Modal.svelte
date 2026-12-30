@@ -50,6 +50,7 @@
 		if (e.key === 'Escape' && !e.defaultPrevented) {
 			// A dialog opened from inside another one closes alone.
 			e.stopPropagation();
+			if (e.target instanceof HTMLOptionElement) return;
 			onclose?.();
 		}
 	}
@@ -84,7 +85,7 @@
 			class="mx-4 flex max-h-[90vh] w-full {widthClass} flex-col overflow-hidden {size ===
 			'settings'
 				? ''
-				: 'rounded-lg'} border border-border-primary bg-surface-secondary shadow-2xl motion-safe:animate-pop-in"
+				: 'rounded-[18px]'} border border-border-primary bg-surface-secondary shadow-2xl motion-safe:animate-pop-in"
 		>
 			{#if title}
 				<div
@@ -95,7 +96,7 @@
 						{@render headerActions?.()}
 						<button
 							type="button"
-							class="flex h-7 w-7 items-center justify-center rounded text-text-secondary transition-colors hover:bg-surface-elevated hover:text-text-primary"
+							class="grid size-8 cursor-pointer place-items-center rounded-full bg-surface-primary text-text-secondary transition-colors hover:bg-surface-elevated hover:text-text-primary"
 							onclick={onclose}
 							aria-label="Close"
 						>
@@ -104,7 +105,7 @@
 					</div>
 				</div>
 			{/if}
-			<div class="min-h-0 flex-1 overflow-y-auto {padded ? 'p-4' : ''}">
+			<div class="min-h-0 flex-1 {padded ? 'overflow-y-auto p-4' : 'overflow-hidden'}">
 				{@render children()}
 			</div>
 			{#if footer}

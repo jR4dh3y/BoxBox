@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { copyText } from '#lib/utils/clipboard.js';
 	/**
 	 * Browse page - the file browser. The logic lives in `#lib/browse`; this page wires it to the UI.
 	 */
@@ -237,6 +238,19 @@
 			detailsPanel: !settingsStore.current.detailsPanel
 		});
 	}
+	const detailsVisible = $derived(settings.detailsPanel && !paneState);
+	let detailsMounted = $state(untrack(() => settingsStore.current.detailsPanel && !paneState));
+	let detailsSlot = $state<HTMLDivElement>();
+	$effect(() => {
+		if (detailsVisible) {
+			detailsMounted = true;
+		} else if (
+			typeof window !== 'undefined' &&
+			(window.matchMedia('(prefers-reduced-motion: reduce)').matches || !detailsSlot?.offsetParent)
+		) {
+			detailsMounted = false;
+		}
+	});
 	/** A path as the path bar names it: the drive's label, then the folders under it. */
 	function locationLabel(path: string): string {
 		if (!path) return data.serverName ?? rootLabel();
@@ -266,7 +280,7 @@
 				break;
 			case 'copy-path':
 				try {
-					await navigator.clipboard.writeText(place.path);
+					await copyText(place.path);
 				} catch {
 					toastStore.error('The path could not be copied');
 				}
@@ -651,9 +665,23 @@
 					/>
 				{/if}
 			</div>
-			{#if settings.detailsPanel && !paneState}
-				<!-- It opens by its width, so the columns make room as it comes. -->
-				<div class="details-slot h-full shrink-0 overflow-hidden max-md:hidden">
+			<!-- It opens and closes by its width, so the columns make room as it moves. -->
+			<div
+				bind:this={detailsSlot}
+				class="details-slot h-full shrink-0 overflow-hidden max-md:hidden"
+				data-open={detailsVisible ? '' : undefined}
+				inert={!detailsVisible}
+				ontransitionend={(event) => {
+					if (
+						event.target === event.currentTarget &&
+						event.propertyName === 'width' &&
+						!detailsVisible
+					) {
+						detailsMounted = false;
+					}
+				}}
+			>
+				{#if detailsMounted}
 					{#await import('#lib/components/DetailsPanel.svelte') then { default: DetailsPanel }}
 						<DetailsPanel
 							selected={selectedItems}
@@ -667,8 +695,8 @@
 					{:catch}
 						<LoadError label="Details" inline />
 					{/await}
-				</div>
-			{/if}
+				{/if}
+			</div>
 		</div>
 
 		<!-- Status bar -->
@@ -781,20 +809,19 @@
 
 <style>
 	.details-slot {
-		animation: details-open 200ms cubic-bezier(0.2, 0, 0, 1);
+		width: 0;
+		opacity: 0;
+		transition:
+			width 200ms cubic-bezier(0.2, 0, 0, 1),
+			opacity 200ms cubic-bezier(0.2, 0, 0, 1);
 	}
-	@keyframes details-open {
-		from {
-			width: 0;
-			opacity: 0;
-		}
-		to {
-			width: 260px;
-		}
+	.details-slot[data-open] {
+		width: 260px;
+		opacity: 1;
 	}
 	@media (prefers-reduced-motion: reduce) {
 		.details-slot {
-			animation: none;
+			transition: none;
 		}
 	}
 </style>

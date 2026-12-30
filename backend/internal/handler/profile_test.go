@@ -1,0 +1,145 @@
+package handler
+
+import (
+	"bytes"
+	"encoding/base64"
+	"encoding/json"
+	"image"
+	"image/jpeg"
+	"net/http"
+	"net/http/httptest"
+	"reflect"
+	"strings"
+	"testing"
+
+	"github.com/go-chi/chi/v5"
+	"github.com/jR4dh3y/BoxBox/backend/internal/model"
+	"github.com/jR4dh3y/BoxBox/backend/internal/pkg/filesystem"
+	"github.com/jR4dh3y/BoxBox/backend/internal/service"
+)
+
+func TestAccountProfileArt(t *testing.T) {
+	cfg := service.PeopleServiceConfig{DataDir: t.TempDir(), SSOUsers: []string{"alice", "bob"}}
+	request := func(user, method, body string, status int) model.ProfileArt {
+		t.Helper()
+		people, err := service.NewPeopleService(filesystem.NewOsFS(), cfg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		router := chi.NewRouter()
+		router.Route("/auth", NewPeopleHandler(people, nil, nil, nil, "", false).RegisterSessionRoutes)
+		response := httptest.NewRecorder()
+		router.ServeHTTP(response, newShareManagementRequestForUser(user, method, "/auth/me/profile?username=bob", strings.NewReader(body)))
+		if response.Code != status {
+			t.Fatalf("%s: got %d, want %d: %s", method, response.Code, status, response.Body.String())
+		}
+		var art model.ProfileArt
+		if status == http.StatusOK {
+			if err := json.Unmarshal(response.Body.Bytes(), &art); err != nil {
+				t.Fatal(err)
+			}
+			if response.Header().Get("Cache-Control") != "private, no-store" {
+				t.Fatal("profile may be cached")
+			}
+		}
+		return art
+	}
+	var photo bytes.Buffer
+	if err := jpeg.Encode(&photo, image.NewRGBA(image.Rect(0, 0, 16, 16)), nil); err != nil {
+		t.Fatal(err)
+	}
+	src := "data:image/jpeg;base64," + base64.StdEncoding.EncodeToString(photo.Bytes())
+	for _, cover := range []model.ProfileCover{
+		{Kind: "emoji", Emoji: []string{"👩🏽‍💻", "🇮🇳"}, Layout: "orbit", Color: "mint", Size: 9},
+		{Kind: "photo", Image: src},
+		{Kind: "emoji", Emoji: []string{"🌼", "🐝"}, Layout: "wave", Color: "auto", Size: 2},
+	} {
+		art := model.ProfileArt{Photo: src, Cover: cover}
+		body, err := json.Marshal(art)
+		if err != nil {
+			t.Fatal(err)
+		}
+		request("alice", "PUT", string(body), 204)
+		for _, invalid := range []string{
+			`{"photo":"https://example.org/photo","cover":{"kind":"default"}}`,
+			`{"cover":{"kind":"photo","image":"data:image/jpeg;base64,YQ=="}}`,
+			`{"cover":{"kind":"emoji","emoji":[],"layout":"wave","color":"auto","size":2}}`,
+			`{"cover":{"kind":"emoji","emoji":["🌼"],"layout":"other","color":"auto","size":2}}`,
+			`{"cover":{"kind":"emoji","emoji":["🌼"],"layout":"orbit","color":"unknown","size":2}}`,
+			`{"cover":{"kind":"emoji","emoji":["🌼"],"layout":"orbit","color":"auto","size":10}}`,
+			`{"cover":{"kind":"default","image":"hidden"}}`,
+			`{"cover":{"kind":"default"},"username":"bob"}`,
+		} {
+			request("alice", "PUT", invalid, 400)
+		}
+		if got := request("alice", "GET", "", 200); !reflect.DeepEqual(got, art) {
+			t.Fatal("saved profile did not survive reloading or an invalid edit")
+		}
+		if got := request("bob", "GET", "", 200); got.Photo != "" || got.Cover.Kind != "default" {
+			t.Fatal("another account inherited a photo or cover")
+		}
+	}
+	request("alice", "PUT", `{"photo":"","cover":{"kind":"default"}}`, 204)
+	if got := request("alice", "GET", "", 200); got.Photo != "" || got.Cover.Kind != "default" {
+		t.Fatal("profile did not reset")
+	}
+}
+
+func TestUpdateOwnDisplayName(t *testing.T) {
+	cfg := service.PeopleServiceConfig{DataDir: t.TempDir(), SSOUsers: []string{"alice", "bob"}}
+	people, err := service.NewPeopleService(filesystem.NewOsFS(), cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	router := chi.NewRouter()
+	router.Route("/auth", NewPeopleHandler(people, nil, nil, nil, "", false).RegisterSessionRoutes)
+
+	// Save cover art first to verify updating displayName does not shift the profile file path.
+	saveArt := httptest.NewRecorder()
+	router.ServeHTTP(saveArt, newShareManagementRequestForUser("alice", http.MethodPut, "/auth/me/profile", strings.NewReader(`{"photo":"","cover":{"kind":"emoji","emoji":["🌼"],"layout":"wave","color":"auto","size":4}}`)))
+	if saveArt.Code != http.StatusNoContent {
+		t.Fatalf("save art: got %d", saveArt.Code)
+	}
+
+	for _, bad := range []string{
+		`{"displayName":""}`,
+		`{"displayName":"   "}`,
+		`{"displayName":"bad\nname"}`,
+		`{"displayName":"` + strings.Repeat("a", 81) + `"}`,
+		`{"displayName":"Alice","role":"owner"}`,
+	} {
+		rec := httptest.NewRecorder()
+		router.ServeHTTP(rec, newShareManagementRequestForUser("alice", http.MethodPatch, "/auth/me", strings.NewReader(bad)))
+		if rec.Code != http.StatusBadRequest {
+			t.Fatalf("bad body %s: got %d, want 400", bad, rec.Code)
+		}
+	}
+
+	rec := httptest.NewRecorder()
+	router.ServeHTTP(rec, newShareManagementRequestForUser("alice", http.MethodPatch, "/auth/me", strings.NewReader(`{"displayName":"  Alice Chen  "}`)))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("update name: got %d: %s", rec.Code, rec.Body.String())
+	}
+	var updated struct {
+		DisplayName string `json:"displayName"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &updated); err != nil || updated.DisplayName != "Alice Chen" {
+		t.Fatalf("unexpected update response: %s (%v)", rec.Body.String(), err)
+	}
+
+	// Reopen from disk to confirm persistence, isolation, and preserved profile art.
+	reopened, err := service.NewPeopleService(filesystem.NewOsFS(), cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if name, _ := reopened.ProfileOf("alice"); name != "Alice Chen" {
+		t.Fatalf("alice displayName = %q, want Alice Chen", name)
+	}
+	if name, _ := reopened.ProfileOf("bob"); name != "bob" {
+		t.Fatalf("bob displayName = %q, want bob", name)
+	}
+	art, err := reopened.ProfileArt("alice")
+	if err != nil || art.Cover.Kind != "emoji" {
+		t.Fatalf("alice profile art lost after rename: %+v (%v)", art, err)
+	}
+}

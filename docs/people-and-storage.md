@@ -11,7 +11,7 @@ Accounts have one of two roles:
 
 ### Upgrading from Pre-v0.7 Deployments
 
-- **First-run setup** creates the owner and opens `/welcome`. Review mounted drives and partitions, use **Rescan** or **Missing a drive?** for live diagnostics, invite people and optionally download the desktop app. **Finish** opens Drives. Each browser remembers completion per account.
+- **First-run setup** creates the owner and opens `/welcome`. Review mounted drives and partitions, use **Rescan** or **Missing a drive?** for live diagnostics, invite people and optionally download the desktop app. **Continue in browser** opens Drives without a download. Each browser remembers completion for ordinary sign-ins. A new setup or redeemed invitation always opens the wizard, even if the username was used before.
 - **Single legacy account**: When one legacy account exists with no `owners` configured, BoxBox asks that verified account in **Settings → Account** to confirm owner migration explicitly (`POST /api/v1/people/migrate-owner`).
 - **Multiple legacy accounts (ambiguous)**: BoxBox never silently promotes an account to owner. Set `owners` in `config.yaml` or `BOXBOX_OWNERS` in the environment and restart:
 
@@ -31,7 +31,7 @@ BoxBox protects the last owner from deletion or demotion (`409 LAST_OWNER`).
 BoxBox reconciles YAML (`config.yaml`), environment variables (`BOXBOX_*`), and GUI-managed records persisted under `data_dir` (`people/store.json` and `storage/mounts.json`):
 
 - Precedence: **Environment > YAML > GUI**.
-- Accounts and storage roots defined in YAML or environment are marked **Managed by YAML** or **Managed by environment** with a hint pointing to the file or variable to edit. The GUI refuses to overwrite or delete locked declarative entries (`409 CONFIG_LOCKED`).
+- BoxBox marks locked accounts and storage locations with their configuration source. The account editor shows where to edit a locked account. The GUI refuses to overwrite or delete locked declarative entries (`409 CONFIG_LOCKED`).
 - When the same account or mount appears in multiple sources, BoxBox reports a non-secret conflict notice without exposing password hashes or credentials.
 - NAS UID/GID mappings (`nas.identities`) remain strictly operator-controlled in YAML/environment.
 
@@ -48,6 +48,12 @@ Owners open **Settings → Account → People → + Add person**:
    - **A single-use invitation** with an explicit expiry (`24h`, `3d`, `7d`, `30d`). The link (`/invite/<token>`) is displayed once with **Copy link** and **Revoke**. Creating a new pending invite for the same person invalidates the previous link.
 4. Recipients open `/invite/<token>`, inspect the server name and granted folders, choose their display name, avatar and password, then select **Create profile**. A reserved user ID stays fixed. Concurrent redemptions of the same token allow at most one winner (`409 INVITE_USED`).
 
+## Profile photos and covers
+
+Open **Settings → Account → Edit profile** to upload a photo or cover. Choose **Emoji pattern** to combine up to six emoji. **Pattern** previews four layouts and adjusts their size. **Color** follows the accent from **Appearance** by default, including colors sampled from the wallpaper. You can also pick a palette or keep full-color emoji. Preview the result and choose **Save changes**. **Remove photo** and **Reset cover** restore the illustrated defaults.
+
+BoxBox crops and resizes photos in the browser and stores them with your account. Custom images are private. Other accounts see the avatar preset, and public share links keep their own wallpaper.
+
 ## Multi-Account Switching & Sessions
 
 - **Switch account** lists non-secret remembered identities per server, lets you sign in as another account, or **Forget** a remembered entry.
@@ -62,8 +68,8 @@ On the desktop, **Add location** in the sidebar connects a server, Google Drive 
 
 Owners open **Settings → Account → Server storage**:
 
-- Each authorized root and lazy subfolder reports **Available**, **Read only**, **Permission denied**, or **Unavailable** in text alongside the runtime identity being checked (`Checked as ...`).
-- **Rescan** atomically refreshes authorized roots and updates browse, search, jobs, and sharing together, announcing added, removed, or updated roots.
+- Each authorized root and lazy subfolder reports **Available**, **Read only**, **Permission denied**, or **Unavailable** in text. A failed permissions check in **Missing a drive?** identifies the server account.
+- **Rescan** atomically refreshes authorized roots and updates browse, search, jobs, and sharing together. Expanded folders refresh in place and the button briefly shows a check mark.
 - **Missing a drive?** is always available, even when no roots are listed. Enter the expected path (and optional host path and name) to receive separate checks for:
   1. **Permissions** for the active runtime identity,
   2. **Missing container bind mounts** (reminding operators to run `docker compose up -d boxbox`; a restart alone does not apply a new bind),
@@ -100,6 +106,8 @@ Owners open **Settings → Account → Server storage**:
 | Method & Path | Access | Purpose |
 | --- | --- | --- |
 | `GET /api/v1/auth/me` | Session or paired client | Active username, display name, role, server name, owner migration status |
+| `GET /api/v1/auth/me/profile` | Session | Read the current account’s photo and cover |
+| `PUT /api/v1/auth/me/profile` | Session | Replace the photo and cover together, including any emoji pattern |
 | `GET /api/v1/auth/sessions` | Session | Active browser sessions and paired devices |
 | `DELETE /api/v1/auth/sessions/{id}` | Session | Immediately revoke a browser session and disconnect its WebSocket |
 | `GET /api/v1/people` | Owner | List people, invites, migration status, and config conflicts |

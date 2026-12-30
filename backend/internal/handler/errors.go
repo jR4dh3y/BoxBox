@@ -133,6 +133,7 @@ var serviceErrorMappings = []ErrorMapping{
 	{service.ErrInviteExpired, "This invitation has expired. Ask the server owner for a new invitation.", model.ErrCodeInviteExpired, http.StatusGone},
 	{service.ErrInviteUsed, "This invitation has already been used.", model.ErrCodeInviteUsed, http.StatusConflict},
 	{service.ErrDirectShareNotFound, "Shared access entry not found.", model.ErrCodeNotFound, http.StatusNotFound},
+	{service.ErrInvalidProfileArt, "Choose a valid profile photo and cover.", model.ErrCodeValidationError, http.StatusBadRequest},
 	{service.ErrInvalidProfile, "Choose a valid avatar and a name up to 80 characters.", model.ErrCodeValidationError, http.StatusBadRequest},
 	{service.ErrInvalidGrantInput, "Invalid folder access request.", model.ErrCodeValidationError, http.StatusBadRequest},
 	{service.ErrMountNameConflict, "A storage root with that name already exists.", model.ErrCodeConflict, http.StatusConflict},

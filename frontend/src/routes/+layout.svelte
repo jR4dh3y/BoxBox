@@ -29,7 +29,9 @@
 	let activeSessionRevision = 0;
 
 	// Public routes that don't require authentication. /dev/ holds development-only pages.
-	const publicRoutes = dev ? ['/login', '/s/', '/invite/', '/dev/'] : ['/login', '/s/', '/invite/'];
+	const publicRoutes = dev
+		? ['/login', '/setup.html', '/s/', '/invite/', '/dev/']
+		: ['/login', '/setup.html', '/s/', '/invite/'];
 	const isPublicRoute = $derived(publicRoutes.some((route) => page.url.pathname.startsWith(route)));
 	const isLoginPage = $derived(page.url.pathname.startsWith('/login'));
 	// Share pages show the share owner's wallpaper, never the visitor's own.

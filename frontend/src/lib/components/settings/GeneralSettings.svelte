@@ -11,16 +11,17 @@
 	import type { Preferences } from '#lib/settings/preferences.js';
 	import { START_LOCATION_OPTIONS } from '#lib/browse/startLocation.js';
 	import ViewPreview from './ViewPreview.svelte';
+	import ChoiceStrip from '../ui/ChoiceStrip.svelte';
 	import SettingsRow from './SettingsRow.svelte';
 
 	let { preferences }: { preferences: Preferences } = $props();
 
 	const settings = $derived(settingsStore.current);
-	const groups = ['Display', 'Folders', 'Interaction'];
+	const groups = ['Display', 'Folders', 'Interaction'].map((label) => ({ label, value: label }));
 	let active = $state('Display');
 </script>
 
-<h3 class="mb-4 text-xl font-semibold tracking-tight text-text-primary">Default view</h3>
+<h4 class="mb-3 text-[15px] font-semibold text-text-primary">Default view</h4>
 
 <div class="mb-3 grid grid-cols-2 gap-3" role="group" aria-label="Default view">
 	{#each VIEW_MODE_OPTIONS as mode (mode.value)}
@@ -28,7 +29,7 @@
 			type="button"
 			aria-pressed={settings.defaultViewMode === mode.value}
 			onclick={() => preferences.update({ defaultViewMode: mode.value })}
-			class="group cursor-pointer rounded-xl border border-border-primary bg-surface-primary p-2 text-[13px] font-medium transition-colors hover:bg-surface-tertiary aria-pressed:border-accent aria-pressed:bg-accent/5 aria-pressed:text-accent"
+			class="group flex cursor-pointer flex-col items-center rounded-2xl border border-border-primary bg-surface-primary p-2 text-[13px] font-medium transition-colors hover:bg-surface-tertiary aria-pressed:border-accent aria-pressed:bg-accent/5 aria-pressed:text-accent"
 		>
 			<ViewPreview mode={mode.value} />
 			{mode.label}
@@ -50,24 +51,16 @@
 		</div>
 	</SettingsRow>
 </div>
-<div
-	class="mt-4 mb-2 grid grid-cols-3 gap-1 rounded-xl bg-surface-primary p-1"
-	role="group"
-	aria-label="General settings"
->
-	{#each groups as group (group)}
-		<button
-			type="button"
-			class="cursor-pointer rounded-lg py-1.5 text-[13px] font-medium text-text-secondary hover:text-text-primary aria-pressed:bg-surface-elevated aria-pressed:text-text-primary aria-pressed:shadow-sm"
-			aria-pressed={active === group}
-			onclick={() => (active = group)}
-		>
-			{group}
-		</button>
-	{/each}
+<div class="mt-4 mb-2">
+	<ChoiceStrip
+		label="General settings"
+		options={groups}
+		value={active}
+		onchange={(value) => (active = value)}
+	/>
 </div>
 {#if active === 'Display'}
-	<div class="px-2">
+	<div class="px-2 motion-safe:animate-fade-in">
 		<SettingsRow label="Show hidden files">
 			<Toggle
 				checked={settings.showHiddenFiles}
@@ -110,7 +103,7 @@
 		</SettingsRow>
 	</div>
 {:else if active === 'Folders'}
-	<div class="px-2">
+	<div class="px-2 motion-safe:animate-fade-in">
 		<SettingsRow label="Default sort">
 			<div class="w-40">
 				<Select
@@ -172,7 +165,7 @@
 		</SettingsRow>
 	</div>
 {:else}
-	<div class="px-2">
+	<div class="px-2 motion-safe:animate-fade-in">
 		<SettingsRow label="Confirm before delete">
 			<Toggle
 				checked={settings.confirmDelete}
