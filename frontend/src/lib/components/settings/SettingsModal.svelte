@@ -4,11 +4,21 @@
 	 */
 	import { isLocalDesktop } from '#lib/api/desktop.js';
 	import { browseRequests } from '#lib/browse/requests.svelte.js';
-	import { onDestroy, untrack } from 'svelte';
+	import { onDestroy, onMount, setContext, untrack } from 'svelte';
 	import { Modal } from '#lib/components/ui/index.js';
 	import LoadError from '#lib/components/LoadError.svelte';
 	import { toastStore } from '#lib/stores/toast.svelte.js';
 	import { Preferences } from '#lib/settings/preferences.js';
+	import {
+		RotateCcw,
+		X,
+		Cable,
+		Info,
+		Link2,
+		Palette,
+		SlidersHorizontal,
+		UserRound
+	} from 'lucide-svelte';
 	import {
 		initialSettingsSection,
 		settingsSections,
@@ -16,6 +26,8 @@
 	} from '#lib/settings/sections.js';
 	import GeneralSettings from './GeneralSettings.svelte';
 	import AppearanceSettings from './AppearanceSettings.svelte';
+	import SettingsHeader, { SETTINGS_CLOSE } from './SettingsHeader.svelte';
+	import { profileArtStore } from '#lib/settings/profileArt.svelte.js';
 
 	let {
 		onclose,
@@ -27,9 +39,13 @@
 		onopenpath?: (path: string) => void;
 	} = $props();
 
-	const sections = settingsSections(isLocalDesktop());
+	setContext(SETTINGS_CLOSE, () => onclose());
 
+	const sections = settingsSections(isLocalDesktop());
 	const preferences = new Preferences();
+	onMount(() => {
+		void profileArtStore.load();
+	});
 	onDestroy(() => preferences.dispose());
 
 	let active = $state<SettingsSection>(
@@ -38,7 +54,18 @@
 			untrack(() => initialSection)
 		)
 	);
+	const activeLabel = $derived(
+		sections.find((section) => section.id === active)?.label ?? 'Settings'
+	);
 
+	const icons = {
+		general: SlidersHorizontal,
+		appearance: Palette,
+		links: Link2,
+		account: UserRound,
+		connections: Cable,
+		about: Info
+	};
 	async function resetPreferences() {
 		if (
 			!window.confirm(
@@ -51,71 +78,113 @@
 	}
 </script>
 
-<Modal open title="Settings" size="xl" padded={false} {onclose}>
-	<div class="flex h-[26rem] max-h-[calc(90vh-5.5rem)] flex-col sm:flex-row">
-		<nav
-			class="flex min-w-0 shrink-0 gap-0.5 overflow-x-auto border-b border-border-secondary p-2 sm:w-40 sm:flex-col sm:border-r sm:border-b-0"
-			aria-label="Settings sections"
+<Modal open label="Settings" size="settings" padded={false} {onclose}>
+	<div
+		class="relative flex h-[41rem] max-h-[calc(90dvh-2px)] flex-col motion-safe:transition-colors max-sm:h-[48rem] sm:flex-row"
+	>
+		<aside
+			class="flex shrink-0 flex-col bg-surface-primary motion-safe:transition-colors max-sm:border-b max-sm:border-border-secondary sm:w-[22%] sm:min-w-44 sm:gap-6 sm:px-3 sm:py-6"
 		>
-			{#each sections as section (section.id)}
-				<button
-					type="button"
-					class="h-8 shrink-0 grow cursor-pointer rounded px-2 text-center text-xs whitespace-nowrap transition-colors sm:grow-0 sm:px-2.5 sm:text-left sm:text-[13px] {active ===
-					section.id
-						? 'bg-selection text-white'
-						: 'text-text-secondary hover:bg-surface-elevated hover:text-text-primary'}"
-					aria-current={active === section.id ? 'true' : undefined}
-					aria-label={section.label}
-					onclick={() => (active = section.id)}
-				>
-					<span class="sm:hidden">{section.id === 'links' ? 'Links' : section.label}</span>
-					<span class="hidden sm:inline">{section.label}</span>
-				</button>
-			{/each}
+			<div class="flex items-center justify-between px-4 py-3 sm:px-3 sm:py-0">
+				<h2 class="m-0 text-lg font-semibold tracking-tight sm:text-xl">Settings</h2>
+				<div class="flex items-center gap-1 sm:hidden">
+					<button
+						type="button"
+						class="grid size-8 cursor-pointer place-items-center rounded-full text-text-secondary transition-colors hover:bg-surface-elevated hover:text-text-primary"
+						onclick={resetPreferences}
+						aria-label="Reset to defaults"
+						title="Reset to defaults"
+					>
+						<RotateCcw size={15} />
+					</button>
+					<button
+						type="button"
+						aria-label="Close"
+						onclick={onclose}
+						class="grid size-8 cursor-pointer place-items-center rounded-full text-text-secondary transition-colors hover:bg-surface-elevated hover:text-text-primary"
+					>
+						<X size={16} />
+					</button>
+				</div>
+			</div>
+			<nav
+				class="grid grid-cols-5 px-1 pb-3 sm:flex sm:flex-col sm:gap-1 sm:px-0"
+				aria-label="Settings sections"
+			>
+				{#each sections as section (section.id)}
+					{@const Icon = icons[section.id]}
+					<button
+						type="button"
+						aria-label={section.label}
+						class="group flex min-h-11 min-w-0 cursor-pointer flex-col items-center justify-center gap-1 rounded-xl text-[11px] leading-4 font-medium text-text-secondary transition-colors hover:text-text-primary aria-[current=page]:text-text-primary sm:flex-row sm:justify-start sm:gap-3 sm:px-3 sm:text-sm sm:hover:bg-surface-tertiary sm:aria-[current=page]:bg-surface-elevated"
+						aria-current={active === section.id ? 'page' : undefined}
+						onclick={() => (active = section.id)}
+					>
+						<span
+							class="grid h-7 w-12 place-items-center rounded-full group-aria-[current=page]:text-accent-icon motion-safe:transition-colors max-sm:group-hover:bg-surface-elevated max-sm:group-aria-[current=page]:bg-accent/20 sm:size-5"
+						>
+							<Icon size={18} strokeWidth={active === section.id ? 2.25 : 1.8} />
+						</span>
+						<span class="sm:hidden">
+							{section.id === 'appearance'
+								? 'Style'
+								: section.id === 'links'
+									? 'Links'
+									: section.id === 'connections'
+										? 'Servers'
+										: section.label}
+						</span>
+						<span class="hidden sm:inline">{section.label}</span>
+					</button>
+				{/each}
+			</nav>
 			<button
 				type="button"
-				class="mt-auto hidden h-8 cursor-pointer rounded px-2.5 text-left text-xs text-text-secondary transition-colors hover:bg-surface-elevated hover:text-text-primary sm:block"
+				class="mt-auto hidden cursor-pointer items-center gap-2 rounded-lg px-3 py-2 text-[13px] text-text-muted hover:bg-surface-tertiary hover:text-text-primary sm:flex"
 				onclick={resetPreferences}
+				aria-label="Reset to defaults"
+				title="Reset to defaults"
 			>
-				Reset to defaults
+				<RotateCcw size={15} /><span>Reset to defaults</span>
 			</button>
-		</nav>
-
-		<div class="min-h-0 min-w-0 flex-1 overflow-y-auto px-3 py-2 sm:px-5">
-			{#if active === 'general'}
-				<GeneralSettings {preferences} />
-			{:else if active === 'appearance'}
-				<AppearanceSettings {preferences} />
-			{:else if active === 'links'}
-				{#await import('./ShareLinksSettings.svelte') then { default: ShareLinksSettings }}
-					<ShareLinksSettings />
-				{:catch}
-					<LoadError label="shared links" inline />
-				{/await}
-			{:else if active === 'connections'}
-				{#await import('../desktop/ServersPage.svelte') then { default: ServersPage }}
-					<ServersPage onChanged={() => void browseRequests.changed()} />
-				{:catch}<LoadError label="connections" inline />{/await}
-			{:else if active === 'account'}
-				{#await import('./AccountSettings.svelte') then { default: AccountSettings }}
-					<AccountSettings {onclose} {onopenpath} />
-				{:catch}
-					<LoadError label="Account" inline />
-				{/await}
-			{:else if active === 'about'}
-				{#await import('./AboutSettings.svelte') then { default: AboutSettings }}
-					<AboutSettings />
-				{:catch}<LoadError label="About" inline />{/await}
+		</aside>
+		<div class="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
+			{#if active !== 'account'}
+				<SettingsHeader title={activeLabel} />
 			{/if}
-		</div>
-		<div class="flex shrink-0 justify-end border-t border-border-secondary px-3 py-2 sm:hidden">
-			<button
-				type="button"
-				class="cursor-pointer rounded px-2 py-1 text-xs text-text-secondary hover:bg-surface-elevated hover:text-text-primary"
-				onclick={resetPreferences}
-			>
-				Reset to defaults
-			</button>
+			{#key active}
+				<div
+					class="min-h-0 min-w-0 flex-1 {active === 'account'
+						? 'overflow-hidden'
+						: 'overflow-y-auto px-4 pt-4 pb-6 motion-safe:animate-fade-in sm:px-8 sm:pt-1 sm:pb-8 lg:px-11'}"
+				>
+					{#if active === 'general'}
+						<GeneralSettings {preferences} />
+					{:else if active === 'appearance'}
+						<AppearanceSettings {preferences} />
+					{:else if active === 'links'}
+						{#await import('./ShareLinksSettings.svelte') then { default: ShareLinksSettings }}
+							<ShareLinksSettings />
+						{:catch}
+							<LoadError label="shared links" inline />
+						{/await}
+					{:else if active === 'connections'}
+						{#await import('../desktop/ServersPage.svelte') then { default: ServersPage }}
+							<ServersPage onChanged={() => void browseRequests.changed()} />
+						{:catch}<LoadError label="connections" inline />{/await}
+					{:else if active === 'account'}
+						{#await import('./AccountSettings.svelte') then { default: AccountSettings }}
+							<AccountSettings {onclose} {onopenpath} />
+						{:catch}
+							<LoadError label="Account" inline />
+						{/await}
+					{:else if active === 'about'}
+						{#await import('./AboutSettings.svelte') then { default: AboutSettings }}
+							<AboutSettings />
+						{:catch}<LoadError label="About" inline />{/await}
+					{/if}
+				</div>
+			{/key}
 		</div>
 	</div>
 </Modal>

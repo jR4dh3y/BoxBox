@@ -1,9 +1,12 @@
 <script lang="ts">
+	import PersonAvatar from '../onboarding/PersonAvatar.svelte';
+	import PaneHeader from './PaneHeader.svelte';
 	import { goto } from '$app/navigation';
 	import { resolve } from '$app/paths';
-	import { AlertTriangle, Check, ChevronLeft, Trash2 } from 'lucide-svelte';
+	import { AlertTriangle, Check, Trash2 } from 'lucide-svelte';
 	import { Button, Spinner } from '#lib/components/ui/index.js';
 	import { accountStore } from '#lib/stores/account.svelte.js';
+	import { shakeElement } from '#lib/utils/shake.js';
 	import { authStore } from '#lib/stores/auth.svelte.js';
 	import { jobsStore } from '#lib/stores/jobs.svelte.js';
 	import { uploadQueue } from '#lib/stores/uploadQueue.svelte.js';
@@ -17,15 +20,18 @@
 	} from '#lib/settings/accountSwitch.js';
 
 	let {
+		photo,
 		onback,
 		onswitched
 	}: {
+		photo?: string;
 		onback: () => void;
 		onswitched: () => void;
 	} = $props();
 
 	let selectedUsername = $state('');
 	let password = $state('');
+	let passwordEl = $state<HTMLInputElement | null>(null);
 	let switching = $state(false);
 	let error = $state<string | null>(null);
 	let showOtherForm = $state(false);
@@ -65,8 +71,8 @@
 		const targetUser = selectedUsername.trim();
 		if (!targetUser || !password || switching) return;
 		if (activeTransfers > 0 && !confirmActiveTransfers) {
-			error =
-				'Active transfers or uploads are running. Check the confirmation box to cancel them and switch accounts.';
+			error = 'Confirm canceling active transfers first.';
+			shakeElement(passwordEl);
 			return;
 		}
 		switching = true;
@@ -89,18 +95,8 @@
 	}
 </script>
 
-<div class="flex flex-col gap-3 py-1">
-	<div class="flex items-center gap-2 border-b border-border-secondary pb-2">
-		<button
-			type="button"
-			class="flex h-7 w-7 cursor-pointer items-center justify-center rounded text-text-secondary hover:bg-surface-elevated hover:text-text-primary focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none"
-			aria-label="Back to Account"
-			onclick={onback}
-		>
-			<ChevronLeft size={16} />
-		</button>
-		<h3 class="m-0 text-sm font-medium text-text-primary">Switch account</h3>
-	</div>
+<div class="flex flex-col gap-4">
+	<PaneHeader title="Switch account" {onback} />
 
 	{#if activeTransfers > 0}
 		<div
@@ -125,19 +121,22 @@
 	{/if}
 
 	{#if remembered.length > 0}
-		<div
-			class="flex flex-col divide-y divide-border-secondary rounded border border-border-secondary"
-		>
+		<div class="flex flex-col divide-y divide-border-secondary rounded-xl bg-surface-primary">
 			{#each remembered as identity (identity.username)}
 				{@const isCurrent = identity.username === currentUser}
-				<div class="flex items-center justify-between gap-2 px-3 py-2">
+				<div class="flex items-center justify-between gap-2 px-4 py-4">
 					<button
 						type="button"
 						class="flex min-w-0 flex-1 cursor-pointer items-center gap-2 text-left focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none"
 						disabled={isCurrent}
 						onclick={() => chooseIdentity(identity)}
 					>
-						<span class="flex h-4 w-4 shrink-0 items-center justify-center text-accent">
+						<PersonAvatar
+							name={identity.username}
+							photo={isCurrent ? photo : undefined}
+							avatar={isCurrent ? accountStore.me?.avatar : undefined}
+						/>
+						<span class="order-last flex size-5 shrink-0 items-center justify-center text-accent">
 							{#if isCurrent}
 								<Check size={14} aria-label="Current account" />
 							{/if}
@@ -172,7 +171,7 @@
 		</div>
 	{/if}
 
-	<div class="flex items-center justify-between">
+	<div class="flex items-center justify-start">
 		<Button
 			variant="secondary"
 			size="sm"
@@ -188,35 +187,43 @@
 	</div>
 
 	{#if selectedUsername || showOtherForm}
-		<form
-			class="flex flex-col gap-2.5 rounded border border-border-secondary p-3"
-			onsubmit={submitSwitch}
-		>
-			<label class="flex flex-col gap-1 text-xs text-text-secondary">
+		<form class="flex flex-col gap-4 rounded-xl bg-surface-primary p-4" onsubmit={submitSwitch}>
+			<label class="flex flex-col gap-1.5 text-[13px] text-text-secondary">
 				<span>Username</span>
 				<input
+					name="username"
 					type="text"
 					autocomplete="username"
 					required
 					bind:value={selectedUsername}
 					disabled={switching}
-					class="h-8 rounded border border-border-primary bg-surface-secondary px-2.5 text-[13px] text-text-primary focus:border-accent focus:outline-none"
+					class="h-10 rounded-lg border border-border-primary bg-surface-secondary px-2.5 text-[13px] text-text-primary focus:border-accent focus:outline-none"
 				/>
 			</label>
-			<label class="flex flex-col gap-1 text-xs text-text-secondary">
-				<span>Password</span>
+			<label class="flex flex-col gap-1.5 text-[13px] text-text-secondary">
+				<span class="flex items-baseline justify-between gap-2">
+					<span>Password</span>
+					{#if error}
+						<span class="truncate text-xs text-danger" role="alert">{error}</span>
+					{/if}
+				</span>
 				<input
+					bind:this={passwordEl}
+					name="password"
 					type="password"
 					autocomplete="current-password"
 					required
+					aria-invalid={error ? 'true' : undefined}
 					bind:value={password}
 					disabled={switching}
-					class="h-8 rounded border border-border-primary bg-surface-secondary px-2.5 text-[13px] text-text-primary focus:border-accent focus:outline-none"
+					oninput={() => {
+						if (error) error = null;
+					}}
+					class="h-10 rounded-lg border bg-surface-secondary px-2.5 text-[13px] text-text-primary focus:outline-none {error
+						? 'border-danger focus:border-danger'
+						: 'border-border-primary focus:border-accent'}"
 				/>
 			</label>
-			{#if error}
-				<p class="m-0 text-xs text-danger" role="alert">{error}</p>
-			{/if}
 			<div class="flex justify-end gap-2">
 				<Button
 					variant="secondary"

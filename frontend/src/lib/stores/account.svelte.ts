@@ -14,7 +14,8 @@ import { shelfStore } from './shelf.svelte.js';
 import { websocketStore } from './websocket.svelte.js';
 
 class AccountStore {
-	me = $state<AccountMe | null>(null);
+	// Undefined until the first response, null if the account could not be loaded.
+	me = $state<AccountMe | null>();
 	accessRevision = $state(0);
 	storageRevision = $state(0);
 	private generation = 0;
@@ -30,6 +31,7 @@ class AccountStore {
 			if (gen !== this.generation) return null;
 			return (this.me = data);
 		} catch {
+			if (gen === this.generation) this.me ??= null;
 			return null;
 		}
 	}
@@ -44,7 +46,7 @@ class AccountStore {
 
 	teardownClientState(): void {
 		this.generation += 1;
-		this.me = null;
+		this.me = undefined;
 		websocketStore.disconnect();
 		browseRequests.reset();
 		clipboardStore.clear();

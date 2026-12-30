@@ -5,7 +5,8 @@
 	interface Props {
 		open?: boolean;
 		title?: string;
-		size?: 'md' | 'lg' | 'xl';
+		size?: 'md' | 'lg' | 'xl' | 'settings';
+		label?: string;
 		/** Content that manages its own spacing and scrolling, like a two-pane layout, sets this false. */
 		padded?: boolean;
 		children: Snippet;
@@ -19,6 +20,7 @@
 	let {
 		open = false,
 		title,
+		label,
 		size = 'md',
 		padded = true,
 		children,
@@ -29,7 +31,13 @@
 	}: Props = $props();
 
 	const widthClass = $derived(
-		size === 'xl' ? 'max-w-2xl' : size === 'lg' ? 'max-w-3xl' : 'max-w-md'
+		size === 'settings'
+			? 'max-w-[960px] rounded-[20px] max-sm:mx-2'
+			: size === 'xl'
+				? 'max-w-2xl'
+				: size === 'lg'
+					? 'max-w-3xl'
+					: 'max-w-md'
 	);
 
 	function handleBackdropClick(e: MouseEvent) {
@@ -39,9 +47,10 @@
 	}
 
 	function handleKeydown(e: KeyboardEvent) {
-		if (e.key === 'Escape') {
+		if (e.key === 'Escape' && !e.defaultPrevented) {
 			// A dialog opened from inside another one closes alone.
 			e.stopPropagation();
+			if (e.target instanceof HTMLOptionElement) return;
 			onclose?.();
 		}
 	}
@@ -66,13 +75,17 @@
 		bind:this={dialogEl}
 		class="fixed inset-0 z-50 flex items-center justify-center bg-black/55"
 		role="dialog"
+		aria-label={label ?? title}
 		aria-modal="true"
 		tabindex="-1"
 		onclick={handleBackdropClick}
 		onkeydown={handleKeydown}
 	>
 		<div
-			class="mx-4 flex max-h-[90vh] w-full {widthClass} flex-col overflow-hidden rounded-lg border border-border-primary bg-surface-secondary shadow-2xl motion-safe:animate-pop-in"
+			class="mx-4 flex max-h-[90vh] w-full {widthClass} flex-col overflow-hidden {size ===
+			'settings'
+				? ''
+				: 'rounded-[18px]'} border border-border-primary bg-surface-secondary shadow-2xl motion-safe:animate-pop-in"
 		>
 			{#if title}
 				<div
@@ -83,7 +96,7 @@
 						{@render headerActions?.()}
 						<button
 							type="button"
-							class="flex h-7 w-7 items-center justify-center rounded text-text-secondary transition-colors hover:bg-surface-elevated hover:text-text-primary"
+							class="grid size-8 cursor-pointer place-items-center rounded-full bg-surface-primary text-text-secondary transition-colors hover:bg-surface-elevated hover:text-text-primary"
 							onclick={onclose}
 							aria-label="Close"
 						>
@@ -92,7 +105,7 @@
 					</div>
 				</div>
 			{/if}
-			<div class="min-h-0 flex-1 overflow-y-auto {padded ? 'p-4' : ''}">
+			<div class="min-h-0 flex-1 {padded ? 'overflow-y-auto p-4' : 'overflow-hidden'}">
 				{@render children()}
 			</div>
 			{#if footer}

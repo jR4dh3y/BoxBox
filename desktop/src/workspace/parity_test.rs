@@ -19,19 +19,10 @@ pub(crate) struct TestConfig {
 }
 
 impl TestConfig {
-    /// A profile BoxBox has run on before, as most tests want: the window
-    /// opens without "Choose a starting point".
-    pub(crate) fn new(path: std::path::PathBuf) -> Self {
-        let config = Self::fresh(path);
-        let answered = crate::settings_state::DesktopSettings::default().encode().unwrap();
-        crate::persist::atomic_write(crate::persist::DESKTOP_SETTINGS.path(), &answered).unwrap();
-        config
-    }
-
     /// A profile BoxBox has never run on: no settings file. The settings
     /// paths are fixed by the first test that reads one, so this clears them
     /// where the app reads, not only in `path`.
-    pub(crate) fn fresh(path: std::path::PathBuf) -> Self {
+    pub(crate) fn new(path: std::path::PathBuf) -> Self {
         static TURN: std::sync::Mutex<()> = std::sync::Mutex::new(());
         let turn = TURN.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         let previous = std::env::var_os("XDG_CONFIG_HOME");

@@ -34,7 +34,7 @@ BOXBOX_NAS_IDENTITY_alice=3000:3000:3001
 BOXBOX_NAS_IDENTITY_bob=3001:3001:3000
 ```
 
-Each identity must name an account that can sign in: a password user, or a single sign-on user in `oidc.users` (see [Single Sign-On](configuration.md#single-sign-on-oidc)). First-run browser setup does not work with NAS mode, so give each identity account a password hash in `users` or an entry in `oidc.users`. Write single sign-on names in lowercase, because identity names are read in lowercase. BoxBox refuses UID or GID `0`, and group `0`.
+You can map a username before it has a login. If you use browser setup, choose a mapped username for the owner so the account can browse files. **Invite people** shows existing password and single sign-on accounts alongside unprovisioned mappings. Only a link bound to that username can claim a mapping. BoxBox reads the configured mappings and does not scan system accounts. Write single sign-on names in lowercase, because identity names are read in lowercase. BoxBox refuses UID or GID `0`, and group `0`.
 
 Restart BoxBox after changing an identity. Jobs and uploads in progress stop, so an upload started as one identity never finishes as another.
 

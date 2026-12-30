@@ -556,7 +556,8 @@ func (r *MountRegistry) DiagnoseMissingDrive(req model.MissingDriveRequest, iden
 	}
 	checkedAs := describeCheckedIdentity(identity)
 	inContainer := r.inContainer()
-	status, statusReason := r.probePathStatus(expected, req.ReadOnly)
+	// The API process probes the path. NAS workers may have different write access.
+	status, statusReason := r.probePathStatus(expected, false)
 
 	findings := make([]model.DiagnosticFinding, 0, 4)
 
@@ -575,7 +576,7 @@ func (r *MountRegistry) DiagnoseMissingDrive(req model.MissingDriveRequest, iden
 			Category: "permissions",
 			Title:    "Permissions check",
 			Status:   "ok",
-			Summary:  fmt.Sprintf("The path is readable by %s, but writes are blocked.", checkedAs),
+			Summary:  fmt.Sprintf("%s can read this folder but cannot write to it.", checkedAs),
 			Details:  statusReason,
 		})
 	case model.MountStatusAvailable:
@@ -584,7 +585,7 @@ func (r *MountRegistry) DiagnoseMissingDrive(req model.MissingDriveRequest, iden
 			Title:    "Permissions check",
 			Status:   "ok",
 			Summary:  fmt.Sprintf("BoxBox can already read and write %s as %s.", expected, checkedAs),
-			Details:  "Add it as a BoxBox mount point or run Rescan to make it visible in the file browser.",
+			Details:  "Add it as a BoxBox mount point. Rescan only refreshes existing storage roots.",
 		})
 	default:
 		findings = append(findings, model.DiagnosticFinding{
@@ -671,7 +672,10 @@ func (r *MountRegistry) DiagnoseMissingDrive(req model.MissingDriveRequest, iden
 			"Add the mount_points entry to your BoxBox config.yaml (or add a GUI root if you prefer GUI management).",
 		)
 	}
-	nextSteps = append(nextSteps, "Return here and click Recheck or Rescan to verify the folder is available.")
+	nextSteps = append(nextSteps,
+		"If you edited config.yaml, restart BoxBox to load the changes.",
+		"Return here and click Recheck or Rescan to verify the folder is available.",
+	)
 
 	return model.MissingDriveDiagnostic{
 		ExpectedPath:   expected,
@@ -762,9 +766,9 @@ func (r *MountRegistry) configHintFor(src model.ConfigSource) string {
 	switch src {
 	case model.ConfigSourceYAML:
 		if r.configFile != "" {
-			return "Edit mount_points in " + r.configFile + " and restart or rescan."
+			return "Edit mount_points in " + r.configFile + " and restart BoxBox."
 		}
-		return "Edit mount_points in config.yaml and restart or rescan."
+		return "Edit mount_points in config.yaml and restart BoxBox."
 	case model.ConfigSourceEnv:
 		return "Edit the environment configuration in your deployment (for example compose.yaml) and recreate the container."
 	default:

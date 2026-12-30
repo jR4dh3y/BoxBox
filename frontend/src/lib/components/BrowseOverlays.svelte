@@ -73,7 +73,7 @@
 		rememberPattern: (pattern: string) => void;
 		onClosePattern: () => void;
 		settingsOpen: boolean;
-		settingsSection: 'general' | 'connections' | 'account';
+		settingsSection: 'general' | 'connections';
 		onCloseSettings: () => void;
 	} = $props();
 

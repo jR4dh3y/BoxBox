@@ -1689,6 +1689,7 @@ impl Workspace {
             .child(
                 Modal::new()
                     .title(title)
+                    .without_close_button()
                     .on_close(cx.listener(|this, _, window, cx| this.cancel_settings_dialog(window, cx)))
                     .body(div().flex().flex_col().gap(px(10.)).child(body).child(self.render_settings_notices()))
                     .footer(

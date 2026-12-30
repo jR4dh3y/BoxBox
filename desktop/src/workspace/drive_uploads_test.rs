@@ -131,6 +131,7 @@ fn the_first_copy_into_drive_asks_to_add_files_then_copies(cx: &mut TestAppConte
     assert_eq!(api.capabilities().upload, Upload::AfterConsent);
     paste_into_drive(&view, cx, &api);
     assert!(cx.debug_bounds("drive-consent-continue").is_some() && cx.debug_bounds("drive-consent-cancel").is_some());
+    assert!(cx.debug_bounds("drive-consent-close").is_none(), "footer Cancel must not be duplicated by a header close button");
     assert!(cx.opened_url().is_none(), "the browser waits for Continue");
     assert!(uploads(&drive).is_empty(), "nothing is copied before the person allows it");
 

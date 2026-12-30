@@ -9,12 +9,14 @@
 	import { SSO_LOGIN_PATH } from '#lib/api/authConfig.js';
 	import { LoginMethodsStore } from '#lib/auth/loginMethods.svelte.js';
 	import { ssoErrorMessage } from '#lib/auth/ssoError.js';
+	import { shakeElement } from '#lib/utils/shake.js';
 
 	let { loginMethods: initialLoginMethods }: { loginMethods?: LoginMethodsStore } = $props();
 
 	let username = $state('');
 	let password = $state('');
 	let passwordInput = $state<HTMLInputElement>();
+	let credentialBox = $state<HTMLDivElement>();
 	const fallbackLoginMethods = new LoginMethodsStore();
 	const loginMethods = $derived(initialLoginMethods ?? fallbackLoginMethods);
 	const methods = $derived(loginMethods.state.kind === 'ready' ? loginMethods.state.methods : null);
@@ -26,6 +28,9 @@
 	onMount(() => {
 		if (!initialLoginMethods) void loginMethods.load();
 		if (page.url.searchParams.has('sso_error')) replaceState(resolve('login'), {});
+	});
+	$effect(() => {
+		if (methods?.kind === 'setup') void goto(resolve('/setup.html'), { replace: true });
 	});
 	const authBusy = $derived(authStore.isLoading || authStore.isRestoringSession);
 	const canSubmit = $derived(!authBusy && username.trim() !== '' && password !== '');
@@ -54,6 +59,7 @@
 		}
 		// The fields were disabled while the request ran; hand the password back for a retry.
 		await tick();
+		shakeElement(credentialBox);
 		passwordInput?.focus();
 		passwordInput?.select();
 	}
@@ -65,7 +71,10 @@
 	}
 </script>
 
-<div class="flex min-h-screen items-center justify-center bg-surface-primary p-4">
+<div
+	hidden={methods?.kind === 'setup'}
+	class="flex min-h-screen items-center justify-center bg-surface-primary p-4"
+>
 	<form class="flex w-[300px] flex-col items-center" onsubmit={handleSubmit}>
 		<!-- The animated mark loads after the form; the box keeps its place meanwhile. -->
 		<div class="mb-8 aspect-[57/41] h-24">
@@ -90,12 +99,13 @@
 					Retry
 				</button>
 			</div>
-		{:else if methods === null}
+		{:else if methods === null || methods.kind === 'setup'}
 			<!-- Holds the form's place, so a hidden password form never flashes or shifts the page. -->
 			<div class="h-[74px] w-full"></div>
 		{:else if methods.kind !== 'sso'}
 			<!-- One box for both fields, like a desktop sign-in; the arrow submits. -->
 			<div
+				bind:this={credentialBox}
 				class="w-full overflow-hidden rounded border bg-surface-secondary {error
 					? 'border-danger'
 					: 'border-border-primary focus-within:border-border-focus'}"
@@ -103,6 +113,7 @@
 				<label for="username" class="sr-only">Username</label>
 				<input
 					id="username"
+					name="username"
 					type="text"
 					placeholder="Username"
 					bind:value={username}
@@ -119,6 +130,7 @@
 					<label for="password" class="sr-only">Password</label>
 					<input
 						id="password"
+						name="password"
 						bind:this={passwordInput}
 						type="password"
 						placeholder="Password"

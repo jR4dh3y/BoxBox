@@ -53,7 +53,7 @@ export function isWallpaperImageFile(item: FileInfo): boolean {
 }
 
 export function readFileAsDataUrl(
-	file: File,
+	file: Blob,
 	onProgress?: (progress: number) => void
 ): Promise<string> {
 	return new Promise((resolve, reject) => {

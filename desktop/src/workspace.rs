@@ -444,7 +444,7 @@ pub struct Workspace {
     /// The last move to Trash or rename, for Ctrl+Z.
     pub(crate) last_undo: Option<undo::Undo>,
     pub(crate) shortcuts_open: bool,
-    /// "Choose a starting point" or Add location, while it is open.
+    /// Add location, while it is open.
     pub(crate) starting_point: Option<starting_point::OpenCard>,
     /// Quick Look over the folder, while it is open.
     pub(crate) quick_look: Option<Entity<crate::quick_look::QuickLook>>,
@@ -523,7 +523,7 @@ impl Workspace {
         window.focus(&focus_handle, cx);
         let startup::Startup { api, preferences, desktop_settings, folder_views, drive_names, path: initial_path, fallback, prefetch } = start;
         let last_location = Some(initial_path.clone());
-        let first_run = desktop_settings.starting_point == crate::settings_state::StartingPoint::Unanswered;
+
         let mono = fonts.mono.clone();
         let details_preview = cx.new(|_| crate::quick_look::panel::PanelPreview::new(crate::theme::BORDER_FOCUS, mono));
         cx.subscribe(&details_preview, |_, _, _: &crate::quick_look::panel::LiveChanged, cx| cx.notify()).detach();
@@ -742,9 +742,6 @@ impl Workspace {
         workspace.connect_google_drives(cx);
         workspace.connect_rclone_drives(cx);
         workspace.connect_buckets(cx);
-        if first_run {
-            workspace.offer_starting_point(cx);
-        }
         workspace.watch_trash(cx);
         workspace.load_bookmarks(cx);
         #[cfg(target_os = "linux")]

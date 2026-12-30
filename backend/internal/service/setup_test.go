@@ -22,11 +22,18 @@ func TestSetupSavesTheAccountOnceAndSignsIn(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	setup := NewSetup(fsys, dir, auth, testSetupToken, connect.NoteAccount)
+	var savedAvatar string
+	setup := NewSetup(fsys, dir, auth, testSetupToken, func(username, avatar string) {
+		connect.NoteAccount(username)
+		savedAvatar = avatar
+	})
 	const password = "setup-password"
-	pair, err := setup.Complete(context.Background(), "admin", password, password, testSetupToken)
+	pair, err := setup.Complete(context.Background(), "admin", password, password, testSetupToken, "catbot")
 	if err != nil {
 		t.Fatal(err)
+	}
+	if savedAvatar != "catbot" {
+		t.Fatalf("savedAvatar = %q, want catbot", savedAvatar)
 	}
 	if pair.AccessToken == "" || pair.RefreshToken == "" {
 		t.Fatal("setup did not sign the user in")
@@ -34,7 +41,7 @@ func TestSetupSavesTheAccountOnceAndSignsIn(t *testing.T) {
 	if setup.Required() {
 		t.Fatal("setup still required")
 	}
-	if _, err := setup.Complete(context.Background(), "other", password, password, ""); !errors.Is(err, ErrSetupComplete) {
+	if _, err := setup.Complete(context.Background(), "other", password, password, "", ""); !errors.Is(err, ErrSetupComplete) {
 		t.Fatalf("second setup = %v", err)
 	}
 	if _, err := connect.EnablePairing(context.Background(), "admin", password); err != nil {
@@ -77,17 +84,18 @@ func TestSetupRejectsInputBeforeWriting(t *testing.T) {
 	dir := t.TempDir()
 	setup := NewSetup(filesystem.NewOsFS(), dir, newSetupAuth(t, dir), testSetupToken, nil)
 	cases := []struct {
-		name, user, password, confirm, token string
-		want                                 error
+		name, user, password, confirm, token, avatar string
+		want                                         error
 	}{
-		{"short password", "admin", "short", "short", testSetupToken, ErrSetupPassword},
-		{"mismatch", "admin", "setup-password", "setup-passwort", testSetupToken, ErrSetupConfirm},
-		{"bad name", " admin", "setup-password", "setup-password", testSetupToken, ErrSetupUsername},
-		{"bad token", "admin", "setup-password", "setup-password", "wrong-token-value", ErrSetupToken},
+		{"short password", "admin", "short", "short", testSetupToken, "", ErrSetupPassword},
+		{"mismatch", "admin", "setup-password", "setup-passwort", testSetupToken, "", ErrSetupConfirm},
+		{"bad name", " admin", "setup-password", "setup-password", testSetupToken, "", ErrSetupUsername},
+		{"bad token", "admin", "setup-password", "setup-password", "wrong-token-value", "", ErrSetupToken},
+		{"removed avatar", "admin", "setup-password", "setup-password", testSetupToken, "cloud", ErrInvalidProfile},
 	}
 	for _, test := range cases {
 		t.Run(test.name, func(t *testing.T) {
-			if _, err := setup.Complete(context.Background(), test.user, test.password, test.confirm, test.token); !errors.Is(err, test.want) {
+			if _, err := setup.Complete(context.Background(), test.user, test.password, test.confirm, test.token, test.avatar); !errors.Is(err, test.want) {
 				t.Fatalf("Complete() = %v, want %v", err, test.want)
 			}
 		})
@@ -95,7 +103,7 @@ func TestSetupRejectsInputBeforeWriting(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(dir, config.AdminAccountFileName)); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("account file err = %v", err)
 	}
-	if _, err := setup.Complete(context.Background(), "admin", "setup-password", "setup-password", testSetupToken); err != nil {
+	if _, err := setup.Complete(context.Background(), "admin", "setup-password", "setup-password", testSetupToken, "fox"); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -112,7 +120,7 @@ func TestSetupOneWinnerUnderConcurrentPosts(t *testing.T) {
 		go func() {
 			defer wg.Done()
 			<-start
-			_, err := setup.Complete(context.Background(), "admin", "setup-password", "setup-password", testSetupToken)
+			_, err := setup.Complete(context.Background(), "admin", "setup-password", "setup-password", testSetupToken, "")
 			errorsSeen <- err
 		}()
 	}
@@ -142,7 +150,7 @@ func TestSetupRefusesToReplaceAnExistingAccount(t *testing.T) {
 		t.Fatal(err)
 	}
 	setup := NewSetup(filesystem.NewOsFS(), dir, newSetupAuth(t, dir), testSetupToken, nil)
-	if _, err := setup.Complete(context.Background(), "admin", "setup-password", "setup-password", testSetupToken); !errors.Is(err, ErrSetupComplete) {
+	if _, err := setup.Complete(context.Background(), "admin", "setup-password", "setup-password", testSetupToken, ""); !errors.Is(err, ErrSetupComplete) {
 		t.Fatalf("Complete() = %v", err)
 	}
 	stored, err := os.ReadFile(path)
@@ -209,9 +217,11 @@ func TestSetupKeepsTheAccountWhenSignInFails(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	setup := NewSetup(fsys, dir, failingSignIn{auth}, testSetupToken, connect.NoteAccount)
+	setup := NewSetup(fsys, dir, failingSignIn{auth}, testSetupToken, func(username, _ string) {
+		connect.NoteAccount(username)
+	})
 	const password = "setup-password"
-	if _, err := setup.Complete(context.Background(), "admin", password, password, testSetupToken); !errors.Is(err, ErrSetupSignIn) {
+	if _, err := setup.Complete(context.Background(), "admin", password, password, testSetupToken, ""); !errors.Is(err, ErrSetupSignIn) {
 		t.Fatalf("Complete() = %v", err)
 	}
 	if setup.Required() {

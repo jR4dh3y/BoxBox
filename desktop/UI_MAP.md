@@ -169,8 +169,8 @@ threads (`thumbnail_queue.rs`). Installed freedesktop thumbnailers are still to 
 
 | Behaviour | Local |
 |---|---|
-| Choose a starting point | ✓ `workspace/starting_point.rs`, `ui/starting_point.rs` (the web's `onboarding/StartingPoint.svelte` card on `Modal`): the first launch on a profile opens with Use local files, Pair a BoxBox server (Settings → Connections at Add server connection), Connect Google Drive (the Google Drive screen; only when `GoogleDrives::connect_offered`: BoxBox's own client is built in, or rclone has a Google Drive remote not in BoxBox yet, which opening the card looks for in the background, a second after launch on the first one) and Skip for now. Tab and the arrows move between the choices, Enter or Space takes one. Any choice, the ✕ and Escape answer it for good (`starting_point` in `desktop-settings.json`, read with the desktop settings at launch, no extra file read). A profile with `desktop-settings.json` or `settings.json` from an earlier BoxBox, or with a saved server, Google account or rclone location, counts as answered. It opens after the window's first frame, so the folder paints as soon as it would without it |
-| Add location | ✓ the last row of the sidebar's Drives, where Nautilus has Other Locations: the same card with the server and Google Drive choices, S3-compatible storage (Add bucket, `open_bucket_dialog`) and Close |
+| First launch | ✓ Opens the configured start location directly. |
+| Add location | ✓ The last row of Drives in the sidebar opens `ui/starting_point.rs` on demand. Pair a server, connect an available Google Drive or add an S3-compatible bucket. `workspace/starting_point.rs` checks for rclone and handles Tab, arrows, Enter, Space and Escape. |
 
 ## S3-compatible bucket: reached from this computer
 

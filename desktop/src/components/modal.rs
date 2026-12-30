@@ -33,11 +33,12 @@ pub struct Modal {
     footer: Vec<AnyElement>,
     on_close: Option<CloseHandler>,
     close_selector: Option<&'static str>,
+    show_close: bool,
 }
 
 impl Modal {
     pub fn new() -> Self {
-        Self { title: None, leading: None, size: ModalSize::Md, padded: true, seamless: false, body: Vec::new(), footer: Vec::new(), on_close: None, close_selector: None }
+        Self { title: None, leading: None, size: ModalSize::Md, padded: true, seamless: false, body: Vec::new(), footer: Vec::new(), on_close: None, close_selector: None, show_close: true }
     }
 
     /// Text, or an element such as selectable text.
@@ -85,6 +86,12 @@ impl Modal {
 
     pub fn on_close(mut self, handler: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static) -> Self {
         self.on_close = Some(Box::new(handler));
+        self
+    }
+
+    /// Omits the top-right × button when the footer already provides an explicit Cancel or Close action.
+    pub fn without_close_button(mut self) -> Self {
+        self.show_close = false;
         self
     }
 }
@@ -183,7 +190,7 @@ impl RenderOnce for Modal {
                                                 .child(title),
                                         ),
                                 )
-                                .child(close),
+                                .when(self.show_close, |header| header.child(close)),
                         )
                     })
                     .child(

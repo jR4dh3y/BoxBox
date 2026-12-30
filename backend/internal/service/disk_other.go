@@ -9,6 +9,8 @@ import (
 	"github.com/jR4dh3y/BoxBox/backend/internal/pkg/filesystem"
 )
 
+func partitionUsage(path string) (*diskUsage, error) { return getDiskUsage(path) }
+
 // getDiskUsage is a stub for non-Linux platforms
 // The actual implementation uses Linux-specific syscalls
 func getDiskUsage(path string) (*diskUsage, error) {

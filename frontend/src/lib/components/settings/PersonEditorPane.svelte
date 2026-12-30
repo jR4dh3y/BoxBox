@@ -1,6 +1,9 @@
 <script lang="ts">
+	import { copyText } from '#lib/utils/clipboard.js';
+	import ChoiceStrip from '../ui/ChoiceStrip.svelte';
+	import PaneHeader from './PaneHeader.svelte';
 	import { onMount } from 'svelte';
-	import { ChevronDown, ChevronLeft, ChevronRight, Copy, Folder, Trash2 } from 'lucide-svelte';
+	import { ChevronDown, ChevronRight, Copy, Folder, Trash2 } from 'lucide-svelte';
 	import { Button, Spinner } from '#lib/components/ui/index.js';
 	import {
 		createInvite,
@@ -43,7 +46,11 @@
 	let username = $state('');
 	let role = $state<UserRole>('member');
 	let searchQuery = $state('');
-	let deliveryMode = $state<'account' | 'invite'>('invite');
+	const deliveryOptions = [
+		{ value: 'invite', label: 'Single-use link' },
+		{ value: 'account', label: 'Set password' }
+	] as const;
+	let deliveryMode = $state<(typeof deliveryOptions)[number]['value']>('invite');
 	let password = $state('');
 	let confirm = $state('');
 	let expiresInHours = $state(72);
@@ -110,12 +117,14 @@
 		const next = !expanded[path];
 		expanded = { ...expanded, [path]: next };
 		if (next && !childrenByPath[path] && !loadingPath[path]) {
+			error = null;
 			loadingPath = { ...loadingPath, [path]: true };
 			try {
 				const res = await listStorageSubfolders(path);
 				childrenByPath = { ...childrenByPath, [path]: res.entries };
 			} catch {
-				childrenByPath = { ...childrenByPath, [path]: [] };
+				expanded[path] = false;
+				error = 'Couldn’t load subfolders. Reopen this folder to try again.';
 			} finally {
 				loadingPath = { ...loadingPath, [path]: false };
 			}
@@ -359,12 +368,13 @@
 
 	async function copyInviteLink() {
 		if (!createdInvite) return;
+		error = null;
 		try {
-			await navigator.clipboard.writeText(inviteAbsoluteUrl(createdInvite.path));
+			await copyText(inviteAbsoluteUrl(createdInvite.path));
 			copiedInvite = true;
 			setTimeout(() => (copiedInvite = false), 1800);
 		} catch {
-			// Ignore clipboard failures.
+			error = 'Couldn’t copy the invitation. Select the link and copy it manually.';
 		}
 	}
 
@@ -394,35 +404,28 @@
 	}
 </script>
 
-<div class="flex h-full flex-col gap-3 py-1">
-	<div class="flex items-center justify-between gap-2 border-b border-border-secondary pb-2">
-		<div class="flex items-center gap-2">
-			<button
-				type="button"
-				class="flex h-7 w-7 cursor-pointer items-center justify-center rounded text-text-secondary hover:bg-surface-elevated hover:text-text-primary focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none"
-				aria-label={step === 2 && !createdInvite ? 'Back to folder selection' : 'Back to People'}
-				onclick={() => {
-					if (step === 2 && !createdInvite) step = 1;
-					else onback();
-				}}
-			>
-				<ChevronLeft size={16} />
-			</button>
-			<h3 class="m-0 text-sm font-medium text-text-primary">
-				{#if mode === 'edit' && person}
-					{person.displayName}
-				{:else}
-					Add person · {step} of 2
-				{/if}
-			</h3>
-		</div>
+<div class="flex min-h-full flex-col gap-4">
+	<PaneHeader
+		title={mode === 'edit' && person
+			? person.displayName
+			: createdInvite
+				? 'Invitation'
+				: step === 1
+					? 'Add person'
+					: 'Review access'}
+		back={step === 2 && !createdInvite ? 'folder selection' : 'People'}
+		onback={() => {
+			if (step === 2 && !createdInvite) step = 1;
+			else onback();
+		}}
+	>
 		{#if mode === 'edit' && person && !person.locked}
 			<Button variant="secondary" size="sm" onclick={() => (confirmDelete = !confirmDelete)}>
 				<Trash2 size={13} />
 				Remove
 			</Button>
 		{/if}
-	</div>
+	</PaneHeader>
 
 	{#if confirmDelete && person}
 		<div class="rounded border border-danger/40 bg-surface-secondary p-3 text-xs" role="alert">
@@ -449,7 +452,7 @@
 	{/if}
 
 	{#if createdInvite}
-		<div class="flex flex-col gap-3 rounded border border-border-secondary p-3" role="status">
+		<div class="flex flex-col gap-3 rounded-xl bg-surface-primary p-4" role="status">
 			<div>
 				<div class="text-sm font-medium text-text-primary">Single-use invitation ready</div>
 				<p class="m-0 mt-1 text-xs text-text-secondary">
@@ -464,6 +467,7 @@
 			>
 				{inviteAbsoluteUrl(createdInvite.path)}
 			</code>
+			{#if error}<p class="m-0 text-xs text-danger" role="alert">{error}</p>{/if}
 			<div class="flex flex-wrap gap-2">
 				<Button variant="primary" size="sm" onclick={() => void copyInviteLink()}>
 					<Copy size={13} />
@@ -476,23 +480,23 @@
 			</div>
 		</div>
 	{:else if step === 1}
-		<div class="flex min-h-0 flex-1 flex-col gap-2.5">
+		<div class="flex min-h-0 flex-1 flex-col gap-2.5 motion-safe:animate-fade-in">
 			<div class="grid gap-2.5 sm:grid-cols-2">
-				<label class="flex flex-col gap-1 text-xs text-text-secondary">
+				<label class="flex flex-col gap-1.5 text-[13px] text-text-secondary">
 					<span>Name</span>
 					<input
 						type="text"
 						placeholder="Sam Patel"
 						bind:value={displayName}
-						class="h-8 rounded border border-border-primary bg-surface-secondary px-2.5 text-[13px] text-text-primary focus:border-accent focus:outline-none"
+						class="h-10 min-w-0 rounded-lg border border-border-primary bg-surface-secondary px-2.5 text-[13px] text-text-primary focus:border-accent focus:outline-none"
 					/>
 				</label>
-				<label class="flex flex-col gap-1 text-xs text-text-secondary">
+				<label class="flex flex-col gap-1.5 text-[13px] text-text-secondary">
 					<span>Role</span>
 					<select
 						bind:value={role}
 						disabled={mode === 'edit' && person?.roleSource !== 'gui' && person?.role === 'owner'}
-						class="h-8 rounded border border-border-primary bg-surface-secondary px-2 text-[13px] text-text-primary focus:border-accent focus:outline-none"
+						class="h-10 min-w-0 rounded-lg border border-border-primary bg-surface-secondary px-2 text-[13px] text-text-primary focus:border-accent focus:outline-none"
 					>
 						<option value="member">Member (selected folders)</option>
 						<option value="owner">Owner (full server & setup)</option>
@@ -513,18 +517,15 @@
 						placeholder="Find a folder…"
 						bind:value={searchQuery}
 						aria-label="Find a folder"
-						class="h-8 rounded border border-border-primary bg-surface-secondary px-2.5 text-[13px] text-text-primary focus:border-accent focus:outline-none"
+						class="h-10 min-w-0 rounded-lg border border-border-primary bg-surface-secondary px-2.5 text-[13px] text-text-primary focus:border-accent focus:outline-none"
 					/>
-					<p class="m-0 text-[11px] text-text-muted">
-						Expanding a folder never grants access. Selecting a folder includes its
-						subfolders—expand and check specific subfolders instead to grant narrower access.
-					</p>
+					<p class="m-0 text-[11px] text-text-muted">Selected folders include their subfolders.</p>
 				</div>
 
 				{#if loadingRoots}
 					<div class="flex justify-center py-6"><Spinner /></div>
 				{:else}
-					<div class="min-h-0 flex-1 overflow-y-auto rounded border border-border-secondary">
+					<div class="max-h-64 overflow-y-auto rounded-xl bg-surface-primary">
 						{#if flatRows.length === 0}
 							<p class="m-0 p-3 text-xs text-text-secondary">No authorized folders match.</p>
 						{:else}
@@ -536,7 +537,7 @@
 									{@const inherited = !directLevel ? inheritedAncestor(row.path) : null}
 									{@const rowIssue = issues[row.path]}
 									<li
-										class="flex items-center justify-between gap-2 px-2.5 py-1.5 text-[13px] {rowIssue
+										class="flex items-center justify-between gap-2 px-3 py-3 text-[13px] {rowIssue
 											? 'bg-danger/10'
 											: ''}"
 									>
@@ -571,7 +572,7 @@
 												aria-label={`Grant access to ${row.path}`}
 												onchange={() => toggleSelect(row.path, row.readOnly, unavailable)}
 											/>
-											<Folder size={14} class="shrink-0 text-text-secondary" />
+											<Folder size={17} class="shrink-0 fill-accent/25 text-accent" />
 											<div class="min-w-0 flex-1">
 												<div class="truncate text-text-primary">
 													{row.name}
@@ -627,7 +628,7 @@
 						{/if}
 					</div>
 					{#if hiddenSelectedGrants.length > 0}
-						<div class="rounded border border-border-secondary bg-surface-secondary p-2.5">
+						<div class="rounded-xl bg-surface-primary bg-surface-secondary p-2.5">
 							<div class="mb-1.5 text-[11px] font-medium text-text-secondary">
 								Other selected folders (hidden or unavailable)
 							</div>
@@ -660,10 +661,9 @@
 				{/if}
 			{:else}
 				<p
-					class="m-0 rounded border border-border-secondary bg-surface-secondary p-3 text-xs text-text-secondary"
+					class="m-0 rounded-xl bg-surface-primary bg-surface-secondary p-3 text-xs text-text-secondary"
 				>
-					Owners have full access to all authorized storage roots, People, and Server storage
-					settings.
+					Owners can manage all folders, people and server storage.
 				</p>
 			{/if}
 
@@ -671,7 +671,7 @@
 				<p class="m-0 text-xs text-danger" role="alert">{error}</p>
 			{/if}
 
-			<div class="mt-auto flex items-center justify-between border-t border-border-secondary pt-2">
+			<div class="mt-2 flex flex-wrap items-center justify-between gap-2">
 				<span class="text-xs text-text-secondary">
 					{#if role === 'owner'}
 						Full owner access
@@ -703,7 +703,7 @@
 	{:else}
 		<!-- Step 2: Review & Create account / Create invitation / Save changes -->
 		<div class="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto">
-			<div class="rounded border border-border-secondary p-3 text-xs">
+			<div class="rounded-xl bg-surface-primary p-4 text-xs">
 				<div class="font-medium text-text-primary">
 					{displayName.trim()} · {role === 'owner' ? 'Owner' : 'Member'}
 				</div>
@@ -747,51 +747,34 @@
 			{/if}
 
 			{#if mode === 'add'}
-				<div class="flex gap-2" role="tablist" aria-label="Account creation method">
-					<button
-						type="button"
-						role="tab"
-						aria-selected={deliveryMode === 'invite'}
-						class="flex-1 cursor-pointer rounded border px-3 py-2 text-xs font-medium transition-colors {deliveryMode ===
-						'invite'
-							? 'border-accent bg-accent/10 text-text-primary'
-							: 'border-border-secondary text-text-secondary hover:bg-surface-elevated'}"
-						onclick={() => (deliveryMode = 'invite')}
-					>
-						Single-use invitation link
-					</button>
-					<button
-						type="button"
-						role="tab"
-						aria-selected={deliveryMode === 'account'}
-						class="flex-1 cursor-pointer rounded border px-3 py-2 text-xs font-medium transition-colors {deliveryMode ===
-						'account'
-							? 'border-accent bg-accent/10 text-text-primary'
-							: 'border-border-secondary text-text-secondary hover:bg-surface-elevated'}"
-						onclick={() => (deliveryMode = 'account')}
-					>
-						Credentials now
-					</button>
-				</div>
+				<ChoiceStrip
+					tabs
+					label="Account creation method"
+					options={deliveryOptions}
+					value={deliveryMode}
+					onchange={(choice) => (deliveryMode = choice)}
+				/>
 
-				<label class="flex flex-col gap-1 text-xs text-text-secondary">
+				<label class="flex flex-col gap-1.5 text-[13px] text-text-secondary">
 					<span>
 						Username {deliveryMode === 'invite' ? '(optional — recipient can choose)' : ''}
 					</span>
 					<input
+						name="username"
 						type="text"
+						autocomplete="username"
 						placeholder="sam"
 						bind:value={username}
-						class="h-8 rounded border border-border-primary bg-surface-secondary px-2.5 text-[13px] text-text-primary focus:border-accent focus:outline-none"
+						class="h-10 min-w-0 rounded-lg border border-border-primary bg-surface-secondary px-2.5 text-[13px] text-text-primary focus:border-accent focus:outline-none"
 					/>
 				</label>
 
 				{#if deliveryMode === 'invite'}
-					<label class="flex flex-col gap-1 text-xs text-text-secondary">
+					<label class="flex flex-col gap-1.5 text-[13px] text-text-secondary">
 						<span>Invitation expires in</span>
 						<select
 							bind:value={expiresInHours}
-							class="h-8 rounded border border-border-primary bg-surface-secondary px-2 text-[13px] text-text-primary focus:border-accent focus:outline-none"
+							class="h-10 min-w-0 rounded-lg border border-border-primary bg-surface-secondary px-2 text-[13px] text-text-primary focus:border-accent focus:outline-none"
 						>
 							<option value={24}>24 hours</option>
 							<option value={72}>3 days</option>
@@ -801,22 +784,24 @@
 					</label>
 				{:else}
 					<div class="grid gap-2.5 sm:grid-cols-2">
-						<label class="flex flex-col gap-1 text-xs text-text-secondary">
+						<label class="flex flex-col gap-1.5 text-[13px] text-text-secondary">
 							<span>Password (min 8 chars)</span>
 							<input
+								name="password"
 								type="password"
 								autocomplete="new-password"
 								bind:value={password}
-								class="h-8 rounded border border-border-primary bg-surface-secondary px-2.5 text-[13px] text-text-primary focus:border-accent focus:outline-none"
+								class="h-10 min-w-0 rounded-lg border border-border-primary bg-surface-secondary px-2.5 text-[13px] text-text-primary focus:border-accent focus:outline-none"
 							/>
 						</label>
-						<label class="flex flex-col gap-1 text-xs text-text-secondary">
+						<label class="flex flex-col gap-1.5 text-[13px] text-text-secondary">
 							<span>Confirm password</span>
 							<input
+								name="confirm"
 								type="password"
 								autocomplete="new-password"
 								bind:value={confirm}
-								class="h-8 rounded border border-border-primary bg-surface-secondary px-2.5 text-[13px] text-text-primary focus:border-accent focus:outline-none"
+								class="h-10 min-w-0 rounded-lg border border-border-primary bg-surface-secondary px-2.5 text-[13px] text-text-primary focus:border-accent focus:outline-none"
 							/>
 						</label>
 					</div>
@@ -827,7 +812,7 @@
 				<p class="m-0 text-xs text-danger" role="alert">{error}</p>
 			{/if}
 
-			<div class="mt-auto flex items-center justify-between border-t border-border-secondary pt-2">
+			<div class="mt-2 flex flex-wrap items-center justify-between gap-2">
 				<Button variant="secondary" size="sm" onclick={() => (step = 1)}>Back</Button>
 				<Button
 					variant="primary"

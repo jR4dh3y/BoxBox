@@ -33,8 +33,7 @@ pub(crate) enum RcloneState {
     Offline(String),
 }
 
-/// How long after launch saved locations connect, and the first launch's
-/// card looks for rclone: past the first frames.
+/// Wait until the first frames have painted before starting saved locations.
 pub(crate) const AFTER_LAUNCH: std::time::Duration = std::time::Duration::from_secs(1);
 
 /// How rclone is found: on this computer, or a test's fake.

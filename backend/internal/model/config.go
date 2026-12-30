@@ -114,8 +114,8 @@ func (n NASConfig) validate(accounts map[string]struct{}) error {
 		return fmt.Errorf("nas.service_uid and nas.service_gid must not be 0")
 	}
 	for username, identity := range n.Identities {
-		if _, ok := accounts[username]; !ok {
-			return fmt.Errorf("nas.identities.%s does not match a configured user", username)
+		if _, exists := accounts[username]; !exists && !ValidUsername(username) {
+			return fmt.Errorf("nas.identities.%s: invalid username", username)
 		}
 		if identity.UID == 0 || identity.GID == 0 {
 			return fmt.Errorf("nas.identities.%s: uid and gid are required and must not be 0", username)

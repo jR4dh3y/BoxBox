@@ -1,0 +1,55 @@
+/* Keep native selection, type-ahead and touch pickers on older browsers. */
+select:not([multiple], [size]) {
+	@apply cursor-pointer appearance-none rounded-xl border-0 bg-surface-elevated pr-9 pl-3 font-medium text-text-primary outline-offset-2 outline-accent focus-visible:outline-2 hover:enabled:bg-white/15 disabled:cursor-not-allowed disabled:opacity-50 motion-safe:transition-colors;
+	background-image: url("data:image/svg+xml,%3Csvg width='16' height='16' viewBox='0 0 16 16' xmlns='http://www.w3.org/2000/svg'%3E%3Cpath d='m4 6 4 4 4-4' fill='none' stroke='%23dbdbe1' stroke-width='1.65' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
+	background-position: right 10px center;
+	background-repeat: no-repeat;
+}
+select[data-swatch='true'] {
+	padding-left: 2rem;
+}
+
+@supports (appearance: base-select) {
+	select:not([multiple], [size]),
+	select:not([multiple], [size])::picker(select) {
+		appearance: base-select;
+	}
+	select:not([multiple], [size]) {
+		@apply items-center justify-between gap-1.5 pr-2.5;
+		background-image: none;
+	}
+	select::picker-icon {
+		content: '';
+		@apply mr-1 mb-1 size-2 shrink-0 rotate-45 rounded-[1px] border-r-2 border-b-2 border-text-secondary motion-safe:transition-transform;
+	}
+	select:open::picker-icon {
+		@apply translate-y-1 rotate-225;
+	}
+	select:open {
+		@apply bg-accent/15;
+	}
+	select:not([multiple], [size])::picker(select) {
+		@apply my-1 max-h-[min(50dvh,22rem)] max-w-[calc(100vw-1rem)] overflow-y-auto rounded-2xl border border-white/10 bg-surface-tertiary p-1 text-[13px] text-text-primary shadow-xl motion-safe:animate-pop-in;
+		min-width: anchor-size(width);
+	}
+	select:not([multiple], [size]) option {
+		@apply flex min-h-9 cursor-pointer items-center justify-between gap-4 rounded-xl px-3 py-2 break-words whitespace-normal hover:bg-white/10 focus-visible:bg-white/10 focus-visible:outline-none disabled:cursor-not-allowed disabled:opacity-45;
+	}
+	select:not([multiple], [size]) option:checked {
+		@apply bg-accent/15 font-medium;
+	}
+	select option::checkmark {
+		content: '';
+		@apply order-last mb-0.5 h-3 w-1.5 shrink-0 rotate-45 border-r-2 border-b-2 border-accent-icon;
+	}
+}
+
+@media (forced-colors: none) {
+	input[type='checkbox'].accent-accent {
+		@apply grid size-4 shrink-0 cursor-pointer appearance-none place-items-center rounded-[5px] border border-text-muted/70 bg-surface-primary outline-accent checked:border-accent-solid checked:bg-accent-solid hover:border-accent focus-visible:outline-2 disabled:cursor-not-allowed disabled:opacity-50 motion-safe:transition-colors;
+	}
+	input[type='checkbox'].accent-accent:checked::before {
+		content: '';
+		@apply mb-0.5 h-2.5 w-1.5 rotate-45 border-r-2 border-b-2 border-white;
+	}
+}

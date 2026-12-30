@@ -1,11 +1,17 @@
 <script lang="ts">
-	import { ChevronLeft, Copy, RefreshCw } from 'lucide-svelte';
-	import { Button, Spinner } from '#lib/components/ui/index.js';
-	import { diagnoseMissingDrive, type MissingDriveDiagnostic } from '#lib/api/storage.js';
+	import { copyText } from '#lib/utils/clipboard.js';
+	import PaneHeader from './PaneHeader.svelte';
+	import { Copy } from 'lucide-svelte';
+	import { Button, Toggle } from '#lib/components/ui/index.js';
+	import {
+		diagnoseMissingDrive,
+		statusLabel,
+		type MissingDriveDiagnostic
+	} from '#lib/api/storage.js';
 
 	let { onback }: { onback: () => void } = $props();
 
-	let expectedPath = $state('/media/drive');
+	let expectedPath = $state('');
 	let hostPath = $state('');
 	let mountName = $state('');
 	let readOnly = $state(false);
@@ -13,6 +19,12 @@
 	let error = $state<string | null>(null);
 	let result = $state<MissingDriveDiagnostic | null>(null);
 	let copiedKind = $state<'compose' | 'config' | null>(null);
+
+	function clearResult() {
+		result = null;
+		copiedKind = null;
+		error = null;
+	}
 
 	async function runCheck() {
 		if (!expectedPath.trim() || loading) return;
@@ -33,115 +45,88 @@
 	}
 
 	async function copySnippet(kind: 'compose' | 'config', text: string) {
+		error = null;
 		try {
-			await navigator.clipboard.writeText(text);
+			await copyText(text);
 			copiedKind = kind;
 			setTimeout(() => {
 				if (copiedKind === kind) copiedKind = null;
 			}, 1800);
 		} catch {
-			// Ignore clipboard failures in restricted environments.
-		}
-	}
-
-	function statusBadge(status: MissingDriveDiagnostic['pathStatus']): string {
-		switch (status) {
-			case 'available':
-				return 'Available';
-			case 'read_only':
-				return 'Read only';
-			case 'permission_denied':
-				return 'Permission denied';
-			default:
-				return 'Unavailable';
+			error = 'Couldn’t copy the configuration. Select the text and copy it manually.';
 		}
 	}
 </script>
 
-<div class="flex flex-col gap-3 py-1">
-	<div class="flex items-center gap-2 border-b border-border-secondary pb-2">
-		<button
-			type="button"
-			class="flex h-7 w-7 cursor-pointer items-center justify-center rounded text-text-secondary hover:bg-surface-elevated hover:text-text-primary focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none"
-			aria-label="Back to Server storage"
-			onclick={onback}
-		>
-			<ChevronLeft size={16} />
-		</button>
-		<h3 class="m-0 text-sm font-medium text-text-primary">Missing a drive?</h3>
-	</div>
-
-	<p class="m-0 text-xs text-text-secondary">
-		Tell BoxBox where you expect the folder to appear. BoxBox checks permissions and mount
-		visibility as its own runtime identity and never modifies host files or asks for privileged
-		credentials or a Docker socket.
-	</p>
+<div class="flex min-w-0 flex-col gap-4 wrap-anywhere">
+	<PaneHeader title="Missing a drive?" {onback} back="Server storage" />
 
 	<form
-		class="flex flex-col gap-2.5 rounded border border-border-secondary p-3"
+		class="flex flex-col gap-4 rounded-2xl bg-surface-primary p-4"
+		oninput={clearResult}
 		onsubmit={(event) => {
 			event.preventDefault();
 			void runCheck();
 		}}
 	>
-		<label class="flex flex-col gap-1 text-xs text-text-secondary">
-			<span>Where do you expect this folder inside BoxBox?</span>
+		<label class="flex min-w-0 flex-col gap-1.5 text-[13px] text-text-secondary">
+			<span>Folder path in BoxBox</span>
 			<input
 				type="text"
 				required
 				placeholder="/media/external-drive"
+				disabled={loading}
 				bind:value={expectedPath}
-				class="h-8 rounded border border-border-primary bg-surface-secondary px-2.5 text-[13px] text-text-primary focus:border-accent focus:outline-none"
+				class="h-10 min-w-0 rounded-lg border border-border-primary bg-surface-secondary px-2.5 text-[13px] text-text-primary focus:border-accent focus:outline-none"
 			/>
 		</label>
 		<div class="grid gap-2.5 sm:grid-cols-2">
-			<label class="flex flex-col gap-1 text-xs text-text-secondary">
-				<span>Host path (optional, if different)</span>
+			<label class="flex min-w-0 flex-col gap-1.5 text-[13px] text-text-secondary">
+				<span>Host path (if different)</span>
 				<input
 					type="text"
 					placeholder="/mnt/storage/photos"
+					disabled={loading}
 					bind:value={hostPath}
-					class="h-8 rounded border border-border-primary bg-surface-secondary px-2.5 text-[13px] text-text-primary focus:border-accent focus:outline-none"
+					class="h-10 min-w-0 rounded-lg border border-border-primary bg-surface-secondary px-2.5 text-[13px] text-text-primary focus:border-accent focus:outline-none"
 				/>
 			</label>
-			<label class="flex flex-col gap-1 text-xs text-text-secondary">
+			<label class="flex min-w-0 flex-col gap-1.5 text-[13px] text-text-secondary">
 				<span>Display name (optional)</span>
 				<input
 					type="text"
 					placeholder="Photos"
+					disabled={loading}
 					bind:value={mountName}
-					class="h-8 rounded border border-border-primary bg-surface-secondary px-2.5 text-[13px] text-text-primary focus:border-accent focus:outline-none"
+					class="h-10 min-w-0 rounded-lg border border-border-primary bg-surface-secondary px-2.5 text-[13px] text-text-primary focus:border-accent focus:outline-none"
 				/>
 			</label>
 		</div>
-		<label class="flex items-center gap-2 text-xs text-text-primary">
-			<input type="checkbox" class="accent-accent" bind:checked={readOnly} />
-			<span>Mount as read-only</span>
-		</label>
+		<div class="flex flex-wrap items-center justify-between gap-2">
+			<Toggle
+				label="Mount as read-only"
+				bind:checked={readOnly}
+				disabled={loading}
+				onchange={clearResult}
+			/>
+			<Button type="submit" disabled={loading || !expectedPath.trim()}>
+				{loading ? 'Checking…' : result ? 'Recheck' : 'Check'}
+			</Button>
+		</div>
 		{#if error}
 			<p class="m-0 text-xs text-danger" role="alert">{error}</p>
 		{/if}
-		<div class="flex justify-end">
-			<Button variant="primary" size="sm" type="submit" disabled={loading || !expectedPath.trim()}>
-				{#if loading}<Spinner size="sm" />{/if}
-				{result ? 'Recheck' : 'Check storage setup'}
-			</Button>
-		</div>
 	</form>
 
 	{#if result}
-		<div class="flex flex-col gap-3 rounded border border-border-secondary p-3">
-			<div class="flex flex-wrap items-center justify-between gap-2">
-				<div>
-					<div class="text-[13px] font-medium text-text-primary">
-						{result.expectedPath} · {statusBadge(result.pathStatus)}
-					</div>
-					<div class="text-xs text-text-secondary">Checked as {result.checkedAs}</div>
+		<div class="flex flex-col gap-3 rounded-2xl bg-surface-primary p-4">
+			<div>
+				<div class="text-[13px] font-medium text-text-primary">
+					{result.expectedPath} · {statusLabel(result.pathStatus)}
 				</div>
-				<Button variant="secondary" size="sm" disabled={loading} onclick={() => void runCheck()}>
-					<RefreshCw size={13} />
-					Recheck
-				</Button>
+				{#if result.pathStatus === 'permission_denied'}
+					<div class="text-xs text-text-secondary">Access required for {result.checkedAs}</div>
+				{/if}
 			</div>
 
 			<div class="flex flex-col gap-2">
@@ -156,25 +141,25 @@
 				{/each}
 			</div>
 
-			<div class="flex flex-col gap-2">
-				<div class="flex items-center justify-between">
-					<span class="text-xs font-medium text-text-primary">Compose bind preview</span>
-					<Button
-						variant="secondary"
-						size="sm"
-						onclick={() => void copySnippet('compose', result?.composePreview ?? '')}
-					>
-						<Copy size={12} />
-						{copiedKind === 'compose' ? 'Copied' : 'Copy'}
-					</Button>
-				</div>
-				<pre
-					class="m-0 overflow-x-auto rounded bg-surface-secondary p-2.5 font-mono text-[11px] text-text-primary">{result.composePreview}</pre>
-			</div>
+			{#if result.inContainer}<div class="flex flex-col gap-2">
+					<div class="flex items-center justify-between">
+						<span class="text-xs font-medium text-text-primary">Docker Compose</span>
+						<Button
+							variant="secondary"
+							size="sm"
+							onclick={() => void copySnippet('compose', result?.composePreview ?? '')}
+						>
+							<Copy size={12} />
+							{copiedKind === 'compose' ? 'Copied' : 'Copy'}
+						</Button>
+					</div>
+					<pre
+						class="m-0 rounded-lg bg-surface-secondary p-2.5 font-mono text-[11px] whitespace-pre-wrap text-text-primary">{result.composePreview}</pre>
+				</div>{/if}
 
 			<div class="flex flex-col gap-2">
 				<div class="flex items-center justify-between">
-					<span class="text-xs font-medium text-text-primary">BoxBox config.yaml preview</span>
+					<span class="text-xs font-medium text-text-primary">config.yaml</span>
 					<Button
 						variant="secondary"
 						size="sm"
@@ -185,7 +170,7 @@
 					</Button>
 				</div>
 				<pre
-					class="m-0 overflow-x-auto rounded bg-surface-secondary p-2.5 font-mono text-[11px] text-text-primary">{result.configPreview}</pre>
+					class="m-0 rounded-lg bg-surface-secondary p-2.5 font-mono text-[11px] whitespace-pre-wrap text-text-primary">{result.configPreview}</pre>
 			</div>
 
 			{#if result.nextSteps.length > 0}

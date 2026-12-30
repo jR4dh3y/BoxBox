@@ -21,7 +21,6 @@
 		getWallpaperBackgroundStyle,
 		normalizeBackgroundImageMode
 	} from '#lib/utils/wallpaper.js';
-	import { preloadLogin } from '#lib/auth/loginLoader.js';
 	import { syncShareWallpaperOnLogin } from '#lib/utils/wallpaperSync.js';
 
 	let { children } = $props();
@@ -29,7 +28,9 @@
 	let activeSessionRevision = 0;
 
 	// Public routes that don't require authentication. /dev/ holds development-only pages.
-	const publicRoutes = dev ? ['/login', '/s/', '/invite/', '/dev/'] : ['/login', '/s/', '/invite/'];
+	const publicRoutes = dev
+		? ['/login', '/setup.html', '/s/', '/invite/', '/dev/']
+		: ['/login', '/setup.html', '/s/', '/invite/'];
 	const isPublicRoute = $derived(publicRoutes.some((route) => page.url.pathname.startsWith(route)));
 	const isLoginPage = $derived(page.url.pathname.startsWith('/login'));
 	// Share pages show the share owner's wallpaper, never the visitor's own.
@@ -106,9 +107,11 @@
 		const currentPath = page.url.pathname;
 
 		if (!authStore.isAuthenticated && !isPublicRoute) {
-			void preloadLogin().finally(() => {
-				if (!authStore.isAuthenticated) void goto(resolve('login'));
-			});
+			void import('#lib/auth/loginLoader.js')
+				.then(({ preloadLogin }) => preloadLogin())
+				.finally(() => {
+					if (!authStore.isAuthenticated) void goto(resolve('login'));
+				});
 		} else if (authStore.isAuthenticated && currentPath.startsWith('/login')) {
 			goto(resolve('browse'));
 		}
@@ -189,6 +192,7 @@
 
 <div
 	class="app-shell"
+	style:--wallpaper-image={backgroundImageStyle}
 	style:--wallpaper-tint={accentTheme.wallpaperColor ?? undefined}
 	data-wallpaper-tint={!isSharePage &&
 	hasBackgroundImage &&
@@ -203,7 +207,7 @@
 	{#if hasBackgroundImage}
 		<div
 			class="app-personal-background"
-			style:background-image={backgroundImageStyle}
+			style:background-image="var(--wallpaper-image)"
 			style:background-size={backgroundStyle.size}
 			style:background-repeat={backgroundStyle.repeat}
 			style:background-position={backgroundStyle.position}

@@ -78,6 +78,7 @@
 {/if}
 <!-- The first column takes the leftover width; the others size to their content and never wrap. -->
 <table
+	class:directory={showItem}
 	class="w-full border-collapse text-[13px] leading-5 whitespace-nowrap [&_tbody_tr:last-child_td]:border-b-0"
 >
 	<thead>
@@ -98,14 +99,16 @@
 							<span
 								class="flex w-5 shrink-0 justify-center {share.isFolder
 									? 'text-folder'
-									: 'text-text-secondary'}"><ItemIcon size={16} /></span
+									: 'text-text-secondary'}"
 							>
+								<ItemIcon size={16} />
+							</span>
 							<span class="truncate text-text-primary" title={share.path}>{share.path}</span>
 						</div>
 					{:else}
-						<span class="block truncate text-text-primary"
-							>{formatRelativeTime(share.createdAt)}</span
-						>
+						<span class="block truncate text-text-primary">
+							{formatRelativeTime(share.createdAt)}
+						</span>
 					{/if}
 				</td>
 				{#if showAccess}
@@ -113,8 +116,10 @@
 						class="{tdClass} text-text-secondary"
 						title={share.permissions.upload
 							? `Max ${formatFileSize(share.maxUploadBytes)} per file`
-							: undefined}>{getShareAccessLabel(share.permissions)}</td
+							: undefined}
 					>
+						{getShareAccessLabel(share.permissions)}
+					</td>
 				{/if}
 				<td class="{tdClass} text-text-secondary">
 					{formatExpiry(share)}
@@ -122,8 +127,9 @@
 						<span
 							class="ml-1.5 text-danger"
 							title="The file is deleted when this link expires, unless it changed or another active link shares it"
-							>· Deletes file</span
 						>
+							· Deletes file
+						</span>
 					{/if}
 				</td>
 				<td class="{tdClass} px-1.5">
@@ -153,3 +159,49 @@
 		{/each}
 	</tbody>
 </table>
+
+<style>
+	.directory td {
+		padding-block: 1rem;
+	}
+	.directory th {
+		background: var(--color-surface-tertiary);
+	}
+	@media (max-width: 760px) {
+		.directory thead {
+			display: none;
+		}
+		.directory,
+		.directory tbody {
+			display: block;
+		}
+		.directory tr {
+			display: grid;
+			grid-template-columns: minmax(0, 1fr) auto;
+			align-items: center;
+			padding: 0.75rem;
+		}
+		.directory tr + tr {
+			border-top: 1px solid var(--color-border-secondary);
+		}
+		.directory td {
+			grid-column: 1;
+			border: 0;
+			padding: 0;
+			max-width: 100%;
+			white-space: normal;
+			font-size: 12px;
+		}
+		.directory td:first-child {
+			font-size: 14px;
+			margin-bottom: 0.25rem;
+		}
+		.directory td:nth-last-child(2)::before {
+			content: 'Expires ';
+		}
+		.directory td:last-child {
+			grid-column: 2;
+			grid-row: 1 / span 3;
+		}
+	}
+</style>

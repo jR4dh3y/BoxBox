@@ -1,16 +1,16 @@
 <script lang="ts">
-	import { onMount } from 'svelte';
+	import PaneHeader from './PaneHeader.svelte';
+	import { untrack } from 'svelte';
+	import RescanButton from '../RescanButton.svelte';
 	import {
 		AlertTriangle,
 		ChevronDown,
-		ChevronLeft,
 		ChevronRight,
 		Folder,
 		HardDrive,
 		HelpCircle,
 		Lock,
 		Plus,
-		RefreshCw,
 		Trash2
 	} from 'lucide-svelte';
 	import { Button, Spinner } from '#lib/components/ui/index.js';
@@ -22,10 +22,9 @@
 		removeStorageMount,
 		rescanStorage,
 		updateTrashPolicy,
-		type MountStatus,
+		statusLabel,
 		type StorageOverview,
 		type StorageRootInfo,
-		type StorageSubfolderEntry,
 		type TrashPolicy,
 		type TrashPolicyPreview
 	} from '#lib/api/storage.js';
@@ -46,12 +45,10 @@
 		| { kind: 'error'; message: string }
 		| { kind: 'ready'; overview: StorageOverview }
 	>({ kind: 'loading' });
-	let rescanning = $state(false);
 	let announcement = $state<string | null>(null);
 	let actionError = $state<string | null>(null);
 
 	let expanded = $state<Record<string, boolean>>({});
-	let subfolders = $state<Record<string, StorageSubfolderEntry[]>>({});
 
 	let showAddForm = $state(false);
 	let newName = $state('');
@@ -69,11 +66,9 @@
 	let savingPolicy = $state(false);
 
 	async function load() {
-		view = { kind: 'loading' };
-		actionError = null;
 		try {
 			const overview = await fetchStorageOverview();
-			view = { kind: 'ready', overview };
+			applyOverview(overview);
 		} catch (err) {
 			view = {
 				kind: 'error',
@@ -82,32 +77,23 @@
 		}
 	}
 
-	async function handleRescan() {
-		if (rescanning) return;
-		rescanning = true;
-		actionError = null;
-		try {
-			const res = await rescanStorage();
-			view = { kind: 'ready', overview: res.overview };
-			announcement = res.summary;
-			void browseRequests.changed();
-		} catch (err) {
-			actionError = err instanceof Error ? err.message : 'Unable to rescan storage.';
-		} finally {
-			rescanning = false;
-		}
+	function applyOverview(overview: StorageOverview) {
+		if (view.kind === 'ready' && view.overview.rescanVersion > overview.rescanVersion) return;
+		view = { kind: 'ready', overview };
 	}
 
-	async function toggleExpand(path: string) {
-		const next = !expanded[path];
-		expanded = { ...expanded, [path]: next };
-		if (next && !subfolders[path]) {
-			try {
-				const res = await listStorageSubfolders(path);
-				subfolders = { ...subfolders, [path]: res.entries };
-			} catch {
-				subfolders = { ...subfolders, [path]: [] };
-			}
+	async function handleRescan() {
+		actionError = null;
+		announcement = null;
+		try {
+			const res = await rescanStorage();
+			applyOverview(res.overview);
+			void browseRequests.changed();
+			if (res.added.length || res.removed.length || res.updated.length) announcement = res.summary;
+			return true;
+		} catch (err) {
+			actionError = err instanceof Error ? err.message : 'Unable to rescan storage.';
+			return false;
 		}
 	}
 
@@ -130,7 +116,7 @@
 			showAddForm = false;
 			await load();
 			void browseRequests.changed();
-			announcement = 'Storage root added and active across browse, search, jobs, and sharing.';
+			announcement = 'Folder added.';
 		} catch (err) {
 			actionError = err instanceof Error ? err.message : 'Unable to add storage root.';
 		} finally {
@@ -144,7 +130,7 @@
 			await removeStorageMount(name);
 			await load();
 			void browseRequests.changed();
-			announcement = `Removed GUI storage root "${name}".`;
+			announcement = `Removed "${name}".`;
 		} catch (err) {
 			actionError = err instanceof Error ? err.message : 'Unable to remove storage root.';
 		}
@@ -192,86 +178,45 @@
 		}
 	}
 
-	function statusLabel(status: MountStatus): string {
-		switch (status) {
-			case 'available':
-				return 'Available';
-			case 'read_only':
-				return 'Read only';
-			case 'permission_denied':
-				return 'Permission denied';
-			default:
-				return 'Unavailable';
-		}
-	}
-
 	function sourceBadge(root: StorageRootInfo): string {
-		if (root.source === 'yaml') return 'Managed by YAML';
-		if (root.source === 'env') return 'Managed by environment';
-		return 'Managed in GUI';
+		if (root.source === 'yaml') return 'YAML';
+		if (root.source === 'env') return 'Environment';
+		return 'BoxBox';
 	}
-
-	onMount(() => {
-		void load();
-	});
 
 	$effect(() => {
 		void accountStore.storageRevision;
-		if (accountStore.storageRevision > 0) void load();
+		untrack(() => void load());
 	});
 </script>
 
-<div class="flex flex-col gap-3 py-1">
-	<div class="flex items-center justify-between gap-2 border-b border-border-secondary pb-2">
-		<div class="flex items-center gap-2">
-			<button
-				type="button"
-				class="flex h-7 w-7 cursor-pointer items-center justify-center rounded text-text-secondary hover:bg-surface-elevated hover:text-text-primary focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none"
-				aria-label={trashMount ? 'Back to Server storage' : 'Back to Account'}
-				onclick={() => {
-					if (trashMount) trashMount = null;
-					else onback();
-				}}
-			>
-				<ChevronLeft size={16} />
-			</button>
-			<h3 class="m-0 text-sm font-medium text-text-primary">
-				{trashMount ? `${trashMount.name} · Trash` : 'Server storage'}
-			</h3>
-		</div>
+<div class="flex flex-col gap-4">
+	<PaneHeader
+		title={trashMount ? `${trashMount.name} · Trash` : 'Server storage'}
+		back={trashMount ? 'Server storage' : 'Account'}
+		onback={() => {
+			if (trashMount) trashMount = null;
+			else onback();
+		}}
+	>
 		{#if !trashMount}
 			<div class="flex items-center gap-1.5">
 				<Button variant="secondary" size="sm" onclick={() => (showAddForm = !showAddForm)}>
 					<Plus size={13} />
 					Add folder
 				</Button>
-				<Button
-					variant="secondary"
-					size="sm"
-					disabled={rescanning}
-					onclick={() => void handleRescan()}
-				>
-					<RefreshCw size={13} class={rescanning ? 'animate-spin' : ''} />
-					{rescanning ? 'Rescanning…' : 'Rescan'}
-				</Button>
+				<RescanButton onrescan={handleRescan} />
 			</div>
 		{/if}
-	</div>
+	</PaneHeader>
 
-	{#if announcement}
-		<p
-			class="m-0 rounded bg-surface-secondary px-2.5 py-1.5 text-xs text-text-primary"
-			role="status"
-		>
-			{announcement}
-		</p>
-	{/if}
+	<span class="sr-only" role="status">{announcement ?? ''}</span>
 	{#if actionError}
 		<p class="m-0 text-xs text-danger" role="alert">{actionError}</p>
 	{/if}
 
 	{#if trashMount}
-		<div class="flex flex-col gap-3 rounded border border-border-secondary p-3">
+		<div class="flex flex-col gap-3 rounded-xl bg-surface-primary p-4 motion-safe:animate-fade-in">
 			<label class="flex items-center gap-2 text-[13px] text-text-primary">
 				<input
 					type="checkbox"
@@ -279,11 +224,11 @@
 					bind:checked={policyEnabled}
 					onchange={() => void refreshPolicyPreview()}
 				/>
-				<span>Keep deleted items in bounded Trash for {trashMount.name}</span>
+				<span>Keep deleted items in Trash for {trashMount.name}</span>
 			</label>
 			<div class="grid gap-2.5 sm:grid-cols-2">
-				<label class="flex flex-col gap-1 text-xs text-text-secondary">
-					<span>Byte budget (MiB)</span>
+				<label class="flex flex-col gap-1.5 text-[13px] text-text-secondary">
+					<span>Storage limit (MiB)</span>
 					<input
 						type="number"
 						min="0"
@@ -291,10 +236,10 @@
 						disabled={!policyEnabled}
 						bind:value={policyMaxMB}
 						onchange={() => void refreshPolicyPreview()}
-						class="h-8 rounded border border-border-primary bg-surface-secondary px-2.5 text-[13px] text-text-primary focus:border-accent focus:outline-none"
+						class="h-10 rounded-lg border border-border-primary bg-surface-secondary px-2.5 text-[13px] text-text-primary focus:border-accent focus:outline-none"
 					/>
 				</label>
-				<label class="flex flex-col gap-1 text-xs text-text-secondary">
+				<label class="flex flex-col gap-1.5 text-[13px] text-text-secondary">
 					<span>Retention (days)</span>
 					<input
 						type="number"
@@ -304,7 +249,7 @@
 						disabled={!policyEnabled}
 						bind:value={policyDays}
 						onchange={() => void refreshPolicyPreview()}
-						class="h-8 rounded border border-border-primary bg-surface-secondary px-2.5 text-[13px] text-text-primary focus:border-accent focus:outline-none"
+						class="h-10 rounded-lg border border-border-primary bg-surface-secondary px-2.5 text-[13px] text-text-primary focus:border-accent focus:outline-none"
 					/>
 				</label>
 			</div>
@@ -344,28 +289,28 @@
 	{:else}
 		{#if showAddForm}
 			<form
-				class="flex flex-col gap-2.5 rounded border border-border-secondary p-3"
+				class="flex flex-col gap-4 rounded-xl bg-surface-primary p-4 motion-safe:animate-fade-in"
 				onsubmit={handleAddMount}
 			>
 				<div class="grid gap-2.5 sm:grid-cols-2">
-					<label class="flex flex-col gap-1 text-xs text-text-secondary">
+					<label class="flex flex-col gap-1.5 text-[13px] text-text-secondary">
 						<span>Name</span>
 						<input
 							type="text"
 							required
 							placeholder="Backups"
 							bind:value={newName}
-							class="h-8 rounded border border-border-primary bg-surface-secondary px-2.5 text-[13px] text-text-primary focus:border-accent focus:outline-none"
+							class="h-10 rounded-lg border border-border-primary bg-surface-secondary px-2.5 text-[13px] text-text-primary focus:border-accent focus:outline-none"
 						/>
 					</label>
-					<label class="flex flex-col gap-1 text-xs text-text-secondary">
+					<label class="flex flex-col gap-1.5 text-[13px] text-text-secondary">
 						<span>Server path</span>
 						<input
 							type="text"
 							required
 							placeholder="/srv/backups"
 							bind:value={newPath}
-							class="h-8 rounded border border-border-primary bg-surface-secondary px-2.5 text-[13px] text-text-primary focus:border-accent focus:outline-none"
+							class="h-10 rounded-lg border border-border-primary bg-surface-secondary px-2.5 text-[13px] text-text-primary focus:border-accent focus:outline-none"
 						/>
 					</label>
 				</div>
@@ -385,7 +330,7 @@
 					</Button>
 					<Button variant="primary" size="sm" type="submit" disabled={adding}>
 						{#if adding}<Spinner size="sm" />{/if}
-						Save root
+						Add folder
 					</Button>
 				</div>
 			</form>
@@ -397,9 +342,11 @@
 			<p class="m-0 text-[13px] text-danger" role="alert">{view.message}</p>
 		{:else}
 			<div class="flex flex-wrap items-center justify-between gap-2 text-xs text-text-secondary">
-				<span>Checked as {view.overview.checkedAs}</span>
+				<span>
+					{view.overview.roots.length} storage location{view.overview.roots.length === 1 ? '' : 's'}
+				</span>
 				{#if view.overview.nasEnabled}
-					<span>NAS identity mapping managed by operator config</span>
+					<span>NAS mapping enabled</span>
 				{/if}
 			</div>
 
@@ -419,15 +366,13 @@
 			{/if}
 
 			{#if view.overview.roots.length === 0}
-				<p class="m-0 py-3 text-[13px] text-text-secondary">
-					No authorized storage roots are currently available.
-				</p>
+				<p class="m-0 py-3 text-[13px] text-text-secondary">No folders available.</p>
 			{:else}
 				<ul
-					class="m-0 list-none divide-y divide-border-secondary rounded border border-border-secondary p-0"
+					class="m-0 list-none divide-y divide-border-secondary rounded-xl bg-surface-primary p-0"
 				>
 					{#each view.overview.roots as root (root.name)}
-						<li class="flex flex-col px-3 py-2.5">
+						<li class="flex flex-col px-4 py-4">
 							<div class="flex items-start justify-between gap-2">
 								<div class="flex min-w-0 items-start gap-2">
 									<button
@@ -436,7 +381,8 @@
 										aria-label={expanded[root.name]
 											? `Collapse ${root.name}`
 											: `Expand ${root.name}`}
-										onclick={() => void toggleExpand(root.name)}
+										aria-expanded={!!expanded[root.name]}
+										onclick={() => (expanded[root.name] = !expanded[root.name])}
 									>
 										{#if expanded[root.name]}
 											<ChevronDown size={13} />
@@ -444,12 +390,14 @@
 											<ChevronRight size={13} />
 										{/if}
 									</button>
-									<HardDrive size={15} class="mt-0.5 shrink-0 text-text-secondary" />
+									<HardDrive size={20} class="shrink-0 text-accent" />
 									<div class="min-w-0">
 										<div class="flex flex-wrap items-center gap-1.5">
-											<span class="text-[13px] font-medium text-text-primary">{root.name}</span>
+											<span class="text-sm font-medium wrap-anywhere text-text-primary">
+												{root.name}
+											</span>
 											<span
-												class="rounded bg-surface-tertiary px-1.5 py-0.5 text-[11px] text-text-secondary"
+												class="rounded-md bg-surface-tertiary px-1.5 py-0.5 text-[11px] text-text-secondary"
 											>
 												{statusLabel(root.status)}
 											</span>
@@ -461,9 +409,6 @@
 										<div class="truncate font-mono text-[11px] text-text-muted">{root.path}</div>
 										{#if root.statusReason}
 											<div class="mt-0.5 text-xs text-text-secondary">{root.statusReason}</div>
-										{/if}
-										{#if root.configHint}
-											<div class="mt-0.5 text-[11px] text-text-muted">{root.configHint}</div>
 										{/if}
 									</div>
 								</div>
@@ -485,26 +430,33 @@
 							</div>
 
 							{#if expanded[root.name]}
-								<div class="mt-2 ml-7 border-l border-border-secondary pl-3">
-									{#if !subfolders[root.name]}
-										<div class="py-1 text-xs text-text-secondary">Loading subfolders…</div>
-									{:else if subfolders[root.name].length === 0}
-										<div class="py-1 text-xs text-text-muted">No subfolders.</div>
-									{:else}
-										<ul class="m-0 list-none space-y-1 p-0">
-											{#each subfolders[root.name] as sub (sub.path)}
-												<li class="flex items-center justify-between gap-2 text-xs">
-													<span class="flex min-w-0 items-center gap-1.5 text-text-primary">
-														<Folder size={13} class="shrink-0 text-text-secondary" />
-														<span class="truncate">{sub.name}</span>
-													</span>
-													<span class="shrink-0 text-text-secondary">
-														{statusLabel(sub.status)}
-													</span>
-												</li>
-											{/each}
-										</ul>
-									{/if}
+								{@const folderName = root.name}
+								<div
+									class="mt-2 ml-7 border-l border-border-secondary pl-3 motion-safe:animate-fade-in"
+								>
+									{#key view.overview.rescanVersion}
+										{#await listStorageSubfolders(folderName)}
+											<div class="py-1 text-xs text-text-secondary">Loading subfolders…</div>
+										{:then result}
+											<ul class="m-0 list-none space-y-1 p-0">
+												{#each result.entries as sub (sub.path)}
+													<li class="flex items-center justify-between gap-2 text-xs">
+														<span class="flex min-w-0 items-center gap-1.5 text-text-primary">
+															<Folder size={13} class="shrink-0 text-text-secondary" />
+															<span class="truncate">{sub.name}</span>
+														</span>
+														<span class="shrink-0 text-text-secondary">
+															{statusLabel(sub.status)}
+														</span>
+													</li>
+												{:else}<li class="py-1 text-xs text-text-muted">No subfolders.</li>{/each}
+											</ul>
+										{:catch}
+											<p role="alert" class="py-1 text-xs text-danger">
+												Couldn’t load subfolders. Reopen this folder to try again.
+											</p>
+										{/await}
+									{/key}
 								</div>
 							{/if}
 						</li>
@@ -514,7 +466,7 @@
 		{/if}
 
 		<!-- Always show Missing a drive? even for an empty list -->
-		<div class="border-t border-border-secondary pt-2">
+		<div class="rounded-xl bg-surface-primary p-1">
 			<button
 				type="button"
 				class="flex w-full cursor-pointer items-center justify-between rounded px-2.5 py-2 text-left text-[13px] text-text-primary hover:bg-surface-elevated focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none"

@@ -3,6 +3,7 @@
 	 * ShareModal - separate People (direct user sharing) and Link (anonymous share links) tabs.
 	 */
 	import { Button, Modal, Select, Spinner } from '#lib/components/ui/index.js';
+	import ChoiceStrip from './ui/ChoiceStrip.svelte';
 	import ShareLinkList from '#lib/components/ShareLinkList.svelte';
 	import { type FileInfo, type SharePermissionInput, type ShareRecord } from '#lib/api/index.js';
 	import { createShare, listShares } from '#lib/api/shareManagement.js';
@@ -29,7 +30,10 @@
 
 	let { open = false, item = null, readOnly, onclose }: Props = $props();
 
-	type ShareTab = 'people' | 'link';
+	const shareMethods = [
+		{ value: 'people', label: 'People' },
+		{ value: 'link', label: 'Link' }
+	] as const;
 	type FolderAccess = 'view' | 'upload' | 'upload-delete' | 'full';
 
 	const ACCESS_OPTIONS: Array<{ value: FolderAccess; label: string }> = [
@@ -47,7 +51,7 @@
 	];
 	const labelClass = 'mb-1.5 block text-[13px] text-text-secondary';
 
-	let tab = $state<ShareTab>('people');
+	let tab = $state<(typeof shareMethods)[number]['value']>('people');
 
 	// Link state
 	let shares = $state<ShareRecord[]>([]);
@@ -223,35 +227,14 @@
 
 <Modal {open} title={item ? `Share ${item.name}` : 'Share'} {onclose}>
 	{#if item}
-		<div
-			class="mb-4 flex gap-1 rounded border border-border-secondary bg-surface-secondary p-1"
-			role="tablist"
-			aria-label="Share method"
-		>
-			<button
-				type="button"
-				role="tab"
-				aria-selected={tab === 'people'}
-				class="flex-1 cursor-pointer rounded px-3 py-1.5 text-xs font-medium transition-colors {tab ===
-				'people'
-					? 'bg-selection text-white'
-					: 'text-text-secondary hover:text-text-primary'}"
-				onclick={() => (tab = 'people')}
-			>
-				People
-			</button>
-			<button
-				type="button"
-				role="tab"
-				aria-selected={tab === 'link'}
-				class="flex-1 cursor-pointer rounded px-3 py-1.5 text-xs font-medium transition-colors {tab ===
-				'link'
-					? 'bg-selection text-white'
-					: 'text-text-secondary hover:text-text-primary'}"
-				onclick={() => (tab = 'link')}
-			>
-				Link
-			</button>
+		<div class="mb-4">
+			<ChoiceStrip
+				tabs
+				label="Share method"
+				options={shareMethods}
+				value={tab}
+				onchange={(choice) => (tab = choice)}
+			/>
 		</div>
 
 		{#if tab === 'people'}
@@ -358,7 +341,7 @@
 				</div>
 			{/if}
 
-			<div class="grid gap-3 {item.isDir ? 'grid-cols-2' : ''}">
+			<div class="grid gap-3 {item.isDir ? 'min-[400px]:grid-cols-2' : ''}">
 				{#if item.isDir}
 					<div>
 						<label for="share-access" class={labelClass}>Access</label>

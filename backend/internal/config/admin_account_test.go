@@ -1,6 +1,7 @@
 package config
 
 import (
+	"bytes"
 	"os"
 	"path/filepath"
 	"testing"
@@ -66,7 +67,7 @@ func TestLoadStartsInSetupWhenNothingIsConfigured(t *testing.T) {
 	}
 }
 
-func TestLoadNASModeIgnoresSavedAdmin(t *testing.T) {
+func TestNASRestoresSetupOwnerOnlyAfterHandoff(t *testing.T) {
 	clearConfigEnv(t)
 	dataDir := t.TempDir()
 	writeAdminAccount(t, dataDir, "admin", testHashA)
@@ -88,8 +89,17 @@ nas:
 	}
 	t.Setenv("BOXBOX_JWT_SECRET", "boxbox-secret-at-least-thirty-two-bytes")
 	t.Setenv("BOXBOX_DATA_DIR", dataDir)
-	if _, err := LoadWithReport(configPath, false); err == nil {
-		t.Fatal("NAS identity matched the saved setup account")
+	loaded, err := LoadWithReport(configPath, false)
+	if err != nil || !loaded.Config.NeedsSetup() {
+		t.Fatalf("supervisor must leave account loading to the API: %v", err)
+	}
+	var wire bytes.Buffer
+	if err := loaded.Encode(&wire); err != nil {
+		t.Fatal(err)
+	}
+	api, err := Decode(&wire)
+	if err != nil || api.SavedAdmin != "admin" || api.Config.Users["admin"] != testHashA || api.Config.NeedsSetup() {
+		t.Fatalf("API did not restore the setup account: %v", err)
 	}
 }
 

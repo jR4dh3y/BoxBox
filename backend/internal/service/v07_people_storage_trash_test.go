@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -260,7 +261,10 @@ func TestV07GrantsSiblingIsolationRestartAndLastOwner(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	peopleGUIOnly.NoteSetupOwner("solo")
+	peopleGUIOnly.NoteSetupOwner("solo", "otter")
+	if _, avatar := peopleGUIOnly.ProfileOf("solo"); avatar != "otter" {
+		t.Fatalf("expected setup owner avatar otter, got %q", avatar)
+	}
 	if err := peopleGUIOnly.DeletePerson(ctx, "solo", "solo"); !errors.Is(err, ErrLastOwner) {
 		t.Fatalf("expected ErrLastOwner deleting last GUI owner, got %v", err)
 	}
@@ -305,7 +309,7 @@ func TestV07ConcurrentInviteRedemptionAndReplacement(t *testing.T) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			_, _, rerr := peopleSvc.RedeemInvite(ctx, inv2.Token, "joli", "joli-password-123", "joli-password-123")
+			_, _, rerr := peopleSvc.RedeemInvite(ctx, inv2.Token, RedeemInviteRequest{Username: "joli", Password: "joli-password-123", Confirm: "joli-password-123"})
 			if rerr == nil {
 				successes.Add(1)
 			} else if errors.Is(rerr, ErrInviteUsed) || errors.Is(rerr, ErrPersonAlreadyExists) {
@@ -463,6 +467,30 @@ func TestV07BoundedTrashIsolationAndRestoreConflicts(t *testing.T) {
 	if preview.CurrentItems != 1 || preview.EvictedItems != 1 || preview.RemainingItems != 0 {
 		t.Fatalf("unexpected trash policy preview: %+v", preview)
 	}
+}
+
+func TestMissingDrivePreviewsKeepNASAccessSeparateFromMountPolicy(t *testing.T) {
+	_, _, _, reg, _, _, _, _ := setupV07Fixture(t, []string{"mira"}, nil)
+	reg.nasEnabled = true
+	path := t.TempDir()
+	check := func(want model.MountStatus) {
+		t.Helper()
+		for _, readOnly := range []bool{false, true} {
+			diag := reg.DiagnoseMissingDrive(model.MissingDriveRequest{ExpectedPath: path, ReadOnly: readOnly}, nil)
+			if diag.PathStatus != want || strings.Contains(diag.ComposePreview, ":ro,rslave") != readOnly ||
+				!strings.Contains(diag.ConfigPreview, fmt.Sprintf("read_only: %t", readOnly)) {
+				t.Fatalf("expected status %s and read_only %t in both previews: %+v", want, readOnly, diag)
+			}
+		}
+	}
+	check(model.MountStatusAvailable)
+	if err := os.Chmod(path, 0o555); err != nil {
+		t.Fatal(err)
+	}
+	if isDirectoryWritable(path) {
+		t.Skip("test process can bypass directory permissions")
+	}
+	check(model.MountStatusReadOnly)
 }
 
 func TestV07MissingDriveDiagnosticsAndDirectSharing(t *testing.T) {

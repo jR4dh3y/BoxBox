@@ -18,6 +18,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode"
 	"unicode/utf8"
 	"uuid"
 
@@ -56,6 +57,7 @@ func (e *GrantValidationError) Error() string {
 type guiPersonRecord struct {
 	Username     string              `json:"username"`
 	DisplayName  string              `json:"displayName"`
+	Avatar       string              `json:"avatar,omitempty"`
 	Role         model.Role          `json:"role"`
 	PasswordHash string              `json:"passwordHash,omitempty"`
 	Grants       []model.FolderGrant `json:"grants"`
@@ -77,11 +79,11 @@ type inviteRecord struct {
 }
 
 type peopleStoreData struct {
-	Version        int                          `json:"version"`
-	OwnerMigrated  bool                         `json:"ownerMigrated"`
-	People         map[string]guiPersonRecord   `json:"people"`
-	Invites        map[string]inviteRecord      `json:"invites"`
-	DirectShares   map[string]model.DirectShareRecord `json:"directShares"`
+	Version       int                                `json:"version"`
+	OwnerMigrated bool                               `json:"ownerMigrated"`
+	People        map[string]guiPersonRecord         `json:"people"`
+	Invites       map[string]inviteRecord            `json:"invites"`
+	DirectShares  map[string]model.DirectShareRecord `json:"directShares"`
 }
 
 // PeopleServiceConfig configures PeopleService.
@@ -188,7 +190,10 @@ func NewPeopleService(fsys filesystem.FS, cfg PeopleServiceConfig) (*PeopleServi
 		if _, isDecl := s.declarativeUsers[username]; isDecl {
 			continue
 		}
-		if rec.PasswordHash != "" && s.auth != nil {
+		if rec.PasswordHash == "" {
+			continue
+		}
+		if s.auth != nil {
 			_ = s.auth.AdoptPasswordUser(username, rec.PasswordHash)
 		}
 		if s.connect != nil {
@@ -211,7 +216,7 @@ func (s *PeopleService) AccountExists(username string) bool {
 }
 
 // NoteSetupOwner marks the newly created first-run setup account as a migrated owner.
-func (s *PeopleService) NoteSetupOwner(username string) {
+func (s *PeopleService) NoteSetupOwner(username, avatar string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	now := s.now().UTC()
@@ -219,6 +224,9 @@ func (s *PeopleService) NoteSetupOwner(username string) {
 	rec.Username = username
 	if rec.DisplayName == "" {
 		rec.DisplayName = username
+	}
+	if avatar != "" && ValidAvatarPreset(avatar) {
+		rec.Avatar = avatar
 	}
 	rec.Role = model.RoleOwner
 	if rec.CreatedAt.IsZero() {
@@ -344,14 +352,10 @@ func (s *PeopleService) RoleOf(username string) model.Role {
 	return model.RoleMember
 }
 
-// DisplayNameOf returns the display name of username, falling back to username.
-func (s *PeopleService) DisplayNameOf(username string) string {
+func (s *PeopleService) ProfileOf(username string) (displayName, avatar string) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	if rec, ok := s.store.People[username]; ok && strings.TrimSpace(rec.DisplayName) != "" {
-		return rec.DisplayName
-	}
-	return username
+	return s.displayNameLocked(username), s.store.People[username].Avatar
 }
 
 // RequireOwner enforces owner access and surfaces owner migration when needed.
@@ -371,14 +375,14 @@ func (s *PeopleService) RequireOwner(username string) error {
 }
 
 // ListPeople returns all configured + GUI people, pending invites, owner migration status, and config conflicts.
-func (s *PeopleService) ListPeople(actor string) ([]model.PersonSummary, []model.InviteSummary, model.OwnerMigrationStatus, []model.ConfigConflict, error) {
+func (s *PeopleService) ListPeople(actor string) (model.PeopleOverview, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	if !s.isOwnerLocked(actor) {
 		if st := s.ownerMigrationLocked(); st.Required {
-			return nil, nil, st, nil, ErrOwnerMigrationRequired
+			return model.PeopleOverview{}, ErrOwnerMigrationRequired
 		}
-		return nil, nil, model.OwnerMigrationStatus{}, nil, ErrOwnerRequired
+		return model.PeopleOverview{}, ErrOwnerRequired
 	}
 
 	now := s.now().UTC()
@@ -396,7 +400,7 @@ func (s *PeopleService) ListPeople(actor string) ([]model.PersonSummary, []model
 		return b.CreatedAt.Compare(a.CreatedAt)
 	})
 
-	conflicts := slices.Clone(s.baseConflicts)
+	conflicts := append([]model.ConfigConflict{}, s.baseConflicts...)
 	names := s.allAccountNamesLocked()
 	people := make([]model.PersonSummary, 0, len(names))
 
@@ -444,6 +448,7 @@ func (s *PeopleService) ListPeople(actor string) ([]model.PersonSummary, []model
 		people = append(people, model.PersonSummary{
 			Username:      username,
 			DisplayName:   displayName,
+			Avatar:        guiRec.Avatar,
 			Role:          role,
 			Source:        src,
 			RoleSource:    roleSrc,
@@ -458,7 +463,17 @@ func (s *PeopleService) ListPeople(actor string) ([]model.PersonSummary, []model
 			CreatedAt:     guiRec.CreatedAt,
 		})
 	}
-	return people, invites, s.ownerMigrationLocked(), conflicts, nil
+	// A mapping alone cannot receive shares or take part in owner migration.
+	unprovisioned := []model.NASMapping{}
+	for _, name := range slices.Sorted(maps.Keys(s.nasIdentities)) {
+		if !s.accountExistsLocked(name) {
+			unprovisioned = append(unprovisioned, model.NASMapping{Username: name, Role: s.roleLocked(name)})
+		}
+	}
+	return model.PeopleOverview{
+		People: people, UnprovisionedNAS: unprovisioned, Invites: invites,
+		OwnerMigration: s.ownerMigrationLocked(), Conflicts: conflicts,
+	}, nil
 }
 
 // ListShareRecipients returns minimal person info for the Share -> People picker.
@@ -745,6 +760,7 @@ func (s *PeopleService) DeletePerson(ctx context.Context, actor, username string
 		s.mu.Unlock()
 		return ErrLastOwner
 	}
+	profilePath := s.profilePathLocked(username)
 	prevRec := s.store.People[username]
 	prevShares := maps.Clone(s.store.DirectShares)
 	delete(s.store.People, username)
@@ -757,6 +773,7 @@ func (s *PeopleService) DeletePerson(ctx context.Context, actor, username string
 		s.mu.Unlock()
 		return err
 	}
+	_ = s.fs.Remove(profilePath)
 	s.mu.Unlock()
 
 	if s.auth != nil {
@@ -847,7 +864,7 @@ func (s *PeopleService) CreateInvite(ctx context.Context, actor string, req Crea
 		}
 		if (req.ReplaceID != "" && id == req.ReplaceID) ||
 			(req.Username != "" && existing.Username == req.Username) ||
-			(req.ReplaceID == "" && req.Username == "" && strings.EqualFold(existing.DisplayName, req.DisplayName)) {
+			(req.ReplaceID == "" && req.Username == "" && existing.Username == "" && strings.EqualFold(existing.DisplayName, req.DisplayName)) {
 			existing.Status = model.InviteStatusReplaced
 			s.store.Invites[id] = existing
 		}
@@ -955,14 +972,28 @@ func (s *PeopleService) InspectInvite(token string) model.InvitePreview {
 	}
 }
 
-// RedeemInvite atomically consumes a single-use invitation, creates the account, and signs it in.
-// Protected by s.mu so concurrent redemptions of the same token allow at most one winner.
-func (s *PeopleService) RedeemInvite(ctx context.Context, token, username, password, confirm string) (*TokenPair, *model.PersonSummary, error) {
-	username = strings.TrimSpace(username)
-	if err := validateSetupAccount(username, password, confirm); err != nil {
+var ErrInvalidProfile = errors.New("invalid name or avatar")
+
+type RedeemInviteRequest struct {
+	Username    string `json:"username"`
+	Password    string `json:"password"`
+	Confirm     string `json:"confirm"`
+	DisplayName string `json:"displayName"`
+	Avatar      string `json:"avatar"`
+}
+
+// RedeemInvite binds the recipient's profile to the login reserved by the owner.
+func (s *PeopleService) RedeemInvite(ctx context.Context, token string, req RedeemInviteRequest) (*TokenPair, *model.PersonSummary, error) {
+	username := strings.TrimSpace(req.Username)
+	displayName := strings.TrimSpace(req.DisplayName)
+	if utf8.RuneCountInString(displayName) > 80 || strings.ContainsFunc(displayName, unicode.IsControl) ||
+		!ValidAvatarPreset(req.Avatar) {
+		return nil, nil, ErrInvalidProfile
+	}
+	if err := validateSetupAccount(username, req.Password, req.Confirm); err != nil {
 		return nil, nil, err
 	}
-	hash, err := bcrypt.GenerateFromPassword([]byte(password), bcrypt.DefaultCost)
+	hash, err := bcrypt.GenerateFromPassword([]byte(req.Password), bcrypt.DefaultCost)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -987,11 +1018,13 @@ func (s *PeopleService) RedeemInvite(ctx context.Context, token, username, passw
 		s.mu.Unlock()
 		return nil, nil, ErrInviteUnavailable
 	}
-	if inv.Username != "" && username != inv.Username {
-		// Honor locked username if owner set one, or allow choosing when unset.
+	if inv.Username != "" {
 		username = inv.Username
 	}
-	if s.accountExistsLocked(username) {
+	// Only an owner-bound invitation can claim a configured identity.
+	_, mapped := s.nasIdentities[username]
+	_, owner := s.declarativeOwner[username]
+	if s.accountExistsLocked(username) || (inv.Username == "" && (mapped || owner)) {
 		s.mu.Unlock()
 		return nil, nil, ErrPersonAlreadyExists
 	}
@@ -1002,12 +1035,16 @@ func (s *PeopleService) RedeemInvite(ctx context.Context, token, username, passw
 	s.store.Invites[inv.ID] = inv
 	rec := guiPersonRecord{
 		Username:     username,
-		DisplayName:  inv.DisplayName,
+		DisplayName:  displayName,
+		Avatar:       req.Avatar,
 		Role:         inv.Role,
 		PasswordHash: string(hash),
 		Grants:       model.CloneGrants(inv.Grants),
 		CreatedAt:    now,
 		UpdatedAt:    now,
+	}
+	if rec.DisplayName == "" {
+		rec.DisplayName = inv.DisplayName
 	}
 	s.store.People[username] = rec
 	if err := s.saveStoreLocked(); err != nil {
@@ -1781,6 +1818,7 @@ func (s *PeopleService) personSummary(username string) *model.PersonSummary {
 	return &model.PersonSummary{
 		Username:    username,
 		DisplayName: s.displayNameLocked(username),
+		Avatar:      guiRec.Avatar,
 		Role:        role,
 		Source:      src,
 		RoleSource:  roleSrc,
@@ -1804,8 +1842,11 @@ func (s *PeopleService) accountExistsLocked(username string) bool {
 	if _, ok := s.ssoUsers[username]; ok {
 		return true
 	}
-	_, ok := s.store.People[username]
-	return ok
+	if s.declarativeSrc[username] == model.ConfigSourceSetup {
+		return true
+	}
+	rec, ok := s.store.People[username]
+	return ok && rec.PasswordHash != ""
 }
 
 func (s *PeopleService) allAccountNamesLocked() []string {
@@ -1816,8 +1857,15 @@ func (s *PeopleService) allAccountNamesLocked() []string {
 	for u := range s.ssoUsers {
 		set[u] = struct{}{}
 	}
-	for u := range s.store.People {
-		set[u] = struct{}{}
+	for u, src := range s.declarativeSrc {
+		if src == model.ConfigSourceSetup {
+			set[u] = struct{}{}
+		}
+	}
+	for u, rec := range s.store.People {
+		if rec.PasswordHash != "" {
+			set[u] = struct{}{}
+		}
 	}
 	names := make([]string, 0, len(set))
 	for u := range set {
@@ -1938,23 +1986,27 @@ func (s *PeopleService) loadStoreLocked() error {
 }
 
 func (s *PeopleService) saveStoreLocked() error {
-	dir := filepath.Dir(s.storePath)
-	if err := s.fs.MkdirAll(dir, 0o700); err != nil {
+	s.store.Version = 1
+	return savePeopleJSON(s.fs, s.storePath, s.store)
+}
+
+func savePeopleJSON[T peopleStoreData | model.ProfileArt](fsys filesystem.FS, path string, data T) error {
+	dir := filepath.Dir(path)
+	if err := fsys.MkdirAll(dir, 0o700); err != nil {
 		return err
 	}
-	tmp := s.storePath + ".tmp." + uuid.New().String()
-	f, err := s.fs.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	tmp := path + ".tmp." + uuid.New().String()
+	f, err := fsys.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
 	if err != nil {
 		return err
 	}
 	ok := false
 	defer func() {
 		if !ok {
-			_ = s.fs.Remove(tmp)
+			_ = fsys.Remove(tmp)
 		}
 	}()
-	s.store.Version = 1
-	if err := json.NewEncoder(f).Encode(s.store); err != nil {
+	if err := json.NewEncoder(f).Encode(data); err != nil {
 		_ = f.Close()
 		return err
 	}
@@ -1965,10 +2017,10 @@ func (s *PeopleService) saveStoreLocked() error {
 	if err := f.Close(); err != nil {
 		return err
 	}
-	if err := s.fs.Rename(tmp, s.storePath); err != nil {
+	if err := fsys.Rename(tmp, path); err != nil {
 		return err
 	}
 	ok = true
-	_ = syncDirectory(s.fs, dir)
+	_ = syncDirectory(fsys, dir)
 	return nil
 }

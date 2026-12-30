@@ -5,7 +5,7 @@ The local desktop window can browse its own files and paired BoxBox servers in i
 ## Pair a desktop
 
 1. Open the self-hosted server in a browser and sign in to the account that will authorize access.
-2. In Settings → Connect, re-enter that account's password to show a pairing code.
+2. In Settings → Account → Devices → Pair a desktop, re-enter that account's password to show a pairing code.
 3. In the local desktop window, open Servers → Add server and enter a name, the server's HTTPS URL, and the displayed code. A trusted HTTPS base path, such as `https://files.example.com/boxbox`, is supported.
 
 Codes contain eight unambiguous uppercase characters, displayed as `XXXX-XXXX`. They expire after five minutes, are single-use, and disappear when the server restarts. Redemption has a global ten-attempt limit per pairing window and a global rate of one request per second with a burst of five. The account can close its pairing window and list or revoke connected clients in Settings. Pairing is unavailable in development authentication bypass mode.
