@@ -38,6 +38,7 @@ impl Workspace {
         let local = pane.api.is_local();
         let can = pane.api.capabilities();
         let read_only = self.read_only(crate::workspace::operations::PaneTarget(pane.id)) || self.operation_status.is_busy();
+        let no_copies = !self.takes_copies(crate::workspace::operations::PaneTarget(pane.id)) || self.operation_status.is_busy();
         let can_create = !pane.path.is_empty();
         let can_paste = self.file_clipboard.is_some();
         let items = &menu.items;
@@ -124,10 +125,10 @@ impl Workspace {
             }
             entries.push(MenuItem::Separator);
         }
-        let paste = can.writable.then(|| {
+        let paste = can.takes_copies().then(|| {
             self.menu_item("context-paste", "Paste", "clipboard-paste", |this, window, cx| this.context_paste(window, cx), cx)
                 .shortcut("Ctrl+V")
-                .disabled(read_only || !can_paste)
+                .disabled(no_copies || !can_paste)
         });
         #[cfg(target_os = "linux")]
         let actions = self.custom_action_entries(&menu.extras, terminal, cx);
@@ -147,8 +148,8 @@ impl Workspace {
                 entries.push(
                     self.menu_item("context-cut", "Cut", "scissors", |this, _, cx| this.context_cut(cx), cx).shortcut("Ctrl+X").disabled(read_only),
                 );
-                entries.extend(paste);
             }
+            entries.extend(paste);
             if can.writable || can.download {
                 entries.extend(self.move_to_menu(crate::workspace::operations::PaneTarget(pane.id), items, read_only, cx));
             }

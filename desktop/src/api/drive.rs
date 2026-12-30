@@ -1,11 +1,13 @@
-//! Google Drive as a read-only provider, by ID: `my-drive/<folderId>/…/<fileId>`,
-//! so two files with one name are two paths. An engine does the talking
+//! Google Drive as a provider, by ID: `my-drive/<folderId>/…/<fileId>`, so
+//! two files with one name are two paths. An engine does the talking
 //! (`DriveEngine`: Drive's own API in `google::drive`, or a remote rclone on
 //! this computer has, in `rclone::drive`). This side keeps the
 //! paths, the names listings bring for this account, and what BoxBox shows:
 //! shortcuts stand for their targets, Google's own documents are converted
 //! (`formats`), and items that share a name are told apart (`twins`). Drive's
-//! own search (`search`) places each result by its folders.
+//! own search (`search`) places each result by its folders. Nothing in Drive
+//! is renamed or deleted; files and folders are added once the engine and
+//! the sign-in allow it.
 
 mod formats;
 pub(crate) mod search;
@@ -27,7 +29,7 @@ pub(crate) use formats::{FOLDER, SHORTCUT};
 use search::{Filters, Results, Scope};
 pub(crate) use twins::Twin;
 
-use super::{DriveStats, FileInfo, Form, Hidden, MountPoint, Purpose, Representation, RootKind, ShortcutTo, Unavailable};
+use super::{DriveStats, FileInfo, Form, Hidden, MountPoint, Purpose, Representation, RootKind, ShortcutTo, Unavailable, Upload};
 use crate::search::Run;
 
 /// The one drive a Google account has here.
@@ -75,6 +77,28 @@ pub(crate) trait DriveEngine: Send + Sync {
     fn thumbnail(&self, link: &str, edge: u32) -> Result<Vec<u8>>;
     /// What it can do beyond listing and fetching bytes, so the window offers only that.
     fn offers(&self) -> Offers;
+    /// The items in the folder named exactly `name`, not in the trash.
+    fn named(&self, _folder: &str, _name: &str) -> Result<Vec<DriveFile>> {
+        anyhow::bail!(NO_UPLOADS)
+    }
+    fn create_folder(&self, _parent: &str, _name: &str) -> Result<DriveFile> {
+        anyhow::bail!(NO_UPLOADS)
+    }
+    /// The file at `source` uploaded, once Drive confirms its size and MD5.
+    fn upload(&self, _source: &Path, _to: UploadTo<'_>) -> Result<DriveFile> {
+        anyhow::bail!(NO_UPLOADS)
+    }
+}
+
+const NO_UPLOADS: &str = "BoxBox cannot add files here";
+
+/// Where an upload goes.
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum UploadTo<'a> {
+    /// A new file `name` in the folder `parent`, by its ID.
+    New { parent: &'a str, name: &'a str },
+    /// The next version of the file `id`, which keeps its ID and name.
+    Version { id: &'a str },
 }
 
 /// How an engine gives an item's bytes.
@@ -100,6 +124,9 @@ pub(crate) struct Offers {
     pub thumbnails: bool,
     /// Pages of results for words and filters, bounded and scoped as asked.
     pub search: bool,
+    /// Whether files can be added (`named`, `create_folder`, `upload`). An
+    /// engine that cannot ask for that says `Upload::No` and stays read-only.
+    pub upload: Upload,
 }
 
 /// Drive has no such item for this account: deleted, or no longer shared.
@@ -252,8 +279,69 @@ impl DriveApi {
             free_bytes: total.saturating_sub(quota.usage),
             used_bytes: quota.usage,
             used_pct,
-            read_only: true,
+            read_only: self.uploads() == Upload::No,
         }])
+    }
+
+    pub(super) fn uploads(&self) -> Upload {
+        self.engine.offers().upload
+    }
+
+    /// Makes a folder `name` in the folder at `parent`; a folder shortcut adds to its target.
+    pub(super) fn create_directory(&self, parent: &str, name: &str) -> Result<FileInfo> {
+        let folder = self.writable_folder(parent)?;
+        self.keep(parent, self.engine.create_folder(&folder, name)?)
+    }
+
+    /// Uploads `source` into the folder at `parent`, under the file's own name.
+    pub(super) fn import_file(&self, source: &Path, parent: &str) -> Result<FileInfo> {
+        let name = source.file_name().and_then(|name| name.to_str()).context("the file has no name BoxBox can upload")?;
+        let folder = self.writable_folder(parent)?;
+        self.keep(parent, self.engine.upload(source, UploadTo::New { parent: &folder, name })?)
+    }
+
+    /// Uploads `source` as the next version of the file at `existing`.
+    pub(super) fn replace_file(&self, source: &Path, existing: &str) -> Result<FileInfo> {
+        let (parent, _) = existing.rsplit_once('/').context("a drive is not a file")?;
+        let id = folder_id(existing)?;
+        anyhow::ensure!(self.uploads() == Upload::Yes, NOT_ALLOWED);
+        anyhow::ensure!(self.has_own_bytes(existing), "Only a file with bytes of its own can get a new version");
+        self.keep(parent, self.engine.upload(source, UploadTo::Version { id })?)
+    }
+
+    /// The item named `name` in the folder at `parent`, a folder or not as
+    /// `is_dir` says: in Drive a file and a folder can share a name. Of two
+    /// that match, the first.
+    pub(super) fn existing(&self, parent: &str, name: &str, is_dir: bool) -> Result<Option<FileInfo>> {
+        let folder = self.folder(folder_id(parent)?)?;
+        for file in self.engine.named(&folder, name)? {
+            let (id, item, entry) = check(parent, file)?;
+            remember(&mut self.known(), id, entry);
+            if item.is_dir == is_dir {
+                return Ok(Some(item));
+            }
+        }
+        Ok(None)
+    }
+
+    /// Whether the item at `path` is a file with bytes of its own, which a
+    /// new version can replace: not a folder, a shortcut or a Google document.
+    pub(super) fn has_own_bytes(&self, path: &str) -> bool {
+        self.known_at(path).is_some_and(|known| own_bytes(&known))
+    }
+
+    /// The Drive ID of the folder at `parent` that new items go into, once
+    /// the sign-in allows adding them.
+    fn writable_folder(&self, parent: &str) -> Result<String> {
+        anyhow::ensure!(self.uploads() == Upload::Yes, NOT_ALLOWED);
+        self.folder(folder_id(parent)?)
+    }
+
+    /// Keeps what Drive said of an item it just made in `parent`.
+    fn keep(&self, parent: &str, made: DriveFile) -> Result<FileInfo> {
+        let (id, item, entry) = check(parent, made)?;
+        remember(&mut self.known(), id, entry);
+        Ok(item)
     }
 
     /// A folder's items; a folder shortcut lists its target's.
@@ -911,6 +999,18 @@ fn remember(cache: &mut HashMap<String, Known>, id: String, mut entry: Known) {
     cache.insert(id, entry);
 }
 
+const NOT_ALLOWED: &str = "BoxBox is not allowed to add files to this Google Drive yet";
+
+fn own_bytes(known: &Known) -> bool {
+    !known.mime_type.starts_with("application/vnd.google-apps.")
+}
+
+/// The Drive ID of the item or folder at `path`, which files are added to
+/// or replace: Shared with me is a list, and has none.
+fn folder_id(path: &str) -> Result<&str> {
+    item_id(path)?.with_context(|| format!("{SHARED_WITH_ME_LABEL} is a list, not a folder to add files to"))
+}
+
 /// The Drive ID a virtual path ends in: `root` for My Drive itself, and
 /// none for Shared with me, which is a list rather than a folder. Unknown
 /// folder itself is neither, as nobody looked up what it is.
@@ -1038,7 +1138,6 @@ fn google_kind(mime_type: &str) -> Option<&'static str> {
 mod tests {
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::Arc;
-    use std::time::{Duration, Instant};
 
     use super::*;
     use crate::google::fake::{FakeServer, Reply};
@@ -1054,8 +1153,8 @@ mod tests {
     /// Drive's own API on a fake Google that answers `reply`, already signed in.
     fn engine(reply: impl Fn(&crate::google::fake::Request) -> Reply + Send + 'static) -> (FakeServer, crate::google::drive::DriveV3) {
         let server = FakeServer::start(reply);
-        let endpoints = Endpoints { authorize: String::new(), token: format!("{}/token", server.url), revoke: String::new(), drive: format!("{}/drive/v3", server.url) };
-        let access = AccessToken { value: "token".into(), expires: Instant::now() + Duration::from_secs(3600) };
+        let endpoints = Endpoints::fake(&server.url);
+        let access = AccessToken::test("token", crate::google::Scope::Read);
         (server, crate::google::drive::DriveV3::new(Arc::new(crate::google::session::signed_in(endpoints, "refresh", Some(access)))))
     }
 
@@ -1188,10 +1287,12 @@ mod tests {
     }
 
     #[test]
-    fn my_drive_is_the_one_read_only_drive() {
+    fn my_drive_is_the_one_drive_and_takes_files_once_allowed() {
         let (_google, drive) = drive(|_| Reply::json(r#"{"storageQuota":{"limit":"1000","usage":"250"}}"#));
         let stats = drive.drives().unwrap();
-        assert_eq!((stats[0].name.as_str(), stats[0].display_name(), stats[0].free_bytes, stats[0].used_pct, stats[0].read_only), (MY_DRIVE, "My Drive", 750, 25., true));
+        assert_eq!((stats[0].name.as_str(), stats[0].display_name(), stats[0].free_bytes, stats[0].used_pct, stats[0].read_only), (MY_DRIVE, "My Drive", 750, 25., false));
+        assert_eq!(drive.uploads(), Upload::AfterConsent, "read access only: the first copy in asks");
+        assert!(drive.create_directory(MY_DRIVE, "New").is_err(), "nothing is made before that");
         assert_eq!(drive.roots()[0].name, MY_DRIVE);
         assert!(drive.stat(MY_DRIVE).is_err(), "a drive is not an entry");
     }

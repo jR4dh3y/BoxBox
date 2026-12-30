@@ -31,6 +31,8 @@ libc = "=0.2.191"
 libloading = "0.8"
 log = "0.4"
 material-colors = "0.4.2"
+# Thumbnail cache names on Linux, and the MD5 Google Drive reports to confirm an upload.
+md-5 = "0.10.6"
 resvg = { version = "=0.45.1", default-features = false, features = ["text", "system-fonts"] }
 roxmltree = "0.20"
 serde = { version = "1", features = ["derive"] }
@@ -71,7 +73,6 @@ async-io = "2"
 backhand = { version = "0.25.5", default-features = false, features = ["gzip", "xz", "zstd"] }
 gpui_renderer_wgpu = "0.3.0"
 liblzma = { version = "0.4", default-features = false }
-md-5 = "0.10.6"
 oo7 = { version = "0.5", default-features = false, features = ["async-std", "native_crypto"] }
 raw-window-handle = "0.6"
 tar = { version = "0.4.46", default-features = false }

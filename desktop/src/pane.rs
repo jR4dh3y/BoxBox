@@ -1559,7 +1559,7 @@ mod tests {
             anyhow::bail!("offline")
         }
         fn offers(&self) -> crate::api::drive::Offers {
-            crate::api::drive::Offers { thumbnails: true, search: true }
+            crate::api::drive::Offers { thumbnails: true, search: true, upload: crate::api::Upload::No }
         }
     }
 

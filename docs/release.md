@@ -145,6 +145,10 @@ git push origin v0.4.2-rc.1
 
 Set `VERSION` to `0.4.2-rc.1` and add matching release notes before creating that tag. It publishes `ghcr.io/jr4dh3y/boxbox:v0.4.2-rc.1` but does not update `latest`.
 
+## Google sign-in for the desktop app
+
+Release builds compile BoxBox's own Google "Desktop app" OAuth client into the desktop app from the repository secrets `BOXBOX_GOOGLE_CLIENT_ID` and `BOXBOX_GOOGLE_CLIENT_SECRET`, which the release workflow passes to the desktop builds. Without them, a build offers Google Drive only with a person's own client. Before a release carries the client, Google must have verified it for both restricted scopes: `drive.readonly`, asked for when someone connects Google Drive, and `drive`, asked for the first time they copy files into it. Without verification for `drive`, Google shows its unverified-app warning when someone allows copying into Drive. See the [desktop README](../desktop/README.md#google-drive).
+
 ## Desktop AppImages and Linux packages
 
 While the GitHub release is still a draft, the release workflow calls [Publish desktop AppImages and Linux packages](../.github/workflows/appimages.yml). Native Ubuntu 24.04 runners build the x86_64 and ARM64 desktop app, then for each architecture:

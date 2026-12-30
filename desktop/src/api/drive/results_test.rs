@@ -293,7 +293,7 @@ impl DriveEngine for Held {
         anyhow::bail!("no thumbnails here")
     }
     fn offers(&self) -> super::Offers {
-        super::Offers { thumbnails: false, search: true }
+        super::Offers { thumbnails: false, search: true, upload: crate::api::Upload::No }
     }
 }
 

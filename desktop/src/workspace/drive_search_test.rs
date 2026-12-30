@@ -63,7 +63,7 @@ fn google(broken: Arc<AtomicUsize>) -> FakeServer {
 }
 
 fn endpoints(google: &FakeServer) -> Endpoints {
-    Endpoints { authorize: format!("{}/auth", google.url), token: format!("{}/token", google.url), revoke: format!("{}/revoke", google.url), drive: format!("{}/drive/v3", google.url) }
+    Endpoints::fake(&google.url)
 }
 
 fn paths(view: &Entity<Workspace>, cx: &mut VisualTestContext) -> Vec<String> {
