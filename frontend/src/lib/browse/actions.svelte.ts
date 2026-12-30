@@ -24,6 +24,8 @@ import { jobsStore } from '#lib/stores/jobs.svelte.js';
 import { clipboardStore } from '#lib/stores/clipboard.svelte.js';
 import { settingsStore } from '#lib/stores/settings.svelte.js';
 import { toastStore } from '#lib/stores/toast.svelte.js';
+import { shelfStore } from '#lib/stores/shelf.svelte.js';
+import { accountStore } from '#lib/stores/account.svelte.js';
 import { canPreview, getFileTypeDescription } from '#lib/utils/fileTypes.js';
 import type { BrowseData } from './data.svelte';
 import type { BrowseLocation } from './location.svelte';
@@ -86,6 +88,12 @@ export function useBrowseActions(
 		return except ? names.filter((name) => name !== except.name) : names;
 	}
 	let deleteDialog = $state<{ open: boolean; items: FileInfo[] }>({ open: false, items: [] });
+	// Items that cannot enter bounded server Trash and require explicit permanent-delete confirmation.
+	let permanentDeleteDialog = $state<{
+		open: boolean;
+		items: FileInfo[];
+		reasons: string[];
+	}>({ open: false, items: [], reasons: [] });
 	// The items Properties describes; null when it is closed.
 	let propertiesItems = $state.raw<FileInfo[] | null>(null);
 	// The folder whose look is being chosen; null when Customize Folder is closed.
@@ -314,13 +322,34 @@ export function useBrowseActions(
 		}
 	}
 
-	/** Files go at once; folders become background jobs. */
-	async function deleteItems(items: FileInfo[], signal = browseRequests.sessionSignal) {
+	/** Server items move to bounded Trash first; recovery-unavailable items require permanent confirmation. */
+	async function deleteItems(
+		items: FileInfo[],
+		signal = browseRequests.sessionSignal,
+		forcePermanent = false
+	) {
 		if (items.length === 0) return;
 
+		const useServerTrash =
+			!forcePermanent && !isLocalDesktop() && items.every((item) => !isNativePath(item.path));
+
 		try {
-			const { deleteItems: deleteSelection } = await import('./mutations.js');
-			await deleteSelection(items, signal);
+			const mutations = await import('./mutations.js');
+			if (useServerTrash) {
+				const res = await mutations.trashServerItems(items, signal);
+				if (signal.aborted) return;
+				if (res.moved > 0) {
+					toastStore.info(`Moved ${res.moved} item${res.moved === 1 ? '' : 's'} to Trash.`);
+					selection.clear();
+					data.refetchDirectory();
+				}
+				if (res.failedItems.length > 0) {
+					permanentDeleteDialog = { open: true, items: res.failedItems, reasons: res.reasons };
+				}
+				return;
+			}
+
+			await mutations.deleteItems(items, signal);
 			if (signal.aborted) return;
 			selection.clear();
 			data.refetchDirectory();
@@ -335,6 +364,13 @@ export function useBrowseActions(
 		const signal = browseRequests.sessionSignal;
 		await deleteItems(deleteDialog.items, signal);
 		if (!signal.aborted) deleteDialog = { open: false, items: [] };
+	}
+
+	async function confirmPermanentDelete() {
+		const signal = browseRequests.sessionSignal;
+		const items = permanentDeleteDialog.items;
+		permanentDeleteDialog = { open: false, items: [], reasons: [] };
+		await deleteItems(items, signal, true);
 	}
 
 	return {
@@ -355,6 +391,16 @@ export function useBrowseActions(
 		},
 		get deleteDialog() {
 			return deleteDialog;
+		},
+		get permanentDeleteDialog() {
+			return permanentDeleteDialog;
+		},
+		closePermanentDelete() {
+			permanentDeleteDialog = { open: false, items: [], reasons: [] };
+		},
+		confirmPermanentDelete,
+		openShare(file: FileInfo) {
+			shareItem = file;
 		},
 		get propertiesItems() {
 			return propertiesItems;
@@ -506,6 +552,17 @@ export function useBrowseActions(
 				case 'cut':
 					await publishClipboard(items, 'cut');
 					break;
+				case 'add-to-shelf': {
+					const added = shelfStore.add(items, accountStore.me?.username || 'current');
+					if (added > 0) {
+						toastStore.info(
+							`Added ${added} item${added === 1 ? '' : 's'} to Shelf (${shelfStore.count}).`
+						);
+					} else if (items.length > 0) {
+						toastStore.info('Selected items are already on the Shelf.');
+					}
+					break;
+				}
 				case 'paste':
 					await pasteController.paste();
 					break;

@@ -193,10 +193,10 @@ type ModeResponse struct {
 	Mode uint32 `json:"mode"`
 }
 
-// ListRoots returns all configured mount points
+// ListRoots returns all configured mount points (filtered by per-user grants for non-owners)
 // GET /api/v1/files
 func (h *FileHandler) ListRoots(w http.ResponseWriter, r *http.Request) {
-	mounts := h.fileService.ListMountPoints()
+	mounts := h.fileService.ListMountPointsForUser(r.Context())
 
 	roots := make([]MountPointResponse, len(mounts))
 	for i, mount := range mounts {

@@ -16,12 +16,16 @@
 	} from '#lib/settings/sections.js';
 	import GeneralSettings from './GeneralSettings.svelte';
 	import AppearanceSettings from './AppearanceSettings.svelte';
-	import AccountSettings from './AccountSettings.svelte';
 
 	let {
 		onclose,
-		initialSection = 'general'
-	}: { onclose: () => void; initialSection?: SettingsSection } = $props();
+		initialSection = 'general',
+		onopenpath
+	}: {
+		onclose: () => void;
+		initialSection?: SettingsSection;
+		onopenpath?: (path: string) => void;
+	} = $props();
 
 	const sections = settingsSections(isLocalDesktop());
 
@@ -93,7 +97,11 @@
 					<ServersPage onChanged={() => void browseRequests.changed()} />
 				{:catch}<LoadError label="connections" inline />{/await}
 			{:else if active === 'account'}
-				<AccountSettings />
+				{#await import('./AccountSettings.svelte') then { default: AccountSettings }}
+					<AccountSettings {onclose} {onopenpath} />
+				{:catch}
+					<LoadError label="Account" inline />
+				{/await}
 			{:else if active === 'about'}
 				{#await import('./AboutSettings.svelte') then { default: AboutSettings }}
 					<AboutSettings />
@@ -104,8 +112,10 @@
 			<button
 				type="button"
 				class="cursor-pointer rounded px-2 py-1 text-xs text-text-secondary hover:bg-surface-elevated hover:text-text-primary"
-				onclick={resetPreferences}>Reset to defaults</button
+				onclick={resetPreferences}
 			>
+				Reset to defaults
+			</button>
 		</div>
 	</div>
 </Modal>

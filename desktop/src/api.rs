@@ -20,6 +20,21 @@ pub(crate) use drive::Twin;
 pub(crate) use crate::s3::client::Version;
 pub use representation::{unavailable, Form, Purpose, Representation, ShortcutTo, Unavailable, WebOnly};
 
+/// Returned by `Api::move_to_trash` when the server refuses Trash recovery (disabled policy or
+/// item exceeds Trash byte budget) and requires explicit permanent-delete confirmation.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RecoveryUnavailable {
+    pub reason: String,
+}
+
+impl std::fmt::Display for RecoveryUnavailable {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.reason)
+    }
+}
+
+impl std::error::Error for RecoveryUnavailable {}
+
 #[derive(Clone, Debug, Deserialize)]
 #[serde(from = "WireFileInfo")]
 pub struct FileInfo {
@@ -189,6 +204,54 @@ pub struct TrashItem {
     pub deleted_at: String,
     pub is_dir: bool,
     pub can_restore: bool,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct RemoteIdentity {
+    pub username: String,
+    #[serde(default)]
+    pub display_name: String,
+    #[serde(default)]
+    pub role: String,
+    #[serde(default)]
+    pub server_name: String,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct RemoteAccessEntry {
+    pub path: String,
+    pub mount_name: String,
+    pub name: String,
+    pub is_dir: bool,
+    pub level: String,
+    pub source: String,
+    #[serde(default)]
+    pub granted_by: Option<String>,
+    pub available: bool,
+    #[serde(default)]
+    pub read_only_reason: Option<String>,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct RemoteDirectShare {
+    pub id: String,
+    pub path: String,
+    pub name: String,
+    pub is_dir: bool,
+    pub recipient: String,
+    pub granted_by: String,
+    pub level: String,
+    pub available: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RemoteTrashRestoreConflict {
+    Fail,
+    KeepBoth,
+    Replace,
 }
 
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
@@ -487,7 +550,7 @@ impl Api {
                 writable: true,
                 upload: Upload::Yes,
                 replace: Replace::Delete,
-                trash: false,
+                trash: true,
                 shares: true,
                 thumbnails: true,
                 download: true,
@@ -835,7 +898,8 @@ impl Api {
         let _span = crate::profile::span("api.trash");
         match &self.provider {
             Provider::Local(local) => local.trash(),
-            Provider::Remote(_) | Provider::Drive(_) | Provider::Bucket(_) => anyhow::bail!("Trash is available only in local mode"),
+            Provider::Remote(remote) => remote.trash(),
+            Provider::Drive(_) | Provider::Bucket(_) => anyhow::bail!("Trash is available only for local storage and BoxBox servers"),
         }
     }
 
@@ -843,7 +907,36 @@ impl Api {
         let _span = crate::profile::span("api.move_to_trash").with(|| path.to_string());
         match &self.provider {
             Provider::Local(local) => local.move_to_trash(path),
-            Provider::Remote(_) | Provider::Drive(_) | Provider::Bucket(_) => anyhow::bail!("Trash is available only in local mode"),
+            Provider::Remote(remote) => remote.move_to_trash(path),
+            Provider::Drive(_) | Provider::Bucket(_) => anyhow::bail!("Trash is available only for local storage and BoxBox servers"),
+        }
+    }
+
+    pub fn remote_identity(&self) -> Result<Option<RemoteIdentity>> {
+        match &self.provider {
+            Provider::Remote(remote) => remote.me().map(Some),
+            Provider::Local(_) | Provider::Drive(_) | Provider::Bucket(_) => Ok(None),
+        }
+    }
+
+    pub fn my_access(&self) -> Result<Vec<RemoteAccessEntry>> {
+        match &self.provider {
+            Provider::Remote(remote) => remote.my_access(),
+            Provider::Local(_) | Provider::Drive(_) | Provider::Bucket(_) => Ok(Vec::new()),
+        }
+    }
+
+    pub fn shared_with_me(&self) -> Result<Vec<RemoteDirectShare>> {
+        match &self.provider {
+            Provider::Remote(remote) => remote.shared_with_me(),
+            Provider::Local(_) | Provider::Drive(_) | Provider::Bucket(_) => Ok(Vec::new()),
+        }
+    }
+
+    pub fn rescan_storage(&self) -> Result<()> {
+        match &self.provider {
+            Provider::Remote(remote) => remote.rescan_storage(),
+            Provider::Local(_) | Provider::Drive(_) | Provider::Bucket(_) => Ok(()),
         }
     }
 
@@ -876,7 +969,8 @@ impl Api {
         let _span = crate::profile::span("api.trash_has_items");
         match &self.provider {
             Provider::Local(local) => local.trash_has_items(),
-            Provider::Remote(_) | Provider::Drive(_) | Provider::Bucket(_) => false,
+            Provider::Remote(remote) => remote.trash_has_items(),
+            Provider::Drive(_) | Provider::Bucket(_) => false,
         }
     }
 
@@ -885,7 +979,8 @@ impl Api {
         let _span = crate::profile::span("api.empty_trash");
         match &self.provider {
             Provider::Local(local) => local.empty_trash(),
-            Provider::Remote(_) | Provider::Drive(_) | Provider::Bucket(_) => anyhow::bail!("Trash is available only in local mode"),
+            Provider::Remote(remote) => remote.empty_trash(),
+            Provider::Drive(_) | Provider::Bucket(_) => anyhow::bail!("Trash is available only for local storage and BoxBox servers"),
         }
     }
 
@@ -897,10 +992,15 @@ impl Api {
     }
 
     pub fn restore_trash(&self, id: &str) -> Result<()> {
+        self.restore_trash_with_conflict(id, RemoteTrashRestoreConflict::Fail)
+    }
+
+    pub fn restore_trash_with_conflict(&self, id: &str, conflict: RemoteTrashRestoreConflict) -> Result<()> {
         let _span = crate::profile::span("api.restore_trash").with(|| id.to_string());
         match &self.provider {
             Provider::Local(local) => local.restore_trash(id),
-            Provider::Remote(_) | Provider::Drive(_) | Provider::Bucket(_) => anyhow::bail!("Trash is available only in local mode"),
+            Provider::Remote(remote) => remote.restore_trash(id, conflict),
+            Provider::Drive(_) | Provider::Bucket(_) => anyhow::bail!("Trash is available only for local storage and BoxBox servers"),
         }
     }
 
@@ -908,7 +1008,8 @@ impl Api {
         let _span = crate::profile::span("api.delete_trash").with(|| id.to_string());
         match &self.provider {
             Provider::Local(local) => local.delete_trash(id),
-            Provider::Remote(_) | Provider::Drive(_) | Provider::Bucket(_) => anyhow::bail!("Trash is available only in local mode"),
+            Provider::Remote(remote) => remote.delete_trash(id),
+            Provider::Drive(_) | Provider::Bucket(_) => anyhow::bail!("Trash is available only for local storage and BoxBox servers"),
         }
     }
 
@@ -1509,7 +1610,7 @@ mod tests {
         let local = Api::local_with_root(std::env::temp_dir()).unwrap().capabilities();
         assert!(local.writable && local.trash && local.download && !local.shares);
         let server = Api::new("http://nas:8080", None).capabilities();
-        assert!(server.writable && !server.trash && server.shares && server.download);
+        assert!(server.writable && server.trash && server.shares && server.download);
         assert_eq!((local.upload, local.replace, server.upload, server.replace), (Upload::Yes, Replace::Delete, Upload::Yes, Replace::Delete));
         // An engine that cannot ask for more, as an rclone remote, stays read-only.
         let drive = google("a").capabilities();

@@ -41,9 +41,13 @@ func (s *jobService) createCompress(ctx context.Context, params model.JobParams)
 		return nil, ErrInvalidJobParams
 	}
 	sources := make([]model.ResolvedSource, len(params.SourcePaths))
+	owner := authcontext.Username(ctx)
 	for i, sourcePath := range params.SourcePaths {
 		mount, resolved, err := s.resolveJobPath(sourcePath, readExisting)
 		if err != nil {
+			return nil, err
+		}
+		if err := s.checkJobPathAuth(ctx, owner, sourcePath, resolved, ActionDownload); err != nil {
 			return nil, err
 		}
 		if s.archiveTemps.active() {
@@ -65,6 +69,9 @@ func (s *jobService) createCompress(ctx context.Context, params model.JobParams)
 	folder = path.Clean(folder)
 	destMount, destPath, err := s.resolveJobPath(folder, writeExisting)
 	if err != nil {
+		return nil, err
+	}
+	if err := s.checkJobPathAuth(ctx, owner, folder, destPath, ActionEdit); err != nil {
 		return nil, err
 	}
 	if info, err := s.fs.Stat(destPath); err != nil {

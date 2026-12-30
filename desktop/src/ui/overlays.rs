@@ -1,8 +1,10 @@
 //! `FileContextMenu.svelte` (items from `utils/fileContextMenu.ts`).
 
-use gpui::{anchored, div, prelude::*, AnyElement, Context, MouseButton, Window};
+use gpui::{anchored, div, prelude::*, px, AnyElement, Context, MouseButton, Window};
 
+use super::TextScale;
 use crate::components::{ContextMenu, MenuItem};
+use crate::theme::{c, BORDER_PRIMARY, BORDER_SECONDARY, DANGER, SURFACE_ELEVATED, SURFACE_PRIMARY, TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY};
 use crate::workspace::Workspace;
 
 type Action = fn(&mut Workspace, &mut Window, &mut Context<Workspace>);
@@ -149,6 +151,15 @@ impl Workspace {
                     self.menu_item("context-cut", "Cut", "scissors", |this, _, cx| this.context_cut(cx), cx).shortcut("Ctrl+X").disabled(read_only),
                 );
             }
+            if can.download || can.writable {
+                entries.push(self.menu_item(
+                    "context-add-to-shelf",
+                    "Add to shelf",
+                    "package",
+                    |this, _, cx| this.add_context_selection_to_shelf(cx),
+                    cx,
+                ));
+            }
             entries.extend(paste);
             if can.writable || can.download {
                 entries.extend(self.move_to_menu(crate::workspace::operations::PaneTarget(pane.id), items, read_only, cx));
@@ -279,6 +290,174 @@ impl Workspace {
                         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                         .child(panel),
                 ),
+            )
+            .into_any_element()
+    }
+
+    pub(crate) fn render_shelf_tray(&self, cx: &mut Context<Self>) -> AnyElement {
+        let count = self.shelf.len();
+        let dest = self.pane_by_id(self.active_pane.0).map(|pane| pane.path.clone()).unwrap_or_default();
+        let items = self
+            .shelf
+            .items()
+            .iter()
+            .enumerate()
+            .map(|(idx, item)| {
+                let provider = item.provider.clone();
+                let path = item.path.clone();
+                let name = item.name.clone();
+                let source = item.source_folder.clone();
+                let err = item.error.clone();
+                div()
+                    .w_full()
+                    .flex()
+                    .items_start()
+                    .justify_between()
+                    .gap(px(8.))
+                    .px(px(10.))
+                    .py(px(6.))
+                    .border_b_1()
+                    .border_color(c(BORDER_SECONDARY))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .flex_1()
+                            .min_w_0()
+                            .child(div().text_xs_tw().text_color(c(TEXT_PRIMARY)).truncate().child(name))
+                            .child(div().text_xs_tw().text_color(c(TEXT_MUTED)).truncate().child(source))
+                            .when_some(err, |col, msg| col.child(div().text_xs_tw().text_color(c(DANGER)).child(msg))),
+                    )
+                    .child(
+                        div()
+                            .id(("shelf-remove", idx))
+                            .cursor_pointer()
+                            .px(px(6.))
+                            .py(px(2.))
+                            .rounded(px(4.))
+                            .text_xs_tw()
+                            .text_color(c(TEXT_SECONDARY))
+                            .hover(|style| style.bg(c(SURFACE_ELEVATED)).text_color(c(TEXT_PRIMARY)))
+                            .on_click(cx.listener(move |this, _, _, cx| this.remove_shelf_item(provider.clone(), path.clone(), cx)))
+                            .child("×"),
+                    )
+            })
+            .collect::<Vec<_>>();
+
+        div()
+            .absolute()
+            .right(px(16.))
+            .bottom(px(36.))
+            .w(px(320.))
+            .max_h(px(340.))
+            .flex()
+            .flex_col()
+            .rounded(px(8.))
+            .border_1()
+            .border_color(c(BORDER_PRIMARY))
+            .bg(c(SURFACE_PRIMARY))
+            .shadow_lg()
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .px(px(10.))
+                    .py(px(8.))
+                    .border_b_1()
+                    .border_color(c(BORDER_SECONDARY))
+                    .child(div().text_13().text_color(c(TEXT_PRIMARY)).child(format!("Shelf ({count})")))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(6.))
+                            .child(
+                                div()
+                                    .id("shelf-clear")
+                                    .cursor_pointer()
+                                    .px(px(6.))
+                                    .py(px(2.))
+                                    .rounded(px(4.))
+                                    .text_xs_tw()
+                                    .text_color(c(TEXT_SECONDARY))
+                                    .hover(|style| style.bg(c(SURFACE_ELEVATED)).text_color(c(TEXT_PRIMARY)))
+                                    .on_click(cx.listener(|this, _, _, cx| this.clear_shelf(cx)))
+                                    .child("Clear"),
+                            )
+                            .child(
+                                div()
+                                    .id("shelf-close")
+                                    .cursor_pointer()
+                                    .px(px(6.))
+                                    .py(px(2.))
+                                    .rounded(px(4.))
+                                    .text_xs_tw()
+                                    .text_color(c(TEXT_SECONDARY))
+                                    .hover(|style| style.bg(c(SURFACE_ELEVATED)).text_color(c(TEXT_PRIMARY)))
+                                    .on_click(cx.listener(|this, _, _, cx| this.toggle_shelf(cx)))
+                                    .child("×"),
+                            ),
+                    ),
+            )
+            .child(div().flex().flex_col().overflow_hidden().children(items))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(6.))
+                    .px(px(10.))
+                    .py(px(8.))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .text_xs_tw()
+                            .text_color(c(TEXT_SECONDARY))
+                            .truncate()
+                            .child(if dest.is_empty() { "Open a folder".to_string() } else { format!("Target: {dest}") }),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(6.))
+                            .child(
+                                div()
+                                    .id("shelf-copy-to")
+                                    .cursor_pointer()
+                                    .px(px(8.))
+                                    .py(px(4.))
+                                    .rounded(px(4.))
+                                    .border_1()
+                                    .border_color(c(BORDER_PRIMARY))
+                                    .text_xs_tw()
+                                    .text_color(c(TEXT_PRIMARY))
+                                    .hover(|style| style.bg(c(SURFACE_ELEVATED)))
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.execute_shelf(crate::shelf::ShelfTransferMode::Copy, cx);
+                                    }))
+                                    .child("Copy to"),
+                            )
+                            .child(
+                                div()
+                                    .id("shelf-move-to")
+                                    .cursor_pointer()
+                                    .px(px(8.))
+                                    .py(px(4.))
+                                    .rounded(px(4.))
+                                    .border_1()
+                                    .border_color(c(BORDER_PRIMARY))
+                                    .text_xs_tw()
+                                    .text_color(c(TEXT_PRIMARY))
+                                    .hover(|style| style.bg(c(SURFACE_ELEVATED)))
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.execute_shelf(crate::shelf::ShelfTransferMode::Move, cx);
+                                    }))
+                                    .child("Move to"),
+                            ),
+                    ),
             )
             .into_any_element()
     }

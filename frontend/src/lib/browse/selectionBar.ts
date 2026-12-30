@@ -3,9 +3,9 @@
  * reach for most, so they need not open each item's menu. The rest stay under More.
  */
 import { supportsServerTransfer } from '#lib/api/desktop.js';
-import { Copy, Scissors, Share2, Trash2 } from 'lucide-svelte';
+import { Copy, Inbox, Scissors, Share2, Trash2 } from 'lucide-svelte';
 
-export type SelectionAction = 'share' | 'copy' | 'cut' | 'delete';
+export type SelectionAction = 'share' | 'add-to-shelf' | 'copy' | 'cut' | 'delete';
 
 export interface SelectionButton {
 	id: SelectionAction;
@@ -25,6 +25,12 @@ export function selectionButtons(
 			icon: Share2,
 			// A link shares one file or folder.
 			disabled: items.length !== 1 || !supportsServerTransfer(items)
+		},
+		{
+			id: 'add-to-shelf',
+			label: 'Shelf',
+			icon: Inbox,
+			disabled: items.length === 0 || !supportsServerTransfer(items)
 		},
 		{ id: 'copy', label: 'Copy', icon: Copy, disabled: items.length === 0 },
 		{ id: 'cut', label: 'Cut', icon: Scissors, disabled: readOnly || items.length === 0 },

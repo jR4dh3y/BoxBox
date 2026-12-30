@@ -65,6 +65,8 @@ mount_points:
 | --- | --- | --- |
 | `port` | `8080` | HTTP port inside the container or process. |
 | `host` | `0.0.0.0` | Bind address. |
+| `server_name` | `"Home server"` | Human-readable server label shown in Account and single-use invitation screens (`BOXBOX_SERVER_NAME`). |
+| `owners` | `[]` | Explicit list of owner usernames (`BOXBOX_OWNERS=alice,bob`). Required to resolve ambiguous multi-user legacy upgrades; declarative owners cannot be demoted from the GUI. |
 | `jwt_secret` | Required | JWT signing secret of at least 32 bytes. |
 | `data_dir` | `/data` | Dedicated directory for persisted settings, shares, and the active authentication-session registry. Relative paths resolve from the process working directory, not the YAML directory. Use one server process per directory. |
 | `rate_limit_rps` | `2` | Auth endpoint requests per second per client IP. |

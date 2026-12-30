@@ -121,6 +121,25 @@ var serviceErrorMappings = []ErrorMapping{
 	{service.ErrSetupConfirm, "Passwords do not match", model.ErrCodeValidationError, http.StatusBadRequest},
 	{service.ErrSetupStorage, "Setup could not be saved", model.ErrCodeInternalError, http.StatusInternalServerError},
 	{service.ErrSetupSignIn, "The account was saved but sign-in failed. Sign in with the new password.", model.ErrCodeInternalError, http.StatusInternalServerError},
+
+	// v0.7 People, Storage, Invites, and Bounded Trash errors
+	{service.ErrOwnerRequired, "Only server owners can perform this action.", model.ErrCodeOwnerRequired, http.StatusForbidden},
+	{service.ErrOwnerMigrationRequired, "Confirm or configure the server owner before managing people or storage.", model.ErrCodeOwnerMigrationRequired, http.StatusConflict},
+	{service.ErrLastOwner, "Cannot remove or demote the last server owner.", model.ErrCodeLastOwner, http.StatusConflict},
+	{service.ErrConfigLocked, "This item is managed declaratively by YAML or environment variables.", model.ErrCodeConfigLocked, http.StatusConflict},
+	{service.ErrPersonNotFound, "Person not found.", model.ErrCodeNotFound, http.StatusNotFound},
+	{service.ErrPersonAlreadyExists, "An account with that username already exists.", model.ErrCodeConflict, http.StatusConflict},
+	{service.ErrInviteUnavailable, "This invitation is invalid, revoked, or no longer available.", model.ErrCodeInviteUnavailable, http.StatusGone},
+	{service.ErrInviteExpired, "This invitation has expired. Ask the server owner for a new invitation.", model.ErrCodeInviteExpired, http.StatusGone},
+	{service.ErrInviteUsed, "This invitation has already been used.", model.ErrCodeInviteUsed, http.StatusConflict},
+	{service.ErrDirectShareNotFound, "Shared access entry not found.", model.ErrCodeNotFound, http.StatusNotFound},
+	{service.ErrInvalidGrantInput, "Invalid folder access request.", model.ErrCodeValidationError, http.StatusBadRequest},
+	{service.ErrMountNameConflict, "A storage root with that name already exists.", model.ErrCodeConflict, http.StatusConflict},
+	{service.ErrMountNotFound, "Storage root not found.", model.ErrCodeNotFound, http.StatusNotFound},
+	{service.ErrInvalidMountInput, "Invalid storage root configuration.", model.ErrCodeValidationError, http.StatusBadRequest},
+	{service.ErrTrashNotFound, "Trash item not found.", model.ErrCodeNotFound, http.StatusNotFound},
+	{service.ErrTrashConflict, "An item already exists at the original location. Choose Keep both or Replace.", model.ErrCodeTrashConflict, http.StatusConflict},
+	{service.ErrTrashUnavailable, "Trash recovery is unavailable for this item.", model.ErrCodeTrashUnavailable, http.StatusConflict},
 }
 
 // ssoErrorCodes maps a failed single sign-on to the code the login page shows; the browser

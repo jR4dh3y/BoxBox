@@ -25,6 +25,16 @@ type LoadResult struct {
 	Warnings []MigrationWarning
 	// SavedAdmin is set when the only password account came from the data directory.
 	SavedAdmin string
+	// ConfigFile is the path of the YAML file that was read, if any.
+	ConfigFile string
+	// UserSources records where each declarative or setup user came from (yaml, env, setup).
+	UserSources map[string]model.ConfigSource
+	// MountSources records where each declarative mount came from (yaml, env).
+	MountSources map[string]model.ConfigSource
+	// OwnerSource records where explicit owners came from (yaml, env, or empty).
+	OwnerSource model.ConfigSource
+	// Conflicts reports non-secret declarative precedence conflicts detected at load time.
+	Conflicts []model.ConfigConflict
 }
 
 type envAlias struct {
@@ -115,6 +125,7 @@ func loadWithReport(configPath string, searchPaths []configSearchPath, localIden
 		"jwt_secret",
 		"port",
 		"host",
+		"server_name",
 		"rate_limit_rps",
 		"max_upload_mb",
 		"chunk_size_mb",
@@ -174,12 +185,49 @@ func loadWithReport(configPath string, searchPaths []configSearchPath, localIden
 	}
 	cfg.MountPoints = model.ClassifyMountPoints(cfg.MountPoints)
 
+	// Track declarative sources and non-secret conflicts between YAML and environment variables.
+	userSources := make(map[string]model.ConfigSource)
+	mountSources := make(map[string]model.ConfigSource)
+	var conflicts []model.ConfigConflict
+	var ownerSource model.ConfigSource
+	if len(cfg.Owners) > 0 {
+		ownerSource = model.ConfigSourceYAML
+	}
+	for _, mp := range cfg.MountPoints {
+		if mp.Name != "" {
+			mountSources[mp.Name] = model.ConfigSourceYAML
+		}
+	}
+
 	// Parse BOXBOX_USERS_* environment variables into the Users map.
 	// Viper's AutomaticEnv doesn't handle map types from env vars like BOXBOX_USERS_username=password.
 	if cfg.Users == nil {
 		cfg.Users = make(map[string]string)
 	}
+	yamlUsers := make(map[string]bool, len(cfg.Users))
+	for username := range cfg.Users {
+		yamlUsers[username] = true
+		userSources[username] = model.ConfigSourceYAML
+	}
 	applyLegacyUserEnv(&cfg, &warnings)
+	for _, env := range os.Environ() {
+		if strings.HasPrefix(env, "FM_USERS_") {
+			parts := strings.SplitN(env, "=", 2)
+			if len(parts) == 2 && parts[0] != "FM_USERS_" && parts[1] != "" {
+				username := strings.TrimPrefix(parts[0], "FM_USERS_")
+				if yamlUsers[username] {
+					conflicts = append(conflicts, model.ConfigConflict{
+						Kind:    "user",
+						Key:     username,
+						Sources: []string{string(model.ConfigSourceYAML), string(model.ConfigSourceEnv)},
+						Winner:  string(model.ConfigSourceEnv),
+						Message: fmt.Sprintf("User %q is defined in both YAML and environment; the environment definition takes precedence.", username),
+					})
+				}
+				userSources[username] = model.ConfigSourceEnv
+			}
+		}
+	}
 	for _, env := range os.Environ() {
 		if strings.HasPrefix(env, "BOXBOX_USERS_") {
 			parts := strings.SplitN(env, "=", 2)
@@ -187,10 +235,33 @@ func loadWithReport(configPath string, searchPaths []configSearchPath, localIden
 				username := strings.TrimPrefix(parts[0], "BOXBOX_USERS_")
 				password := parts[1]
 				if username != "" && password != "" {
+					if yamlUsers[username] {
+						conflicts = append(conflicts, model.ConfigConflict{
+							Kind:    "user",
+							Key:     username,
+							Sources: []string{string(model.ConfigSourceYAML), string(model.ConfigSourceEnv)},
+							Winner:  string(model.ConfigSourceEnv),
+							Message: fmt.Sprintf("User %q is defined in both YAML and environment; BOXBOX_USERS_%s takes precedence.", username, username),
+						})
+					}
 					cfg.Users[username] = password
+					userSources[username] = model.ConfigSourceEnv
 				}
 			}
 		}
+	}
+	if owners := os.Getenv("BOXBOX_OWNERS"); owners != "" {
+		if len(cfg.Owners) > 0 {
+			conflicts = append(conflicts, model.ConfigConflict{
+				Kind:    "owner",
+				Key:     "owners",
+				Sources: []string{string(model.ConfigSourceYAML), string(model.ConfigSourceEnv)},
+				Winner:  string(model.ConfigSourceEnv),
+				Message: "Owners are configured in both YAML and BOXBOX_OWNERS; BOXBOX_OWNERS takes precedence.",
+			})
+		}
+		cfg.Owners = splitEnvList(owners)
+		ownerSource = model.ConfigSourceEnv
 	}
 
 	if err := applyNASIdentityEnv(&cfg); err != nil {
@@ -237,6 +308,16 @@ func loadWithReport(configPath string, searchPaths []configSearchPath, localIden
 		if found {
 			cfg.Users = map[string]string{account.Username: account.PasswordHash}
 			savedAdmin = account.Username
+			userSources[account.Username] = model.ConfigSourceSetup
+		}
+	}
+	for _, username := range cfg.OIDC.Users {
+		if _, exists := userSources[username]; !exists {
+			if os.Getenv("BOXBOX_OIDC_USERS") != "" {
+				userSources[username] = model.ConfigSourceEnv
+			} else {
+				userSources[username] = model.ConfigSourceYAML
+			}
 		}
 	}
 	if err := cfg.Validate(); err != nil {
@@ -265,9 +346,14 @@ func loadWithReport(configPath string, searchPaths []configSearchPath, localIden
 	cfg.DataDir = dataDir
 
 	return &LoadResult{
-		Config:     &cfg,
-		Warnings:   warnings,
-		SavedAdmin: savedAdmin,
+		Config:       &cfg,
+		Warnings:     warnings,
+		SavedAdmin:   savedAdmin,
+		ConfigFile:   v.ConfigFileUsed(),
+		UserSources:  userSources,
+		MountSources: mountSources,
+		OwnerSource:  ownerSource,
+		Conflicts:    conflicts,
 	}, nil
 }
 

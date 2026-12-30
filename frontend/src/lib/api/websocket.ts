@@ -8,6 +8,9 @@ import { isRecord, optionalByteCount } from './parse';
 
 export type WSServerMessage =
 	| { type: 'job_update' | 'job_complete'; payload: JobUpdate }
+	| { type: 'storage_changed'; payload: { version: number } }
+	| { type: 'access_changed'; payload: { username: string } }
+	| { type: 'session_revoked'; payload: { reason: string } }
 	| { type: 'error'; payload: { message: string } }
 	| { type: 'pong' };
 
@@ -60,6 +63,18 @@ export function parseServerMessage(text: string): WSServerMessage | null {
 			const update = parseJobUpdate(payload);
 			return update ? { type, payload: update } : null;
 		}
+		case 'storage_changed':
+			return isRecord(payload) && typeof payload.version === 'number'
+				? { type, payload: { version: payload.version } }
+				: { type, payload: { version: 0 } };
+		case 'access_changed':
+			return isRecord(payload) && typeof payload.username === 'string'
+				? { type, payload: { username: payload.username } }
+				: { type, payload: { username: '' } };
+		case 'session_revoked':
+			return isRecord(payload) && typeof payload.reason === 'string'
+				? { type, payload: { reason: payload.reason } }
+				: { type, payload: { reason: 'Your session was revoked.' } };
 		case 'error':
 			return isRecord(payload) && typeof payload.message === 'string'
 				? { type, payload: { message: payload.message } }

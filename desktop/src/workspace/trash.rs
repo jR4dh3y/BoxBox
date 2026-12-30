@@ -8,7 +8,7 @@ use gpui::Context;
 use super::confirm::Confirm;
 use super::operations::{same_provider, PaneTarget};
 use super::{Load, Workspace};
-use crate::api::{Api, FileInfo, TrashItem};
+use crate::api::{Api, FileInfo, RemoteTrashRestoreConflict, TrashItem};
 use crate::components::ToastKind;
 
 /// The directory watch that stands for Trash rather than a pane.
@@ -42,16 +42,26 @@ impl Workspace {
         self.refresh_trash_state(cx);
     }
 
-    /// Reads whether Trash holds anything, and reloads the Trash page if it is open.
+    /// Reads whether Trash holds anything, and reloads the currently open Trash provider if open.
     pub(crate) fn refresh_trash_state(&mut self, cx: &mut Context<Self>) {
-        let Some(api) = self.local_api() else { return };
         if self.trash_open {
-            self.load_trash(api.clone(), cx);
+            if let Some(open_api) = self
+                .trash_provider
+                .clone()
+                .filter(|api| api.capabilities().trash)
+                .or_else(|| self.local_api())
+            {
+                self.load_trash(open_api, cx);
+            }
         }
+        let Some(local_api) = self.local_api() else { return };
         cx.spawn(async move |this, cx| {
-            let full = cx.background_executor().spawn(async move { api.trash_has_items() }).await;
+            let full = cx.background_executor().spawn(async move { local_api.trash_has_items() }).await;
             this.update(cx, |this, cx| {
-                if this.trash_full != full {
+                // Only apply the local Trash indicator when Trash is closed or viewing local Trash.
+                let viewing_remote = this.trash_open
+                    && this.trash_provider.as_ref().is_some_and(|provider| !provider.is_local());
+                if !viewing_remote && this.trash_full != full {
                     this.trash_full = full;
                     cx.notify();
                 }
@@ -96,7 +106,7 @@ impl Workspace {
     pub(crate) fn open_trash(&mut self, cx: &mut Context<Self>) {
         let api = self.active_api();
         if !api.capabilities().trash {
-            self.report(Err("Trash is available only for local storage".into()), cx);
+            self.report(Err("Trash is available only for local storage and BoxBox servers".into()), cx);
             return;
         }
         self.trash_open = true;
@@ -127,6 +137,28 @@ impl Workspace {
                 }
                 this.operation_status = super::operations::OperationStatus::Idle;
                 match (failures.first(), items.as_slice()) {
+                    (Some(error), [item]) if !api.is_local() && error.to_lowercase().contains("exists") => {
+                        let keep_api = api.clone();
+                        let replace_api = api.clone();
+                        let keep_item = item.clone();
+                        let replace_item = item.clone();
+                        let confirm = Confirm::new(
+                            "Item already exists",
+                            format!(
+                                "An item already exists at “{}”. Choose Keep both to restore alongside it, or Replace existing to overwrite.",
+                                item.original_path
+                            ),
+                            "Keep both",
+                            move |this, cx| {
+                                this.restore_remote_trash_conflict(keep_api, keep_item, RemoteTrashRestoreConflict::KeepBoth, cx);
+                            },
+                        )
+                        .safe()
+                        .secondary("Replace existing", move |this, cx| {
+                            this.restore_remote_trash_conflict(replace_api, replace_item, RemoteTrashRestoreConflict::Replace, cx);
+                        });
+                        this.ask(confirm, cx);
+                    }
                     (Some(error), [item]) => this.report(Err(format!("Could not restore “{}”: {error}", item.name)), cx),
                     (Some(error), _) => this.report(Err(format!("Could not restore {} of {} items: {error}", failures.len(), items.len())), cx),
                     (None, [item]) => {
@@ -142,6 +174,44 @@ impl Workspace {
                 this.refresh_trash_state(cx);
                 this.load_trash(api.clone(), cx);
                 this.refresh_provider(api.clone(), cx);
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Restores a single remote Trash item with an explicit conflict strategy (`KeepBoth` or `Replace`).
+    fn restore_remote_trash_conflict(
+        &mut self,
+        api: Arc<Api>,
+        item: TrashItem,
+        conflict: RemoteTrashRestoreConflict,
+        cx: &mut Context<Self>,
+    ) {
+        if self.operation_status.is_busy() {
+            return;
+        }
+        let token = self.begin_operation("Restoring from Trash");
+        let request_api = api.clone();
+        let id = item.id.clone();
+        let name = item.name.clone();
+        cx.spawn(async move |this, cx| {
+            let result = cx
+                .background_executor()
+                .spawn(async move { request_api.restore_trash_with_conflict(&id, conflict) })
+                .await;
+            this.update(cx, |this, cx| {
+                if this.mutation_generation != token {
+                    return;
+                }
+                this.operation_status = super::operations::OperationStatus::Idle;
+                match result {
+                    Ok(()) => this.notify(ToastKind::Success, format!("Restored “{name}”"), cx),
+                    Err(error) => this.report(Err(format!("Could not restore “{name}”: {error:#}")), cx),
+                }
+                this.refresh_trash_state(cx);
+                this.load_trash(api.clone(), cx);
+                this.refresh_provider(api, cx);
             })
             .ok();
         })
@@ -192,7 +262,7 @@ impl Workspace {
 
     /// Asks, then deletes everything in Trash.
     pub(crate) fn empty_trash(&mut self, cx: &mut Context<Self>) {
-        let Some(api) = self.local_api() else { return };
+        let Some(api) = self.trash_provider.clone().filter(|api| api.capabilities().trash).or_else(|| self.local_api()) else { return };
         let count = match &self.trash {
             Load::Loaded(items) if self.trash_open => Some(items.len()),
             _ => None,

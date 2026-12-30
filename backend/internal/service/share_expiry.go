@@ -273,6 +273,12 @@ func (s *shareService) planExpiredFile(record shareRecord, reaches []shareReach,
 		plan.kept = err
 		return plan
 	}
+	if s.authz != nil {
+		if err := s.authz.CheckPath(context.Background(), record.CreatedBy, shareVirtualPath(record), entry, ActionDelete); err != nil {
+			plan.kept = ErrPermissionDenied
+			return plan
+		}
+	}
 	root, err := s.expiry.fs.EvalSymlinks(mount.Path)
 	if err != nil {
 		plan.kept = err

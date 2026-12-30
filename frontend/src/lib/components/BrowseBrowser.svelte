@@ -4,9 +4,9 @@
 	 */
 	import { flushSync, onMount, untrack, type Snippet } from 'svelte';
 	import { createDropZone } from '#lib/browse/dropZone.svelte.js';
-	import { useFileDrop, type DropQuestion } from '#lib/browse/fileDrop.js';
+	import type { DropQuestion } from '#lib/browse/fileDrop.js';
+	import type { FileDropHandler } from '#lib/browse/fileDrag.js';
 	import { browseRequests } from '#lib/browse/requests.svelte.js';
-	import { watchDesktopDirectory } from '#lib/browse/desktopWatch.js';
 	import { isNativePath } from '#lib/api/desktop.js';
 	import type { BrowsePaneState } from '#lib/browse/pane.svelte.js';
 	import type { RemoteCatalogSnapshot } from '#lib/browse/catalog.js';
@@ -17,7 +17,8 @@
 	import StatusBar from '#lib/components/StatusBar.svelte';
 	import LoadError from '#lib/components/LoadError.svelte';
 	import Notifications from '#lib/components/Notifications.svelte';
-	import Button from '#lib/components/ui/Button.svelte';
+	import { shelfStore } from '#lib/stores/shelf.svelte.js';
+	import { isLocalDesktop } from '#lib/api/desktop.js';
 	import { settingsStore } from '#lib/stores/settings.svelte.js';
 	import { uploadQueue } from '#lib/stores/uploadQueue.svelte.js';
 	import { jobsStore } from '#lib/stores/jobs.svelte.js';
@@ -73,7 +74,23 @@
 	const actions = $derived(files.controller);
 	const uploads = useBrowseUploads(location, data);
 	let dropQuestion = $state<DropQuestion | null>(null);
-	const dropHandler = useFileDrop(data, files.paste, (question) => (dropQuestion = question));
+	let loadedDropHandler: FileDropHandler | null = null;
+	let loadingDropHandler = false;
+	function ensureDropHandler() {
+		if (loadedDropHandler || loadingDropHandler) return;
+		loadingDropHandler = true;
+		void import('#lib/browse/fileDrop.js')
+			.then(({ useFileDrop }) => {
+				loadedDropHandler = useFileDrop(data, files.paste, (q) => (dropQuestion = q));
+			})
+			.finally(() => (loadingDropHandler = false));
+	}
+	const dropHandler: FileDropHandler = {
+		over: (event, dest) =>
+			loadedDropHandler ? loadedDropHandler.over(event, dest) : (ensureDropHandler(), false),
+		drop: (event, dest) =>
+			loadedDropHandler ? loadedDropHandler.drop(event, dest) : ensureDropHandler()
+	};
 	// A drag held on a folder, a crumb or a place opens it, so a drop can go deeper.
 	const drop = createDropZone(
 		() => dropHandler,
@@ -83,8 +100,10 @@
 	);
 	const settings = $derived(settingsStore.current);
 	const inRecent = $derived(location.place.kind === 'recent');
+	const inSharedWithMe = $derived(location.place.kind === 'shared-with-me');
+	const inServerTrash = $derived(location.place.kind === 'trash');
 	let settingsOpen = $state(false);
-	let settingsSection = $state<'general' | 'connections'>('general');
+	let settingsSection = $state<'general' | 'connections' | 'account'>('general');
 	let sidebarOpen = $state(false);
 	let toolbar: Toolbar | undefined;
 	function handleAdd(action: AddAction) {
@@ -143,10 +162,16 @@
 	const selectedBytes = $derived(selectedFileBytes(data.displayItems, selection.paths));
 	$effect(() => {
 		const path = location.path;
-		if (paneState && path && isNativePath(path))
-			return watchDesktopDirectory(path, () => {
-				data.reload();
-			});
+		if (!paneState || !path || !isNativePath(path)) return;
+		let active = true;
+		let stop: (() => void) | undefined;
+		void import('#lib/browse/desktopWatch.js').then(({ watchDesktopDirectory }) => {
+			if (active) stop = watchDesktopDirectory(path, () => data.reload());
+		});
+		return () => {
+			active = false;
+			stop?.();
+		};
 	});
 	// Uploads keep running without their panel, so closing the error only hides the message.
 	let uploadErrorDismissed = $state(false);
@@ -389,7 +414,13 @@
 	extraActions?: Snippet,
 	refresh: () => void = () => void refreshAll(),
 	refreshDisabled = false,
-	pageTitle: string | null = inRecent ? 'Recent' : null
+	pageTitle: string | null = inRecent
+		? 'Recent'
+		: inSharedWithMe
+			? 'Shared with me'
+			: inServerTrash
+				? 'Trash'
+				: null
 )}
 	<Toolbar
 		bind:this={toolbar}
@@ -414,6 +445,10 @@
 		detailsOpen={settings.detailsPanel}
 		onSettings={() => {
 			settingsSection = 'general';
+			settingsOpen = true;
+		}}
+		onProfile={() => {
+			settingsSection = 'account';
 			settingsOpen = true;
 		}}
 		onToggleSidebar={() => (onToggleSidebar ? onToggleSidebar() : (sidebarOpen = !sidebarOpen))}
@@ -472,6 +507,8 @@
 	class="browse-shell flex h-full min-h-0 w-full overflow-hidden bg-surface-primary"
 	onpointerdown={onFocus}
 	onfocusin={onFocus}
+	ondragenter={ensureDropHandler}
+	ondragstart={ensureDropHandler}
 	role="region"
 	aria-label="File browser pane"
 >
@@ -480,6 +517,12 @@
 			currentPath={location.path}
 			recentActive={inRecent}
 			onRecent={'openRecent' in location ? location.openRecent : undefined}
+			sharedWithMeActive={inSharedWithMe}
+			onSharedWithMe={!isLocalDesktop() && 'openSharedWithMe' in location
+				? location.openSharedWithMe
+				: undefined}
+			trashActive={inServerTrash}
+			onTrash={!isLocalDesktop() && 'openTrash' in location ? location.openTrash : undefined}
 			roots={data.roots}
 			onNavigate={location.navigate}
 			{onFolderHover}
@@ -536,19 +579,35 @@
 							toolbar={browserToolbar}
 							selectionCheckboxes={settings.selectionCheckboxes}
 						/>{/await}
+				{:else if inSharedWithMe}
+					{#await import('#lib/components/SharedWithMeView.svelte') then { default: SharedWithMeView }}
+						<SharedWithMeView onOpenFolder={(path) => location.navigate(path)} />
+					{:catch}
+						<LoadError label="Shared with me" inline />
+					{/await}
+				{:else if inServerTrash}
+					{#await import('#lib/components/ServerTrashView.svelte') then { default: ServerTrashView }}
+						<ServerTrashView />
+					{:catch}
+						<LoadError label="Trash" inline />
+					{/await}
 				{:else if data.isDeploymentRoot && data.deploymentError}
 					<div class="space-y-3 p-6 text-sm text-text-secondary">
 						<p>
 							{data.deploymentError}
 						</p>
-						<Button
+						<button
+							type="button"
+							class="app-button"
+							data-variant="primary"
+							data-size="md"
 							onclick={() => {
 								settingsSection = 'connections';
 								settingsOpen = true;
 							}}
 						>
 							Open Connections
-						</Button>
+						</button>
 					</div>
 				{:else if data.isAtRoot}
 					<!-- The drives page loads alongside the drive list, so folder pages never download it. -->
@@ -632,7 +691,7 @@
 	</div>
 </div>
 
-{#if (actions?.previewFile && focused) || hasOpenDialog || actions?.openWithFile || actions?.customizeFolder || actions?.shareItem || dropQuestion || placeMenu || historyMenu || shortcutsOpen || patternOpen || settingsOpen || hover.cards?.shown}
+{#if (actions?.previewFile && focused) || hasOpenDialog || actions?.permanentDeleteDialog.open || actions?.openWithFile || actions?.customizeFolder || actions?.shareItem || (focused && shelfStore.open) || dropQuestion || placeMenu || historyMenu || shortcutsOpen || patternOpen || settingsOpen || hover.cards?.shown}
 	{#await import('./BrowseOverlays.svelte') then { default: BrowseOverlays }}
 		<BrowseOverlays
 			{actions}
@@ -698,7 +757,15 @@
 				class="pointer-events-auto flex items-center gap-3 rounded-lg border border-border-primary bg-surface-secondary py-2 pr-2 pl-4 text-[13px] shadow-lg"
 			>
 				<span class="min-w-0 flex-1 text-text-primary">{data.fileListError}</span>
-				<Button variant="secondary" size="sm" onclick={data.reload}>Retry</Button>
+				<button
+					type="button"
+					class="app-button"
+					data-variant="secondary"
+					data-size="sm"
+					onclick={data.reload}
+				>
+					Retry
+				</button>
 			</div>
 		{/if}
 		{#if uploadQueue.store?.hasUploads}

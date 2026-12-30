@@ -646,10 +646,10 @@ impl Run<'_> {
         match job.mode {
             Mode::Copy => copy()?,
             // Across providers a move is a copy, then the original goes: to
-            // Trash where there is one, else for good, and only while it is
-            // still the item or version read. A copy into Google Drive is done
-            // only once Drive confirmed its size and MD5.
-            Mode::Move => move_by_copy(source, item, copy, || match source.capabilities().trash {
+            // local Trash when leaving this computer, else via version-checked
+            // delete while it is still the item or version read. A copy into
+            // Google Drive is done only once Drive confirmed its size and MD5.
+            Mode::Move => move_by_copy(source, item, copy, || match source.is_local() && source.capabilities().trash {
                 true => source.move_to_trash(&item.path).map(drop).with_context(|| format!("cannot move {} to Trash", item.name)),
                 false => source.delete_original(&item.path, read.as_ref()).with_context(|| format!("cannot delete {}", item.name)),
             })?,
