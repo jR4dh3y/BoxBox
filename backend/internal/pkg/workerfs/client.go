@@ -32,7 +32,10 @@ type Client struct {
 	current *session
 }
 
-var _ filesystem.FS = (*Client)(nil)
+var (
+	_ filesystem.FS       = (*Client)(nil)
+	_ filesystem.Watching = (*Client)(nil)
+)
 
 func NewClient(dial Dialer, idle time.Duration) *Client {
 	return &Client{dial: dial, idle: idle}
@@ -398,6 +401,18 @@ func (c *Client) ReadFile(name string) ([]byte, error) {
 func (c *Client) FreeSpace(path string) (uint64, error) {
 	reply, _, err := c.call(request{Op: opFreeSpace, Path: rawString(path)})
 	return reply.Free, err
+}
+
+// AddWatch sends the inotify instance to the worker, which adds the watch as
+// its account; the events still arrive on this process's copy.
+func (c *Client) AddWatch(inotify *os.File, dir string, mask uint32) (int, error) {
+	reply, _, err := c.callWithFile(request{Op: opAddWatch, Path: rawString(dir), Flag: int(mask)}, inotify)
+	return int(reply.Number), err
+}
+
+func (c *Client) FilesystemType(path string) (int64, error) {
+	reply, _, err := c.call(request{Op: opFilesystemType, Path: rawString(path)})
+	return reply.Number, err
 }
 
 func fileInfos(infos []wireInfo) []fs.FileInfo {

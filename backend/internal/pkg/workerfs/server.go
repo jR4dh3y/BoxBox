@@ -161,6 +161,26 @@ func handle(fsys filesystem.FS, payload []byte, sent *os.File) (response, *os.Fi
 			return fail(err), nil
 		}
 		return response{Free: free}, nil
+	case opAddWatch:
+		watching, ok := fsys.(filesystem.Watching)
+		if !ok || sent == nil {
+			return fail(errors.ErrUnsupported), nil
+		}
+		wd, err := watching.AddWatch(sent, path, uint32(req.Flag))
+		if err != nil {
+			return fail(err), nil
+		}
+		return response{Number: int64(wd)}, nil
+	case opFilesystemType:
+		watching, ok := fsys.(filesystem.Watching)
+		if !ok {
+			return fail(errors.ErrUnsupported), nil
+		}
+		kind, err := watching.FilesystemType(path)
+		if err != nil {
+			return fail(err), nil
+		}
+		return response{Number: kind}, nil
 	}
 	return fail(fmt.Errorf("workerfs: unknown operation %q", req.Op)), nil
 }

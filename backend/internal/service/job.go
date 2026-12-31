@@ -88,6 +88,7 @@ type jobService struct {
 	answerTimeout time.Duration
 	asking        *askingLimit
 	archiveTemps  *ArchiveTemps
+	changes       FileChanges
 }
 
 // JobServiceConfig holds configuration for the job service
@@ -102,6 +103,8 @@ type JobServiceConfig struct {
 	Identity *Identity
 	// ArchiveTemps is where compress jobs record their unfinished archives; nil gives the service its own.
 	ArchiveTemps *ArchiveTemps
+	// Changes hears of the paths each finished job touched; nil when nothing listens.
+	Changes FileChanges
 }
 
 // NewJobService creates a new job service
@@ -133,6 +136,7 @@ func NewJobService(fsys filesystem.FS, hub *websocket.Hub, cfg JobServiceConfig)
 		answerTimeout: config.JobAnswerTimeout,
 		asking:        newAskingLimit(askingJobsPerOwner, askingJobsInAll),
 		archiveTemps:  archiveTemps,
+		changes:       cfg.Changes,
 	}
 }
 
@@ -565,6 +569,10 @@ func (s *jobService) execute(ctx context.Context, job *model.Job) {
 		return
 	}
 
+	if s.changes != nil {
+		// A partial copy or move changed files too, so even failed jobs report.
+		s.changes.Changed(append([]string{job.SourcePath, job.DestPath}, job.SourcePaths...)...)
+	}
 	s.updateAndBroadcast(job, func(job *model.Job) bool {
 		// Cancelled, or failed by an unanswered question.
 		if job.State.IsTerminal() {

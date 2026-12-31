@@ -1,0 +1,698 @@
+package service
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"regexp"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/rs/zerolog/log"
+
+	"github.com/jR4dh3y/BoxBox/backend/internal/catalog"
+	"github.com/jR4dh3y/BoxBox/backend/internal/catalog/extract"
+	"github.com/jR4dh3y/BoxBox/backend/internal/catalog/models"
+	"github.com/jR4dh3y/BoxBox/backend/internal/model"
+	"github.com/jR4dh3y/BoxBox/backend/internal/pkg/fileutil"
+)
+
+// processing sends what owners consented to, folder by folder, to the chosen
+// processor, within the monthly budget. With the processor off it does
+// nothing and makes no requests.
+type processing struct {
+	c *CatalogService
+
+	mu      sync.Mutex
+	loaded  bool
+	cfg     models.Config
+	limit   model.ProcessingLimit
+	paused  bool
+	source  model.ConfigSource
+	client  models.Client
+	state   model.ProcessingState
+	consent map[int64][]catalog.DataKind
+	queries map[string]cachedQuery
+	// documents and photos are the search model's vectors for a few phrases,
+	// used to tell scans and screenshots from photos without reading every image.
+	documents, photos [][]float32
+
+	wakeup chan struct{}
+	sample mediaSampler
+}
+
+type cachedQuery struct {
+	vector []float32
+	at     time.Time
+}
+
+func newProcessing(c *CatalogService) *processing {
+	return &processing{c: c, wakeup: make(chan struct{}, 1), sample: newMediaSampler(), queries: map[string]cachedQuery{}}
+}
+
+// load reads the effective settings: the configuration file and environment
+// win over what Settings saved.
+func (p *processing) load(ctx context.Context) error {
+	saved, err := p.c.store.Processing(ctx)
+	if err != nil {
+		return err
+	}
+	override := p.c.cfg.Processing
+	cfg := models.Config{Provider: saved.Provider, Endpoint: saved.Endpoint, EmbedModel: saved.EmbedModel, ReadModel: saved.ReadModel, APIKey: override.APIKey}
+	limit := model.ProcessingLimit{Requests: saved.MonthlyRequests, Tokens: saved.MonthlyTokens}
+	if override.Source != "" {
+		cfg = models.Config{Provider: catalog.Provider(override.Provider), Endpoint: override.Endpoint, EmbedModel: override.EmbedModel, ReadModel: override.ReadModel, APIKey: override.APIKey}
+		limit = model.ProcessingLimit{Requests: override.MonthlyRequests, Tokens: override.MonthlyTokens}
+	}
+	if cfg.Provider == "" {
+		cfg.Provider = catalog.ProviderOff
+	}
+	consent := map[int64][]catalog.DataKind{}
+	if key := cfg.Key(); key != "" {
+		if consent, err = p.c.store.Consent(ctx, key); err != nil {
+			return err
+		}
+	}
+	var client models.Client
+	state := model.ProcessingState{Kind: model.ProcessingOff}
+	if cfg.Provider != catalog.ProviderOff {
+		switch err := cfg.Validate(); {
+		case errors.Is(err, models.ErrNoKey):
+			state = model.ProcessingState{Kind: model.ProcessingKeyMissing}
+		case err != nil:
+			state = model.ProcessingState{Kind: model.ProcessingUnreachable, Reason: err.Error()}
+		default:
+			client = models.New(cfg, p.c.cfg.Transport)
+			state = model.ProcessingState{Kind: model.ProcessingIdle}
+		}
+	}
+	p.mu.Lock()
+	changedModel := p.cfg.VectorModel() != cfg.VectorModel()
+	p.loaded, p.cfg, p.limit, p.paused, p.source, p.client, p.state, p.consent = true, cfg, limit, saved.Paused, override.Source, client, state, consent
+	if changedModel {
+		p.documents, p.photos, p.queries = nil, nil, map[string]cachedQuery{}
+	}
+	p.mu.Unlock()
+	return nil
+}
+
+func (p *processing) ensureLoaded() {
+	p.mu.Lock()
+	loaded := p.loaded
+	p.mu.Unlock()
+	if !loaded {
+		if err := p.load(context.Background()); err != nil {
+			log.Warn().Err(err).Msg("Could not read processing settings")
+		}
+	}
+}
+
+// key names where data goes now, or "" when processing is off.
+func (p *processing) key() string {
+	p.ensureLoaded()
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.cfg.Key()
+}
+
+func (p *processing) wake() {
+	select {
+	case p.wakeup <- struct{}{}:
+	default:
+	}
+}
+
+func (p *processing) kinds(folder int64) []catalog.DataKind {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.client == nil {
+		return nil
+	}
+	return p.consent[folder]
+}
+
+func has(kinds []catalog.DataKind, kind catalog.DataKind) bool {
+	for _, k := range kinds {
+		if k == kind {
+			return true
+		}
+	}
+	return false
+}
+
+var scanName = regexp.MustCompile(`(?i)(scan|screenshot|screen shot|receipt|invoice|document|letter|bill|statement|page|whiteboard|slide)`)
+
+// doneFor records which processor and model did a task, so changing either
+// does the work again while a restart does not.
+func (p *processing) doneFor(task catalog.Task) string {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if task == catalog.TaskEmbed {
+		return p.cfg.Key() + "|" + p.cfg.Defaults().EmbedModel
+	}
+	return p.cfg.Key() + "|" + p.cfg.Defaults().ReadModel
+}
+
+// consider queues what a newly read file may be sent for.
+func (p *processing) consider(row catalog.Row, result extract.Result) {
+	p.ensureLoaded()
+	kinds := p.kinds(row.Folder)
+	if len(kinds) == 0 || row.Hidden || row.InsideHidden {
+		return
+	}
+	embed, read := false, false
+	switch row.Kind {
+	case catalog.KindImage:
+		embed = has(kinds, catalog.SendPhotos)
+		read = has(kinds, catalog.SendScans) && scanName.MatchString(row.Name)
+	case catalog.KindVideo:
+		embed = has(kinds, catalog.SendVideo)
+		read = embed
+	case catalog.KindAudio:
+		embed = has(kinds, catalog.SendAudio)
+		read = embed
+	case catalog.KindPDF:
+		embed = has(kinds, catalog.SendText) && len(result.Parts) > 0
+		read = has(kinds, catalog.SendScans) && len(result.Scanned) > 0 && p.readsPDFs()
+	default:
+		embed = has(kinds, catalog.SendText) && len(result.Parts) > 0
+	}
+	ctx := p.c.ctx
+	if read {
+		_ = p.c.store.Queue(ctx, catalog.TaskRead, []int64{row.ID}, p.doneFor(catalog.TaskRead))
+	}
+	if embed {
+		_ = p.c.store.Queue(ctx, catalog.TaskEmbed, []int64{row.ID}, p.doneFor(catalog.TaskEmbed))
+	}
+	if read || embed {
+		p.wake()
+	}
+}
+
+// readsPDFs reports whether the processor reads scanned PDF pages: the
+// Gemini API takes a PDF whole. Model servers take images, and BoxBox does
+// not render PDF pages.
+func (p *processing) readsPDFs() bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.cfg.Provider == catalog.ProviderGemini
+}
+
+// consentChanged queues a folder's files again for what it may now send.
+func (p *processing) consentChanged(folder int64) {
+	if err := p.load(p.c.ctx); err != nil {
+		log.Warn().Err(err).Msg("Could not read processing settings")
+		return
+	}
+	go p.replan(folder)
+}
+
+func (p *processing) replan(folder int64) {
+	ctx := p.c.ctx
+	var after int64
+	for ctx.Err() == nil {
+		rows, err := p.c.store.FolderFiles(ctx, folder, after, 500)
+		if err != nil || len(rows) == 0 {
+			break
+		}
+		for _, row := range rows {
+			after = row.ID
+			parts, _ := p.c.store.Parts(ctx, row.ID)
+			result := extract.Result{Details: row.Details}
+			for _, part := range parts {
+				if part.Source != catalog.SourceOCR && part.Source != catalog.SourceSpeech {
+					result.Parts = append(result.Parts, part)
+				}
+			}
+			if row.Kind == catalog.KindPDF && len(result.Parts) == 0 {
+				result.Scanned = []int{1}
+			}
+			p.consider(row, result)
+		}
+	}
+	p.c.statusChanged()
+}
+
+// budget reports whether this month's limit leaves room for another request.
+func (p *processing) budget(ctx context.Context) (bool, error) {
+	p.mu.Lock()
+	limit, key := p.limit, p.cfg.Key()
+	p.mu.Unlock()
+	if limit.Requests == 0 && limit.Tokens == 0 {
+		return true, nil
+	}
+	usage, err := p.c.store.Usage(ctx, catalog.Month(time.Now()), key)
+	if err != nil {
+		return false, err
+	}
+	return (limit.Requests == 0 || usage.Requests < limit.Requests) && (limit.Tokens == 0 || usage.Tokens < limit.Tokens), nil
+}
+
+func (p *processing) record(ctx context.Context, usage models.Usage) {
+	if usage.Requests == 0 {
+		return
+	}
+	if err := p.c.store.AddUsage(ctx, catalog.Month(time.Now()), p.key(), usage.Requests, usage.Tokens, usage.Bytes); err != nil {
+		log.Warn().Err(err).Msg("Could not record processing usage")
+	}
+}
+
+func (p *processing) setState(state model.ProcessingState) {
+	p.mu.Lock()
+	changed := p.state != state
+	p.state = state
+	p.mu.Unlock()
+	if changed {
+		p.c.statusChanged()
+	}
+}
+
+// run works through the queue whenever processing is on and allowed.
+func (p *processing) run() {
+	p.ensureLoaded()
+	ctx := p.c.ctx
+	for ctx.Err() == nil {
+		p.mu.Lock()
+		client, paused := p.client, p.paused
+		p.mu.Unlock()
+		if client == nil || paused || p.c.isPaused() {
+			if paused && client != nil {
+				p.setState(model.ProcessingState{Kind: model.ProcessingPaused})
+			}
+			p.idle(ctx, 5*time.Minute)
+			continue
+		}
+		ok, err := p.budget(ctx)
+		if err != nil || !ok {
+			p.setState(model.ProcessingState{Kind: model.ProcessingLimitHit})
+			p.idle(ctx, 10*time.Minute)
+			continue
+		}
+		task, ids := catalog.TaskRead, []int64(nil)
+		if ids, err = p.c.store.Next(ctx, catalog.TaskRead, 1); err == nil && len(ids) == 0 {
+			task = catalog.TaskEmbed
+			ids, err = p.c.store.Next(ctx, catalog.TaskEmbed, 1)
+		}
+		if err != nil || len(ids) == 0 {
+			p.setState(model.ProcessingState{Kind: model.ProcessingIdle})
+			p.idle(ctx, time.Minute)
+			continue
+		}
+		waiting, _ := p.c.store.Waiting(ctx)
+		p.setState(model.ProcessingState{Kind: model.ProcessingWorking, Waiting: waiting})
+		if err := p.perform(ctx, client, task, ids[0]); err != nil {
+			if errors.Is(err, models.ErrUnreachable) {
+				p.setState(model.ProcessingState{Kind: model.ProcessingUnreachable, Reason: err.Error()})
+				p.idle(ctx, time.Minute)
+				continue
+			}
+			log.Debug().Err(err).Int64("file", ids[0]).Str("task", string(task)).Msg("Processing failed")
+			_ = p.c.store.Finish(ctx, ids[0], task, p.doneFor(task), err)
+			continue
+		}
+		_ = p.c.store.Finish(ctx, ids[0], task, p.doneFor(task), nil)
+		p.c.changed()
+	}
+}
+
+func (p *processing) idle(ctx context.Context, d time.Duration) {
+	select {
+	case <-ctx.Done():
+	case <-p.wakeup:
+	case <-time.After(d):
+	}
+}
+
+// source opens a queued file as the account that indexes its folder, and
+// checks that consent still covers it.
+type queuedFile struct {
+	row   catalog.Row
+	kinds []catalog.DataKind
+	file  *os.File
+	info  os.FileInfo
+}
+
+var errNoConsent = errors.New("this folder no longer sends this file")
+
+func (p *processing) open(ctx context.Context, id int64) (*queuedFile, error) {
+	rows, err := p.c.store.Rows(ctx, []int64{id})
+	if err != nil || len(rows) == 0 {
+		return nil, errNoConsent
+	}
+	row := rows[0]
+	kinds := p.kinds(row.Folder)
+	f, ok := p.c.folder(row.Folder)
+	if len(kinds) == 0 || !ok || row.Hidden || row.InsideHidden {
+		return nil, errNoConsent
+	}
+	f.mu.Lock()
+	fsys, root := f.fs, f.root
+	f.mu.Unlock()
+	if fsys == nil {
+		return nil, filesystemUnavailable
+	}
+	opened, err := fsys.Open(filepath.Join(root, filepath.FromSlash(row.Rel)))
+	if err != nil {
+		return nil, err
+	}
+	file, ok := opened.(*os.File)
+	if !ok {
+		_ = opened.Close()
+		return nil, ErrThumbnailUnsupported
+	}
+	info, err := file.Stat()
+	if err != nil {
+		_ = file.Close()
+		return nil, err
+	}
+	return &queuedFile{row: row, kinds: kinds, file: file, info: info}, nil
+}
+
+var filesystemUnavailable = errors.New("the folder is unavailable")
+
+func (p *processing) perform(ctx context.Context, client models.Client, task catalog.Task, id int64) error {
+	q, err := p.open(ctx, id)
+	if err != nil {
+		if errors.Is(err, errNoConsent) {
+			return nil
+		}
+		return err
+	}
+	defer q.file.Close()
+	if task == catalog.TaskRead {
+		return p.read(ctx, client, q)
+	}
+	return p.embed(ctx, client, q)
+}
+
+const (
+	embedImageSize = 768
+	readImageSize  = 1600
+	maxFrames      = 24
+	chunkLength    = 30 * time.Second
+	maxTranscript  = 30 * time.Minute
+)
+
+// image renders a file's picture, scaled down, as a JPEG to send.
+func (p *processing) image(ctx context.Context, q *queuedFile, size int) (*models.Media, error) {
+	if _, err := q.file.Seek(0, io.SeekStart); err != nil {
+		return nil, err
+	}
+	info := fileutil.ToFileInfo(q.row.Name, q.row.Rel, q.info)
+	data, err := renderImageThumbnail(ctx, q.file, &info, size, size)
+	if err != nil {
+		return nil, err
+	}
+	return &models.Media{Mime: "image/jpeg", Data: data}, nil
+}
+
+// moments spreads up to n points across a recording of length d.
+func moments(d time.Duration, every time.Duration, n int) []time.Duration {
+	if d <= 0 {
+		return []time.Duration{0}
+	}
+	step := max(every, d/time.Duration(n))
+	var at []time.Duration
+	for t := time.Duration(0); t < d && len(at) < n; t += step {
+		at = append(at, t)
+	}
+	return at
+}
+
+func (p *processing) embed(ctx context.Context, client models.Client, q *queuedFile) error {
+	model := p.vectorModel()
+	inputs := client.Inputs()
+	var items []models.Item
+	var vectors []catalog.Vector
+	var sources []catalog.Source
+	add := func(item models.Item, v catalog.Vector) {
+		items = append(items, item)
+		vectors = append(vectors, v)
+	}
+	if has(q.kinds, catalog.SendText) || q.row.Kind == catalog.KindAudio || q.row.Kind == catalog.KindVideo || q.row.Kind == catalog.KindImage {
+		parts, err := p.c.store.Parts(ctx, q.row.ID)
+		if err != nil {
+			return err
+		}
+		for _, part := range parts {
+			// Words read from a photo or a recording go with that media's consent.
+			if part.Source != catalog.SourceOCR && part.Source != catalog.SourceSpeech && !has(q.kinds, catalog.SendText) {
+				continue
+			}
+			add(models.Item{Purpose: models.Document, Title: q.row.Name, Text: part.Body}, catalog.Vector{Source: part.Source, Page: part.Page, At: part.At})
+		}
+		sources = append(sources, catalog.SourceText, catalog.SourcePDF, catalog.SourceTags, catalog.SourceOCR, catalog.SourceSpeech)
+	}
+	switch q.row.Kind {
+	case catalog.KindImage:
+		if inputs.Image && has(q.kinds, catalog.SendPhotos) {
+			media, err := p.image(ctx, q, embedImageSize)
+			if err == nil {
+				add(models.Item{Purpose: models.Document, Media: media}, catalog.Vector{Source: catalog.SourceMedia, At: -1})
+			}
+		}
+	case catalog.KindVideo:
+		if inputs.Image && has(q.kinds, catalog.SendVideo) {
+			demuxer := mediaDemuxer(q.row.Name)
+			for _, at := range moments(q.row.Duration, 10*time.Second, maxFrames) {
+				data, err := p.sample.frame(ctx, q.file, demuxer, at, embedImageSize)
+				if err == nil && len(data) > 0 {
+					add(models.Item{Purpose: models.Document, Media: &models.Media{Mime: "image/jpeg", Data: data}}, catalog.Vector{Source: catalog.SourceMedia, At: at})
+				}
+			}
+		}
+	case catalog.KindAudio:
+		if inputs.Audio && has(q.kinds, catalog.SendAudio) {
+			demuxer := mediaDemuxer(q.row.Name)
+			for _, at := range moments(q.row.Duration, chunkLength, 10) {
+				data, err := p.sample.audio(ctx, q.file, demuxer, at, chunkLength)
+				if err == nil && len(data) > 44 {
+					add(models.Item{Purpose: models.Document, Media: &models.Media{Mime: "audio/wav", Data: data}}, catalog.Vector{Source: catalog.SourceMedia, At: at})
+				}
+			}
+		}
+	}
+	sources = append(sources, catalog.SourceMedia)
+	if len(items) == 0 {
+		return nil
+	}
+	for start := 0; start < len(items); start += 8 {
+		end := min(start+8, len(items))
+		if ok, err := p.budget(ctx); err != nil || !ok {
+			return fmt.Errorf("%w: monthly limit reached", models.ErrUnreachable)
+		}
+		values, usage, err := client.Embed(ctx, items[start:end])
+		p.record(ctx, usage)
+		if errors.Is(err, models.ErrUnsupported) {
+			// Drop what the model refused and keep the rest.
+			for i := start; i < end; i++ {
+				vectors[i].Values = nil
+			}
+			continue
+		}
+		if err != nil {
+			return err
+		}
+		for i, v := range values {
+			vectors[start+i].Values = v
+		}
+	}
+	kept := vectors[:0]
+	for _, v := range vectors {
+		if v.Values != nil {
+			kept = append(kept, v)
+		}
+	}
+	if err := p.c.store.SetVectors(ctx, q.row.ID, model, sources, kept); err != nil {
+		return err
+	}
+	// A photo that looks like a page gets read for its words.
+	if q.row.Kind == catalog.KindImage && has(q.kinds, catalog.SendScans) {
+		for _, v := range kept {
+			if v.Source == catalog.SourceMedia && p.looksLikeText(ctx, client, v.Values) {
+				_ = p.c.store.Queue(ctx, catalog.TaskRead, []int64{q.row.ID}, p.doneFor(catalog.TaskRead))
+				p.wake()
+			}
+		}
+	}
+	return nil
+}
+
+func (p *processing) vectorModel() string {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.cfg.VectorModel()
+}
+
+var (
+	textPhrases  = []string{"a scanned document page", "a screenshot of an app with text", "a receipt", "a printed letter", "a page of handwritten notes", "a slide with text"}
+	photoPhrases = []string{"a photo of people", "a landscape photo", "a photo of an animal", "a photo of food", "a photo of a city street", "a photo of a room"}
+)
+
+// looksLikeText compares an image's vector with phrases describing pages
+// and photos, so only images likely to hold words cost a reading request.
+func (p *processing) looksLikeText(ctx context.Context, client models.Client, image []float32) bool {
+	p.mu.Lock()
+	documents, photos := p.documents, p.photos
+	p.mu.Unlock()
+	if documents == nil {
+		items := make([]models.Item, 0, len(textPhrases)+len(photoPhrases))
+		for _, phrase := range append(append([]string{}, textPhrases...), photoPhrases...) {
+			items = append(items, models.Item{Purpose: models.Query, Text: phrase})
+		}
+		values, usage, err := client.Embed(ctx, items)
+		p.record(ctx, usage)
+		if err != nil || len(values) != len(items) {
+			return false
+		}
+		documents, photos = values[:len(textPhrases)], values[len(textPhrases):]
+		p.mu.Lock()
+		p.documents, p.photos = documents, photos
+		p.mu.Unlock()
+	}
+	best := func(set [][]float32) float32 {
+		top := float32(-2)
+		for _, v := range set {
+			top = max(top, cosine(image, v))
+		}
+		return top
+	}
+	return best(documents) > best(photos)
+}
+
+func cosine(a, b []float32) float32 {
+	if len(a) != len(b) {
+		return -2
+	}
+	a = catalog.Normalize(append([]float32(nil), a...))
+	b = catalog.Normalize(append([]float32(nil), b...))
+	var sum float32
+	for i := range a {
+		sum += a[i] * b[i]
+	}
+	return sum
+}
+
+func (p *processing) read(ctx context.Context, client models.Client, q *queuedFile) error {
+	var parts []catalog.Part
+	var source catalog.Source
+	switch q.row.Kind {
+	case catalog.KindImage:
+		if !has(q.kinds, catalog.SendScans) {
+			return nil
+		}
+		source = catalog.SourceOCR
+		media, err := p.image(ctx, q, readImageSize)
+		if err != nil {
+			return err
+		}
+		text, usage, err := client.ReadImage(ctx, *media)
+		p.record(ctx, usage)
+		if err != nil {
+			return err
+		}
+		if text != "" {
+			parts = append(parts, catalog.Part{Source: source, At: -1, Body: text})
+		}
+	case catalog.KindPDF:
+		if !has(q.kinds, catalog.SendScans) || q.info.Size() > 20<<20 {
+			return nil
+		}
+		source = catalog.SourceOCR
+		data, err := io.ReadAll(io.NewSectionReader(q.file, 0, q.info.Size()))
+		if err != nil {
+			return err
+		}
+		text, usage, err := client.ReadImage(ctx, models.Media{Mime: "application/pdf", Data: data})
+		p.record(ctx, usage)
+		if err != nil {
+			return err
+		}
+		if text != "" {
+			parts = append(parts, catalog.Part{Source: source, At: -1, Body: text})
+		}
+	case catalog.KindAudio, catalog.KindVideo:
+		kind := catalog.SendAudio
+		if q.row.Kind == catalog.KindVideo {
+			kind = catalog.SendVideo
+		}
+		if !has(q.kinds, kind) {
+			return nil
+		}
+		source = catalog.SourceSpeech
+		demuxer := mediaDemuxer(q.row.Name)
+		length := min(q.row.Duration, maxTranscript)
+		if length <= 0 {
+			length = chunkLength
+		}
+		for at := time.Duration(0); at < length; at += chunkLength {
+			if ok, err := p.budget(ctx); err != nil || !ok {
+				return fmt.Errorf("%w: monthly limit reached", models.ErrUnreachable)
+			}
+			wav, err := p.sample.audio(ctx, q.file, demuxer, at, chunkLength)
+			if err != nil || len(wav) <= 44 {
+				break
+			}
+			text, usage, err := client.Transcribe(ctx, wav)
+			p.record(ctx, usage)
+			if errors.Is(err, models.ErrUnsupported) {
+				return nil
+			}
+			if err != nil {
+				return err
+			}
+			if text = strings.TrimSpace(text); text != "" {
+				parts = append(parts, catalog.Part{Source: source, At: at, Body: text})
+			}
+		}
+	default:
+		return nil
+	}
+	if err := p.c.store.AddParts(ctx, q.row.ID, []catalog.Source{source}, parts); err != nil {
+		return err
+	}
+	if len(parts) > 0 {
+		_ = p.c.store.Queue(ctx, catalog.TaskEmbed, []int64{q.row.ID}, "")
+		p.wake()
+	}
+	return nil
+}
+
+// embedQuery turns a search into a vector, caching recent searches.
+func (p *processing) embedQuery(ctx context.Context, text string) ([]float32, model.MeaningState) {
+	p.ensureLoaded()
+	p.mu.Lock()
+	client, paused := p.client, p.paused
+	cached, hit := p.queries[text]
+	p.mu.Unlock()
+	if client == nil {
+		return nil, model.MeaningOff
+	}
+	if hit && time.Since(cached.at) < 10*time.Minute {
+		return cached.vector, model.MeaningOn
+	}
+	if paused {
+		return nil, model.MeaningOff
+	}
+	if ok, err := p.budget(ctx); err != nil || !ok {
+		return nil, model.MeaningLimit
+	}
+	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	defer cancel()
+	values, usage, err := client.Embed(ctx, []models.Item{{Purpose: models.Query, Text: text}})
+	p.record(ctx, usage)
+	if err != nil || len(values) != 1 {
+		return nil, model.MeaningUnavailable
+	}
+	p.mu.Lock()
+	if len(p.queries) > 256 {
+		p.queries = map[string]cachedQuery{}
+	}
+	p.queries[text] = cachedQuery{vector: values[0], at: time.Now()}
+	p.mu.Unlock()
+	return values[0], model.MeaningOn
+}

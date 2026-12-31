@@ -1,0 +1,418 @@
+package service
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"hash/fnv"
+	"image"
+	"image/jpeg"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/jR4dh3y/BoxBox/backend/internal/catalog"
+	"github.com/jR4dh3y/BoxBox/backend/internal/model"
+	"github.com/jR4dh3y/BoxBox/backend/internal/pkg/authcontext"
+	"github.com/jR4dh3y/BoxBox/backend/internal/pkg/filesystem"
+)
+
+// grants is an Authorizer where one owner sees everything and members see
+// their granted virtual folders.
+type grants struct {
+	owner string
+	roots map[string][]string
+}
+
+func (g grants) IsOwner(u string) bool { return u == g.owner }
+func (g grants) CanSeePath(u, p string) bool {
+	if u == g.owner {
+		return true
+	}
+	for _, r := range g.roots[u] {
+		if p == r || strings.HasPrefix(p, r+"/") {
+			return true
+		}
+	}
+	return false
+}
+func (g grants) CheckPath(_ context.Context, u, p, _ string, _ AccessAction) error {
+	if g.CanSeePath(u, p) {
+		return nil
+	}
+	return ErrPermissionDenied
+}
+func (g grants) FilterMounts(_ string, all []model.MountPoint) []model.MountPoint { return all }
+func (g grants) EffectiveCapabilities(u, p string, _ bool) (model.GrantCapabilities, bool) {
+	return model.GrantCapabilities{View: true, Download: true}, g.CanSeePath(u, p)
+}
+func (g grants) VisibleRoots(u string) (bool, []string) {
+	if u == g.owner {
+		return true, nil
+	}
+	return false, g.roots[u]
+}
+
+func eventually(t *testing.T, what string, check func() bool) {
+	t.Helper()
+	deadline := time.Now().Add(15 * time.Second)
+	for time.Now().Before(deadline) {
+		if check() {
+			return
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	t.Fatalf("timed out waiting for %s", what)
+}
+
+type countingTransport struct{ calls atomic.Int64 }
+
+func (c *countingTransport) RoundTrip(*http.Request) (*http.Response, error) {
+	c.calls.Add(1)
+	return nil, os.ErrPermission
+}
+
+type catalogFixture struct {
+	t       *testing.T
+	home    string
+	catalog *CatalogService
+	authz   grants
+	fs      filesystem.FS
+}
+
+func writeFile(t *testing.T, path string, data []byte, mod time.Time) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, data, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if !mod.IsZero() {
+		if err := os.Chtimes(path, mod, mod); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+func newCatalogFixture(t *testing.T, transport http.RoundTripper) *catalogFixture {
+	t.Helper()
+	root := t.TempDir()
+	home := filepath.Join(root, "home")
+	var picture bytes.Buffer
+	if err := jpeg.Encode(&picture, image.NewGray(image.Rect(0, 0, 32, 24)), nil); err != nil {
+		t.Fatal(err)
+	}
+	december := time.Date(2026, 12, 26, 14, 0, 0, 0, time.Local)
+	writeFile(t, filepath.Join(home, "Pictures", "Lisbon", "IMG_2041.jpg"), picture.Bytes(), december)
+	writeFile(t, filepath.Join(home, "Documents", "notes.md"), []byte("Buy a 24 h ticket for tram 28 at the kiosk."), time.Time{})
+	writeFile(t, filepath.Join(home, ".cache", "noise.txt"), []byte("tram"), time.Time{})
+	mounts := []model.MountPoint{{Name: "home", Path: home, Kind: model.MountKindDrive}, {Name: "pictures", Path: filepath.Join(home, "Pictures"), Kind: model.MountKindPlace}}
+	fsys := filesystem.NewOsFS()
+	authz := grants{owner: "mira", roots: map[string][]string{"sam": {"pictures"}}}
+	c, err := NewCatalogService(CatalogConfig{
+		DataDir:    filepath.Join(root, "data"),
+		Mounts:     func() []model.MountPoint { return mounts },
+		Authorizer: authz,
+		RequireOwner: func(u string) error {
+			if u != "mira" {
+				return ErrOwnerRequired
+			}
+			return nil
+		},
+		Files:     func(string) (filesystem.FS, error) { return fsys, nil },
+		PollEvery: time.Hour,
+		Transport: transport,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	if err := c.Start(ctx); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		cancel()
+		c.Stop()
+	})
+	return &catalogFixture{t: t, home: home, catalog: c, authz: authz, fs: fsys}
+}
+
+func (f *catalogFixture) ready() {
+	f.t.Helper()
+	eventually(f.t, "the folder to be indexed and read", func() bool {
+		status, err := f.catalog.Status(context.Background(), "mira")
+		if err != nil || len(status.Folders) == 0 {
+			return false
+		}
+		for _, folder := range status.Folders {
+			if folder.State.Kind != model.FolderReady || folder.Pending > 0 {
+				return false
+			}
+		}
+		return true
+	})
+}
+
+func (f *catalogFixture) search(user, path, query string) *SearchOutcome {
+	f.t.Helper()
+	svc := NewSearchService(f.fs, SearchServiceConfig{Mounts: f.catalog.cfg.Mounts, Authorizer: f.authz, Catalog: f.catalog})
+	outcome, err := svc.Find(authcontext.WithUsername(context.Background(), user), path, query)
+	if err != nil {
+		f.t.Fatalf("search %q as %s: %v", query, user, err)
+	}
+	return outcome
+}
+
+func find(outcome *SearchOutcome, path string) *model.SearchResult {
+	for i := range outcome.Results {
+		if outcome.Results[i].Path == path {
+			return &outcome.Results[i]
+		}
+	}
+	return nil
+}
+
+func TestCatalogSearchesFollowsChangesAndChecksAccessAsTheSearcher(t *testing.T) {
+	transport := &countingTransport{}
+	f := newCatalogFixture(t, transport)
+	ctx := context.Background()
+	if _, err := f.catalog.AddFolder(ctx, "sam", "home", true); err == nil {
+		t.Fatal("a member added an indexed folder")
+	}
+	if _, err := f.catalog.AddFolder(ctx, "mira", "home", true); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.catalog.AddFolder(ctx, "mira", "pictures", true); err == nil {
+		t.Fatal("a folder inside an indexed folder was added again")
+	}
+	f.ready()
+
+	// Words inside a file match, with the matching passage marked.
+	words := f.search("mira", "home", "tram kiosk")
+	if words.Coverage != model.CoverageCatalog {
+		t.Fatalf("coverage %s", words.Coverage)
+	}
+	notes := find(words, "home/Documents/notes.md")
+	if notes == nil || notes.Match.Kind != model.MatchText {
+		t.Fatalf("text match: %+v", words.Results)
+	}
+	marked := ""
+	for _, part := range notes.Match.Snippet {
+		if part.Match {
+			marked += part.Text + " "
+		}
+	}
+	if marked != "tram kiosk " {
+		t.Fatalf("snippet marks %q", marked)
+	}
+	// The default exclusions keep caches out.
+	if find(words, "home/.cache/noise.txt") != nil {
+		t.Fatal("an excluded folder was indexed")
+	}
+
+	// A member granted the Pictures place sees the photo under that place.
+	theirs := f.search("sam", "pictures", "IMG 2041")
+	if find(theirs, "pictures/Lisbon/IMG_2041.jpg") == nil || find(theirs, "home/Pictures/Lisbon/IMG_2041.jpg") != nil {
+		t.Fatalf("member results: %+v", theirs.Results)
+	}
+	page, err := f.catalog.Query(ctx, f.fs, "sam", catalog.Query{Kinds: []catalog.Kind{catalog.KindImage, catalog.KindText}}, "", 50)
+	if err != nil || len(page.Items) != 1 || page.Items[0].Path != "pictures/Lisbon/IMG_2041.jpg" || !strings.HasPrefix(page.Items[0].Date, "2026-12-26") {
+		t.Fatalf("member gallery: %v %+v", err, page.Items)
+	}
+
+	// Changes made outside BoxBox arrive through the watch.
+	writeFile(t, filepath.Join(f.home, "Documents", "carris.txt"), []byte("tram 28 single ticket"), time.Time{})
+	eventually(t, "a new file to be found", func() bool {
+		return find(f.search("mira", "home", "single ticket"), "home/Documents/carris.txt") != nil
+	})
+
+	// A collection follows a file renamed outside BoxBox.
+	picked, err := f.catalog.CreateCollection(ctx, f.fs, "mira", "Trip", []string{"home/Documents/notes.md"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(filepath.Join(f.home, "Documents", "notes.md"), filepath.Join(f.home, "Documents", "trip-notes.md")); err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, "the collection to follow the rename", func() bool {
+		_, items, _, err := f.catalog.CollectionItems(ctx, f.fs, "mira", picked.ID)
+		return err == nil && len(items) == 1 && items[0].Path == "home/Documents/trip-notes.md"
+	})
+
+	// Revoking access outside BoxBox hides the file and its words at once.
+	if os.Geteuid() != 0 {
+		if err := os.Chmod(filepath.Join(f.home, "Documents", "trip-notes.md"), 0); err != nil {
+			t.Fatal(err)
+		}
+		if find(f.search("mira", "home", "kiosk"), "home/Documents/trip-notes.md") != nil {
+			t.Fatal("a file the searcher cannot open was shown")
+		}
+		_ = os.Chmod(filepath.Join(f.home, "Documents", "trip-notes.md"), 0o644)
+	}
+
+	smart, err := f.catalog.CreateSmartFolder(ctx, "mira", "Photos", catalog.Query{Kinds: []catalog.Kind{catalog.KindImage}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := f.catalog.Rebuild(ctx, "mira"); err != nil {
+		t.Fatal(err)
+	}
+	f.ready()
+	if _, items, err := f.catalog.SmartFolderItems(ctx, f.fs, "mira", smart.ID, "", 10); err != nil || len(items.Items) != 1 {
+		t.Fatalf("smart folder after rebuild: %v %+v", err, items)
+	}
+	if _, items, _, _ := f.catalog.CollectionItems(ctx, f.fs, "mira", picked.ID); len(items) != 1 {
+		t.Fatal("the collection was lost in the rebuild")
+	}
+	if find(f.search("mira", "home", "kiosk"), "home/Documents/trip-notes.md") == nil {
+		t.Fatal("the rebuilt catalog lost the file's words")
+	}
+
+	// With processing off, nothing left this server.
+	if calls := transport.calls.Load(); calls != 0 {
+		t.Fatalf("%d requests left the server in local-only mode", calls)
+	}
+}
+
+// fakeOllama embeds text as a bag of hashed words, with "train" counted as
+// "tram", so a search can match by meaning without sharing a word.
+type fakeOllama struct {
+	mu       sync.Mutex
+	requests int
+	images   int
+}
+
+func bagOfWords(text string) []float32 {
+	v := make([]float32, 64)
+	for _, w := range strings.Fields(strings.ToLower(text)) {
+		w = strings.Trim(w, ".,:|")
+		if w == "train" {
+			w = "tram"
+		}
+		if w == "task" || w == "search" || w == "result" || w == "query" || w == "title" || w == "text" || w == "none" || len(w) < 3 {
+			continue
+		}
+		h := fnv.New32a()
+		_, _ = h.Write([]byte(w))
+		v[h.Sum32()%64]++
+	}
+	return v
+}
+
+func (o *fakeOllama) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	o.mu.Lock()
+	o.requests++
+	o.mu.Unlock()
+	switch r.URL.Path {
+	case "/api/tags":
+		_ = json.NewEncoder(w).Encode(map[string]any{"models": []map[string]string{{"name": "embeddinggemma-2:latest"}}})
+	case "/api/embed":
+		var req struct {
+			Input []any `json:"input"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		var vectors [][]float32
+		for _, item := range req.Input {
+			switch v := item.(type) {
+			case string:
+				vectors = append(vectors, bagOfWords(v))
+			default:
+				o.mu.Lock()
+				o.images++
+				o.mu.Unlock()
+				vectors = append(vectors, bagOfWords("picture"))
+			}
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"embeddings": vectors, "prompt_eval_count": 10})
+	default:
+		http.NotFound(w, r)
+	}
+}
+
+func TestProcessingSendsOnlyWhatEachFolderAllowsWithinTheBudget(t *testing.T) {
+	server := &fakeOllama{}
+	ollama := httptest.NewServer(server)
+	defer ollama.Close()
+	f := newCatalogFixture(t, nil)
+	ctx := context.Background()
+	docs, err := f.catalog.AddFolder(ctx, "mira", "home/Documents", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.catalog.AddFolder(ctx, "mira", "pictures", true); err != nil {
+		t.Fatal(err)
+	}
+	f.ready()
+	if err := f.catalog.SetProcessing(ctx, "sam", ProcessingInput{Provider: catalog.ProviderOllama, Endpoint: ollama.URL}); err == nil {
+		t.Fatal("a member chose the processor")
+	}
+	if err := f.catalog.SetProcessing(ctx, "mira", ProcessingInput{Provider: catalog.ProviderOllama, Endpoint: ollama.URL}); err != nil {
+		t.Fatal(err)
+	}
+	status, _ := f.catalog.ProcessingStatus(ctx, "mira")
+	if status.Destination == nil || status.Destination.Kind != "this-server" || len(status.Sends) != 0 {
+		t.Fatalf("before consent: %+v", status)
+	}
+	// Documents may send text; Pictures sends nothing.
+	text := []catalog.DataKind{catalog.SendText}
+	if err := f.catalog.UpdateFolder(ctx, "mira", docs.ID, CatalogFolderPatch{Consent: &text}); err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, "the document to be embedded", func() bool {
+		n, _, _ := f.catalog.store.VectorCount(ctx, f.catalog.proc.vectorModel())
+		return n > 0
+	})
+	meaning := f.search("mira", "home/Documents", "train")
+	notes := find(meaning, "home/Documents/notes.md")
+	if meaning.Meaning != model.MeaningOn || notes == nil || notes.Match.Kind != model.MatchMeaning {
+		t.Fatalf("meaning search: %s %+v", meaning.Meaning, meaning.Results)
+	}
+	server.mu.Lock()
+	images := server.images
+	server.mu.Unlock()
+	if images != 0 {
+		t.Fatalf("a folder without consent sent %d images", images)
+	}
+	status, _ = f.catalog.ProcessingStatus(ctx, "mira")
+	if len(status.Sends) != 1 || status.Sends[0].Path != "home/Documents" || status.Usage.Requests == 0 {
+		t.Fatalf("after consent: %+v", status)
+	}
+
+	// The monthly limit stops every request, searches included.
+	used := status.Usage.Requests
+	limit := ProcessingInput{Provider: catalog.ProviderOllama, Endpoint: ollama.URL, Limit: model.ProcessingLimit{Requests: used}}
+	if err := f.catalog.SetProcessing(ctx, "mira", limit); err != nil {
+		t.Fatal(err)
+	}
+	server.mu.Lock()
+	before := server.requests
+	server.mu.Unlock()
+	if limited := f.search("mira", "home/Documents", "kiosk train"); limited.Meaning != model.MeaningLimit {
+		t.Fatalf("search past the limit: %s", limited.Meaning)
+	}
+	server.mu.Lock()
+	after := server.requests
+	server.mu.Unlock()
+	if after != before {
+		t.Fatalf("%d requests went out past the limit", after-before)
+	}
+
+	// Deleting what was processed withdraws consent too.
+	if err := f.catalog.ForgetProcessed(ctx, "mira", docs.ID); err != nil {
+		t.Fatal(err)
+	}
+	if n, _, _ := f.catalog.store.VectorCount(ctx, f.catalog.proc.vectorModel()); n != 0 {
+		t.Fatalf("%d vectors left after deleting", n)
+	}
+	status, _ = f.catalog.ProcessingStatus(ctx, "mira")
+	if len(status.Sends) != 0 {
+		t.Fatalf("consent stayed after deleting: %+v", status.Sends)
+	}
+}
