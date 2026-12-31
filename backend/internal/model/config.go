@@ -198,6 +198,17 @@ func (c *ServerConfig) Validate() error {
 	if err := c.OIDC.validate(); err != nil {
 		return err
 	}
+	switch c.Processing.Provider {
+	case "", "off", "ollama", "openai", "gemini":
+	default:
+		return fmt.Errorf("processing.provider must be off, ollama, openai or gemini")
+	}
+	if c.Processing.MonthlyRequests < 0 || c.Processing.MonthlyTokens < 0 {
+		return fmt.Errorf("processing limits cannot be negative")
+	}
+	if c.Catalog.PollMinutes < 0 {
+		return fmt.Errorf("catalog.poll_minutes cannot be negative")
+	}
 	for username, password := range c.Users {
 		if username == "" {
 			return fmt.Errorf("usernames cannot be empty")
