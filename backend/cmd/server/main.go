@@ -441,6 +441,7 @@ func initializeServerWithResult(loadResult *config.LoadResult, devMode, desktopM
 	if err != nil {
 		return nil, fmt.Errorf("initialize catalog: %w", err)
 	}
+	trashService.SetChanges(catalogService)
 
 	var stacks fileStacks
 	// Shares read as any account, so every stack records its jobs' archives in one set.
@@ -486,6 +487,7 @@ func initializeServerWithResult(loadResult *config.LoadResult, devMode, desktopM
 		Files:          userFiles,
 		ArchiveTemps:   archiveTemps,
 		Authorizer:     peopleService,
+		Changes:        catalogService,
 	})
 
 	// Create handlers

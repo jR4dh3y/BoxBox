@@ -21,6 +21,14 @@ type notifyingFiles struct {
 	changes FileChanges
 }
 
+// changeNotifier is files wrapped by WithFileChanges. Uploads write through
+// the filesystem underneath, so they report what they published here.
+type changeNotifier interface {
+	notifyChanged(paths ...string)
+}
+
+func (n notifyingFiles) notifyChanged(paths ...string) { n.changes.Changed(paths...) }
+
 func (n notifyingFiles) List(ctx context.Context, p string) (*model.FileList, error) {
 	list, err := n.FileService.List(ctx, p)
 	if err == nil {
