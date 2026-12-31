@@ -220,6 +220,19 @@ func plainItem(info fs.FileInfo, virtual string) model.CatalogItem {
 	}
 }
 
+// item opens a virtual path as the person and describes it, with what the
+// catalog read when the file is indexed.
+func (v *viewer) item(ctx context.Context, virtual string) (model.CatalogItem, bool) {
+	info, real, ok := v.open(virtual)
+	if !ok {
+		return model.CatalogItem{}, false
+	}
+	if row, _, found := v.lookup(ctx, real); found {
+		return catalogItem(row, virtual, info), true
+	}
+	return plainItem(info, virtual), true
+}
+
 // lookup finds the catalog row of a file the person reaches by virtual path.
 func (v *viewer) lookup(ctx context.Context, real string) (catalog.Row, catalogArea, bool) {
 	for _, a := range v.areas {

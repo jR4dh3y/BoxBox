@@ -155,10 +155,22 @@ GET    /api/v1/smart-folders/{id}/items?cursor=&limit=
 ```
 
 ```json
-{ "smartFolders": [ { "id": "9f1c...", "name": "December photos", "query": { "kinds": ["image"] }, "createdAt": "...", "updatedAt": "..." } ] }
+{
+  "smartFolders": [
+    {
+      "id": "9f1c...",
+      "name": "December photos",
+      "query": { "kinds": ["image"], "date": { "from": "2026-12-01", "to": "2026-12-31" } },
+      "count": 214,
+      "cover": [ { "name": "IMG_2041.jpg", "path": "home/Pictures/Lisbon/IMG_2041.jpg", "kind": "image", "date": "2026-12-26T14:03:11" } ],
+      "createdAt": "...",
+      "updatedAt": "..."
+    }
+  ]
+}
 ```
 
-Items answer as `{ "smartFolder": {...}, "items": [...], "next": "..." }`.
+`count` is how many files match now. Like the gallery's month counts, it follows BoxBox grants, so in NAS mode it can include files the account's filesystem permissions hide. `cover` holds up to four [items](#items) for the folder's card: the first the account can open, in the folder's order. Create and update answer with the same shape. Items answer as `{ "smartFolder": {...}, "items": [...], "next": "..." }`.
 
 ## Collections
 
@@ -176,13 +188,13 @@ POST   /api/v1/collections/{id}/items/remove  { "paths": [...] }
 
 ```json
 {
-  "collection": { "id": "4be0...", "name": "Wedding picks", "count": 2, "createdAt": "...", "updatedAt": "..." },
+  "collection": { "id": "4be0...", "name": "Wedding picks", "count": 2, "cover": [ { "name": "IMG_1.jpg", "path": "home/Pictures/IMG_1.jpg", "kind": "image", "date": "..." } ], "createdAt": "...", "updatedAt": "..." },
   "items": [ { "name": "IMG_1.jpg", "path": "home/Pictures/IMG_1.jpg", "kind": "image", "date": "..." } ],
   "missing": ["home/Pictures/IMG_2.jpg"]
 }
 ```
 
-`missing` lists items that are gone or that the account can no longer open. Adding takes up to 1,000 paths at once; each must open as the account.
+`missing` lists items that are gone or that the account can no longer open. `count` counts every item, including missing ones. `cover` holds up to four [items](#items) for the collection's card: the first the account can open, newest added first. The list and create answers carry both. Adding takes up to 1,000 paths at once; each must open as the account.
 
 ## Bulk Rename
 

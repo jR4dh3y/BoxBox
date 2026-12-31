@@ -244,9 +244,13 @@ func (c *CatalogService) Query(ctx context.Context, fsys filesystem.FS, username
 	if err != nil {
 		return CatalogPage{}, fmt.Errorf("%w: %v", ErrCatalogInvalid, err)
 	}
-	limit = max(1, min(limit, maxPage))
 	v := c.viewer(fsys, username)
-	areas := v.scoped(q.Scope)
+	return v.page(ctx, v.scoped(q.Scope), q, after, limit)
+}
+
+// page lists q's rows in areas that the person can open now.
+func (v *viewer) page(ctx context.Context, areas []catalogArea, q catalog.Query, after *catalog.Cursor, limit int) (CatalogPage, error) {
+	limit = max(1, min(limit, maxPage))
 	page := CatalogPage{Items: []model.CatalogItem{}}
 	if len(areas) == 0 {
 		return page, nil
@@ -254,7 +258,7 @@ func (c *CatalogService) Query(ctx context.Context, fsys filesystem.FS, username
 	now := time.Now()
 	// Rows the person cannot open are skipped; keep reading until the page fills.
 	for range 8 {
-		rows, next, err := c.store.Select(ctx, plainAreas(areas), q, after, limit, now)
+		rows, next, err := v.c.store.Select(ctx, plainAreas(areas), q, after, limit, now)
 		if err != nil {
 			return CatalogPage{}, err
 		}
@@ -310,8 +314,27 @@ func (c *CatalogService) LibraryFolders(fsys filesystem.FS, username string) []m
 	return list
 }
 
-func smartFolder(f catalog.SmartFolder) model.SmartFolder {
-	return model.SmartFolder{ID: f.ID, Name: f.Name, Query: f.Query, CreatedAt: f.CreatedAt, UpdatedAt: f.UpdatedAt}
+// coverSize is how many items a Library card shows.
+const coverSize = 4
+
+// smartFolder describes a smart folder with what its Library card shows:
+// how many files match now and the first few the person can open.
+func (v *viewer) smartFolder(ctx context.Context, f catalog.SmartFolder) (model.SmartFolder, error) {
+	out := model.SmartFolder{ID: f.ID, Name: f.Name, Query: f.Query, Cover: []model.CatalogItem{}, CreatedAt: f.CreatedAt, UpdatedAt: f.UpdatedAt}
+	areas := v.scoped(f.Query.Scope)
+	if len(areas) == 0 {
+		return out, nil
+	}
+	count, err := v.c.store.Count(ctx, plainAreas(areas), f.Query, time.Now())
+	if err != nil {
+		return out, err
+	}
+	first, err := v.page(ctx, areas, f.Query, nil, coverSize)
+	if err != nil {
+		return out, err
+	}
+	out.Count, out.Cover = count, first.Items[:min(len(first.Items), coverSize)]
+	return out, nil
 }
 
 func validName(name string) (string, error) {
@@ -322,19 +345,22 @@ func validName(name string) (string, error) {
 	return name, nil
 }
 
-func (c *CatalogService) SmartFolders(ctx context.Context, username string) ([]model.SmartFolder, error) {
+func (c *CatalogService) SmartFolders(ctx context.Context, fsys filesystem.FS, username string) ([]model.SmartFolder, error) {
 	list, err := c.store.SmartFolders(ctx, username)
 	if err != nil {
 		return nil, err
 	}
+	v := c.viewer(fsys, username)
 	out := make([]model.SmartFolder, len(list))
 	for i, f := range list {
-		out[i] = smartFolder(f)
+		if out[i], err = v.smartFolder(ctx, f); err != nil {
+			return nil, err
+		}
 	}
 	return out, nil
 }
 
-func (c *CatalogService) CreateSmartFolder(ctx context.Context, username, name string, q catalog.Query) (model.SmartFolder, error) {
+func (c *CatalogService) CreateSmartFolder(ctx context.Context, fsys filesystem.FS, username, name string, q catalog.Query) (model.SmartFolder, error) {
 	name, err := validName(name)
 	if err != nil {
 		return model.SmartFolder{}, err
@@ -343,10 +369,13 @@ func (c *CatalogService) CreateSmartFolder(ctx context.Context, username, name s
 		return model.SmartFolder{}, fmt.Errorf("%w: %v", ErrCatalogInvalid, err)
 	}
 	f, err := c.store.CreateSmartFolder(ctx, username, name, q)
-	return smartFolder(f), err
+	if err != nil {
+		return model.SmartFolder{}, err
+	}
+	return c.viewer(fsys, username).smartFolder(ctx, f)
 }
 
-func (c *CatalogService) UpdateSmartFolder(ctx context.Context, username, id string, name *string, q *catalog.Query) (model.SmartFolder, error) {
+func (c *CatalogService) UpdateSmartFolder(ctx context.Context, fsys filesystem.FS, username, id string, name *string, q *catalog.Query) (model.SmartFolder, error) {
 	if name != nil {
 		clean, err := validName(*name)
 		if err != nil {
@@ -363,7 +392,10 @@ func (c *CatalogService) UpdateSmartFolder(ctx context.Context, username, id str
 	if errors.Is(err, catalog.ErrNotFound) {
 		return model.SmartFolder{}, ErrSmartFolderNotFound
 	}
-	return smartFolder(f), err
+	if err != nil {
+		return model.SmartFolder{}, err
+	}
+	return c.viewer(fsys, username).smartFolder(ctx, f)
 }
 
 func (c *CatalogService) DeleteSmartFolder(ctx context.Context, username, id string) error {
@@ -384,22 +416,53 @@ func (c *CatalogService) SmartFolderItems(ctx context.Context, fsys filesystem.F
 	if err != nil {
 		return model.SmartFolder{}, CatalogPage{}, err
 	}
-	page, err := c.Query(ctx, fsys, username, f.Query, cursor, limit)
-	return smartFolder(f), page, err
+	after, err := catalog.DecodeCursor(cursor)
+	if err != nil {
+		return model.SmartFolder{}, CatalogPage{}, fmt.Errorf("%w: %v", ErrCatalogInvalid, err)
+	}
+	v := c.viewer(fsys, username)
+	described, err := v.smartFolder(ctx, f)
+	if err != nil {
+		return model.SmartFolder{}, CatalogPage{}, err
+	}
+	page, err := v.page(ctx, v.scoped(f.Query.Scope), f.Query, after, limit)
+	return described, page, err
 }
 
-func collection(c catalog.Collection) model.Collection {
-	return model.Collection{ID: c.ID, Name: c.Name, Count: c.Count, CreatedAt: c.CreatedAt, UpdatedAt: c.UpdatedAt}
+func collectionOf(c catalog.Collection, cover []model.CatalogItem) model.Collection {
+	return model.Collection{ID: c.ID, Name: c.Name, Count: c.Count, Cover: cover, CreatedAt: c.CreatedAt, UpdatedAt: c.UpdatedAt}
 }
 
-func (c *CatalogService) Collections(ctx context.Context, username string) ([]model.Collection, error) {
+// collection describes a collection with what its Library card shows: the
+// first few items the person can open, newest added first.
+func (v *viewer) collection(ctx context.Context, meta catalog.Collection) (model.Collection, error) {
+	paths, err := v.c.store.CollectionPaths(ctx, v.username, meta.ID)
+	if err != nil {
+		return model.Collection{}, notFoundCollection(err)
+	}
+	cover := []model.CatalogItem{}
+	for _, p := range paths {
+		if len(cover) == coverSize {
+			break
+		}
+		if item, ok := v.item(ctx, p); ok {
+			cover = append(cover, item)
+		}
+	}
+	return collectionOf(meta, cover), nil
+}
+
+func (c *CatalogService) Collections(ctx context.Context, fsys filesystem.FS, username string) ([]model.Collection, error) {
 	list, err := c.store.Collections(ctx, username)
 	if err != nil {
 		return nil, err
 	}
+	v := c.viewer(fsys, username)
 	out := make([]model.Collection, len(list))
-	for i, item := range list {
-		out[i] = collection(item)
+	for i, meta := range list {
+		if out[i], err = v.collection(ctx, meta); err != nil {
+			return nil, err
+		}
 	}
 	return out, nil
 }
@@ -430,12 +493,16 @@ func (c *CatalogService) CreateCollection(ctx context.Context, fsys filesystem.F
 	if err != nil {
 		return model.Collection{}, err
 	}
-	kept, err := c.viewer(fsys, username).checkPaths(paths)
+	v := c.viewer(fsys, username)
+	kept, err := v.checkPaths(paths)
 	if err != nil {
 		return model.Collection{}, err
 	}
 	created, err := c.store.CreateCollection(ctx, username, name, kept)
-	return collection(created), err
+	if err != nil {
+		return model.Collection{}, err
+	}
+	return v.collection(ctx, created)
 }
 
 func notFoundCollection(err error) error {
@@ -489,16 +556,11 @@ func (c *CatalogService) CollectionItems(ctx context.Context, fsys filesystem.FS
 	v := c.viewer(fsys, username)
 	items, missing := []model.CatalogItem{}, []string{}
 	for _, p := range paths {
-		info, real, ok := v.open(p)
-		if !ok {
+		if item, ok := v.item(ctx, p); ok {
+			items = append(items, item)
+		} else {
 			missing = append(missing, p)
-			continue
 		}
-		if row, _, found := v.lookup(ctx, real); found {
-			items = append(items, catalogItem(row, p, info))
-			continue
-		}
-		items = append(items, plainItem(info, p))
 	}
-	return collection(meta), items, missing, nil
+	return collectionOf(meta, items[:min(len(items), coverSize)]), items, missing, nil
 }

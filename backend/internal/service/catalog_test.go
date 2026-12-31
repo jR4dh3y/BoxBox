@@ -262,12 +262,26 @@ func TestCatalogSearchesFollowsChangesAndChecksAccessAsTheSearcher(t *testing.T)
 		if find(f.search("mira", "home", "kiosk"), "home/Documents/trip-notes.md") != nil {
 			t.Fatal("a file the searcher cannot open was shown")
 		}
+		if list, _ := f.catalog.Collections(ctx, f.fs, "mira"); len(list) != 1 || list[0].Count != 1 || len(list[0].Cover) != 0 {
+			t.Fatalf("a file the person cannot open is on a card: %+v", list)
+		}
 		_ = os.Chmod(filepath.Join(f.home, "Documents", "trip-notes.md"), 0o644)
 	}
 
-	smart, err := f.catalog.CreateSmartFolder(ctx, "mira", "Photos", catalog.Query{Kinds: []catalog.Kind{catalog.KindImage}})
+	smart, err := f.catalog.CreateSmartFolder(ctx, f.fs, "mira", "Photos", catalog.Query{Kinds: []catalog.Kind{catalog.KindImage}})
 	if err != nil {
 		t.Fatal(err)
+	}
+
+	// Library cards say how many match and show the first few by the person's own paths.
+	if list, err := f.catalog.SmartFolders(ctx, f.fs, "mira"); err != nil || len(list) != 1 || list[0].Count != 1 || len(list[0].Cover) != 1 || list[0].Cover[0].Path != "home/Pictures/Lisbon/IMG_2041.jpg" {
+		t.Fatalf("smart folder card: %+v %v", list, err)
+	}
+	if theirs, err := f.catalog.CreateSmartFolder(ctx, f.fs, "sam", "Photos", catalog.Query{Kinds: []catalog.Kind{catalog.KindImage}}); err != nil || theirs.Count != 1 || len(theirs.Cover) != 1 || theirs.Cover[0].Path != "pictures/Lisbon/IMG_2041.jpg" {
+		t.Fatalf("a member's smart folder card: %+v %v", theirs, err)
+	}
+	if list, err := f.catalog.Collections(ctx, f.fs, "mira"); err != nil || len(list) != 1 || list[0].Count != 1 || len(list[0].Cover) != 1 || list[0].Cover[0].Path != "home/Documents/trip-notes.md" {
+		t.Fatalf("collection card: %+v %v", list, err)
 	}
 	if err := f.catalog.Rebuild(ctx, "mira"); err != nil {
 		t.Fatal(err)

@@ -53,7 +53,11 @@ Every search result, gallery photo, smart folder item and collection item is ope
 - A **smart folder** saves a filter, such as "photos taken in December 2026 in Pictures". It updates as files change.
 - A **collection** keeps the files you pick, from any folder. It follows them when BoxBox renames them, or when an indexed folder sees them move.
 
-Every item opens in its real folder with **Show in folder**.
+Smart folders and collections are on the **Library** page, each shown as a card with its first few items. Every item opens in its real folder with **Show in folder**.
+
+## Search results
+
+Results are sorted into tabs by kind: photos, videos, documents and audio. **All** shows photos and videos first, as a strip, then the rest with the passage that matched: the page of a PDF, or the moment in a recording.
 
 ## Choose who processes data
 
@@ -146,4 +150,4 @@ BoxBox renames every item or none. Swapping two names, or shifting numbers, work
 - PDF pages are read from their text. Scanned pages without text are read only by the Gemini API, which takes the PDF whole; model servers read scanned images, not scanned PDFs.
 - PDFs over 512 MB and pages past 2,000 are not read. Text past 2 MB per file is dropped.
 - Words in scans and recordings come from a model and can be wrong.
-- The gallery's month counts follow BoxBox grants. In NAS mode they can include files your filesystem permissions hide; the photos themselves are still hidden.
+- The gallery's month counts and a smart folder's count follow BoxBox grants. In NAS mode they can include files your filesystem permissions hide; the files themselves are still hidden.

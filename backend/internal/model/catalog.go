@@ -234,18 +234,27 @@ type ProcessingInputs struct {
 
 // SmartFolder is a saved query owned by one person.
 type SmartFolder struct {
-	ID        string        `json:"id"`
-	Name      string        `json:"name"`
-	Query     catalog.Query `json:"query"`
+	ID    string        `json:"id"`
+	Name  string        `json:"name"`
+	Query catalog.Query `json:"query"`
+	// Count is how many files match now. Like the gallery's month counts it
+	// follows BoxBox grants, so in NAS mode it can include files the
+	// account's filesystem permissions hide.
+	Count int `json:"count"`
+	// Cover is the first few items the account can open, for its card.
+	Cover     []CatalogItem `json:"cover"`
 	CreatedAt time.Time     `json:"createdAt"`
 	UpdatedAt time.Time     `json:"updatedAt"`
 }
 
 // Collection is a set of files one person picked.
 type Collection struct {
-	ID        string    `json:"id"`
-	Name      string    `json:"name"`
-	Count     int       `json:"count"`
-	CreatedAt time.Time `json:"createdAt"`
-	UpdatedAt time.Time `json:"updatedAt"`
+	ID   string `json:"id"`
+	Name string `json:"name"`
+	// Count is every item, including any that no longer open.
+	Count int `json:"count"`
+	// Cover is the first few items the account can open, newest added first.
+	Cover     []CatalogItem `json:"cover"`
+	CreatedAt time.Time     `json:"createdAt"`
+	UpdatedAt time.Time     `json:"updatedAt"`
 }

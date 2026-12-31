@@ -230,6 +230,18 @@ func (q Query) filter(areas []Area, now time.Time) (string, []any) {
 	return strings.Join(clauses, " AND "), args
 }
 
+// matching is q's filter with its words, as listing, the timeline and
+// counting apply it.
+func (q Query) matching(areas []Area, now time.Time) (string, []any) {
+	where, args := q.filter(areas, now)
+	if q.Text != "" {
+		textWhere, textArgs := textFilter(q.Text)
+		where += " AND " + textWhere
+		args = append(args, textArgs...)
+	}
+	return where, args
+}
+
 // fromFloating turns a floating wall-clock time back into an instant here.
 func fromFloating(ms int64) time.Time {
 	t := time.UnixMilli(ms).UTC()
@@ -271,13 +283,8 @@ func DecodeCursor(s string) (*Cursor, error) {
 // Select lists one page of rows matching q in areas. The query must be
 // validated. A next cursor is returned while more rows may follow.
 func (s *Store) Select(ctx context.Context, areas []Area, q Query, after *Cursor, limit int, now time.Time) ([]Row, *Cursor, error) {
-	where, args := q.filter(areas, now)
+	where, args := q.matching(areas, now)
 	from := "catalog.files f"
-	if q.Text != "" {
-		textWhere, textArgs := textFilter(q.Text)
-		where += " AND " + textWhere
-		args = append(args, textArgs...)
-	}
 	desc := q.Order == Descending
 	cmp, dir := ">", "ASC"
 	if desc {
@@ -416,13 +423,18 @@ func (s *Store) Timeline(ctx context.Context, areas []Area, q Query, now time.Ti
 // timelineSQL counts from the files_month index alone for a plain gallery,
 // which at 100,000 photos takes 21 ms instead of 513 ms.
 func timelineSQL(areas []Area, q Query, now time.Time) (string, []any) {
-	where, args := q.filter(areas, now)
-	if q.Text != "" {
-		textWhere, textArgs := textFilter(q.Text)
-		where += " AND " + textWhere
-		args = append(args, textArgs...)
-	}
+	where, args := q.matching(areas, now)
 	return `SELECT f.month, count(*) FROM catalog.files f WHERE ` + where + ` GROUP BY f.month ORDER BY f.month DESC`, args
+}
+
+// Count counts rows matching q, for a smart folder's card.
+func (s *Store) Count(ctx context.Context, areas []Area, q Query, now time.Time) (int, error) {
+	where, args := q.matching(areas, now)
+	var n int
+	err := s.read(func(db *sql.DB) error {
+		return db.QueryRowContext(ctx, `SELECT count(*) FROM catalog.files f WHERE `+where, args...).Scan(&n)
+	})
+	return n, err
 }
 
 // MatchNames finds rows whose names contain every word.

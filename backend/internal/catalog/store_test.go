@@ -118,6 +118,12 @@ func TestCatalogKeepsSettingsAcrossRebuildAndFindsFilesByNameTextAndMeaning(t *t
 	if err != nil || len(months) != 1 || months[0].Month != "2026-12" || months[0].Count != 3 {
 		t.Fatalf("timeline: %v %+v", err, months)
 	}
+	if n, err := store.Count(ctx, all, images, base); err != nil || n != 3 {
+		t.Fatalf("count: %d %v", n, err)
+	}
+	if n, err := store.Count(ctx, all, december, base); err != nil || n != len(days) {
+		t.Fatalf("count of one day: %d %v", n, err)
+	}
 
 	// A move keeps what was read; a collection follows the path.
 	collection, err := store.CreateCollection(ctx, "mira", "Trip", []string{"home/Pictures/Lisbon/IMG_2041.jpg"})

@@ -113,7 +113,7 @@ func (h *LibraryHandler) Timeline(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *LibraryHandler) SmartFolders(w http.ResponseWriter, r *http.Request) {
-	list, err := h.catalog.SmartFolders(r.Context(), actor(r))
+	list, err := h.catalog.SmartFolders(r.Context(), h.fs, actor(r))
 	if err != nil {
 		HandleServiceError(w, err)
 		return
@@ -135,7 +135,7 @@ func (h *LibraryHandler) CreateSmartFolder(w http.ResponseWriter, r *http.Reques
 		writeError(w, "A name and a query are required", model.ErrCodeValidationError, http.StatusBadRequest)
 		return
 	}
-	folder, err := h.catalog.CreateSmartFolder(r.Context(), actor(r), *req.Name, *req.Query)
+	folder, err := h.catalog.CreateSmartFolder(r.Context(), h.fs, actor(r), *req.Name, *req.Query)
 	if err != nil {
 		HandleServiceError(w, err)
 		return
@@ -148,7 +148,7 @@ func (h *LibraryHandler) UpdateSmartFolder(w http.ResponseWriter, r *http.Reques
 	if !decode(w, r, &req) {
 		return
 	}
-	folder, err := h.catalog.UpdateSmartFolder(r.Context(), actor(r), chi.URLParam(r, "id"), req.Name, req.Query)
+	folder, err := h.catalog.UpdateSmartFolder(r.Context(), h.fs, actor(r), chi.URLParam(r, "id"), req.Name, req.Query)
 	if err != nil {
 		HandleServiceError(w, err)
 		return
@@ -186,7 +186,7 @@ func (h *LibraryHandler) SmartFolderItems(w http.ResponseWriter, r *http.Request
 }
 
 func (h *LibraryHandler) Collections(w http.ResponseWriter, r *http.Request) {
-	list, err := h.catalog.Collections(r.Context(), actor(r))
+	list, err := h.catalog.Collections(r.Context(), h.fs, actor(r))
 	if err != nil {
 		HandleServiceError(w, err)
 		return

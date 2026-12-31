@@ -118,7 +118,7 @@ Meanwhile, the owner of an item can make it group-writable in Properties: turn o
 
 BoxBox reads an [indexed folder](search-and-gallery.md) as the owner who added it, through that owner's worker, so the catalog holds only what that account can open. The worker also adds the folder's inotify watches, so the kernel checks the owner's rights for them; the API keeps receiving changes after the worker exits.
 
-A person searching or browsing the gallery sees an item only after their own worker opens it. A member whose UID cannot read a file does not see it, its words or its thumbnail, even though the owner's account indexed it. The gallery's month counts are the exception: they follow BoxBox grants and can count files a member's UID cannot read.
+A person searching or browsing the gallery sees an item only after their own worker opens it. A member whose UID cannot read a file does not see it, its words or its thumbnail, even though the owner's account indexed it. The gallery's month counts and smart folder counts are the exception: they follow BoxBox grants and can count files a member's UID cannot read.
 
 ## Trust Model
 
