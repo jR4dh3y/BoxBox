@@ -295,6 +295,21 @@ func (c *CatalogService) Timeline(ctx context.Context, fsys filesystem.FS, usern
 	return months, err
 }
 
+// LibraryFolders lists the indexed folders, or the parts of them, username
+// can see, for the gallery's folder choice and its empty states.
+func (c *CatalogService) LibraryFolders(fsys filesystem.FS, username string) []model.LibraryFolder {
+	v := c.viewer(fsys, username)
+	paused := c.isPaused()
+	list := make([]model.LibraryFolder, 0, len(v.areas))
+	for _, a := range v.areas {
+		state := a.folder.describe(paused).State
+		state.Reason = ""
+		list = append(list, model.LibraryFolder{Path: a.virtual, Name: path.Base(a.virtual), State: state})
+	}
+	sort.Slice(list, func(i, j int) bool { return list[i].Path < list[j].Path })
+	return list
+}
+
 func smartFolder(f catalog.SmartFolder) model.SmartFolder {
 	return model.SmartFolder{ID: f.ID, Name: f.Name, Query: f.Query, CreatedAt: f.CreatedAt, UpdatedAt: f.UpdatedAt}
 }

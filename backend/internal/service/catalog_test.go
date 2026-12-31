@@ -194,6 +194,14 @@ func TestCatalogSearchesFollowsChangesAndChecksAccessAsTheSearcher(t *testing.T)
 	}
 	f.ready()
 
+	// A member sees the part of an indexed folder they were granted, by their own path.
+	if folders := f.catalog.LibraryFolders(f.fs, "sam"); len(folders) != 1 || folders[0].Path != "pictures" || folders[0].State.Kind != model.FolderReady {
+		t.Fatalf("sam's folders: %+v", folders)
+	}
+	if folders := f.catalog.LibraryFolders(f.fs, "mira"); len(folders) != 1 || folders[0].Path != "home" {
+		t.Fatalf("mira's folders: %+v", folders)
+	}
+
 	// Words inside a file match, with the matching passage marked.
 	words := f.search("mira", "home", "tram kiosk")
 	if words.Coverage != model.CoverageCatalog {

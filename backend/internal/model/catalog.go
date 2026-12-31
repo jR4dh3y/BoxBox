@@ -111,6 +111,15 @@ type CatalogFolderState struct {
 	Reason string `json:"reason,omitempty"`
 }
 
+// LibraryFolder is an indexed folder, or the part of one, that a person can
+// see, by the path they reach it by. Its state carries no reason, which is
+// for owners.
+type LibraryFolder struct {
+	Path  string             `json:"path"`
+	Name  string             `json:"name"`
+	State CatalogFolderState `json:"state"`
+}
+
 type CatalogFolderStateKind string
 
 const (

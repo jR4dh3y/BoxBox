@@ -27,8 +27,15 @@ func NewLibraryHandler(catalog *service.CatalogService, fsys filesystem.FS) *Lib
 
 // RegisterRoutes mounts /api/v1/library.
 func (h *LibraryHandler) RegisterRoutes(r chi.Router) {
+	r.Get("/folders", h.Folders)
 	r.With(middleware.JSONCompression).Post("/query", h.Query)
 	r.Post("/timeline", h.Timeline)
+}
+
+// Folders lists the indexed folders the signed-in person can see.
+// GET /api/v1/library/folders
+func (h *LibraryHandler) Folders(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, map[string]any{"folders": h.catalog.LibraryFolders(h.fs, actor(r))}, http.StatusOK)
 }
 
 // RegisterSmartFolderRoutes mounts /api/v1/smart-folders.
