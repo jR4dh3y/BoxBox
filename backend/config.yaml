@@ -84,3 +84,20 @@ mount_points:
   - name: "videos"
     path: "/home/user/Videos"
     read_only: false
+
+# Indexed folders on network and FUSE mounts are checked on this timer, in
+# minutes. Local folders follow changes at once. See docs/search-and-gallery.md.
+# catalog:
+#   poll_minutes: 10
+
+# Search by meaning, reading text in images and transcribing speech use a
+# model server you choose. Off by default, so nothing leaves the server.
+# Setting provider here fixes the choice; Settings then shows it read-only.
+# processing:
+#   provider: ollama            # off, ollama, openai or gemini
+#   endpoint: "http://ollama:11434"
+#   embed_model: "embeddinggemma-2"
+#   read_model: "gemma4:e2b"
+#   api_key: ""                 # or BOXBOX_PROCESSING_API_KEY
+#   monthly_requests: 0         # 0 means no limit
+#   monthly_tokens: 0

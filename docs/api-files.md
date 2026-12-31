@@ -275,6 +275,8 @@ GET /api/v1/search?path=home&q=invoice
 
 Both `path` and `q` are required.
 
+In folders an owner indexed, search also matches the words inside files and, with a processor, what they show or mean. Results then carry `kind`, `date` and `match`, and the response adds `coverage`, `indexing` and `meaning`; see [Search, gallery and processing API](api-library.md#search).
+
 Results include hidden entries. Each carries `"hidden": true` when its folder's `.hidden` names it, and `"insideHidden": true` when a folder between `path` and the result is hidden, by a dot name or its folder's `.hidden`. A client that hides hidden files leaves out both, along with dot names.
 
 

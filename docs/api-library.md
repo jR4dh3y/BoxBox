@@ -87,6 +87,16 @@ Hidden entries follow the rules of [Search](api-files.md#search).
 ## Gallery
 
 ```http
+GET /api/v1/library/folders
+```
+
+```json
+{ "folders": [ { "path": "pictures", "name": "pictures", "state": { "kind": "ready" } } ] }
+```
+
+Lists the indexed folders the account can see, by the paths the account reaches them by. A member granted `pictures` sees that part of an indexed `home` folder as `pictures`. `state.kind` is `indexing` (with `seen`, the items found so far), `ready`, `paused` or `unavailable`. Use it for the gallery's folder choice and to tell an empty gallery from one still being indexed. Owners see more in [Indexed folders](#indexed-folders-owners).
+
+```http
 POST /api/v1/library/query
 ```
 
@@ -273,7 +283,7 @@ Only owners use these routes; others get `403 OWNER_REQUIRED`. In NAS mode BoxBo
 
 `state.kind` is `indexing`, `ready`, `paused` or `unavailable` (with `reason`). `watch.kind` is `live` when the kernel reports changes, or `polling` with `reason`: `network` for NFS, SMB, FUSE and other mounts that other machines write to, `limit` when the system's limit on watched folders is reached, or `unsupported`. A polling folder is checked every `pollMinutes` and read in full once a day.
 
-`readContents: false` indexes names, sizes and dates only. Exclusions are a `name` pattern (`*` and `?`, matching any entry's name) or a `path` (a virtual folder and everything below it). New servers start with exclusions for caches and build output such as `node_modules` and `.git`.
+`readContents: false` indexes names, sizes and dates only. Without `readContents`, a folder on a network mount starts with names only, since reading its contents would download every file: NFS, SMB, and FUSE mounts of other machines or cloud storage such as rclone, sshfs and s3fs. Every other folder, including local FUSE pools such as mergerfs, starts with contents read. Exclusions are a `name` pattern (`*` and `?`, matching any entry's name) or a `path` (a virtual folder and everything below it). New servers start with exclusions for caches and build output such as `node_modules` and `.git`.
 
 `rebuild` deletes the catalog and indexes every folder again; folders, exclusions, consent, smart folders, collections and usage stay. `forget` deletes what the processor made from one folder (or, without `folderId`, from all): words read from scans and recordings, and every vector. It also withdraws that folder's consent, so nothing is sent again until an owner allows it.
 
@@ -306,6 +316,8 @@ POST /api/v1/processing/pause  { "paused": true }
 `provider` is `off` (the default: nothing leaves the server), `ollama`, `openai` (any OpenAI-compatible server, such as vLLM, SGLang, LM Studio or llama.cpp) or `gemini` (the Gemini API). Empty endpoints and models take each provider's defaults. API keys are read only from `processing.api_key` or `BOXBOX_PROCESSING_API_KEY`; `keySet` says whether one is there. When `processing.provider` is set in `config.yaml` or the environment, `managedBy` says which and `PUT` answers `409 CONFIG_LOCKED`.
 
 `destination.kind` is `this-server`, `local-network` or `internet`. Changing the processor withdraws nothing, but consent is kept per processor: a folder that agreed to send photos to one server sends nothing to another until an owner allows it. The kinds a folder may send are `text` (text BoxBox read from documents), `photos` (images, scaled to 768 pixels), `scans` (pictures and scanned pages read for their words), `audio` and `video` (frames, and 30-second stretches of sound).
+
+Vectors from EmbeddingGemma and the Gemini API keep their first 256 values, which both models are trained to allow; vectors from other models are kept whole. A change of model or length starts the vectors again.
 
 `limit` is per calendar month; `0` means no limit. When a limit is reached, processing and search by meaning stop until the next month or a higher limit. `state.kind` is `off`, `idle`, `working`, `paused`, `limit`, `unreachable` or `key-missing`.
 

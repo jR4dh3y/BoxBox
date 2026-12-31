@@ -31,6 +31,8 @@ At runtime there is one HTTP process. API routes are matched first; all other ro
 ```text
 backend/
   cmd/server/          entrypoint, router, service wiring
+  internal/catalog/    the index of chosen folders: SQLite store, extractors,
+                       inotify watches, and clients for model servers
   internal/config/     config loading and runtime constants
   internal/handler/    HTTP handlers
   internal/middleware/ auth, rate limit, security, mount guards
@@ -72,6 +74,19 @@ POST /api/v1/stream/upload/home/file.zip
   -> checksum verification
   -> atomic final rename
 ```
+
+Search in an indexed folder:
+
+```text
+GET /api/v1/search?path=home&q=tram
+  -> SearchHandler
+  -> SearchService.Find
+  -> CatalogService.Search: names, words inside files, meaning
+  -> each result opened as the searcher before it is returned
+  -> folder-by-folder name scan for any part not indexed
+```
+
+The catalog follows changes three ways. The kernel reports changes in local folders through inotify; in NAS mode the owner's worker adds each watch, so the kernel checks that account's rights. Folders on network and FUSE mounts are checked on a timer. Changes BoxBox makes itself, through files, uploads, jobs, share links and Trash, mark their folders at once.
 
 Background copy or move:
 
@@ -123,6 +138,7 @@ Most server state is intentionally lightweight:
 - Jobs are in memory and cleaned after a retention period.
 - Upload sessions are in memory with temporary chunks on disk.
 - Custom drive names are persisted under `/data/drive-names.json`.
+- The catalog is two SQLite files under `data_dir/catalog/`, opened as one database. `boxbox.db` keeps what people chose: indexed folders, exclusions, consent, smart folders, collections and processing usage. `catalog.db` keeps what BoxBox read from files and can always be rebuilt; a version that changes its tables deletes and rebuilds it. Gallery thumbnails are cached in `data_dir/thumbnails/`, up to 2 GiB.
 - Files themselves remain on mounted host paths.
 
 ## Security Boundaries
@@ -132,6 +148,8 @@ The important boundaries are:
 - JWT authentication for API access.
 - Mount point resolution and traversal prevention.
 - Read-only mount point enforcement.
+- The catalog never answers from its own records alone: every result is opened as the person asking first.
+- Processors: nothing is sent to a model server until an owner chooses one and allows a folder to send each kind of data to it.
 - Container volume boundaries.
 - Reverse proxy and network exposure.
 

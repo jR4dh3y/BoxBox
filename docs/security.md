@@ -150,6 +150,17 @@ Share links expose one file or a folder tree to anyone holding the token URL:
 - The share store directory is restricted to owner access (`0700`) and its token-bearing `shares.json` file to `0600`, including existing stores when the service initializes.
 - Before downgrading to a version predating split upload/delete permissions, back up `shares.json`; older versions cannot preserve the new per-link permissions and upload caps if they rewrite the store. An older version that rewrites the store also drops `deleteOnExpiry`, so those files are kept.
 
+## Search and Processing
+
+The catalog keeps names, dates and text read from indexed folders in `data_dir/catalog/`. Protect `data_dir` as you protect the files themselves: it holds words from documents, and with a processor, vectors made from photos and recordings.
+
+- Only owners choose indexed folders and processors. Members never see processing settings.
+- Every search result, gallery item, smart folder item and collection item is opened as the person asking before it is returned, so the catalog cannot show a file the person cannot open. In NAS mode the gallery's month counts are the exception, as they follow BoxBox grants only.
+- The processor is off by default, and BoxBox then makes no requests to any model. Choosing one sends nothing until an owner allows each folder to send each kind of data to it. Consent is kept per processor and address, so changing either asks again.
+- API keys for hosted processors are read only from `config.yaml` or the environment. The browser can neither read nor set them, and BoxBox never follows a redirect to another host with a key.
+- Settings shows where each processor sits: this server, your network or the internet.
+- **Delete what was processed** removes the words read from scans and recordings and every vector for a folder, and withdraws its consent.
+
 ## Operational Checklist
 
 - Rotate `BOXBOX_JWT_SECRET` if it was ever committed or shared.

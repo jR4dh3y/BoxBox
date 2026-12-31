@@ -23,7 +23,7 @@ For each file, BoxBox keeps its name, size and dates, and reads:
 | Word, Excel, PowerPoint, OpenDocument, EPUB | Their text, by slide for presentations |
 | Text, Markdown, code, subtitles, HTML, CSV | Their text, up to 1 MB |
 
-Turn off **Read contents** for a folder to keep only names, sizes and dates. Hidden files are indexed by name only.
+Turn off **Read contents** for a folder to keep only names, sizes and dates. A folder on a network mount, such as an NFS or SMB share or a cloud drive mounted with rclone, starts with it off, because reading contents there downloads every file. Turn it on when the connection can take it. Hidden files are indexed by name only.
 
 ### How changes are noticed
 

@@ -119,6 +119,7 @@ Tokens without a session ID, including legacy tokens, are rejected. The server d
 | Page | Covers |
 | --- | --- |
 | [Files](api-files.md) | Mount points, directories, file info, create, rename, move, delete, search and recent files. |
+| [Search, gallery and processing](api-library.md) | Search inside indexed folders, the gallery, smart folders, collections, bulk rename, indexed folders and processors. |
 | [Downloads and uploads](api-transfers.md) | Download, folder archives, previews and chunked uploads. |
 | [Share links](api-shares.md) | Creating, listing, updating and revoking shares, and the public recipient endpoints. |
 | [People, storage & recovery](people-and-storage.md) | Identity, sessions, people, grants, single-use invites, direct sharing, storage diagnostics, and bounded Trash. |
