@@ -318,3 +318,33 @@ fn search_an_active_server_across_grants_and_retry_a_failed_drive(cx: &mut TestA
         assert!(rows.iter().any(|row| row.label == "New folder" && row.reason.is_some_and(|s| s.contains("edit"))));
     });
 }
+
+#[test]
+fn check_selected_server_entries_even_when_their_parent_is_too_large() {
+    use crate::search::{Query, Request, Run};
+
+    let server = FakeServer::start(|request| match request.path() {
+        "/api/v1/people/my-access" => Reply::json(r#"{"entries":[{"name":"Studio","path":"studio","mountName":"studio","level":"edit","source":"grant","isDir":true,"available":true,"capabilities":{"view":true,"delete":true}}]}"#),
+        "/api/v1/search" => Reply::json(r#"{"path":"studio","query":"notes","count":1,"results":[{"name":"notes.txt","path":"studio/big/notes.txt","isDir":false,"size":4}]}"#),
+        "/api/v1/files/list/studio/big" => Reply::status(413, "{}"),
+        "/api/v1/files" => Reply::json(r#"{"items":[{"name":"notes.txt","path":"studio/big/notes.txt","isDir":false,"size":4}]}"#),
+        _ => Reply::status(404, "{}"),
+    });
+    let api = Arc::new(Api::new(&server.url, Some("test".into())));
+    let run = Run::default();
+    let query = Query::parse("notes");
+    let mut items = api.search(&Request { path: "studio", query: &query, hidden: false, cancel: &run.cancel }, &mut |_| {}).unwrap();
+    let verify = |items: &[super::FileInfo]| super::access::verify(&api, "studio", Command::Delete, items, None, &run);
+    assert_eq!(verify(&items), Ok(()));
+    assert!(api.unchanged(&items[0], &api.fingerprint(&items[0]).unwrap()).unwrap());
+    items[0].size += 1;
+    assert!(verify(&items).unwrap_err().contains("changed"));
+    assert!(!api.unchanged(&items[0], &api.fingerprint(&items[0]).unwrap()).unwrap());
+    server.with_requests(|requests| {
+        assert!(requests.iter().all(|request| !request.path().starts_with("/api/v1/files/list/")));
+        let check = requests.iter().find(|request| request.path() == "/api/v1/files").unwrap();
+        assert_eq!(check.method, "POST");
+        assert_eq!(serde_json::from_slice::<serde_json::Value>(&check.body).unwrap(),
+            serde_json::json!({"paths": ["studio/big/notes.txt"], "entriesOnly": true}));
+    });
+}

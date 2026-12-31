@@ -99,29 +99,47 @@ fn unchanged(expected: &FileInfo, actual: &FileInfo) -> Result<(), &'static str>
     }
 }
 
-/// Re-read each affected directory once, even for a large remote selection.
 fn check_sources(api: &Api, items: &[FileInfo], write: bool, run: &Run) -> Result<(), &'static str> {
-    let mut folders: HashMap<&str, Vec<&FileInfo>> = HashMap::new();
+    if write && !api.is_local() {
+        for batch in items.chunks(128) {
+            if run.stopped() { return Err(CHANGED); }
+            let paths: Vec<_> = batch.iter().map(|item| item.path.as_str()).collect();
+            let Some(current) = api.server_entries(&paths).map_err(|_| UNREACHABLE)? else {
+                return check_listings(api, items, run);
+            };
+            if current.len() != batch.len() { return Err(CHANGED); }
+            for (expected, actual) in batch.iter().zip(&current) {
+                unchanged(expected, actual)?;
+            }
+        }
+        return Ok(());
+    }
+    if !api.is_local() { return Ok(()); }
+    let mut checked = std::collections::HashSet::new();
     for item in items {
         if run.stopped() { return Err(CHANGED); }
-        if api.is_local() {
-            unchanged(item, &api.stat(&item.path).map_err(|_| CHANGED)?)?;
-        }
+        unchanged(item, &api.stat(&item.path).map_err(|_| CHANGED)?)?;
         if write {
             let parent = item.path.rsplit_once('/').ok_or(CHANGED)?.0;
-            folders.entry(parent).or_default().push(item);
+            if checked.insert(parent) { writable(api, parent)?; }
         }
+    }
+    Ok(())
+}
+
+/// Buckets and older servers can still check a selection with one listing per folder.
+fn check_listings(api: &Api, items: &[FileInfo], run: &Run) -> Result<(), &'static str> {
+    let mut folders: HashMap<&str, Vec<&FileInfo>> = HashMap::new();
+    for item in items {
+        let parent = item.path.rsplit_once('/').ok_or(CHANGED)?.0;
+        folders.entry(parent).or_default().push(item);
     }
     for (parent, expected) in folders {
         if run.stopped() { return Err(CHANGED); }
-        if api.is_local() {
-            writable(api, parent)?;
-        } else {
-            let listed = api.list(parent).map_err(|_| UNREACHABLE)?;
-            let by_path: HashMap<_, _> = listed.iter().map(|item| (item.path.as_str(), item)).collect();
-            for item in expected {
-                unchanged(item, by_path.get(item.path.as_str()).ok_or(CHANGED)?)?;
-            }
+        let listed = api.list(parent).map_err(|_| UNREACHABLE)?;
+        let by_path: HashMap<_, _> = listed.iter().map(|item| (item.path.as_str(), item)).collect();
+        for item in expected {
+            unchanged(item, by_path.get(item.path.as_str()).ok_or(CHANGED)?)?;
         }
     }
     Ok(())

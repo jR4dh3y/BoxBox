@@ -56,7 +56,7 @@ pub(crate) struct Palette {
     pub loading: LoadingState,
     pub hint: String,
     run: Arc<Run>,
-    results: Vec<FileInfo>,
+    results: lookup::Matches,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -88,7 +88,7 @@ impl Palette {
     }
 
     pub(crate) fn more_files(&self) -> bool {
-        self.results.len() > lookup::LIMIT
+        self.results.more
     }
 
     fn scroll_to_cursor(&self) {
@@ -146,7 +146,7 @@ impl Workspace {
             clipboard: self.file_clipboard.clone(),
             access: Load::Loading, scope: Scope::All, scope_change: None, query: String::new(), rows: Vec::new(),
             cursor: 0, scroll: ScrollHandle::new(), moved: false, review: None, checking: false,
-            error: None, loading: LoadingState::Idle, hint: String::new(), run: Arc::default(), results: Vec::new(),
+            error: None, loading: LoadingState::Idle, hint: String::new(), run: Arc::default(), results: lookup::Matches::default(),
         });
         self.refresh_palette_access(cx);
     }

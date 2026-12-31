@@ -863,14 +863,17 @@ impl Api {
         }
     }
 
-    /// Whether the item at `item.path` is still the one `before` was taken
-    /// of: the same file here, the same size and modification time in a
-    /// fresh listing on a server.
+    /// A move rechecks the source after copying, before removing the original.
     pub fn unchanged(&self, item: &FileInfo, before: &Fingerprint) -> Result<bool> {
         let now = match &self.provider {
             Provider::Local(local) => Fingerprint::Local(local.identity(&item.path)?),
-            Provider::Remote(_) => {
-                let fresh = self.stat(&item.path)?;
+            Provider::Remote(remote) => {
+                let fresh = match remote.entries(&[&item.path])? {
+                    Some(mut entries) if entries.len() == 1 => entries.remove(0),
+                    Some(_) => return Ok(false),
+                    None => self.stat(&item.path)?,
+                };
+                if fresh.path != item.path || fresh.is_dir != item.is_dir { return Ok(false); }
                 Fingerprint::Listed { size: fresh.size, modified: fresh.mod_time }
             }
             Provider::Bucket(_) => Fingerprint::Bucket,
@@ -943,6 +946,14 @@ impl Api {
         match &self.provider {
             Provider::Remote(remote) => remote.file_info(path),
             _ => self.stat(path),
+        }
+    }
+
+    /// Server entries in request order, omitting missing paths. None requires a listing.
+    pub(crate) fn server_entries(&self, paths: &[&str]) -> Result<Option<Vec<FileInfo>>> {
+        match &self.provider {
+            Provider::Remote(remote) => remote.entries(paths),
+            _ => Ok(None),
         }
     }
 

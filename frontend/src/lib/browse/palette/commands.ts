@@ -18,7 +18,7 @@ import {
 	Trash2
 } from 'lucide-svelte';
 import { isLocalDesktop, isNativePath, supportsServerTransfer } from '#lib/api/desktop.js';
-import { listDirectory, type FileInfo, type MountPoint } from '#lib/api/files.js';
+import { getEntries, type FileInfo, type MountPoint } from '#lib/api/files.js';
 import { parseRemotePath, sameSource } from '#lib/api/remotePaths.js';
 import type { FileContextAction } from '#lib/utils/fileContextMenu.js';
 import { parentFolder } from '../details.js';
@@ -92,21 +92,12 @@ export function sameItems(items: FileInfo[], reviewed: FileInfo[]): boolean {
 	return items.every((item) => sameItem(original.get(item.path), item));
 }
 
-/** Re-read each source folder once. A listing describes a link itself, even when it points to a folder. */
 export async function sourcesUnchanged(items: FileInfo[], signal: AbortSignal): Promise<boolean> {
-	const folders = new Map<string, FileInfo[]>();
-	for (const item of items) {
-		const folder = parentFolder(item.path);
-		const group = folders.get(folder);
-		if (group) group.push(item);
-		else folders.set(folder, [item]);
-	}
-	for (const [folder, expected] of folders) {
-		const listing = await listDirectory(folder, signal);
-		const actual = new Map(listing.items.map((item) => [item.path, item]));
-		if (!expected.every((item) => sameItem(actual.get(item.path), item))) return false;
-	}
-	return true;
+	const current = await getEntries(
+		items.map((item) => item.path),
+		signal
+	);
+	return sameItems(items, current);
 }
 
 export function blocked(id: CommandId, context: CommandContext): string | null {

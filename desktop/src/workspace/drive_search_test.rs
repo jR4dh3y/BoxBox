@@ -330,6 +330,11 @@ fn hidden_google(shown: bool) -> FakeServer {
             ("/drive/v3/files/docs", _) => Reply::json(file("docs", "Docs", true, "0Aroot")),
             ("/drive/v3/files/secret", _) => Reply::json(file("secret", ".secret", true, "0Aroot")),
             ("/drive/v3/files", Some("'root' in parents and trashed = false")) => listing(&[file("docs", "Docs", true, "0Aroot")]),
+            ("/drive/v3/files", Some(q)) if q.contains("'later'") => match page {
+                0 => Reply::json(r#"{"nextPageToken":"p1","files":[]}"#),
+                1 => Reply::json(format!(r#"{{"nextPageToken":"p2","files":[{}]}}"#, file("hidden", "later.txt", false, "secret"))),
+                _ => listing(&[file("visible", "later.txt", false, "docs")]),
+            },
             ("/drive/v3/files", Some(q)) if q.contains("'notes'") => {
                 let mut found: Vec<String> = (0..5).map(|index| file(&format!("s{page}-{index}"), "notes.txt", false, "secret")).collect();
                 if shown {
@@ -340,6 +345,33 @@ fn hidden_google(shown: bool) -> FakeServer {
             _ => Reply::status(404, r#"{"error":{"code":404,"message":"File not found."}}"#),
         }
     })
+}
+
+#[gpui::test]
+fn command_palette_follows_empty_and_hidden_drive_pages_but_bounds_requests(cx: &mut TestAppContext) {
+    let boxbox = BoxBoxServer::start(&[], Behaviour::Works);
+    let google = hidden_google(true);
+    let (view, cx, _fixture) = my_drive(cx, &google, &boxbox);
+    for (query, count, requests) in [("later", 1, 3), ("notes", 4, 7)] {
+        cx.simulate_keystrokes("ctrl-k");
+        settle(cx);
+        cx.simulate_input(query);
+        settle(cx);
+        cx.executor().advance_clock(std::time::Duration::from_millis(250));
+        settle(cx);
+        view.read_with(cx, |workspace, _| {
+            let palette = workspace.command_palette.as_ref().unwrap();
+            assert!(palette.error.is_none());
+            assert_eq!(palette.more_files(), query == "notes");
+            let files: Vec<_> = palette.rows.iter().filter(|row| row.group == "Files").collect();
+            assert_eq!(files.len(), count);
+            assert!(files.iter().all(|row| row.detail.ends_with("Docs")));
+        });
+        assert_eq!(searches(&google).len(), requests);
+        cx.simulate_keystrokes("escape");
+        settle(cx);
+    }
+    assert!(boxbox.requests().is_empty());
 }
 
 /// Lets rows on screen ask for pages, and the pages come in, until nothing more is asked.

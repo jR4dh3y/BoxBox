@@ -232,6 +232,23 @@ impl RemoteApi {
         parse_directory(self.get::<FileList>(&endpoint)?)
     }
 
+    /// Older servers reject the entriesOnly field on a Properties request.
+    pub(super) fn entries(&self, paths: &[&str]) -> Result<Option<Vec<FileInfo>>> {
+        #[derive(Deserialize)]
+        struct Response {
+            items: Vec<FileInfo>,
+        }
+        for path in paths {
+            validate_remote_path(path)?;
+        }
+        let result = self.request("POST", "/files")?.send_json(json!({ "paths": paths, "entriesOnly": true }));
+        if matches!(result, Err(ureq::Error::Status(400 | 404 | 405, _))) {
+            return Ok(None);
+        }
+        let response: Response = self.decode_json(handle_result(result)?)?;
+        Ok(Some(response.items))
+    }
+
     /// A single shared file need not grant access to list its parent.
     pub(super) fn file_info(&self, path: &str) -> Result<FileInfo> {
         validate_remote_path(path)?;

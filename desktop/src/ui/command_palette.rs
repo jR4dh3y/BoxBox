@@ -131,7 +131,7 @@ impl Workspace {
         let grouped = rows.windows(2).any(|pair| pair[0].group != pair[1].group);
         let results = div().id("palette-results").min_h_0().p(px(6.))
             .overflow_y_scroll().track_scroll(&p.scroll)
-            .when(rows.is_empty(), |el| {
+            .when(rows.is_empty() && !p.more_files(), |el| {
                 let empty = if p.scope == Scope::Files && p.query.chars().count() < 2 { "Type two characters to find files." } else { "No matches" };
                 el.child(div().h(px(80.)).flex().flex_col().gap(px(8.)).items_center().justify_center().text_13().text_color(c(TEXT_SECONDARY))
                     .when(p.loading == LoadingState::Idle, |el| el.child(icon("search-x", 23., c(TEXT_SECONDARY))).child(empty)))

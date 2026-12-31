@@ -135,7 +135,7 @@ impl Workspace {
         let mut rows = Vec::new();
         if !matches!(scope, Scope::Actions | Scope::Places) {
             let api = &self.pane().api;
-            for item in palette.results.iter().take(super::lookup::LIMIT) {
+            for item in &palette.results.items {
                 if !palette.permitted(&item.path, api) { continue; }
                 let mut row = Row::new(&item.name, "Files", file_icon(&item.name, item.is_dir), Target::File(item.clone()));
                 if let Some((parent, _)) = item.path.rsplit_once('/') {

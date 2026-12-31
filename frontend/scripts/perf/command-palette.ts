@@ -120,7 +120,7 @@ async function checkReview(page: Page, action: string, initial: string) {
 	]);
 	assert.ok(left && count && right && list && panel);
 	assert.ok(left.x + left.width <= count.x && count.x + count.width <= right.x);
-	assert.equal(left.y, right.y);
+	assert.equal(left.y + left.height / 2, right.y + right.height / 2);
 	assert.ok(right.y + right.height <= list.y);
 	assert.equal(list.y + list.height, panel.y + panel.height - 1);
 	assert.equal(await confirm.innerText(), action);
@@ -406,12 +406,14 @@ async function staleReview(page: Page, url: string, mount: string) {
 	await grid.getByText('Version.txt', { exact: true }).click();
 	await choose('delete', 'Move to Trash');
 	await trash.waitFor();
-	const listing = '**/api/v1/files/list/perf/Review';
-	const pending = page.waitForRequest(listing);
+	const entries = '**/api/v1/files';
+	const pending = page.waitForRequest(
+		(request) => request.method() === 'POST' && new URL(request.url()).pathname === '/api/v1/files'
+	);
 	let release: () => void = () => {};
 	const held = new Promise<void>((resolve) => (release = resolve));
-	await page.route(listing, async (route) => {
-		await held;
+	await page.route(entries, async (route) => {
+		if (route.request().method() === 'POST') await held;
 		await route.continue();
 	});
 	try {
@@ -425,6 +427,35 @@ async function staleReview(page: Page, url: string, mount: string) {
 	await choose('overview', 'Overview');
 	await dialog.waitFor({ state: 'hidden' });
 	assert.ok(existsSync(file), 'Escape during verification cancels the pending action');
+}
+
+async function largeFolder(page: Page, url: string, mount: string) {
+	const { dialog, grid, choose } = palette(page);
+	const folder = join(mount, 'Overflow');
+	mkdirSync(folder);
+	for (let i = 0; i < 10_000; i++) writeFileSync(join(folder, String(i)), '');
+	const file = join(folder, 'Needle.txt');
+	writeFileSync(file, 'Selected from search');
+	const move = join(folder, 'Needle to move.txt');
+	writeFileSync(move, 'Move me');
+	await page.goto(url + '/browse?path=perf&q=Needle');
+	const result = grid.getByText('Needle.txt', { exact: true });
+	await result.click();
+	await choose('delete', 'Move to Trash');
+	await dialog.getByRole('button', { name: 'Move to Trash', exact: true }).click();
+	await result.waitFor({ state: 'hidden' });
+	assert.ok(!existsSync(file));
+	await grid.getByText('Needle to move.txt', { exact: true }).click();
+	await choose('cut', 'Cut');
+	await dialog.waitFor({ state: 'hidden' });
+	await choose('delivery', 'Delivery');
+	await page.waitForURL(/path=perf(%2F|\/)Delivery/);
+	await choose('paste', 'Paste');
+	await dialog.getByRole('button', { name: 'Paste', exact: true }).click();
+	await grid.getByText('Needle to move.txt', { exact: true }).waitFor();
+	assert.equal(readFileSync(join(mount, 'Delivery', 'Needle to move.txt'), 'utf8'), 'Move me');
+	assert.ok(!existsSync(move));
+	assert.ok(existsSync(join(folder, '9999')));
 }
 
 async function memberAccess(
@@ -483,7 +514,10 @@ async function memberAccess(
 		await find('vault notes', 'Vault notes.txt');
 		await dialog.getByText('Containing folder isn’t shared').waitFor();
 		await key('Alt+Enter');
-		assert.ok(await dialog.isVisible());
+		await dialog
+			.getByRole('alert')
+			.filter({ hasText: /containing folder/ })
+			.waitFor();
 		await key('Enter');
 		const preview = page.getByRole('dialog', { name: 'Quick Look: Vault notes.txt' });
 		await preview.waitFor();
@@ -563,6 +597,7 @@ export async function verifyCommandPalette(browser: Browser, binary: string) {
 		await review(page, server.url, mount);
 		await changedClipboard(page, server.url, mount);
 		await staleReview(page, server.url, mount);
+		await largeFolder(page, server.url, mount);
 		assert.deepEqual(errors, []);
 		await memberAccess(browser, server, mount);
 		console.log(

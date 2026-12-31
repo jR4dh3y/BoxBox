@@ -4,8 +4,9 @@ use std::{collections::HashSet, sync::Arc, time::Duration};
 
 use gpui::Context;
 
-use super::{Api, FileInfo, Load, Palette, RemoteAccessEntry, Run, Scope, LoadingState, Workspace};
+use super::{Api, FileInfo, Load, LoadingState, Palette, RemoteAccessEntry, Run, Scope, Workspace};
 use crate::api::{drive::search::Filters, ProviderId};
+use crate::pane::AUTO_PAGES;
 use crate::search;
 
 // Keep one extra match so the palette can tell when it is showing only a subset.
@@ -38,9 +39,10 @@ struct Lookup {
 }
 
 #[derive(Default)]
-struct Matches {
-    items: Vec<FileInfo>,
-    failed: bool,
+pub(super) struct Matches {
+    pub(super) items: Vec<FileInfo>,
+    pub(super) more: bool,
+    warning: Option<&'static str>,
 }
 
 impl Lookup {
@@ -51,14 +53,42 @@ impl Lookup {
         let items = if !can.search || matches!(self.path.as_str(), "recent" | "network") && self.api.is_local() {
             search::rank_listed(self.listed.as_ref().clone(), &request(&self.path))
         } else if can.filters {
-            let page = self.api.search_page(&self.path, &self.text, &Filters::default(), chrono::Local::now(), None, &self.run)?;
-            page.items.into_iter().filter(|item| self.hidden || !item.is_hidden()).collect()
+            return self.search_drive(partial);
         } else if matches!(self.api.identity(), ProviderId::Server { .. }) {
             return Ok(self.search_server(&query, partial));
         } else {
             self.api.search(&request(&self.path), partial)?
         };
-        Ok(Matches { items, failed: false })
+        Ok(Matches { items, ..Matches::default() })
+    }
+
+    fn search_drive(&self, partial: &mut dyn FnMut(Vec<FileInfo>)) -> anyhow::Result<Matches> {
+        let now = chrono::Local::now();
+        let mut found = Matches::default();
+        let mut next: Option<String> = None;
+        for page in 0..=AUTO_PAGES {
+            if self.run.stopped() { break; }
+            let result = self.api.search_page(&self.path, &self.text, &Filters::default(), now, next.as_deref(), &self.run);
+            let results = match result {
+                Ok(results) => results,
+                Err(error) if found.items.is_empty() => return Err(error),
+                Err(_) => {
+                    found.warning = Some("Couldn’t load more Google Drive results.");
+                    break;
+                }
+            };
+            let before = found.items.len();
+            let visible = results.items.into_iter().filter(|item| self.hidden || !item.is_hidden());
+            found.items.extend(visible.take(LIMIT + 1 - before));
+            next = results.next;
+            if found.items.len() > LIMIT || next.is_none() { break; }
+            if page == AUTO_PAGES || self.run.spend(1) == 0 {
+                found.more = true;
+                break;
+            }
+            if found.items.len() > before { partial(found.items.clone()); }
+        }
+        Ok(found)
     }
 
     /// A paired account can have disjoint grants or just one file, even when a drive is open.
@@ -77,7 +107,7 @@ impl Lookup {
             } else if query.rank(&grant.name).is_some() {
                 self.api.shared_file(&grant.path).map(|file| vec![file])
             } else { continue };
-            let Ok(items) = batch else { found.failed = true; continue };
+            let Ok(items) = batch else { found.warning = Some("Some locations couldn’t be searched."); continue };
             found.items.extend(items.into_iter().filter(|item| covers(grant, &item.path)));
             found.items = search::rank_listed(found.items, &search::Request { path: "", ..request });
             found.items.truncate(LIMIT + 1);
@@ -122,7 +152,7 @@ impl Workspace {
         palette.run.stop();
         let run = Arc::new(Run::default());
         palette.run = run.clone();
-        palette.results.clear();
+        palette.results = Matches::default();
         palette.error = None;
         palette.moved = false;
         palette.loading = LoadingState::Idle;
@@ -162,7 +192,7 @@ impl Workspace {
             let work = cx.background_executor().spawn(async move {
                 let result = lookup.find(&mut |mut items| {
                     items.truncate(LIMIT + 1);
-                    let _ = send.try_send(Ok(Matches { items, failed: false }));
+                    let _ = send.try_send(Ok(Matches { items, ..Matches::default() }));
                 });
                 let _ = send.send(result).await;
             });
@@ -172,13 +202,14 @@ impl Workspace {
                 this.update(cx, |this, cx| {
                     let Some(palette) = &mut this.command_palette else { return };
                     match result {
-                        Ok(Matches { mut items, failed }) => {
-                            items.truncate(LIMIT + 1);
-                            palette.results = items;
-                            if failed { palette.error = Some("Some locations couldn’t be searched.".into()); }
+                        Ok(mut matches) => {
+                            matches.more |= matches.items.len() > LIMIT;
+                            matches.items.truncate(LIMIT);
+                            if let Some(message) = matches.warning { palette.error = Some(message.into()); }
+                            palette.results = matches;
                         }
                         Err(_) => {
-                            palette.results.clear();
+                            palette.results = Matches::default();
                             palette.error = Some("Couldn’t search this location.".into());
                         }
                     }

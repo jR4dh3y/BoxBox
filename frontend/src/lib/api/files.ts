@@ -280,6 +280,25 @@ export async function getFileInfo(path: string, signal?: AbortSignal): Promise<F
 	);
 }
 
+/** Read the entries themselves, including folder links, without listing their contents. */
+export async function getEntries(paths: string[], signal: AbortSignal): Promise<FileInfo[]> {
+	const groups = Map.groupBy(paths.map(parseRemotePath), (source) =>
+		sourceEndpoint(source, '/files')
+	);
+	const entries: FileInfo[] = [];
+	const batchSize = 128;
+	for (const [endpoint, group] of groups) {
+		for (let i = 0; i < group.length; i += batchSize) {
+			signal.throwIfAborted();
+			const batch = group.slice(i, i + batchSize).map((item) => item.path);
+			const value = await api.post<unknown>(endpoint, { paths: batch, entriesOnly: true }, signal);
+			const items = array(record(value, 'entries').items, 'file entries');
+			for (const item of items) entries.push(parseFile(item, group[0]));
+		}
+	}
+	return entries;
+}
+
 /**
  * Create a new directory
  * POST /api/v1/files/*path
