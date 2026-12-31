@@ -69,3 +69,14 @@ func TestSearchRejectsEmptyQueryAndReturnsNoMatches(t *testing.T) {
 		t.Fatalf("got unexpected search results: %+v", results)
 	}
 }
+
+func TestFindReturnsEmptyListsWhenNothingMatches(t *testing.T) {
+	svc, _ := setupSearchTestService()
+	answer, err := svc.Find(context.Background(), "media", "missing")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if answer.Results == nil || len(answer.Results) != 0 || answer.Indexing == nil || len(answer.Indexing) != 0 {
+		t.Fatalf("expected empty arrays for results and indexing, got %#v", answer)
+	}
+}

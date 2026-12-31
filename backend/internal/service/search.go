@@ -103,7 +103,7 @@ func (s *searchService) Find(ctx context.Context, path, query string) (*SearchOu
 		return nil, err
 	}
 	words := catalog.Words(query)
-	var names []model.SearchResult
+	names := []model.SearchResult{}
 	for _, item := range walked {
 		if seen[item.Path] || !hasEveryWord(item.Name, words) {
 			continue
