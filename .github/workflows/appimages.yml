@@ -35,14 +35,10 @@ jobs:
         include:
           - arch: x86_64
             runner: ubuntu-24.04
-            tool_sha256: ed4ce84f0d9caff66f50bcca6ff6f35aae54ce8135408b3fa33abfc3cb384eb0
-            runtime_sha256: 2fca8b443c92510f1483a883f60061ad09b46b978b2631c807cd873a47ec260d
             nfpm_arch: x86_64
             nfpm_sha256: 2afaa5ffb5e3493402e31e7c67a5a1fb42133e3f66fc315ca0051934125561c7
           - arch: aarch64
             runner: ubuntu-24.04-arm
-            tool_sha256: f0837e7448a0c1e4e650a93bb3e85802546e60654ef287576f46c71c126a9158
-            runtime_sha256: 00cbdfcf917cc6c0ff6d3347d59e0ca1f7f45a6df1a428a0d6d8a78664d87444
             nfpm_arch: arm64
             nfpm_sha256: d4eee71839e92c68cbd3b101640bad32d2856fc551acae0635be9118e48c9d9c
     runs-on: ${{ matrix.runner }}
@@ -74,37 +70,20 @@ jobs:
       - name: Install package verification tools
         run: |
           sudo apt-get install -y --no-install-recommends xvfb xauth desktop-file-utils librsvg2-bin mesa-vulkan-drivers appstream
-          curl --fail --location --retry 3 "https://github.com/AppImage/appimagetool/releases/download/1.9.1/appimagetool-${ARCH}.AppImage" -o "$RUNNER_TEMP/appimagetool"
-          echo "$TOOL_SHA256  $RUNNER_TEMP/appimagetool" | sha256sum --check
-          chmod +x "$RUNNER_TEMP/appimagetool"
-          curl --fail --location --retry 3 "https://github.com/AppImage/type2-runtime/releases/download/20251108/runtime-${ARCH}" -o "$RUNNER_TEMP/appimage-runtime"
-          echo "$RUNTIME_SHA256  $RUNNER_TEMP/appimage-runtime" | sha256sum --check
-        env:
-          ARCH: ${{ matrix.arch }}
-          TOOL_SHA256: ${{ matrix.tool_sha256 }}
-          RUNTIME_SHA256: ${{ matrix.runtime_sha256 }}
       - name: Build native desktop
         env:
           BOXBOX_GOOGLE_CLIENT_ID: ${{ secrets.BOXBOX_GOOGLE_CLIENT_ID }}
           BOXBOX_GOOGLE_CLIENT_SECRET: ${{ secrets.BOXBOX_GOOGLE_CLIENT_SECRET }}
         run: bun run build:desktop
-      - name: Package AppImage
-        run: bun tooling/scripts/package-appimage.ts
-        env:
-          BOXBOX_SOURCE_ROOT: ${{ github.workspace }}
-          APPIMAGETOOL: ${{ runner.temp }}/appimagetool
-          APPIMAGE_RUNTIME: ${{ runner.temp }}/appimage-runtime
+      - name: Package and validate AppImage
+        run: bash tooling/scripts/ci-appimage.sh
       - name: Verify actual AppImage runtime
         timeout-minutes: 10
         working-directory: dist/appimages
         env:
           ARCH: ${{ matrix.arch }}
         run: |
-          sha256sum --check ./*.sha256
           image="$PWD/boxbox-desktop-${RELEASE_TAG}-${ARCH}.AppImage"
-          timeout 60 "$image" --appimage-extract
-          desktop-file-validate squashfs-root/dev.radhey.BoxBox.desktop
-          appstreamcli validate --no-net squashfs-root/usr/share/metainfo/dev.radhey.BoxBox.appdata.xml
           # FUSE-free startup on X11 with software Vulkan, until a folder is painted.
           # The smoke script stops the app and everything it started; the timeout is a last resort.
           APPIMAGE_EXTRACT_AND_RUN=1 WAYLAND_DISPLAY= timeout --kill-after=10 180 xvfb-run -a bun "$GITHUB_WORKSPACE/tooling/scripts/desktop-smoke.ts" "$image"
