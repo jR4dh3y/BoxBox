@@ -85,9 +85,7 @@ impl Workspace {
     /// Steps the view `target` shows, keeping the item at its top in place.
     pub(crate) fn zoom(&mut self, target: PaneTarget, zoom: Zoom, window: &mut Window, cx: &mut Context<Self>) {
         let Some(pane) = self.pane_by_id(target.0) else { return };
-        if pane.is_at_root() {
-            return;
-        }
+        let overview = pane.is_at_root();
         let mode = pane.current_view_mode();
         let current = match mode {
             ViewMode::List => self.preferences.list_zoom,
@@ -97,12 +95,14 @@ impl Workspace {
         if next == current {
             return;
         }
-        let first = self.first_visible(target, window);
+        let first = (!overview).then(|| self.first_visible(target, window));
         match mode {
             ViewMode::List => self.preferences.list_zoom = next,
             ViewMode::Grid => self.preferences.grid_zoom = next,
         }
-        self.scroll_to_top(target, first, window);
+        if let Some(first) = first {
+            self.scroll_to_top(target, first, window);
+        }
         self.save_preferences(cx);
         cx.notify();
     }

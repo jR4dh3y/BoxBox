@@ -2032,3 +2032,46 @@ fn quick_look_text_reads_in_the_editor_and_gives_the_keyboard_back(cx: &mut Test
     cx.run_until_parked();
     assert!(view.read_with(cx, |workspace, _| workspace.quick_look.is_none()));
 }
+
+#[gpui::test]
+fn compact_name_commands_switch_restore_drafts_and_rename(cx: &mut TestAppContext) {
+    let (view, cx, fixture) = open(cx, &["a.txt", "b.txt"]);
+    click(cx, "row-0-0");
+    cx.simulate_keystrokes("ctrl-shift-n d r a f t");
+    settle(cx);
+    let height = cx.debug_bounds("modal-panel").unwrap().size.height;
+    assert!(height < gpui::px(120.), "no separate action row");
+    click(cx, "name-command");
+    cx.simulate_keystrokes("r e escape");
+    view.read_with(cx, |workspace, app| assert_eq!(workspace.dialog_field.read(app).text(), "draft"));
+    cx.simulate_keystrokes("ctrl-k r e n enter c enter");
+    settle(cx);
+    assert!(fixture.root.join("c.txt").is_file());
+    cx.simulate_keystrokes("ctrl-z");
+    settle(cx);
+    assert!(fixture.root.join("a.txt").is_file());
+    cx.simulate_keystrokes("ctrl-shift-n ctrl-k down enter x enter");
+    settle(cx);
+    assert!(fixture.root.join("x.txt").is_file());
+}
+
+#[gpui::test]
+fn overview_zooms_the_current_view(cx: &mut TestAppContext) {
+    let (view, cx, _fixture) = open(cx, &["a.txt"]);
+    view.update(cx, |workspace, cx| {
+        workspace.navigate(String::new(), cx);
+        workspace.pane_mut().set_view_mode(ViewMode::Grid);
+    });
+    settle(cx);
+    cx.simulate_keystrokes("ctrl-=");
+    view.read_with(cx, |workspace, _| assert_eq!(workspace.preferences.grid_zoom, 2));
+    view.update(cx, |workspace, cx| {
+        workspace.pane_mut().set_view_mode(ViewMode::List);
+        cx.notify();
+    });
+    settle(cx);
+    cx.simulate_keystrokes("ctrl-=");
+    view.read_with(cx, |workspace, _| assert_eq!(workspace.preferences.list_zoom, 2));
+    cx.simulate_keystrokes("ctrl-0");
+    view.read_with(cx, |workspace, _| assert_eq!(workspace.preferences.list_zoom, 1));
+}

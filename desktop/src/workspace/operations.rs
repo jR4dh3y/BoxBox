@@ -10,6 +10,7 @@ use gpui::Focusable as _;
 use gpui::{Context, Window};
 
 use crate::os_clipboard;
+use super::name_prompt::{NameCommand, Picker};
 use super::confirm::Confirm;
 use super::undo::Undo;
 use crate::api::{Api, FileInfo};
@@ -80,8 +81,21 @@ pub(crate) struct OperationDialog {
 pub(crate) enum DialogKind {
     New { parent: String, folder: bool },
     SelectPattern,
+    Rename(Box<FileInfo>),
+    Picker(Picker),
     /// The name shown for a drive; `own` is the drive's own name.
     RenameDrive { key: super::drive_names::DriveKey, own: String },
+}
+
+impl DialogKind {
+    pub(crate) fn name_command(&self) -> Option<NameCommand> {
+        match self {
+            Self::New { folder: true, .. } => Some(NameCommand::Folder),
+            Self::New { folder: false, .. } => Some(NameCommand::File),
+            Self::Rename(_) => Some(NameCommand::Rename),
+            _ => None,
+        }
+    }
 }
 
 impl OperationDialog {
@@ -90,6 +104,8 @@ impl OperationDialog {
             DialogKind::New { folder: true, .. } => "New folder",
             DialogKind::New { folder: false, .. } => "New file",
             DialogKind::SelectPattern => "Select by Pattern",
+            DialogKind::Rename(_) => "Rename",
+            DialogKind::Picker(_) => "Search commands",
             DialogKind::RenameDrive { .. } => "Rename Drive",
         }
     }
@@ -98,7 +114,8 @@ impl OperationDialog {
         match self.kind {
             DialogKind::New { .. } => "Create",
             DialogKind::SelectPattern => "Select",
-            DialogKind::RenameDrive { .. } => "Rename",
+            DialogKind::RenameDrive { .. } | DialogKind::Rename(_) => "Rename",
+            DialogKind::Picker(_) => "Choose",
         }
     }
 }
@@ -296,6 +313,8 @@ impl Workspace {
                 let end = super::names::basename_end(&text, *folder);
                 (text, 0..end)
             }
+            DialogKind::Rename(item) => (item.name.clone(), 0..super::names::basename_end(&item.name, item.is_dir)),
+            DialogKind::Picker(_) => return,
             DialogKind::SelectPattern => {
                 let text = self.last_pattern.clone();
                 let end = text.len();
@@ -317,6 +336,9 @@ impl Workspace {
 
     /// Enter and Escape in the dialog's name field.
     pub(crate) fn on_dialog_field(&mut self, event: &InputEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if self.picker_input(event, window, cx) {
+            return;
+        }
         match event {
             InputEvent::Submit => {
                 self.submit_operation_dialog(cx);
@@ -325,7 +347,10 @@ impl Workspace {
                 }
             }
             InputEvent::Cancel => self.close_dialog(window, cx),
-            InputEvent::Changed => {}
+            InputEvent::Changed => {
+                self.dialog_error = None;
+                cx.notify();
+            }
         }
     }
 
@@ -390,6 +415,9 @@ impl Workspace {
         let Some(dialog) = self.operation_dialog.take() else {
             return;
         };
+        if dialog.kind.name_command().is_some() && !self.ensure_writable(PaneTarget(dialog.target_id), cx) {
+            return;
+        }
         let input = self.dialog_field.read(cx).text().trim().to_string();
         if let DialogKind::RenameDrive { key, own } = &dialog.kind {
             // An empty name gives the drive its own back.
@@ -406,7 +434,19 @@ impl Workspace {
                 self.select_pattern(dialog, input, cx);
                 return;
             }
-            DialogKind::RenameDrive { .. } => return,
+            DialogKind::RenameDrive { .. } | DialogKind::Picker(_) => return,
+            DialogKind::Rename(item) => {
+                if input != item.name {
+                    if let Some(problem) = super::names::name_problem(&input, pane.items.iter().filter(|entry| entry.path != item.path).map(|entry| entry.name.as_str())) {
+                        self.dialog_error = Some(problem);
+                        self.operation_dialog = Some(dialog);
+                    } else {
+                        self.run_rename(PaneTarget(dialog.target_id), item.path.clone(), input, cx);
+                    }
+                }
+                cx.notify();
+                return;
+            }
         };
         if let Some(problem) = super::names::name_problem(&input, pane.items.iter().map(|item| item.name.as_str())) {
             self.operation_dialog = Some(dialog);

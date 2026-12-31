@@ -12,6 +12,13 @@ use crate::workspace::operations::PaneTarget;
 use crate::workspace::Workspace;
 
 impl Workspace {
+    fn drive_scroll(&mut self, target: PaneTarget, event: &gpui::ScrollEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if event.modifiers.control {
+            cx.stop_propagation();
+            self.zoom_wheel(target, event.delta, window, cx);
+        }
+    }
+
     pub(crate) fn render_drive_cards(
         &self,
         target: PaneTarget,
@@ -19,18 +26,14 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
-        // `@min-[49rem]:grid-cols-2 @min-[74rem]:grid-cols-3`, against the content box inside p-6.
         let width = self.pane_width(target, window) - 48.;
-        let columns = if width >= 1184. {
-            3
-        } else if width >= 784. {
-            2
-        } else {
-            1
-        };
+        let zoom = usize::from(self.preferences.grid_zoom.min(4));
+        let minimum = [360., 420., 480., 540., 600.][zoom];
+        let lone_width = [460., 540., 600., 660., 720.][zoom];
+        let columns = (((width + 16.) / (minimum + 16.)).floor() as usize).min(drives.len()).max(1);
         let mut rows = Vec::new();
         for (row_index, chunk) in drives.chunks(columns).enumerate() {
-            let mut row = div().flex().gap(px(16.));
+            let mut row = div().flex().gap(px(16.)).when(drives.len() == 1, |row| row.max_w(px(lone_width)));
             for (offset, drive) in chunk.iter().enumerate() {
                 // Taffy floors a flex item's base size at its padding and border, so a padded
                 // card would outgrow an empty column; a bare cell keeps columns equal, as grid does.
@@ -44,6 +47,7 @@ impl Workspace {
         }
         div()
             .id("drive-cards")
+            .on_scroll(cx.listener(move |this, event: &gpui::ScrollEvent, window, cx| this.drive_scroll(target, event, window, cx)))
             .size_full()
             .overflow_y_scroll()
             .p(px(24.))
@@ -52,7 +56,7 @@ impl Workspace {
 
     fn render_drive_card(&self, index: usize, drive: &Storage, cx: &mut Context<Self>) -> impl IntoElement {
         let open = drive.clone();
-        let card = DriveCard::new(("drive-card", index), self.drive_info(drive), c(self.accent_hex()), self.fonts.mono.clone())
+        let card = DriveCard::new(("drive-card", index), self.drive_info(drive), c(self.accent_hex()), self.fonts.mono.clone(), self.preferences.grid_zoom)
             .on_click(cx.listener(move |this, _, window, cx| this.open_storage(open.clone(), window, cx)));
         // How its files travel, where that matters.
         let cell = div().id(("drive-card-cell", index)).flex_1().min_w_0().flex().child(card);
@@ -142,6 +146,8 @@ impl Workspace {
             })
             .child(used_col(cell()).child("Used"));
 
+        let scroll = cx.listener(move |this, event: &gpui::ScrollEvent, window, cx| this.drive_scroll(target, event, window, cx));
+        let metrics = self.list_metrics();
         let rows = drives.iter().enumerate().map(|(index, storage)| {
             let open = storage.clone();
             let drive = self.drive_info(storage);
@@ -154,7 +160,7 @@ impl Workspace {
                 .id(("drive-row", index))
                 .when_some(route, |row, route| row.tooltip(crate::components::Tooltip::text(route)))
                 .flex()
-                .h(px(32.))
+                .h(px(metrics.row_height))
                 .items_center()
                 .border_b_1()
                 .border_color(c(BORDER_SECONDARY))
@@ -165,7 +171,7 @@ impl Workspace {
                         .flex()
                         .items_center()
                         .gap(px(8.))
-                        .child(icon(drive.glyph, 16., c(if usage.is_some() { TEXT_SECONDARY } else { TEXT_MUTED })))
+                        .child(icon(drive.glyph, metrics.icon, c(if usage.is_some() { TEXT_SECONDARY } else { TEXT_MUTED })))
                         .child(div().min_w_0().truncate().when(usage.is_none(), |name| name.text_color(c(TEXT_MUTED))).child(drive.name.clone()))
                         .when(drive.read_only, |n| n.child(div().flex_none().text_xs_tw().text_color(c(WARNING)).child("Read-only"))),
                 )
@@ -200,6 +206,7 @@ impl Workspace {
 
         div()
             .id("drive-list")
+            .on_scroll(scroll)
             .size_full()
             .overflow_y_scroll()
             // As the file list: see-through over a wallpaper or a transparent window.

@@ -46,9 +46,9 @@
 </script>
 
 {#snippet field(id: string, label: string, hint?: string)}
-	<label for={id} class="text-text-secondary"
-		>{label}{#if hint}<span class="text-text-muted">{` · ${hint}`}</span>{/if}</label
-	>
+	<label for={id} class="text-text-secondary">
+		{label}{#if hint}<span class="text-text-muted">{` · ${hint}`}</span>{/if}
+	</label>
 {/snippet}
 
 <div class="flex h-full min-h-0 flex-col gap-3 py-2 text-[13px]">
@@ -59,8 +59,10 @@
 				variant="secondary"
 				size="sm"
 				disabled={action.busy}
-				onclick={() => void edit({ kind: 'create' })}><Plus size={14} />Add server</Button
+				onclick={() => void edit({ kind: 'create' })}
 			>
+				<Plus size={14} />Add server
+			</Button>
 		{/if}
 	</div>
 
@@ -94,10 +96,11 @@
 								id="server-icon"
 								class="h-8 rounded border border-border-primary bg-surface-primary px-2"
 								bind:value={controller.draft.icon}
-								>{#each deploymentIcons as icon (icon.value)}<option value={icon.value}
-										>{icon.label}</option
-									>{/each}</select
 							>
+								{#each deploymentIcons as icon (icon.value)}<option value={icon.value}>
+										{icon.label}
+									</option>{/each}
+							</select>
 						</div>
 					</div>
 					<div class="flex min-w-40 flex-1 flex-col gap-1">
@@ -130,7 +133,11 @@
 			{/if}
 			{#if editor.kind !== 'update'}
 				<div class="flex flex-col gap-1">
-					{@render field('server-code', 'Pairing code', 'from that server’s Settings → Account')}
+					{@render field(
+						'server-code',
+						'Pairing code',
+						'from Settings → Account → Devices → Pair a desktop'
+					)}
 					<div class="w-44">
 						<Input
 							id="server-code"
@@ -147,8 +154,10 @@
 					variant="ghost"
 					size="sm"
 					disabled={action.busy}
-					onclick={() => controller.edit({ kind: 'closed' })}>Cancel</Button
+					onclick={() => controller.edit({ kind: 'closed' })}
 				>
+					Cancel
+				</Button>
 				<Button type="submit" variant="primary" size="sm" disabled={action.busy}>
 					{action.busy ? 'Saving…' : editor.kind === 'update' ? 'Save' : 'Pair'}
 				</Button>
@@ -166,9 +175,9 @@
 		{:else if servers.state.kind === 'failed'}
 			<p class="m-0 flex items-center justify-center gap-3 py-10 text-danger" role="alert">
 				{servers.state.message}
-				<Button variant="secondary" size="sm" onclick={() => void controller.refresh()}
-					>Try again</Button
-				>
+				<Button variant="secondary" size="sm" onclick={() => void controller.refresh()}>
+					Try again
+				</Button>
 			</p>
 		{:else if servers.state.value.length === 0}
 			{#if controller.editor.kind !== 'create'}
@@ -186,16 +195,17 @@
 					<li class="flex items-center gap-3 py-2.5">
 						<span
 							class="flex h-9 w-9 shrink-0 items-center justify-center rounded bg-surface-elevated text-text-secondary"
-							><DeploymentIcon icon={server.icon} size={18} /></span
 						>
+							<DeploymentIcon icon={server.icon} size={18} />
+						</span>
 						<div class="min-w-0 flex-1">
 							<div class="flex min-w-0 items-baseline gap-2">
-								<span class="truncate font-medium text-text-primary" title={server.name}
-									>{server.name}</span
-								>
-								<span class="min-w-0 truncate text-xs text-text-muted" title={server.url}
-									>{serverAddress(server.url)}</span
-								>
+								<span class="truncate font-medium text-text-primary" title={server.name}>
+									{server.name}
+								</span>
+								<span class="min-w-0 truncate text-xs text-text-muted" title={server.url}>
+									{serverAddress(server.url)}
+								</span>
 							</div>
 							<p
 								class="m-0 mt-0.5 flex items-center gap-1.5 truncate text-xs {view.kind ===
@@ -226,30 +236,37 @@
 									variant="secondary"
 									size="sm"
 									disabled={action.busy}
-									onclick={() => void edit({ kind: 'pair', server })}>Pair again</Button
+									onclick={() => void edit({ kind: 'pair', server })}
 								>
+									Pair again
+								</Button>
 							{:else if view.kind === 'offline'}
 								<Button
 									variant="secondary"
 									size="sm"
 									disabled={action.busy}
-									onclick={() => void controller.check(server)}>Retry</Button
+									onclick={() => void controller.check(server)}
 								>
+									Retry
+								</Button>
 							{/if}
 							{#if confirming}
 								<Button
 									variant="ghost"
 									size="sm"
 									disabled={action.busy}
-									onclick={() => (controller.confirmingRemoveId = null)}>Cancel</Button
+									onclick={() => (controller.confirmingRemoveId = null)}
 								>
+									Cancel
+								</Button>
 								<Button
 									variant="danger"
 									size="sm"
 									disabled={action.busy}
 									onclick={() => void controller.remove(server)}
-									>{action.isRunning(server.id, 'remove') ? 'Removing…' : 'Remove'}</Button
 								>
+									{action.isRunning(server.id, 'remove') ? 'Removing…' : 'Remove'}
+								</Button>
 							{:else}
 								<button
 									type="button"
@@ -257,16 +274,20 @@
 									title="Edit name and icon"
 									aria-label="Edit {server.name}"
 									disabled={action.busy}
-									onclick={() => void edit({ kind: 'update', server })}><Pencil size={15} /></button
+									onclick={() => void edit({ kind: 'update', server })}
 								>
+									<Pencil size={15} />
+								</button>
 								<button
 									type="button"
 									class="{iconButtonClass} hover:enabled:bg-danger/15 hover:enabled:text-danger"
 									title="Remove server"
 									aria-label="Remove {server.name}"
 									disabled={action.busy}
-									onclick={() => void controller.remove(server)}><Trash2 size={15} /></button
+									onclick={() => void controller.remove(server)}
 								>
+									<Trash2 size={15} />
+								</button>
 							{/if}
 						</div>
 					</li>

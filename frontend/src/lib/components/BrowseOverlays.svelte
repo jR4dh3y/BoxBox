@@ -106,12 +106,14 @@
 {#if actions && hasOpenDialog}
 	{#await import('#lib/components/BrowseDialogs.svelte') then { default: BrowseDialogs }}
 		<BrowseDialogs
-			createDialog={actions.createDialog}
+			nameDialog={actions.nameDialog}
+			canRename={actions.canRenameSelection}
+			onChoose={actions.openNameDialog}
 			deleteDialog={actions.deleteDialog}
-			onCreateNameChange={actions.setCreateName}
-			onCreateConfirm={() => void actions.confirmCreate()}
+			onNameChange={actions.setDialogName}
+			onNameConfirm={() => void actions.confirmName()}
 			onDeleteConfirm={() => void actions.confirmDelete()}
-			onCloseCreate={actions.closeCreate}
+			onCloseName={actions.closeNameDialog}
 			onCloseDelete={actions.closeDelete}
 		/>
 	{:catch}

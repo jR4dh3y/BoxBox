@@ -176,13 +176,13 @@
 	let uploadErrorDismissed = $state(false);
 
 	function closeDialogs() {
-		actions?.closeCreate();
+		actions?.closeNameDialog();
 		actions?.closeDelete();
 		actions?.closeProperties();
 	}
 	// Overlays load on first use, so they stay out of the browse page's first download.
 	const hasOpenDialog = $derived(
-		actions?.createDialog.open || actions?.deleteDialog.open || actions?.propertiesItems != null
+		actions?.nameDialog != null || actions?.deleteDialog.open || actions?.propertiesItems != null
 	);
 	const onFolderHover = createHoverIntent(
 		data.prefetchDirectory,
@@ -381,9 +381,10 @@
 				if (!data.canCreate) return;
 				void files.paste.paste();
 				break;
+			case 'new-file':
 			case 'new-folder':
 				if (!data.canCreate) return;
-				void files.handleContextMenuAction('new-folder', []);
+				void files.handleContextMenuAction(shortcut, []);
 				break;
 			case 'select-all':
 				if (!inFolder) return;

@@ -30,6 +30,7 @@ pub struct Button {
     id: ElementId,
     label: Option<SharedString>,
     icon: Option<SharedString>,
+    icon_color: Option<u32>,
     variant: ButtonVariant,
     size: ButtonSize,
     disabled: bool,
@@ -42,6 +43,7 @@ impl Button {
             id: id.into(),
             label: None,
             icon: None,
+            icon_color: None,
             variant: ButtonVariant::Primary,
             size: ButtonSize::Md,
             disabled: false,
@@ -57,6 +59,11 @@ impl Button {
     /// A Lucide icon, drawn at 16px before the label.
     pub fn icon(mut self, icon: impl Into<SharedString>) -> Self {
         self.icon = Some(icon.into());
+        self
+    }
+
+    pub fn icon_color(mut self, color: u32) -> Self {
+        self.icon_color = Some(color);
         self
     }
 
@@ -123,7 +130,7 @@ impl RenderOnce for Button {
             ButtonSize::Icon => base.size(px(28.)),
         };
         let button = sized
-            .when_some(self.icon, |el, name: SharedString| el.child(icon(name.as_ref(), 16., c(text))))
+            .when_some(self.icon, |el, name: SharedString| el.child(icon(name.as_ref(), 16., c(self.icon_color.unwrap_or(text)))))
             .when_some(self.label, |el, label| el.child(label))
             .when_some(self.on_click.filter(|_| enabled), |el, handler| el.on_click(handler));
         // The background eases to its hover colour, and a press brightens it (`motion`).

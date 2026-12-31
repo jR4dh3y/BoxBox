@@ -24,7 +24,8 @@
 				['Enter', 'Open selected item'],
 				['Alt + Enter', 'Properties of the selection'],
 				['Ctrl/Cmd + C · X · V', 'Copy · Cut · Paste'],
-				['Ctrl/Cmd + Shift + N', 'New folder'],
+				['Ctrl/Cmd + Shift + N · E', 'New folder · New file'],
+				['Ctrl/Cmd + K in a name prompt', 'Switch file command'],
 				['F2', 'Rename in place'],
 				['Delete', 'Trash locally; delete on a web server'],
 				['Ctrl/Cmd + S', 'Select by pattern, such as *.jpg'],
@@ -56,7 +57,7 @@
 						shortcuts: [
 							['Ctrl/Cmd + Z', 'Undo the last rename or move to Trash'],
 							['Drag · Ctrl + Drag', 'Move · Copy to a folder or pane'],
-							['Ctrl/Cmd + Shift + O', 'Servers']
+							['Ctrl/Cmd + Shift + O', 'Connections']
 						]
 					}
 				]
@@ -68,15 +69,15 @@
 	<div class="grid gap-6 text-xs sm:grid-cols-2">
 		{#each groups as group (group.title)}
 			<table class="w-full border-collapse self-start">
-				<caption class="pb-1.5 text-left text-[13px] font-medium text-text-primary"
-					>{group.title}</caption
-				>
+				<caption class="pb-1.5 text-left text-[13px] font-medium text-text-primary">
+					{group.title}
+				</caption>
 				<tbody>
 					{#each group.shortcuts as [keys, description] (keys)}
 						<tr class="border-t border-border-secondary">
-							<th scope="row" class="py-1.5 pr-3 text-left font-normal whitespace-nowrap"
-								><kbd class="font-sans text-text-primary">{keys}</kbd></th
-							>
+							<th scope="row" class="py-1.5 pr-3 text-left font-normal whitespace-nowrap">
+								<kbd class="font-sans text-text-primary">{keys}</kbd>
+							</th>
 							<td class="py-1.5 text-text-secondary">{description}</td>
 						</tr>
 					{/each}

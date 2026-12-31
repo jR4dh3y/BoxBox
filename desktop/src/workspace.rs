@@ -38,6 +38,7 @@ pub(crate) mod undo;
 pub(crate) mod operations;
 pub(crate) mod location_completion;
 pub(crate) mod names;
+pub(crate) mod name_prompt;
 pub(crate) mod keyboard;
 pub(crate) mod history;
 pub(crate) mod trash;
@@ -555,16 +556,16 @@ impl Workspace {
         let settings_fields = [
             cx.new(|cx| TextField::new("", cx)),
             cx.new(|cx| TextField::new("https://files.example.com", cx)),
-            cx.new(|cx| TextField::new("Paste token; it will not be saved", cx).masked()),
+            cx.new(|cx| TextField::new("Paste pairing code", cx).masked()),
             cx.new(|cx| TextField::new("1234-abc.apps.googleusercontent.com", cx)),
             cx.new(|cx| TextField::new("Client secret", cx).masked()),
             cx.new(|cx| TextField::new("http://192.168.1.10:9000", cx)),
             cx.new(|cx| TextField::new("Account ID", cx)),
             cx.new(|cx| TextField::new("Region", cx)),
-            cx.new(|cx| TextField::new("Bucket name", cx)),
+            cx.new(|cx| TextField::new("my-bucket", cx)),
             cx.new(|cx| TextField::new("Access key ID", cx)),
             cx.new(|cx| TextField::new("Secret access key", cx).masked()),
-            cx.new(|cx| TextField::new("Optional, such as photos/2024", cx)),
+            cx.new(|cx| TextField::new("photos/2024", cx)),
         ];
         let device_fields = [
             cx.new(|cx| TextField::new("User name", cx)),

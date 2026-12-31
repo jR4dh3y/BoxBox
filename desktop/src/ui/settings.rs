@@ -19,6 +19,11 @@ use crate::settings_state::{
 use crate::theme::*;
 use crate::workspace::{IconStyle, Preferences, SettingsSection, StartLocation, Workspace};
 
+pub(super) fn provider_label(logo: &'static str, name: &'static str) -> impl IntoElement {
+    div().flex().items_center().gap(px(8.)).text_sm_tw().text_color(c(TEXT_PRIMARY))
+        .child(gpui::img(logo).size(px(21.))).child(name)
+}
+
 const ACCENT_SOURCES: [(bool, &str); 2] = [(true, "From wallpaper"), (false, "Custom")];
 
 /// What the window shows behind the files. A see-through window hides any wallpaper.
@@ -471,6 +476,7 @@ impl Workspace {
 
     /// A labelled field (`text-xs` label over the input).
     pub(super) fn settings_text_field(&self, id: &'static str, label: &'static str, field: SettingsField, window: &Window, cx: &App) -> impl IntoElement {
+        let inset = matches!(self.settings_panel.dialog, Some(SettingsDialog::GoogleDrive(_) | SettingsDialog::Bucket(_)));
         let entity = self.settings_field(field).clone();
         let focused = entity.read(cx).is_focused(window);
         div()
@@ -478,7 +484,7 @@ impl Workspace {
             .flex_col()
             .gap(px(4.))
             .child(div().text_xs_tw().text_color(c(TEXT_SECONDARY)).child(label))
-            .child(div().id(id).debug_selector(move || id.to_string()).child(Input::new("").focused(focused).editor(entity)))
+            .child(div().id(id).debug_selector(move || id.to_string()).child(Input::new("").inset(inset).focused(focused).editor(entity)))
     }
 
     /// Enter submits and Escape cancels the open settings dialog.
@@ -546,7 +552,7 @@ impl Workspace {
             .error
             .as_deref()
             .or(self.desktop_settings.load_error.as_deref());
-        let mut notices = div().flex().flex_col().gap(px(5.));
+        let mut notices = div().flex().flex_col().gap(px(5.)).when(error.is_some() || self.settings_panel.notice.is_some(), |notices| notices.mt(px(10.)));
         if let Some(error) = error {
             notices = notices.child(
                 div()
@@ -710,10 +716,7 @@ impl Workspace {
                     .items_center()
                     .justify_between()
                     .child(
-                        div()
-                            .text_sm_tw()
-                            .text_color(c(TEXT_PRIMARY))
-                            .child("Saved server connections"),
+                        provider_label("logos/boxbox.png", "Saved server connections"),
                     )
                     .child(self.settings_button(
                         "connection-add".to_string(),
@@ -852,7 +855,7 @@ impl Workspace {
         // A credential belongs to one server, so a new address needs a new code.
         let paired = existing.as_ref().is_some_and(|existing| existing.url == connection.url);
         if code.is_empty() && !paired {
-            self.settings_panel.error = Some("Enter the pairing code from that server’s Settings → Account.".into());
+            self.settings_panel.error = Some("Enter the pairing code from that server’s Settings → Account → Devices → Pair a desktop.".into());
             self.settings_panel.dialog = Some(SettingsDialog::EditConnection { index });
             cx.notify();
             return;
@@ -1511,6 +1514,8 @@ impl Workspace {
         let Some(dialog) = &self.settings_panel.dialog else {
             return div().into_any_element();
         };
+        let has_actions = !matches!(dialog, SettingsDialog::GoogleDrive(crate::settings_state::GoogleSignIn::Choosing { advanced: false })
+            if self.google_drives.config.built_in.is_none());
         let busy = self.settings_panel.busy;
         let hint = |text: &'static str| div().text_xs_tw().text_color(c(TEXT_MUTED)).child(text);
         let confirm = |id: &'static str, label: &'static str, enabled: bool, variant: ButtonVariant, cx: &mut Context<Self>| {
@@ -1532,9 +1537,9 @@ impl Workspace {
                     .child(self.settings_text_field("settings-connection-url", "Server URL", SettingsField::Second, window, cx))
                     .child(self.settings_text_field("settings-connection-code", "Pairing code", SettingsField::Code, window, cx))
                     .child(hint(if index.is_some() {
-                        "From that server’s Settings → Account. Leave it blank to keep this computer’s pairing."
+                        "From that server’s Settings → Account → Devices → Pair a desktop. Leave it blank to keep this computer’s pairing."
                     } else {
-                        "From that server’s Settings → Account."
+                        "From that server’s Settings → Account → Devices → Pair a desktop."
                     }))
                     .into_any_element(),
                 confirm("settings-connection-save", if index.is_some() { "Save" } else { "Pair and open" }, !busy, ButtonVariant::Primary, cx),
@@ -1549,7 +1554,7 @@ impl Workspace {
                     .child(div().text_xs_tw().text_color(c(TEXT_MUTED)).child(connection.url.clone()))
                     .child(div().text_13().text_color(c(TEXT_SECONDARY)).child(reason.clone()))
                     .child(self.settings_text_field("settings-connection-code", "Pairing code", SettingsField::Code, window, cx))
-                    .child(hint("From that server’s Settings → Account."))
+                    .child(hint("From that server’s Settings → Account → Devices → Pair a desktop."))
                     .into_any_element(),
                 confirm("settings-connection-pair", "Pair and open", !busy, ButtonVariant::Primary, cx),
             ),
@@ -1666,7 +1671,7 @@ impl Workspace {
             ),
             SettingsDialog::Bucket(dialog) => {
                 let (body, confirm) = self.render_bucket_dialog(dialog, window, cx);
-                ("S3-compatible storage", body, confirm)
+                (if dialog.editing.is_some() { "Edit bucket" } else { "Add bucket" }, body, confirm)
             }
             SettingsDialog::RemoveBucket { label, .. } => (
                 "Remove from BoxBox",
@@ -1689,16 +1694,23 @@ impl Workspace {
             .child(
                 Modal::new()
                     .title(title)
-                    .without_close_button()
+                    .map(|modal| match dialog {
+                        SettingsDialog::GoogleDrive(_) => modal.seamless().leading(gpui::img("logos/google-drive.png").size(px(26.))),
+                        SettingsDialog::Bucket(bucket) => modal.seamless()
+                            .when(bucket.service == crate::s3::service::Kind::Aws, |m| m.leading(gpui::img("logos/amazon-s3.png").size(px(26.))))
+                            .footer(self.bucket_test_button(bucket, cx)),
+                        SettingsDialog::EditConnection { .. } | SettingsDialog::Pair { .. } => modal.seamless().leading(gpui::img("logos/boxbox.png").size(px(28.))),
+                        _ => modal.without_close_button(),
+                    })
                     .on_close(cx.listener(|this, _, window, cx| this.cancel_settings_dialog(window, cx)))
-                    .body(div().flex().flex_col().gap(px(10.)).child(body).child(self.render_settings_notices()))
-                    .footer(
-                        Button::new("settings-dialog-cancel")
+                    .body(div().flex().flex_col().child(body).child(self.render_settings_notices()))
+                    .when(has_actions, |modal| {
+                        let cancel = Button::new("settings-dialog-cancel")
                             .label("Cancel")
                             .variant(ButtonVariant::Secondary)
-                            .on_click(cx.listener(|this, _, window, cx| this.cancel_settings_dialog(window, cx))),
-                    )
-                    .footer(confirm),
+                            .on_click(cx.listener(|this, _, window, cx| this.cancel_settings_dialog(window, cx)));
+                        modal.footer(cancel).footer(confirm)
+                    }),
             )
             .into_any_element()
     }

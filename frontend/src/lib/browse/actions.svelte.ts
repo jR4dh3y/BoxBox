@@ -55,13 +55,11 @@ function download(items: FileInfo[]) {
 export type Renaming =
 	{ kind: 'idle' } | { kind: 'renaming'; file: FileInfo; name: string; problem: string | null };
 
-export interface CreateDialog {
-	open: boolean;
-	type: 'file' | 'directory';
+export type NameDialog = ({ type: 'file' | 'directory' } | { type: 'rename'; file: FileInfo }) & {
 	name: string;
 	/** Why the typed name cannot be used, or null. */
 	problem: string | null;
-}
+};
 
 function parentOf(path: string): string {
 	return path.substring(0, path.lastIndexOf('/'));
@@ -76,7 +74,7 @@ export function useBrowseActions(
 ) {
 	let openWithFile = $state<FileInfo | null>(null);
 	let previewFile = $state<FileInfo | null>(null);
-	let createDialog = $state<CreateDialog>({ open: false, type: 'file', name: '', problem: null });
+	let nameDialog = $state<NameDialog | null>(null);
 	let renaming = $state.raw<Renaming>({ kind: 'idle' });
 
 	/**
@@ -101,11 +99,22 @@ export function useBrowseActions(
 	// The file or folder being shared; null when the share dialog is closed.
 	let shareItem = $state<FileInfo | null>(null);
 
-	function closeCreate() {
-		createDialog = { open: false, type: 'file', name: '', problem: null };
+	function closeNameDialog() {
+		nameDialog = null;
 	}
 
-	function openCreate(type: 'file' | 'directory') {
+	function renameTarget() {
+		return !data.isReadOnly && selection.count === 1
+			? data.displayItems.find((item) => selection.paths.has(item.path))
+			: undefined;
+	}
+	function openNameDialog(type: NameDialog['type']) {
+		if (type === 'rename') {
+			const file = renameTarget();
+			if (file) nameDialog = { type, file, name: file.name, problem: null };
+			return;
+		}
+
 		if (!data.canCreate) {
 			toastStore.error('Cannot create items in this location');
 			return;
@@ -113,30 +122,38 @@ export function useBrowseActions(
 		// A name not taken yet, as the desktop app suggests one.
 		const taken = siblingNames(location.path);
 		const name = unusedName(
-			type === 'file' ? 'untitled.txt' : 'New Folder',
+			type === 'file' ? 'untitled.txt' : 'New folder',
 			type === 'directory',
 			(candidate) => taken.includes(candidate)
 		);
-		createDialog = { open: true, type, name, problem: null };
+		nameDialog = { type, name, problem: null };
 	}
 
-	async function confirmCreate() {
+	async function confirmName() {
+		if (!nameDialog || nameDialog.problem || data.isReadOnly) return;
+		if (nameDialog.type === 'rename') {
+			const { name, file } = nameDialog;
+			closeNameDialog();
+			await rename(file, name.trim());
+			return;
+		}
+		if (!data.canCreate) return;
 		if (!location.path) return;
-		const name = createDialog.name.trim();
+		const name = nameDialog.name.trim();
 		const problem = createNameProblem(name, siblingNames(location.path));
 		if (problem) {
-			createDialog.problem = problem;
+			nameDialog.problem = problem;
 			return;
 		}
 
-		const { type } = createDialog;
+		const { type } = nameDialog;
 		const folder = location.path;
 		const signal = browseRequests.sessionSignal;
 		try {
 			const { createItem } = await import('./mutations.js');
 			const created = await createItem(type, folder, name, signal);
 			if (signal.aborted) return;
-			closeCreate();
+			closeNameDialog();
 			// The new item shows selected in the folder, so success needs no notice.
 			selection.set(new SvelteSet([created.path]));
 			data.refresh();
@@ -297,15 +314,13 @@ export function useBrowseActions(
 		const current = renaming;
 		if (current.kind !== 'renaming') return;
 		renaming = { kind: 'idle' };
-		const newName = current.name.trim();
+		await rename(current.file, current.name.trim());
+	}
+	async function rename(file: FileInfo, newName: string) {
 		// An unchanged name is not a rename.
-		const oldPath = current.file.path;
+		const oldPath = file.path;
 		const parentPath = parentOf(oldPath);
-		if (
-			newName === current.file.name ||
-			nameProblem(newName, siblingNames(parentPath, current.file))
-		)
-			return;
+		if (newName === file.name || nameProblem(newName, siblingNames(parentPath, file))) return;
 
 		const newPath = parentPath ? `${parentPath}/${newName}` : newName;
 
@@ -383,8 +398,8 @@ export function useBrowseActions(
 		get previewFile() {
 			return previewFile;
 		},
-		get createDialog() {
-			return createDialog;
+		get nameDialog() {
+			return nameDialog;
 		},
 		get renaming() {
 			return renaming;
@@ -414,9 +429,13 @@ export function useBrowseActions(
 		closeCustomize() {
 			customizeFolder = null;
 		},
-		setCreateName(name: string) {
-			createDialog.name = name;
-			createDialog.problem = createNameProblem(name.trim(), siblingNames(location.path));
+		setDialogName(name: string) {
+			if (!nameDialog) return;
+			nameDialog.name = name;
+			nameDialog.problem =
+				nameDialog.type === 'rename'
+					? nameProblem(name.trim(), siblingNames(parentOf(nameDialog.file.path), nameDialog.file))
+					: createNameProblem(name.trim(), siblingNames(location.path));
 		},
 		setRenameName(name: string) {
 			if (renaming.kind !== 'renaming') return;
@@ -426,7 +445,7 @@ export function useBrowseActions(
 				problem: nameProblem(name.trim(), siblingNames(parentOf(renaming.file.path), renaming.file))
 			};
 		},
-		closeCreate,
+		closeNameDialog,
 		createLinks,
 		cancelRename() {
 			renaming = { kind: 'idle' };
@@ -440,7 +459,11 @@ export function useBrowseActions(
 		closeShare() {
 			shareItem = null;
 		},
-		confirmCreate,
+		confirmName,
+		openNameDialog,
+		get canRenameSelection() {
+			return !!renameTarget();
+		},
 		confirmRename,
 		confirmDelete,
 
@@ -541,10 +564,10 @@ export function useBrowseActions(
 					}
 					break;
 				case 'new-file':
-					openCreate('file');
+					openNameDialog('file');
 					break;
 				case 'new-folder':
-					openCreate('directory');
+					openNameDialog('directory');
 					break;
 				case 'copy':
 					await publishClipboard(items, 'copy');

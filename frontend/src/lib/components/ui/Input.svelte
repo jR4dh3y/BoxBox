@@ -3,6 +3,7 @@
 		type?: 'text' | 'password' | 'email' | 'search' | 'number';
 		value?: string;
 		placeholder?: string;
+		label?: string;
 		disabled?: boolean;
 		required?: boolean;
 		id?: string;
@@ -18,6 +19,7 @@
 		type = 'text',
 		value = $bindable(''),
 		placeholder,
+		label,
 		disabled = false,
 		required = false,
 		id,
@@ -41,6 +43,7 @@
 	{type}
 	bind:value
 	{placeholder}
+	aria-label={label}
 	{disabled}
 	{required}
 	{id}

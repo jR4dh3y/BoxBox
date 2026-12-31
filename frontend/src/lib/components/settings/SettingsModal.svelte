@@ -90,7 +90,7 @@
 				<div class="flex items-center gap-1 sm:hidden">
 					<button
 						type="button"
-						class="grid size-8 cursor-pointer place-items-center rounded-full text-text-secondary transition-colors hover:bg-surface-elevated hover:text-text-primary"
+						class="grid size-8 cursor-pointer place-items-center rounded-md text-text-secondary transition-colors hover:bg-surface-elevated hover:text-text-primary"
 						onclick={resetPreferences}
 						aria-label="Reset to defaults"
 						title="Reset to defaults"
@@ -101,7 +101,7 @@
 						type="button"
 						aria-label="Close"
 						onclick={onclose}
-						class="grid size-8 cursor-pointer place-items-center rounded-full text-text-secondary transition-colors hover:bg-surface-elevated hover:text-text-primary"
+						class="grid size-8 cursor-pointer place-items-center rounded-md text-text-secondary transition-colors hover:bg-surface-elevated hover:text-text-primary"
 					>
 						<X size={16} />
 					</button>

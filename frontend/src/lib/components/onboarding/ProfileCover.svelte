@@ -47,7 +47,7 @@
 	{#if onedit && art}
 		<button
 			type="button"
-			class="absolute right-3 bottom-3 inline-flex min-h-8 cursor-pointer items-center gap-1.5 rounded-full bg-black/65 px-3 text-xs font-medium text-white backdrop-blur-sm transition-colors hover:bg-black/85"
+			class="absolute right-3 bottom-3 inline-flex min-h-8 cursor-pointer items-center gap-1.5 rounded-md bg-black/65 px-3 text-xs font-medium text-white backdrop-blur-sm transition-colors hover:bg-black/85"
 			onclick={onedit}
 		>
 			<Pencil size={13} /> Edit profile

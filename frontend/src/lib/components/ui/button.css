@@ -1,5 +1,5 @@
 .app-button {
-	@apply inline-flex shrink-0 cursor-pointer items-center justify-center rounded-full font-medium whitespace-nowrap outline-offset-2 outline-accent focus-visible:outline-2 disabled:cursor-not-allowed disabled:opacity-50 motion-safe:transition-[background-color,color,scale] motion-safe:duration-150 motion-safe:active:enabled:scale-[.96];
+	@apply inline-flex shrink-0 cursor-pointer items-center justify-center rounded-[5px] font-medium whitespace-nowrap outline-offset-2 outline-accent focus-visible:outline-2 disabled:cursor-not-allowed disabled:opacity-50 motion-safe:transition-[background-color,color,scale] motion-safe:duration-150 motion-safe:active:enabled:scale-[.96];
 }
 .app-button[data-variant='primary'] {
 	@apply bg-accent-solid text-white hover:enabled:bg-accent-solid-hover;

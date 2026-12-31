@@ -76,80 +76,72 @@ impl Workspace {
                     .flex()
                     .items_center()
                     .justify_between()
-                    .child(div().text_sm_tw().text_color(c(TEXT_PRIMARY)).child("S3-compatible storage"))
+                    .child(super::settings::provider_label("logos/amazon-s3.png", "S3-compatible storage"))
                     .child(self.settings_button("buckets-add".into(), "Add bucket".into(), true, cx, |this, cx| this.open_bucket_dialog(None, None, cx))),
             )
             .children(rows)
     }
 
-    /// The bucket dialog's body and its confirm button.
+    pub(super) fn bucket_test_button(&self, dialog: &BucketDialog, cx: &mut Context<Self>) -> impl IntoElement {
+        div().debug_selector(|| "bucket-test".into()).mr_auto().child(
+            Button::new("bucket-test-connection")
+                .label("Test connection")
+                .variant(ButtonVariant::Secondary)
+                .disabled(matches!(dialog.test, BucketTest::Running { .. }))
+                .on_click(cx.listener(|this, _, _, cx| this.test_bucket(false, cx))),
+        )
+    }
+
     pub(crate) fn render_bucket_dialog(&self, dialog: &BucketDialog, window: &Window, cx: &mut Context<Self>) -> (AnyElement, AnyElement) {
-        let note = |text: &'static str| div().text_xs_tw().text_color(c(TEXT_MUTED)).child(text);
-        let field = |id: &'static str, label: &'static str, field: SettingsField, cx: &mut Context<Self>| self.settings_text_field(id, label, field, window, cx);
         let running = matches!(dialog.test, BucketTest::Running { .. });
-        // A Save keeps the provider it tested, so it cannot change under it.
         let provider = match dialog.test.saving() {
-            true => self.locked_select("bucket-service", dialog.service, &Kind::OPTIONS, 220.).into_any_element(),
-            false => self.select("bucket-service", dialog.service, &Kind::OPTIONS, 220., cx, |this, kind, cx| this.choose_bucket_service(kind, cx)).into_any_element(),
+            true => self.locked_select("bucket-service", dialog.service, &Kind::OPTIONS, 188.).into_any_element(),
+            false => self.select("bucket-service", dialog.service, &Kind::OPTIONS, 188., cx, Self::choose_bucket_service).into_any_element(),
         };
-        // Only what this provider needs to find the bucket.
-        let place = match dialog.service {
-            Kind::Aws => div().child(field("settings-bucket-region", "Region", SettingsField::BucketRegion, cx)).child(note("Shown beside the bucket in the Amazon S3 console, such as us-east-1.")),
-            Kind::R2 => div().child(field("settings-bucket-account", "Account ID", SettingsField::BucketAccount, cx)).child(note("On the R2 page of your Cloudflare dashboard.")),
-            Kind::Backblaze => div()
-                .child(field("settings-bucket-region", "Region", SettingsField::BucketRegion, cx))
-                .child(note("Part of the bucket’s endpoint: s3.us-west-004.backblazeb2.com is us-west-004.")),
-            Kind::Wasabi => div().child(field("settings-bucket-region", "Region", SettingsField::BucketRegion, cx)).child(note("Shown beside the bucket in the Wasabi console, such as us-east-1.")),
-            Kind::Other => div()
-                .child(field("settings-bucket-endpoint", "Endpoint URL", SettingsField::BucketEndpoint, cx))
-                .child(note("The address of your MinIO or other S3-compatible server."))
-                .child(div().pt(px(10.)).child(field("settings-bucket-region", "Region (optional)", SettingsField::BucketRegion, cx)))
-                .child(note("Leave it empty unless your server asks for one.")),
-        }
-        .flex()
-        .flex_col()
-        .gap(px(4.));
+        let compact = window.viewport_size().height < px(515.);
+        let field = |id, label, field| {
+            div().flex_1().min_w_0().child(self.settings_text_field(id, label, field, window, cx))
+        };
+        let group = || div().flex().flex_col().gap(px(if compact { 5. } else { 10. }))
+            .rounded(px(10.)).bg(c(SURFACE_PRIMARY)).px(px(12.)).py(px(if compact { 5. } else { 12. }));
+        let row = || div().flex().items_end().gap(px(10.));
+        let location = group()
+            .child(row()
+                .child(div().flex().flex_col().gap(px(4.))
+                    .child(div().text_xs_tw().text_color(c(TEXT_SECONDARY)).child("Provider"))
+                    .child(provider))
+                .child(match dialog.service {
+                    Kind::R2 => field("settings-bucket-account", "Account ID", SettingsField::BucketAccount),
+                    Kind::Other => field("settings-bucket-region", "Region (optional)", SettingsField::BucketRegion),
+                    _ => field("settings-bucket-region", "Region", SettingsField::BucketRegion),
+                }))
+            .when(dialog.service == Kind::Other, |section| section.child(
+                div().child(self.settings_text_field("settings-bucket-endpoint", "Endpoint URL", SettingsField::BucketEndpoint, window, cx))
+            ))
+            .child(row()
+                .child(field("settings-bucket-name", "Bucket", SettingsField::BucketName))
+                .child(field("settings-bucket-folder", "Folder (optional)", SettingsField::BucketFolder)));
+        let credentials = if compact && dialog.service == Kind::Other {
+            group().child(row()
+                .child(field("settings-bucket-key-id", "Access key ID", SettingsField::BucketKeyId))
+                .child(field("settings-bucket-secret", "Secret access key", SettingsField::BucketSecret)))
+        } else {
+            group()
+                .child(self.settings_text_field("settings-bucket-key-id", "Access key ID", SettingsField::BucketKeyId, window, cx))
+                .child(self.settings_text_field("settings-bucket-secret", "Secret access key", SettingsField::BucketSecret, window, cx))
+        };
         let tested = match dialog.test {
             BucketTest::Running { .. } => Some("Testing the connection…"),
-            BucketTest::Passed => Some("Connected. BoxBox can see what is in this bucket."),
+            BucketTest::Passed => Some("Connected"),
             BucketTest::Idle | BucketTest::Failed => None,
         };
         let body = div()
             .flex()
             .flex_col()
-            .gap(px(10.))
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap(px(4.))
-                    .child(div().text_xs_tw().text_color(c(TEXT_SECONDARY)).child("Storage provider"))
-                    .child(provider),
-            )
-            .child(place)
-            .child(field("settings-bucket-name", "Bucket", SettingsField::BucketName, cx))
-            .child(field("settings-bucket-key-id", "Access key ID", SettingsField::BucketKeyId, cx))
-            .child(field("settings-bucket-secret", "Secret access key", SettingsField::BucketSecret, cx))
-            .child(note("Find these in your storage provider’s dashboard under API keys."))
-            .child(field("settings-bucket-folder", "Folder (optional)", SettingsField::BucketFolder, cx))
-            .child(note("Shows only this folder of the bucket."))
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(10.))
-                    .child(
-                        div().debug_selector(|| "bucket-test".into()).child(
-                            Button::new("bucket-test")
-                                .label("Test connection")
-                                .variant(ButtonVariant::Secondary)
-                                .disabled(running)
-                                .on_click(cx.listener(|this, _, _, cx| this.test_bucket(false, cx))),
-                        ),
-                    )
-                    .children(tested.map(|tested| div().debug_selector(|| "bucket-tested".into()).text_13().text_color(c(TEXT_SECONDARY)).child(tested))),
-            )
-            .child(note("Your keys stay on this computer. Files go straight between this computer and your storage provider, never through a BoxBox server."))
+            .gap(px(if compact { 6. } else { 10. }))
+            .child(location)
+            .child(credentials)
+            .when_some(tested, |body, text| body.child(div().debug_selector(|| "bucket-tested".into()).text_13().text_color(c(TEXT_SECONDARY)).child(text)))
             .into_any_element();
         let confirm = div()
             .debug_selector(|| "bucket-add".into())

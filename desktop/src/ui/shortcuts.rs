@@ -30,6 +30,7 @@ const GROUPS: [(&str, &[(&str, &str)]); 3] = [
             ("Alt + Enter", "Show selection details"),
             ("Ctrl + C · X · V", "Copy · Cut · Paste"),
             ("Ctrl + Shift + N · E", "New folder · New file"),
+            ("Ctrl + K in a name prompt", "Switch file command"),
             ("F2", "Rename in place"),
             ("Delete", "Trash locally; delete on a server"),
             ("Shift + Delete", "Delete permanently, without Trash"),
@@ -60,7 +61,7 @@ const GROUPS: [(&str, &[(&str, &str)]); 3] = [
             ("F1", "Show keyboard shortcuts"),
         ],
     ),
-    ("Desktop", &[("Ctrl + Z", "Undo the last rename or move to Trash"), ("Ctrl + Shift + O", "Servers")]),
+    ("Desktop", &[("Ctrl + Z", "Undo rename or trash"), ("Ctrl + Shift + O", "Connections")]),
 ];
 
 impl Workspace {

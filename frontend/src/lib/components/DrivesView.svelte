@@ -15,8 +15,7 @@
 	}
 
 	let { drives, isLoading, viewMode, zoom, onOpen, onFolderHover }: Props = $props();
-	// Fixed tracks let the Details pane slide in without stretching the remaining cards.
-	// A lone drive gets wider tracks so it doesn't sit as a tiny stub in an empty Overview.
+	// Zoom sets the minimum track width. Keep a single drive from filling a wide window.
 	const MULTI_DRIVE_WIDTHS = [360, 420, 480, 540, 600] as const;
 	const LONE_DRIVE_WIDTHS = [460, 540, 600, 660, 720] as const;
 	const cardWidth = $derived(
@@ -37,7 +36,9 @@
 {:else}
 	<div
 		class="grid gap-4 p-4 sm:p-6"
-		style:grid-template-columns={`repeat(auto-fill, min(100%, ${cardWidth}px))`}
+		style:grid-template-columns={drives.length === 1
+			? `min(100%, ${cardWidth}px)`
+			: `repeat(auto-fit, minmax(min(100%, ${cardWidth}px), 1fr))`}
 	>
 		{#each drives as drive, index (drive.name)}
 			<!-- The cards arrive one after another, as the desktop app's Overview cascades. -->

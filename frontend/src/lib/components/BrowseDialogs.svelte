@@ -1,32 +1,33 @@
 <script lang="ts">
 	import type { FileInfo } from '#lib/api/files.js';
-	import { Button, Input, Modal } from '#lib/components/ui/index.js';
+	import { Button, Modal } from '#lib/components/ui/index.js';
 
 	import { isNativePath } from '#lib/api/desktop.js';
-	import type { CreateDialog } from '#lib/browse/actions.svelte.js';
+	import NamePrompt from './NamePrompt.svelte';
+	import type { NameDialog } from '#lib/browse/actions.svelte.js';
 	type DeleteDialog = { open: boolean; items: FileInfo[] };
 
 	let {
-		createDialog,
+		nameDialog,
+		canRename,
+		onChoose,
 		deleteDialog,
-		onCreateNameChange,
-		onCreateConfirm,
+		onNameChange,
+		onNameConfirm,
 		onDeleteConfirm,
-		onCloseCreate,
+		onCloseName,
 		onCloseDelete
 	}: {
-		createDialog: CreateDialog;
+		nameDialog: NameDialog | null;
+		canRename: boolean;
+		onChoose: (type: NameDialog['type']) => void;
 		deleteDialog: DeleteDialog;
-		onCreateNameChange: (name: string) => void;
-		onCreateConfirm: () => void;
+		onNameChange: (name: string) => void;
+		onNameConfirm: () => void;
 		onDeleteConfirm: () => void;
-		onCloseCreate: () => void;
+		onCloseName: () => void;
 		onCloseDelete: () => void;
 	} = $props();
-
-	function inputValue(event: Event): string {
-		return (event.target as HTMLInputElement).value;
-	}
 
 	const deleteToTrash = $derived(
 		deleteDialog.items.length > 0 && deleteDialog.items.every((item) => isNativePath(item.path))
@@ -35,27 +36,16 @@
 	const deleteFirst = $derived(deleteDialog.items[0]);
 </script>
 
-<Modal
-	open={createDialog.open}
-	title={createDialog.type === 'file' ? 'New file' : 'New folder'}
-	onclose={onCloseCreate}
->
-	<Input
-		value={createDialog.name}
-		selectOnFocus={createDialog.type === 'file' ? 'basename' : 'all'}
-		oninput={(event) => onCreateNameChange(inputValue(event))}
-		placeholder={createDialog.type === 'file' ? 'untitled.txt' : 'New folder'}
-		onkeydown={(event) => event.key === 'Enter' && onCreateConfirm()}
+{#if nameDialog}
+	<NamePrompt
+		dialog={nameDialog}
+		{canRename}
+		{onChoose}
+		onchange={onNameChange}
+		onconfirm={onNameConfirm}
+		onclose={onCloseName}
 	/>
-	{#if createDialog.problem}
-		<p class="m-0 mt-2 text-[13px] text-danger" role="alert">{createDialog.problem}</p>
-	{/if}
-	{#snippet footer()}
-		<Button variant="primary" disabled={createDialog.problem !== null} onclick={onCreateConfirm}
-			>Create</Button
-		>
-	{/snippet}
-</Modal>
+{/if}
 
 <Modal
 	open={deleteDialog.open}
@@ -82,8 +72,8 @@
 		{/if}
 	</div>
 	{#snippet footer()}
-		<Button variant="danger" onclick={onDeleteConfirm}
-			>{deleteToTrash ? 'Move to Trash' : 'Delete'}</Button
-		>
+		<Button variant="danger" onclick={onDeleteConfirm}>
+			{deleteToTrash ? 'Move to Trash' : 'Delete'}
+		</Button>
 	{/snippet}
 </Modal>

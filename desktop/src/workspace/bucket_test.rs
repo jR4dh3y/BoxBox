@@ -507,3 +507,26 @@ fn one_add_bucket_makes_one_bucket_whatever_is_picked_meanwhile(cx: &mut TestApp
     });
     forget_settings(&view, cx);
 }
+
+#[gpui::test]
+fn compact_bucket_dialog_keeps_each_providers_fields_and_actions(cx: &mut TestAppContext) {
+    let (view, cx, _fixture) = open(cx, &["a.txt"]);
+    view.update(cx, |workspace, cx| workspace.open_bucket_dialog(None, None, cx));
+    cx.simulate_resize(gpui::size(gpui::px(640.), gpui::px(400.)));
+    for (kind, _) in Kind::OPTIONS {
+        view.update(cx, |workspace, cx| workspace.choose_bucket_service(kind, cx));
+        settle(cx);
+        let panel = cx.debug_bounds("modal-panel").unwrap();
+        assert_eq!(cx.debug_bounds("settings-bucket-account").is_some(), kind == Kind::R2);
+        assert_eq!(cx.debug_bounds("settings-bucket-region").is_some(), kind != Kind::R2);
+        assert_eq!(cx.debug_bounds("settings-bucket-endpoint").is_some(), kind == Kind::Other);
+        let test = cx.debug_bounds("bucket-test").unwrap();
+        let add = cx.debug_bounds("bucket-add").unwrap();
+        assert!(cx.debug_bounds("settings-bucket-secret").unwrap().bottom() <= test.top(), "{kind:?} needs scrolling to see the secret");
+        assert!(test.right() < add.left() && add.bottom() <= panel.bottom());
+        assert!(panel.bottom() <= gpui::px(400.));
+    }
+    cx.simulate_keystrokes("escape");
+    settle(cx);
+    assert!(cx.debug_bounds("bucket-add").is_none());
+}

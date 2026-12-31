@@ -1,6 +1,4 @@
-//! Settings → About: the logo with the app's name and version beside it; when
-//! and where it was installed; then the project on GitHub with Star, Sponsor
-//! and Report an issue.
+//! The desktop build and installation, with the project links at the foot of About.
 
 use gpui::{div, img, prelude::*, px, Context};
 
@@ -15,8 +13,8 @@ fn value(text: impl Into<gpui::SharedString>) -> gpui::Div {
     div().text_13().text_color(c(TEXT_PRIMARY)).child(text.into())
 }
 
-fn link(id: &'static str, label: &'static str, glyph: &'static str, variant: ButtonVariant, url: &'static str) -> Button {
-    Button::new(id).label(label).icon(glyph).variant(variant).size(ButtonSize::Sm).on_click(move |_, _, cx| cx.open_url(url))
+fn link(id: &'static str, label: &'static str, glyph: &'static str, color: u32, url: &'static str) -> Button {
+    Button::new(id).label(label).icon(glyph).icon_color(color).variant(ButtonVariant::Secondary).size(ButtonSize::Sm).on_click(move |_, _, cx| cx.open_url(url))
 }
 
 /// The page's column: wide enough for the longest fact, centred in the panel.
@@ -46,49 +44,29 @@ impl Workspace {
             ),
             _ => (None, "…".to_string(), "…".to_string()),
         };
-        let accent = self.accent_hex();
-        // The logo at the left and, on the same line, the name with its version
-        // badge over what it is.
-        let badge = div()
-            .flex_none()
-            .px(px(8.))
-            .py(px(2.))
-            .rounded(px(999.))
-            .bg(alpha(accent, 0.14))
-            .border_1()
-            .border_color(alpha(accent, 0.3))
-            .text_xs_tw()
-            .text_color(c(TEXT_PRIMARY))
-            .child(version_label(env!("BOXBOX_VERSION")));
         let header = div()
             .w_full()
             .flex()
+            .flex_col()
             .items_center()
-            .gap(px(16.))
-            .child(div().size(px(LOGO_SIZE)).flex_none().when_some(logo, |slot, logo| slot.child(img(logo).size_full())))
+            .flex_none()
             .child(
                 div()
-                    .flex()
-                    .flex_col()
-                    .min_w_0()
-                    .gap(px(4.))
-                    .child(
-                        div()
-                            .flex()
-                            .flex_wrap()
-                            .items_center()
-                            .gap(px(8.))
-                            .child(div().text_size(px(18.)).font_weight(gpui::FontWeight::SEMIBOLD).text_color(c(TEXT_PRIMARY)).child("BoxBox"))
-                            .child(badge),
-                    )
-                    .child(div().text_13().text_color(c(TEXT_SECONDARY)).child("A native file manager for Linux")),
-            );
+                    .w_full()
+                    .h(px(90.))
+                    .rounded(px(10.))
+                    .overflow_hidden()
+                    .child(img("about-cover.png").size_full().rounded(px(10.)).object_fit(gpui::ObjectFit::Cover)),
+            )
+            .child(div().mt(px(-42.)).size(px(LOGO_SIZE)).when_some(logo, |slot, logo| slot.child(img(logo).size_full())))
+            .child(div().text_size(px(22.)).font_weight(gpui::FontWeight::SEMIBOLD).text_color(c(TEXT_PRIMARY)).child("BoxBox"))
+            .child(div().text_13().text_color(c(TEXT_SECONDARY)).child(format!("Desktop {}", version_label(env!("BOXBOX_VERSION")))));
         let facts = div()
             .w_full()
             .rounded(px(8.))
             .border_1()
             .border_color(c(BORDER_SECONDARY))
-            .bg(c(SURFACE_SECONDARY))
+            .bg(c(SURFACE_PRIMARY))
             .overflow_hidden()
             .child(fact("Installed", installed, false))
             .child(fact("System", system, true));
@@ -104,13 +82,16 @@ impl Workspace {
                     .flex_wrap()
                     .justify_center()
                     .gap(px(8.))
-                    .child(link("about-star", "Star on GitHub", "star", ButtonVariant::Secondary, REPOSITORY))
-                    .child(link("about-sponsor", "Sponsor", "heart", ButtonVariant::Primary, SPONSOR))
-                    .child(link("about-issues", "Report an issue", "external-link", ButtonVariant::Secondary, ISSUES)),
+                    .child(link("about-star", "Star on GitHub", "star", 0xf6cd65, REPOSITORY))
+                    .child(link("about-sponsor", "Sponsor", "heart", 0xfc80b0, SPONSOR))
+                    .child(link("about-issues", "Report an issue", "external-link", TEXT_SECONDARY, ISSUES)),
             );
         // The project's links sit at the foot of the page.
-        div().size_full().flex().justify_center().py(px(24.)).child(
-            div().w(px(COLUMN)).max_w_full().h_full().flex().flex_col().items_center().gap(px(20.)).child(header).child(facts).child(project.mt_auto()),
-        )
+        div()
+            .size_full()
+            .flex()
+            .justify_center()
+            .py(px(12.))
+            .child(div().w(px(COLUMN)).max_w_full().h_full().flex().flex_col().items_center().gap(px(16.)).child(header).child(facts).child(project.mt_auto()))
     }
 }

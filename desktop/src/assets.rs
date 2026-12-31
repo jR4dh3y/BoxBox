@@ -40,11 +40,17 @@ pub struct Assets;
 
 impl AssetSource for Assets {
     fn load(&self, path: &str) -> Result<Option<Cow<'static, [u8]>>> {
-        if path == "icons/folder-fill.svg" {
-            return Ok(Some(Cow::Borrowed(FOLDER_FILL_SVG)));
-        }
-        if path == "icons/file-fill.svg" {
-            return Ok(Some(Cow::Borrowed(FILE_FILL_SVG)));
+        let embedded: Option<&[u8]> = match path {
+            "about-cover.png" => Some(include_bytes!("../assets/about-cover.png")),
+            "logos/boxbox.png" => Some(include_bytes!("../packaging/icons/64.png")),
+            "logos/google-drive.png" => Some(include_bytes!("../assets/logos/google-drive.png")),
+            "logos/amazon-s3.png" => Some(include_bytes!("../assets/logos/amazon-s3.png")),
+            "icons/folder-fill.svg" => Some(FOLDER_FILL_SVG),
+            "icons/file-fill.svg" => Some(FILE_FILL_SVG),
+            _ => None,
+        };
+        if let Some(bytes) = embedded {
+            return Ok(Some(Cow::Borrowed(bytes)));
         }
         if path.starts_with("emblems/") {
             return Ok(crate::emblems::svg(path).map(Cow::Owned));

@@ -455,7 +455,7 @@
 				>
 					<button
 						type="button"
-						class="inline-flex h-10 cursor-pointer items-center gap-2 rounded-full bg-red-400/10 px-5 text-sm font-medium text-red-300 transition-colors hover:bg-red-400/20 disabled:opacity-60"
+						class="inline-flex h-10 cursor-pointer items-center gap-2 rounded-md bg-red-400/10 px-5 text-sm font-medium text-red-300 transition-colors hover:bg-red-400/20 disabled:opacity-60"
 						disabled={signingOut}
 						onclick={signOut}
 					>
