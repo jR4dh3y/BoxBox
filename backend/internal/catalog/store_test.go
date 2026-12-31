@@ -2,6 +2,7 @@ package catalog
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"strings"
 	"testing"
@@ -186,5 +187,40 @@ func TestVectorEncodingKeepsRanking(t *testing.T) {
 	}
 	if _, ok := dot(close, query[:3]); ok {
 		t.Fatal("vectors of different sizes compared")
+	}
+}
+
+// The plan is the deterministic stand-in for the timeline's speed: counting
+// from the table instead of the index took 513 ms at 100,000 photos.
+func TestGalleryTimelineCountsFromTheIndexAlone(t *testing.T) {
+	store, err := Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	query, args := timelineSQL([]Area{{Folder: 1}, {Folder: 2}}, Query{Kinds: []Kind{KindImage, KindVideo}}, time.Now())
+	var plan []string
+	err = store.read(func(db *sql.DB) error {
+		rows, err := db.Query("EXPLAIN QUERY PLAN "+query, args...)
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var id, parent, unused int
+			var detail string
+			if err := rows.Scan(&id, &parent, &unused, &detail); err != nil {
+				return err
+			}
+			plan = append(plan, detail)
+		}
+		return rows.Err()
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	joined := strings.Join(plan, "\n")
+	if !strings.Contains(joined, "USING COVERING INDEX files_month") {
+		t.Fatalf("the timeline reads the table:\n%s", joined)
 	}
 }

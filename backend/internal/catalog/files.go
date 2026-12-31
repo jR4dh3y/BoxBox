@@ -100,6 +100,13 @@ func whenMillis(e Entry, d Details) int64 {
 	return Floating(e.ModTime).UnixMilli()
 }
 
+// monthOf is the gallery month of a floating time, as yyyymm, so the date
+// rail counts with an index instead of formatting every row.
+func monthOf(whenMS int64) int {
+	t := time.UnixMilli(whenMS).UTC()
+	return t.Year()*100 + int(t.Month())
+}
+
 // Parent returns the parent of a relative path, "" at the top of a folder.
 func Parent(rel string) string {
 	parent := path.Dir(rel)
@@ -315,9 +322,10 @@ func upsert(ctx context.Context, tx *sql.Tx, e Entry, old Row, found bool) (int6
 		if e.IsDir {
 			state = DetailsDone
 		}
-		result, err := tx.ExecContext(ctx, `INSERT INTO catalog.files (folder_id, rel, parent, name, is_dir, size, mtime, device, inode, kind, hidden, inside_hidden, details, when_ms)
-			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-			e.Folder, e.Rel, Parent(e.Rel), e.Name, e.IsDir, e.Size, mtime, e.Device, e.Inode, e.Kind, e.Hidden, e.InsideHidden, state, whenMillis(e, Details{}))
+		when := whenMillis(e, Details{})
+		result, err := tx.ExecContext(ctx, `INSERT INTO catalog.files (folder_id, rel, parent, name, is_dir, size, mtime, device, inode, kind, hidden, inside_hidden, details, when_ms, month)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			e.Folder, e.Rel, Parent(e.Rel), e.Name, e.IsDir, e.Size, mtime, e.Device, e.Inode, e.Kind, e.Hidden, e.InsideHidden, state, when, monthOf(when))
 		if err != nil {
 			return 0, false, err
 		}
@@ -334,9 +342,10 @@ func upsert(ctx context.Context, tx *sql.Tx, e Entry, old Row, found bool) (int6
 			mtime, e.Hidden, e.InsideHidden, e.Device, e.Inode, old.ID)
 		return old.ID, false, err
 	}
+	when := whenMillis(e, Details{})
 	_, err := tx.ExecContext(ctx, `UPDATE catalog.files SET size = ?, mtime = ?, device = ?, inode = ?, kind = ?, hidden = ?, inside_hidden = ?,
-		details = 0, mime = '', taken = NULL, width = 0, height = 0, duration_ms = 0, camera = '', when_ms = ? WHERE id = ?`,
-		e.Size, mtime, e.Device, e.Inode, e.Kind, e.Hidden, e.InsideHidden, whenMillis(e, Details{}), old.ID)
+		details = 0, mime = '', taken = NULL, width = 0, height = 0, duration_ms = 0, camera = '', when_ms = ?, month = ? WHERE id = ?`,
+		e.Size, mtime, e.Device, e.Inode, e.Kind, e.Hidden, e.InsideHidden, when, monthOf(when), old.ID)
 	if err != nil {
 		return 0, false, err
 	}
@@ -494,9 +503,10 @@ func (s *Store) SetDetails(ctx context.Context, id int64, read Entry, d Details,
 		if d.Taken != nil {
 			taken = d.Taken.UnixMilli()
 		}
-		result, err := tx.ExecContext(ctx, `UPDATE catalog.files SET details = ?, mime = ?, taken = ?, width = ?, height = ?, duration_ms = ?, camera = ?, when_ms = ?,
+		when := whenMillis(read, d)
+		result, err := tx.ExecContext(ctx, `UPDATE catalog.files SET details = ?, mime = ?, taken = ?, width = ?, height = ?, duration_ms = ?, camera = ?, when_ms = ?, month = ?,
 			details_mtime = mtime, details_size = size WHERE id = ? AND mtime = ? AND size = ?`,
-			d.State, d.Mime, taken, d.Width, d.Height, d.Duration.Milliseconds(), d.Camera, whenMillis(read, d), id, read.ModTime.UnixNano(), read.Size)
+			d.State, d.Mime, taken, d.Width, d.Height, d.Duration.Milliseconds(), d.Camera, when, monthOf(when), id, read.ModTime.UnixNano(), read.Size)
 		if err != nil {
 			return err
 		}

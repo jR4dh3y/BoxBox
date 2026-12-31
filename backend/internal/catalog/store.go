@@ -27,7 +27,7 @@ const (
 	catalogFile = "catalog.db"
 	// catalogSchema changes whenever the rebuildable tables change. A catalog
 	// written by another version is deleted and rebuilt, never migrated.
-	catalogSchema = 1
+	catalogSchema = 2
 	durableSchema = 1
 )
 

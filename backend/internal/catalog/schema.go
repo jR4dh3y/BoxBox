@@ -99,6 +99,7 @@ CREATE TABLE IF NOT EXISTS catalog.files (
 	inside_hidden INTEGER NOT NULL DEFAULT 0,
 	taken INTEGER,
 	when_ms INTEGER NOT NULL,
+	month INTEGER NOT NULL DEFAULT 0,
 	width INTEGER NOT NULL DEFAULT 0,
 	height INTEGER NOT NULL DEFAULT 0,
 	duration_ms INTEGER NOT NULL DEFAULT 0,
@@ -110,6 +111,7 @@ CREATE TABLE IF NOT EXISTS catalog.files (
 );
 CREATE INDEX IF NOT EXISTS catalog.files_parent ON files (folder_id, parent);
 CREATE INDEX IF NOT EXISTS catalog.files_when ON files (kind, when_ms);
+CREATE INDEX IF NOT EXISTS catalog.files_month ON files (kind, month, folder_id, is_dir, hidden, inside_hidden);
 CREATE INDEX IF NOT EXISTS catalog.files_identity ON files (device, inode);
 CREATE INDEX IF NOT EXISTS catalog.files_details ON files (details);
 CREATE VIRTUAL TABLE IF NOT EXISTS catalog.names USING fts5(
