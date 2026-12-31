@@ -26,9 +26,7 @@
 	import { useFileActions } from '#lib/browse/fileActions.svelte.js';
 	import { useBrowseData } from '#lib/browse/data.svelte.js';
 	import { useBrowseLocation, type HistoryPlace } from '#lib/browse/location.svelte.js';
-	import { type Place, type PlaceAction } from '#lib/browse/placeMenu.js';
-	import { openInNewTab } from '#lib/browse/newTab.js';
-	import { toastStore } from '#lib/stores/toast.svelte.js';
+	import type { Place } from '#lib/browse/placeMenu.js';
 	import { selectedFileBytes, useBrowseSelection } from '#lib/browse/selection.svelte.js';
 	import { useBrowseUploads } from '#lib/browse/uploads.svelte.js';
 	import { CONFIG } from '#lib/config.js';
@@ -41,6 +39,8 @@
 	import { getFileShortcut, isTextEntryTarget } from '#lib/browse/fileShortcuts.js';
 	import { WheelZoom } from '#lib/browse/zoom.js';
 	import { touchScreen } from '#lib/browse/touch.svelte.js';
+	import type { BrowsePlace } from '#lib/browse/browsePlace.js';
+	import type { ItemsSource } from '#lib/library/listPage.svelte.js';
 
 	let {
 		pane,
@@ -101,8 +101,34 @@
 	);
 	const settings = $derived(settingsStore.current);
 	const inRecent = $derived(location.place.kind === 'recent');
-	const inSharedWithMe = $derived(location.place.kind === 'shared-with-me');
-	const inServerTrash = $derived(location.place.kind === 'trash');
+	/** A page that is no listing: the gallery, the library, Shared with me or this server's Trash. */
+	const page = $derived(
+		location.place.kind === 'gallery' ||
+			location.place.kind === 'library' ||
+			location.place.kind === 'shared-with-me' ||
+			location.place.kind === 'trash'
+			? location.place.kind
+			: null
+	);
+	/** Items from many folders, each with where it is: a search, a collection or a smart folder. */
+	const items: ItemsSource | null = $derived(
+		location.place.kind === 'collection' || location.place.kind === 'smart-folder'
+			? location.place
+			: location.isSearchActive && !paneState && location.place.kind === 'folder'
+				? { kind: 'search' }
+				: null
+	);
+	function openPlace(to: Exclude<BrowsePlace, { kind: 'folder' }>) {
+		if ('openPlace' in location) location.openPlace(to);
+	}
+	const TITLES: Partial<Record<BrowsePlace['kind'], string>> = {
+		recent: 'Recent',
+		'shared-with-me': 'Shared with me',
+		trash: 'Trash'
+	};
+	const pageTitle = $derived(
+		data.isLibrary ? (data.placeTitle ?? '') : (TITLES[location.place.kind] ?? null)
+	);
 	let panel = $state<BrowsePanel>(null);
 	let sidebarOpen = $state(false);
 	let toolbar: Toolbar | undefined;
@@ -121,7 +147,8 @@
 		folderAppearance(path, places, settingsStore.current.folderLooks);
 	const hover = new HoverCards({
 		enabled: () => settingsStore.current.hoverDetails,
-		location: (item) => (location.isSearchActive || inRecent ? parentFolder(item.path) : null),
+		location: (item) =>
+			location.isSearchActive || location.place.kind !== 'folder' ? parentFolder(item.path) : null,
 		async listFolder(path) {
 			await browseRequests.prefetch(path);
 			const listing = browseRequests.folder(path).value;
@@ -172,9 +199,6 @@
 			stop?.();
 		};
 	});
-	// Uploads keep running without their panel, so closing the error only hides the message.
-	let uploadErrorDismissed = $state(false);
-
 	function closeDialogs() {
 		actions?.closeCreate();
 		actions?.closeDelete();
@@ -208,7 +232,7 @@
 		canPaste: files.canPaste,
 		canCreate: data.canCreate,
 		readOnly: data.isReadOnly,
-		recent: inRecent,
+		listing: location.place.kind,
 		showFileExtensions: settings.showFileExtensions,
 		previewOnSingleClick: settings.previewOnSingleClick,
 		selectionCheckboxes: settings.selectionCheckboxes,
@@ -301,53 +325,16 @@
 	function openPlaceMenu(place: Place, x: number, y: number) {
 		placeMenu = { x, y, place };
 	}
-	async function runPlaceAction(place: Place, action: PlaceAction) {
-		switch (action) {
-			case 'new-tab':
-				openInNewTab(place.path);
-				break;
-			case 'paste':
-				await files.paste.paste(place.path);
-				break;
-			case 'copy-path':
-				try {
-					const { copyText } = await import('#lib/utils/clipboard.js');
-					await copyText(place.path);
-				} catch {
-					toastStore.error('The path could not be copied');
-				}
-				break;
-			case 'rename-drive':
-				renamingDrive = place.path;
-				break;
-			case 'unpin':
-				settingsStore.unpinFavoriteFolder(place.path);
-				break;
-		}
-	}
 	function renameDrive(path: string, name: string | null) {
 		renamingDrive = null;
-		const current = settingsStore.current.driveNameOverrides[path];
-		if (name === null) {
-			if (current) void settingsStore.removeDriveName(path);
-		} else if (
-			name !== (current ?? '') &&
-			name !== data.roots.find((root) => root.name === path)?.label &&
-			name !== path
-		) {
-			void settingsStore.setDriveName(path, name);
-		}
+		void import('#lib/browse/placeActions.js').then(({ saveDriveName }) =>
+			saveDriveName(path, name, data.roots)
+		);
 	}
 	let historyMenu = $state<{ x: number; y: number; places: HistoryPlace[] } | null>(null);
 	async function openHistoryMenu(back: boolean, x: number, y: number) {
 		const places = await location.historyPlaces(back);
 		historyMenu = places.length > 0 ? { x, y, places } : null;
-	}
-	/** A place's name in the history menu: the drive's label, or the folder's name. */
-	function placeLabel(path: string): string {
-		if (!path) return data.serverName ?? rootLabel();
-		const root = data.roots.find((candidate) => candidate.name === path);
-		return root?.label ?? path.split('/').at(-1) ?? path;
 	}
 	const activeView = $derived(data.isAtRoot ? location.driveViewMode : location.viewMode);
 	const wheelZoom = new WheelZoom();
@@ -411,7 +398,7 @@
 				toggleDetails();
 				break;
 			case 'rename':
-				if (selectedItems.length !== 1 || data.isReadOnly) return;
+				if (selectedItems.length === 0 || data.isReadOnly) return;
 				void files.handleContextMenuAction('rename', selectedItems);
 				break;
 			case 'properties':
@@ -462,14 +449,7 @@
 {#snippet browserToolbar(
 	extraActions?: Snippet,
 	refresh: () => void = () => void refreshAll(),
-	refreshDisabled = false,
-	pageTitle: string | null = inRecent
-		? 'Recent'
-		: inSharedWithMe
-			? 'Shared with me'
-			: inServerTrash
-				? 'Trash'
-				: null
+	refreshDisabled = false
 )}
 	<Toolbar
 		bind:this={toolbar}
@@ -501,7 +481,10 @@
 		canCreate={data.canCreate}
 		canPaste={files.canPaste}
 		uploadDisabled={data.uploadDisabled}
-		showSearch={!data.isAtRoot && !pageTitle}
+		showSearch={!data.isAtRoot && (pageTitle === null || location.place.kind === 'gallery')}
+		searchPlaceholder={location.place.kind === 'gallery'
+			? 'Search photos and videos...'
+			: undefined}
 		searchValue={location.searchQuery}
 		searchLoading={data.isSearching}
 		onSearchInput={location.search}
@@ -519,7 +502,7 @@
 			canPaste={files.canPaste}
 			canCreate={data.canCreate}
 			readOnly={data.isReadOnly}
-			recent={inRecent}
+			listing={location.place.kind}
 			favoritePaths={files.favoritePaths}
 			onSelectAll={() => selection.set(new Set(data.displayItems.map((item) => item.path)))}
 			onPalette={openPalette}
@@ -565,14 +548,8 @@
 	<!-- Sidebar -->
 	{#if !paneState}<Sidebar
 			currentPath={location.path}
-			recentActive={inRecent}
-			onRecent={'openRecent' in location ? location.openRecent : undefined}
-			sharedWithMeActive={inSharedWithMe}
-			onSharedWithMe={!isLocalDesktop() && 'openSharedWithMe' in location
-				? location.openSharedWithMe
-				: undefined}
-			trashActive={inServerTrash}
-			onTrash={!isLocalDesktop() && 'openTrash' in location ? location.openTrash : undefined}
+			place={location.place}
+			onPlace={'openPlace' in location ? location.openPlace : undefined}
 			roots={data.roots}
 			onNavigate={location.navigate}
 			{onFolderHover}
@@ -614,13 +591,9 @@
 			>
 				<!-- Drag-drop overlay -->
 				{#if drop.overPath === location.path && !data.isAtRoot}
-					<div
-						class="pointer-events-none absolute inset-0 z-20 flex items-center justify-center border-2 border-dashed border-accent bg-accent/10"
-					>
-						<div class="rounded-lg bg-surface-primary/90 px-6 py-4 shadow-lg backdrop-blur-sm">
-							<span class="text-lg font-medium text-accent">Drop files to upload here</span>
-						</div>
-					</div>
+					<!-- It loads with the drag's first move over the page, as the drop code does. -->
+					{#await import('./DropOverlay.svelte') then { default: DropOverlay }}<DropOverlay
+						/>{/await}
 				{/if}
 
 				{#if paneState?.location.page === 'trash'}
@@ -629,35 +602,25 @@
 							toolbar={browserToolbar}
 							selectionCheckboxes={settings.selectionCheckboxes}
 						/>{/await}
-				{:else if inSharedWithMe}
-					{#await import('#lib/components/SharedWithMeView.svelte') then { default: SharedWithMeView }}
-						<SharedWithMeView onOpenFolder={(path) => location.navigate(path)} />
+				{:else if page}
+					{#await import('./PlacePage.svelte') then { default: PlacePage }}
+						<PlacePage
+							{page}
+							{data}
+							{selection}
+							{files}
+							{location}
+							onSettings={() => (panel = 'search')}
+							onPlace={openPlace}
+						/>
 					{:catch}
-						<LoadError label="Shared with me" inline />
-					{/await}
-				{:else if inServerTrash}
-					{#await import('#lib/components/ServerTrashView.svelte') then { default: ServerTrashView }}
-						<ServerTrashView />
-					{:catch}
-						<LoadError label="Trash" inline />
+						<LoadError label="page" inline />
 					{/await}
 				{:else if data.isDeploymentRoot && data.deploymentError}
-					<div class="space-y-3 p-6 text-sm text-text-secondary">
-						<p>
-							{data.deploymentError}
-						</p>
-						<button
-							type="button"
-							class="app-button"
-							data-variant="primary"
-							data-size="md"
-							onclick={() => {
-								panel = 'connections';
-							}}
-						>
-							Open Connections
-						</button>
-					</div>
+					{@const message = data.deploymentError}
+					{#await import('./desktop/DeploymentError.svelte') then { default: DeploymentError }}
+						<DeploymentError {message} onconnections={() => (panel = 'connections')} />
+					{/await}
 				{:else if data.isAtRoot}
 					<!-- The drives page loads alongside the drive list, so folder pages never download it. -->
 					{#await import('#lib/components/Overview.svelte') then { default: Overview }}
@@ -683,6 +646,22 @@
 							Retry
 						</button>
 					</div>
+				{:else if items}
+					{@const source = items}
+					{#key 'id' in source ? source.id : source.kind}
+						{#await import('./library/ItemsPage.svelte') then { default: ItemsPage }}
+							<ItemsPage
+								{source}
+								{data}
+								{selection}
+								{files}
+								{location}
+								renameEditor={listingProps.renameEditor}
+							/>
+						{:catch}
+							<LoadError label="page" inline />
+						{/await}
+					{/key}
 				{:else if location.viewMode === 'grid'}
 					{#await import('#lib/components/FileGrid.svelte') then { default: FileGrid }}
 						<FileGrid
@@ -726,9 +705,7 @@
 						<DetailsPanel
 							selected={selectedItems}
 							folderCount={data.itemCount}
-							folderName={inRecent
-								? 'Recent'
-								: (locationLabel(location.path).split('/').at(-1) ?? '')}
+							folderName={pageTitle ?? locationLabel(location.path).split('/').at(-1) ?? ''}
 							{appearance}
 							{locationLabel}
 						/>
@@ -748,7 +725,11 @@
 				selectedCount={selection.count}
 				{selectedBytes}
 				viewMode={activeView}
-				onViewModeChange={location.setViewMode}
+				onViewModeChange={location.place.kind === 'gallery' || items
+					? undefined
+					: location.setViewMode}
+				noun={items?.kind === 'search' ? 'result' : 'item'}
+				indexing={items?.kind === 'search' ? data.indexing : undefined}
 			/>
 		{/if}
 	</div>
@@ -769,7 +750,7 @@
 			Cancel
 		</button>
 	</div>
-{:else if (actions?.previewFile && focused) || hasOpenDialog || actions?.permanentDeleteDialog.open || actions?.openWithFile || actions?.customizeFolder || actions?.shareItem || (focused && shelfStore.open) || dropQuestion || placeMenu || historyMenu || panel || hover.cards?.shown}
+{:else if (actions?.previewFile && focused) || hasOpenDialog || actions?.permanentDeleteDialog.open || actions?.openWithFile || actions?.customizeFolder || actions?.shareItem || actions?.bulkRename || actions?.collecting || actions?.savingSearch || (focused && shelfStore.open) || dropQuestion || placeMenu || historyMenu || panel || hover.cards?.shown}
 	{#await import('./BrowseOverlays.svelte') then { default: BrowseOverlays }}
 		<BrowseOverlays
 			{actions}
@@ -784,12 +765,11 @@
 			{locationLabel}
 			{places}
 			{selection}
-			{placeLabel}
 			{dropQuestion}
 			{placeMenu}
 			{historyMenu}
 			{sidebarOpen}
-			{runPlaceAction}
+			onRenameDrive={(path) => (renamingDrive = path)}
 			onCloseDrop={() => (dropQuestion = null)}
 			onClosePlace={() => (placeMenu = null)}
 			onCloseHistory={() => (historyMenu = null)}
@@ -823,41 +803,14 @@
 
 <!-- Toasts, a failed refresh and the upload panel stack in one column. -->
 {#if focused}<Notifications>
-		{#if jobsStore.jobs.size}{#await import('./desktop/TransferJobs.svelte') then { default: TransferJobs }}<TransferJobs
-				/>{/await}{/if}
-		{#if data.fileListError && data.displayItems.length > 0}
-			<!-- The stale list stays visible, so the failure is a notice instead of a page error. -->
-			<div
-				role="alert"
-				class="pointer-events-auto flex items-center gap-3 rounded-lg border border-border-primary bg-surface-secondary py-2 pr-2 pl-4 text-[13px] shadow-lg"
-			>
-				<span class="min-w-0 flex-1 text-text-primary">{data.fileListError}</span>
-				<button
-					type="button"
-					class="app-button"
-					data-variant="secondary"
-					data-size="sm"
-					onclick={data.reload}
-				>
-					Retry
-				</button>
-			</div>
-		{/if}
-		{#if uploadQueue.store?.hasUploads}
-			{#await import('#lib/components/UploadPanel.svelte') then { default: UploadPanel }}
-				<UploadPanel />
+		{#if jobsStore.jobs.size || jobsStore.waiting.length || (data.fileListError && data.displayItems.length) || uploadQueue.store?.hasUploads}
+			{#await import('./BrowseNotices.svelte') then { default: BrowseNotices }}
+				<BrowseNotices {data} />
 			{:catch}
-				{#if !uploadErrorDismissed}
-					<LoadError label="upload panel" onClose={() => (uploadErrorDismissed = true)} />
-				{/if}
+				<LoadError label="file notifications" />
 			{/await}
 		{/if}
 	</Notifications>{/if}
-{#if focused && jobsStore.waiting.length}
-	{#await import('./desktop/TransferQuestions.svelte') then { default: TransferQuestions }}
-		<TransferQuestions />
-	{/await}
-{/if}
 
 <style>
 	.details-slot {

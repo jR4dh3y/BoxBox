@@ -80,7 +80,10 @@ test('Only accessible roots are searched once, including direct files without th
 test('File commands give a reason for missing, multiple, read-only and restricted targets', () => {
 	const batch = { ...here, selected: [photo, note] };
 	assert.match(blocked('copy', { ...here, selected: [] }) ?? '', /Select/);
-	assert.match(blocked('rename', batch) ?? '', /just one/);
+	assert.match(blocked('share', batch) ?? '', /just one/);
+	// Several items open bulk rename.
+	assert.equal(blocked('rename', batch), null);
+	assert.match(blocked('rename', { ...batch, readOnly: true }) ?? '', /read-only/);
 	assert.match(blocked('delete', { ...batch, readOnly: true }) ?? '', /read-only/);
 	assert.match(blocked('share', { ...here, access: [guest] }) ?? '', /permission/);
 	assert.match(blocked('delete', { ...batch, access: [guest] }) ?? '', /permission/);
@@ -167,7 +170,7 @@ test('Saved views respect the current grants, and paths never collide with actio
 		false
 	);
 	assert.equal(matchingRows(places, 'trips', 'Places', false)[0]?.group, 'Saved views');
-	const rows = commandRows(here, null);
+	const rows = commandRows({ ...here, web: true, search: false }, null);
 	assert.equal(matchingRows(rows, 'delete', 'All', true)[0]?.key, 'delete');
 	assert.equal(matchingRows(rows, 'preview', 'Actions', true)[0]?.key, 'preview');
 	assert.equal(matchingRows(rows, 'copy', 'Files', true).length, 0);
@@ -177,4 +180,37 @@ test('palette highlights literal matches without changing the filename', () => {
 	assert.deepEqual(labelParts('🗂 A.[a.].txt', ' a. '), ['🗂 ', 'A.', '[', 'a.', '].txt']);
 	assert.deepEqual(labelParts('Photo.jpg', '   '), ['Photo.jpg']);
 	assert.deepEqual(labelParts('İstanbul.txt', 'TXT'), ['İstanbul.', 'txt', '']);
+});
+
+test('Smart folders and collections open as saved views; the gallery and saving a search are actions', () => {
+	const places = placeRows({
+		access: [drive],
+		roots: [],
+		overrides: {},
+		web: true,
+		viewPerFolder: false,
+		showHidden: false,
+		favorites: [],
+		views: {},
+		smartFolders: [{ id: 's1', name: 'December photos' }],
+		collections: [{ id: 'c1', name: 'Wedding picks', count: 2 }]
+	});
+	const saved = matchingRows(places, 'wedding', 'All', false);
+	assert.equal(saved[0]?.group, 'Saved views');
+	assert.deepEqual(saved[0]?.target, { kind: 'page', place: { kind: 'collection', id: 'c1' } });
+	assert.deepEqual(matchingRows(places, 'december', 'Places', false)[0]?.target, {
+		kind: 'page',
+		place: { kind: 'smart-folder', id: 's1' }
+	});
+	const searching = commandRows({ ...here, web: true, search: true }, null);
+	assert.equal(matchingRows(searching, 'gallery', 'Actions', false)[0]?.label, 'Open gallery');
+	assert.equal(matchingRows(searching, 'save search', 'Actions', false)[0]?.label, 'Save search');
+	const browsing = commandRows({ ...here, web: true, search: false }, null);
+	assert.equal(
+		browsing.some((row) => row.label === 'Save search'),
+		false
+	);
+	const many = commandRows({ ...here, selected: [photo, note], web: true, search: false }, null);
+	assert.equal(many.find((row) => row.key === 'rename')?.label, 'Rename…');
+	assert.equal(many.find((row) => row.key === 'add-to-collection')?.reason, null);
 });

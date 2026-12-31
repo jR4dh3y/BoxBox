@@ -29,13 +29,11 @@ export {
 	rename,
 	saveFileContent,
 	deleteFile,
-	search,
 	getDirectoryArchiveUrl,
 	type FileInfo,
 	type FileList,
 	type MountPoint,
-	type RootsResponse,
-	type SearchResponse
+	type RootsResponse
 } from './files';
 
 // Jobs API

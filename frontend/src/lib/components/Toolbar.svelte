@@ -57,6 +57,7 @@
 		canPaste?: boolean;
 		uploadDisabled?: boolean;
 		showSearch?: boolean;
+		searchPlaceholder?: string;
 		searchValue?: string;
 		searchLoading?: boolean;
 		onSearchInput?: (query: string) => void;
@@ -92,6 +93,7 @@
 		canPaste = false,
 		uploadDisabled = false,
 		showSearch = false,
+		searchPlaceholder = 'Search files and folders...',
 		searchValue = '',
 		searchLoading = false,
 		onSearchInput,
@@ -182,7 +184,7 @@
 				onInput={onSearchInput}
 				onClear={onSearchClear}
 				isLoading={searchLoading}
-				placeholder="Search files and folders..."
+				placeholder={searchPlaceholder}
 				compact
 			/>
 		</div>

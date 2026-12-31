@@ -72,9 +72,9 @@
 			class="browse-chrome flex h-8 shrink-0 items-center gap-1 overflow-x-auto border-b border-border-secondary px-2"
 			aria-label="Browse tabs"
 		>
-			<button type="button" class="px-2 text-xs md:hidden" onclick={workspace.toggleSidebar}
-				>Sidebar</button
-			>
+			<button type="button" class="px-2 text-xs md:hidden" onclick={workspace.toggleSidebar}>
+				Sidebar
+			</button>
 			{#each tabs.tabs as tab (tab.id)}
 				{@const path = tab.panes[0]?.location.path ?? ''}
 				{@const source = parseRemotePath(path)}
@@ -93,14 +93,18 @@
 						type="button"
 						class="max-w-44 truncate px-2 py-1 text-xs"
 						aria-current={tab.id === tabs.activeTabId ? 'page' : undefined}
-						onclick={() => tabs.activateTab(tab.id)}>{title}</button
+						onclick={() => tabs.activateTab(tab.id)}
 					>
+						{title}
+					</button>
 					{#if tabs.tabs.length > 1}<button
 							type="button"
 							class="p-1"
 							aria-label="Close tab"
-							onclick={() => tabs.closeTab(tab.id)}><X size={12} /></button
-						>{/if}
+							onclick={() => tabs.closeTab(tab.id)}
+						>
+							<X size={12} />
+						</button>{/if}
 				</div>
 			{/each}
 			<button
@@ -108,16 +112,20 @@
 				class="p-1 text-text-secondary"
 				aria-label="New tab"
 				title="New tab (Ctrl+T)"
-				onclick={() => tabs.newTab()}><Plus size={14} /></button
+				onclick={() => tabs.newTab()}
 			>
+				<Plus size={14} />
+			</button>
 			<button
 				type="button"
 				class="ml-auto p-1 text-text-secondary"
 				aria-label="Split pane"
 				aria-pressed={tabs.hasSplit}
 				title="Split pane (F3)"
-				onclick={tabs.toggleSplit}><Columns2 size={14} /></button
+				onclick={tabs.toggleSplit}
 			>
+				<Columns2 size={14} />
+			</button>
 		</nav>
 		<div class="flex min-h-0 flex-1 divide-x divide-border-secondary">
 			{#each tabs.visiblePanes as pane (pane.id)}

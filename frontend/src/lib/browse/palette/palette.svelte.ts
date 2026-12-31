@@ -27,6 +27,7 @@ import {
 	type CommandId
 } from './commands.js';
 import { useLookup } from './lookup.svelte.js';
+import { savedViews } from '#lib/library/saved.svelte.js';
 import {
 	commandRows,
 	fileRow,
@@ -65,6 +66,8 @@ export function usePalette(props: () => PaletteProps, dismiss: () => void) {
 	let error = $state('');
 	let running = $state(false);
 	const location = untrack(() => props().location);
+	const web = !isLocalDesktop();
+	if (web) savedViews.ensure();
 	const origin = untrack(() => location.viewKey);
 	const lookup = useLookup(
 		() => props().catalog,
@@ -97,11 +100,22 @@ export function usePalette(props: () => PaletteProps, dismiss: () => void) {
 			views: settingsStore.current.folderViews,
 			viewPerFolder: settingsStore.current.viewPerFolder,
 			showHidden: settingsStore.current.showHiddenFiles,
-			web: !isLocalDesktop(),
-			server: accountStore.me?.serverName
+			web,
+			server: accountStore.me?.serverName,
+			smartFolders: web ? savedViews.smartFolders : [],
+			collections: web ? savedViews.collections : []
 		})
 	);
-	const actions = $derived(commandRows(context, lookup.reason));
+	const actions = $derived(
+		commandRows(
+			{
+				...context,
+				web: web && 'openPlace' in location,
+				search: web && location.isSearchActive && location.place.kind === 'folder'
+			},
+			lookup.reason
+		)
+	);
 	const results = $derived(
 		lookup.matches.items.map((item) => fileRow(item, lookup.entries, props().data.roots))
 	);
@@ -147,14 +161,23 @@ export function usePalette(props: () => PaletteProps, dismiss: () => void) {
 			case 'overview':
 				return location.navigate('');
 			case 'recent':
-				if ('openRecent' in location) location.openRecent();
-				break;
 			case 'shared':
-				if ('openSharedWithMe' in location) location.openSharedWithMe();
+			case 'gallery':
+			case 'library':
+				if ('openPlace' in location)
+					location.openPlace({
+						kind: target.action === 'shared' ? 'shared-with-me' : target.action
+					});
 				break;
 			case 'trash':
-				if ('openTrash' in location) location.openTrash();
+				if ('openPlace' in location) location.openPlace({ kind: 'trash' });
 				else location.openPage('trash');
+				break;
+			case 'save-search': {
+				const path = location.path;
+				const text = location.trimmedSearchQuery;
+				void props().files.run((actions) => actions.saveSearch(path, text));
+			}
 		}
 	}
 
@@ -243,6 +266,11 @@ export function usePalette(props: () => PaletteProps, dismiss: () => void) {
 		)
 			return;
 		if (target.kind === 'navigation') return navigate(target);
+		if (target.kind === 'page') {
+			close();
+			if ('openPlace' in location) location.openPlace(target.place);
+			return;
+		}
 		if (target.kind === 'command') {
 			const request = snapshot(target.id, row.label);
 			if (needsPreview(target.id, context)) review = request;

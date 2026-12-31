@@ -28,6 +28,8 @@ function webSocketUrl(): string {
 class WebSocketStore {
 	connectionState = $state<ConnectionState>('disconnected');
 	error = $state<string | null>(null);
+	/** Fires `catalog_changed` and `catalog_status`; `#lib/library/catalogLive` turns them into state. */
+	readonly catalog = new EventTarget();
 	onStorageChanged?: (version: number) => void;
 	onAccessChanged?: (username: string) => void;
 	onSessionRevoked?: (reason: string) => void;
@@ -176,6 +178,10 @@ class WebSocketStore {
 				break;
 			case 'storage_changed':
 				this.onStorageChanged?.(message.payload.version);
+				break;
+			case 'catalog_changed':
+			case 'catalog_status':
+				this.catalog.dispatchEvent(new Event(message.type));
 				break;
 			case 'access_changed':
 				this.onAccessChanged?.(message.payload.username);

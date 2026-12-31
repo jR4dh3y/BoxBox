@@ -79,9 +79,9 @@
 					onerror={() => (failedThumbnail = item.path)}
 				/>
 			{:else if item.isDir}
-				<span class="text-folder"
-					><FolderGlyph size={64} strokeWidth={1.2} {...appearance(item.path)} /></span
-				>
+				<span class="text-folder">
+					<FolderGlyph size={64} strokeWidth={1.2} {...appearance(item.path)} />
+				</span>
 			{:else}
 				<Icon
 					size={64}

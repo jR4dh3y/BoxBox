@@ -2,6 +2,7 @@
 	/**
 	 * FileGrid component - icon/thumbnail grid for browsing folders
 	 */
+	import type { Listing } from '#lib/browse/browsePlace.js';
 
 	import {
 		startFileDrag,
@@ -64,7 +65,7 @@
 		canPaste = false,
 		canCreate = false,
 		readOnly = false,
-		recent,
+		listing = 'folder',
 		showFileExtensions = true,
 		previewOnSingleClick = false,
 		selectionCheckboxes = true,
@@ -93,8 +94,8 @@
 		canPaste?: boolean;
 		canCreate?: boolean;
 		readOnly?: boolean;
-		/** The items are Recent's, which is no folder. */
-		recent?: boolean;
+		/** Where the items are listed; only a folder takes new items. */
+		listing?: Listing;
 		showFileExtensions?: boolean;
 		previewOnSingleClick?: boolean;
 		selectionCheckboxes?: boolean;
@@ -708,7 +709,7 @@
 			{favoritePaths}
 			{canCreate}
 			{readOnly}
-			{recent}
+			{listing}
 			selectable={contextMenu.selectable}
 			x={contextMenu.x}
 			y={contextMenu.y}

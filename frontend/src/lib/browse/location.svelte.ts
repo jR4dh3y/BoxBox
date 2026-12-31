@@ -57,7 +57,7 @@ export function useBrowseLocation(options: {
 	const opening = $derived.by(() => {
 		const settings = settingsStore.current;
 		const defaults = { by: settings.defaultSortBy, dir: settings.defaultSortDir };
-		if (place.kind === 'recent') return { mode: settings.defaultViewMode, sort: defaults };
+		if (place.kind !== 'folder') return { mode: settings.defaultViewMode, sort: defaults };
 		return folderView(settings.folderViews, path, {
 			// The drive cards are the drives page's own look until a view is picked there.
 			mode: isRootPath(path) ? 'grid' : settings.defaultViewMode,
@@ -69,13 +69,13 @@ export function useBrowseLocation(options: {
 	const sortBy = $derived(chosenSort ?? opening.sort.by);
 	const sortDir = $derived(parseSortDir(page.url.searchParams.get('dir')) ?? opening.sort.dir);
 	const listSort = $derived<FolderSort | null>(
-		place.kind === 'recent' && !chosenSort ? null : { by: sortBy, dir: sortDir }
+		// Search results keep the server's order, best first, until a sort is picked.
+		(place.kind !== 'folder' || isSearchActive) && !chosenSort ? null : { by: sortBy, dir: sortDir }
 	);
 	const viewMode = $derived(parseViewMode(page.url.searchParams.get('view')) ?? opening.mode);
 	const viewKey = $derived(
 		JSON.stringify([
-			place.kind,
-			path,
+			place,
 			isSearchActive ? trimmedSearchQuery : '',
 			sortBy,
 			sortDir,
@@ -179,14 +179,19 @@ export function useBrowseLocation(options: {
 	}
 
 	/** The new place opens in its own view and sort, so the old place's are dropped. */
-	function open(params: {
-		path: string | null;
-		page: 'recent' | 'shared-with-me' | 'trash' | null;
-	}) {
+	function open(to: BrowsePlace) {
 		// Remembered before the change clears it; Back brings it back.
 		if (options.selection) trail.leave(historyIndex, options.selection());
 		options.onLocationChange();
-		updateParams({ ...params, q: null, sort: null, dir: null, view: null });
+		updateParams({
+			path: to.kind === 'folder' ? to.path : null,
+			page: to.kind === 'folder' ? null : to.kind,
+			id: 'id' in to ? to.id : null,
+			q: null,
+			sort: null,
+			dir: null,
+			view: null
+		});
 	}
 
 	return {
@@ -227,10 +232,9 @@ export function useBrowseLocation(options: {
 		get canGoForward() {
 			return canGoForward;
 		},
-		navigate: (newPath: string) => open({ path: newPath || null, page: null }),
-		openRecent: () => open({ path: null, page: 'recent' }),
-		openSharedWithMe: () => open({ path: null, page: 'shared-with-me' }),
-		openTrash: () => open({ path: null, page: 'trash' }),
+		navigate: (newPath: string) => open({ kind: 'folder', path: newPath }),
+		/** Recent, Shared with me, Trash, the gallery, a collection or a smart folder. */
+		openPlace: (to: Exclude<BrowsePlace, { kind: 'folder' }>) => open(to),
 		back(): void {
 			void travel(true);
 		},
@@ -261,7 +265,4 @@ export function useBrowseLocation(options: {
 }
 
 /** What every browser view's location offers; desktop panes have their own page navigation. */
-export type BrowseLocation = Omit<
-	ReturnType<typeof useBrowseLocation>,
-	'openRecent' | 'openSharedWithMe' | 'openTrash'
->;
+export type BrowseLocation = Omit<ReturnType<typeof useBrowseLocation>, 'openPlace'>;

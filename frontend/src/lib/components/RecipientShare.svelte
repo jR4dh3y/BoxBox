@@ -359,18 +359,18 @@
 			{#if info}
 				{#if info.isFolder}
 					{#if breadcrumbs.length || selected}
-						<button type="button" class={crumbClass} onclick={() => goToBreadcrumb(-1)}
-							>{info.fileName}</button
-						>
+						<button type="button" class={crumbClass} onclick={() => goToBreadcrumb(-1)}>
+							{info.fileName}
+						</button>
 					{:else}
 						<span class="truncate text-text-primary">{info.fileName}</span>
 					{/if}
 					{#each breadcrumbs as crumb, index (index)}
 						<span class="text-xs text-text-muted">/</span>
 						{#if index < breadcrumbs.length - 1 || selected}
-							<button type="button" class={crumbClass} onclick={() => goToBreadcrumb(index)}
-								>{crumb}</button
-							>
+							<button type="button" class={crumbClass} onclick={() => goToBreadcrumb(index)}>
+								{crumb}
+							</button>
 						{:else}
 							<span class="truncate text-text-primary">{crumb}</span>
 						{/if}
@@ -389,32 +389,40 @@
 				title="Previous file"
 				aria-label="Previous file"
 				disabled={selectedIndex <= 0}
-				onclick={() => stepFile(-1)}><ChevronLeft size={16} /></button
+				onclick={() => stepFile(-1)}
 			>
+				<ChevronLeft size={16} />
+			</button>
 			<button
 				type="button"
 				class={iconButtonClass}
 				title="Next file"
 				aria-label="Next file"
 				disabled={selectedIndex < 0 || selectedIndex >= folderFiles.length - 1}
-				onclick={() => stepFile(1)}><ChevronRight size={16} /></button
+				onclick={() => stepFile(1)}
 			>
+				<ChevronRight size={16} />
+			</button>
 		{/if}
 		{#if info?.permissions.download && selected}
 			<a
 				class={iconButtonClass}
 				href={shareDownloadUrl(token, selected.path)}
 				title="Download {selected.name}"
-				aria-label="Download {selected.name}"><Download size={16} /></a
+				aria-label="Download {selected.name}"
 			>
+				<Download size={16} />
+			</a>
 		{/if}
 		{#if info?.isFolder && info.permissions.download}
 			<a
 				class={iconButtonClass}
 				href={shareArchiveUrl(token, folderPath || undefined)}
 				title="Download folder as ZIP"
-				aria-label="Download folder as ZIP"><Archive size={16} /></a
+				aria-label="Download folder as ZIP"
 			>
+				<Archive size={16} />
+			</a>
 		{/if}
 		{#if info?.permissions.upload}
 			<button
@@ -423,8 +431,10 @@
 				title="Upload files"
 				aria-label="Upload files"
 				disabled={uploadingName !== null}
-				onclick={() => uploadInput?.click()}><Upload size={16} /></button
+				onclick={() => uploadInput?.click()}
 			>
+				<Upload size={16} />
+			</button>
 		{/if}
 		{#if info?.permissions.manage}
 			<button
@@ -433,8 +443,10 @@
 				title="Upload folder"
 				aria-label="Upload folder"
 				disabled={uploadingName !== null}
-				onclick={() => folderUploadInput?.click()}><FolderUp size={16} /></button
+				onclick={() => folderUploadInput?.click()}
 			>
+				<FolderUp size={16} />
+			</button>
 		{/if}
 	</header>
 
@@ -464,9 +476,9 @@
 						{#if folderError}
 							<div class="flex flex-col items-center gap-2 px-3 py-8 text-center">
 								<p class="m-0 text-[13px] text-danger">{folderError}</p>
-								<Button variant="secondary" size="sm" onclick={() => void loadFolder(folderPath)}
-									>Retry</Button
-								>
+								<Button variant="secondary" size="sm" onclick={() => void loadFolder(folderPath)}>
+									Retry
+								</Button>
 							</div>
 						{:else if folderLoading && folderItems.length === 0}
 							<div class="flex justify-center py-8"><Spinner /></div>
@@ -491,17 +503,21 @@
 												? 'text-folder'
 												: isSelected
 													? 'text-white'
-													: 'text-text-secondary'}"><ItemIcon size={16} /></span
+													: 'text-text-secondary'}"
 										>
-										<span class="min-w-0 flex-1 truncate {item.isDir ? 'text-folder' : ''}"
-											>{item.name}</span
-										>
+											<ItemIcon size={16} />
+										</span>
+										<span class="min-w-0 flex-1 truncate {item.isDir ? 'text-folder' : ''}">
+											{item.name}
+										</span>
 										{#if !item.isDir}
 											<span
 												class="shrink-0 text-xs tabular-nums {isSelected
 													? 'text-white/70'
-													: 'text-text-muted'}">{formatFileSize(item.size)}</span
+													: 'text-text-muted'}"
 											>
+												{formatFileSize(item.size)}
+											</span>
 										{/if}
 									</button>
 									{#if info.permissions.delete}
@@ -510,8 +526,10 @@
 											class="mr-1 hidden h-7 w-7 shrink-0 cursor-pointer items-center justify-center rounded border-none bg-transparent text-text-secondary group-hover:flex hover:bg-danger/15 hover:text-danger"
 											title="Delete {item.name}"
 											aria-label="Delete {item.name}"
-											onclick={() => void handleDeleteItem(item)}><Trash2 size={15} /></button
+											onclick={() => void handleDeleteItem(item)}
 										>
+											<Trash2 size={15} />
+										</button>
 									{/if}
 								</div>
 							{/each}

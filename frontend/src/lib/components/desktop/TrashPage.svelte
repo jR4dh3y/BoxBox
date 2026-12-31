@@ -89,9 +89,9 @@
 			{#if error}
 				<span class="text-danger">{error}</span>
 			{:else if controller.confirmingDelete && controller.selected}
-				<span class="text-danger"
-					>“{controller.selected.name}” will be deleted permanently. This cannot be undone.</span
-				>
+				<span class="text-danger">
+					“{controller.selected.name}” will be deleted permanently. This cannot be undone.
+				</span>
 			{/if}
 		</p>
 	{/if}
@@ -116,16 +116,19 @@
 					<tr class="text-left text-text-secondary">
 						<th
 							class="sticky top-0 h-8 w-[40%] border-b border-border-primary bg-surface-secondary px-3 font-medium"
-							>Name</th
 						>
+							Name
+						</th>
 						<th
 							class="sticky top-0 h-8 border-b border-border-primary bg-surface-secondary px-3 font-medium"
-							>Original location</th
 						>
+							Original location
+						</th>
 						<th
 							class="sticky top-0 h-8 w-44 border-b border-border-primary bg-surface-secondary px-3 font-medium"
-							>Deleted</th
 						>
+							Deleted
+						</th>
 					</tr>
 				</thead>
 				<tbody>

@@ -8,6 +8,7 @@ import type { ContextMenuItem } from '#lib/components/ui/ContextMenu.svelte';
 import type { FileInfo } from '#lib/api/files.js';
 import { templateAction, type Template } from '#lib/browse/templates.js';
 import { hiddenChange } from '#lib/browse/hiddenChange.js';
+import type { Listing } from '#lib/browse/browsePlace.js';
 import {
 	CircleCheck,
 	Copy,
@@ -32,7 +33,10 @@ import {
 	Folder,
 	FolderOpen,
 	LayoutTemplate,
-	History
+	History,
+	Layers,
+	ListX,
+	Plus
 } from 'lucide-svelte';
 
 export type FileContextAction =
@@ -60,7 +64,21 @@ export type FileContextAction =
 	| 'create-link'
 	| 'open-location'
 	| 'use-as-templates'
-	| 'clear-recent';
+	| 'clear-recent'
+	| 'add-to-collection'
+	| 'add-to-new-collection'
+	| 'remove-from-collection';
+
+/** Adding to a collection names it in the action, as templates do. */
+const COLLECTION_ACTION = 'add-to-collection:';
+
+export function collectionAction(id: string): string {
+	return COLLECTION_ACTION + id;
+}
+
+export function parseCollectionAction(action: string): string | null {
+	return action.startsWith(COLLECTION_ACTION) ? action.slice(COLLECTION_ACTION.length) : null;
+}
 
 export interface FileContextMenuOptions {
 	/** Selected items for the context menu */
@@ -79,8 +97,10 @@ export interface FileContextMenuOptions {
 	selectable?: boolean;
 	/** The New from Template submenu's entries; it is left out when there are none. */
 	templates?: readonly Template[];
-	/** The items are listed in Recent, which is no folder: nothing is made there. */
-	recent?: boolean;
+	/** Where the items are listed; only in a folder is anything made. */
+	listing?: Listing;
+	/** The account's collections, for Add to collection; absent leaves it out. */
+	collections?: readonly { id: string; name: string }[];
 }
 
 /** The New from Template submenu, or nothing when there are no templates. */
@@ -118,8 +138,11 @@ export function getFileContextMenuItems(options: FileContextMenuOptions): Contex
 		includeCreateActions = true,
 		selectable = false,
 		templates = [],
-		recent = false
+		listing = 'folder',
+		collections
 	} = options;
+	const recent = listing === 'recent';
+	const inFolder = listing === 'folder';
 	const hasSelection = items.length > 0;
 	const nativeSelection = hasSelection && items.every((item) => isNativePath(item.path));
 	const hasMultiple = items.length > 1;
@@ -130,7 +153,7 @@ export function getFileContextMenuItems(options: FileContextMenuOptions): Contex
 	const isFavorite = singleFolder ? favoritePaths.has(singleFolder.path) : false;
 	const hidden = hiddenChange(items);
 	const createItems: ContextMenuItem[] =
-		includeCreateActions && !recent
+		includeCreateActions && inFolder
 			? [
 					{ id: 'new-file', label: 'New File', icon: FilePlus, disabled: readOnly || !canCreate },
 					{
@@ -146,6 +169,8 @@ export function getFileContextMenuItems(options: FileContextMenuOptions): Contex
 
 	if (!hasSelection && recent)
 		return [{ id: 'clear-recent', label: 'Clear Recent', icon: History }];
+	// A library page is no folder: with nothing picked there is nothing to do.
+	if (!hasSelection && !inFolder) return [];
 	if (!hasSelection) {
 		return [
 			...createItems,
@@ -167,8 +192,8 @@ export function getFileContextMenuItems(options: FileContextMenuOptions): Contex
 				]
 			: []),
 		...createItems,
-		...(recent && singleItem
-			? [{ id: 'open-location', label: 'Open Containing Folder', icon: FolderOpen }]
+		...(!inFolder && singleItem
+			? [{ id: 'open-location', label: 'Show in folder', icon: FolderOpen }]
 			: []),
 		...(singleItem && isNativePath(items[0].path)
 			? singleFolder
@@ -182,6 +207,25 @@ export function getFileContextMenuItems(options: FileContextMenuOptions): Contex
 		{ id: 'cut', label: 'Cut', icon: Scissors, shortcut: 'Ctrl+X', disabled: readOnly },
 		...(supportsServerTransfer(items)
 			? [{ id: 'add-to-shelf', label: 'Add to shelf', icon: Inbox }]
+			: []),
+		...(collections && supportsServerTransfer(items)
+			? [
+					{
+						id: 'add-to-collection',
+						label: 'Add to collection',
+						icon: Layers,
+						submenu: [
+							...collections.map((collection) => ({
+								id: collectionAction(collection.id),
+								label: collection.name
+							})),
+							{ id: 'add-to-new-collection', label: 'New collection…', icon: Plus }
+						]
+					}
+				]
+			: []),
+		...(listing === 'collection'
+			? [{ id: 'remove-from-collection', label: 'Remove from collection', icon: ListX }]
 			: []),
 		{
 			id: 'paste',
@@ -210,12 +254,13 @@ export function getFileContextMenuItems(options: FileContextMenuOptions): Contex
 				]
 			: []),
 		{ id: 'separator-1', label: '', separator: true },
+		// Several items open bulk rename; one is renamed where it is drawn.
 		{
 			id: 'rename',
-			label: 'Rename',
+			label: hasMultiple ? 'Rename…' : 'Rename',
 			icon: Pencil,
 			shortcut: 'F2',
-			disabled: readOnly || hasMultiple
+			disabled: readOnly
 		},
 		// Unhide is greyed out for a dot name, which only a rename shows again.
 		{

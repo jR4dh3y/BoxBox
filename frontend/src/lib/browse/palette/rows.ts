@@ -1,7 +1,10 @@
 import {
 	Folder,
+	FolderSearch,
 	HardDrive,
 	History,
+	Images,
+	Layers,
 	Keyboard,
 	LayoutDashboard,
 	LayoutGrid,
@@ -27,11 +30,23 @@ import { commands, forFolder, type CommandContext, type CommandId } from './comm
 export const scopes = ['All', 'Files', 'Places', 'Actions'] as const;
 export type Scope = (typeof scopes)[number];
 type Navigation =
-	'recent' | 'shared' | 'trash' | 'overview' | 'settings' | 'shortcuts' | 'list' | 'grid';
+	| 'recent'
+	| 'shared'
+	| 'trash'
+	| 'gallery'
+	| 'library'
+	| 'save-search'
+	| 'overview'
+	| 'settings'
+	| 'shortcuts'
+	| 'list'
+	| 'grid';
 
 type Target =
 	| { kind: 'file'; item: FileInfo; reveal: boolean }
 	| { kind: 'place'; path: string }
+	/** A collection or smart folder, which is no folder of its own. */
+	| { kind: 'page'; place: { kind: 'collection' | 'smart-folder'; id: string } }
 	| { kind: 'navigation'; action: Navigation }
 	| { kind: 'command'; id: CommandId };
 
@@ -47,7 +62,15 @@ export interface Row {
 	target: Target;
 }
 
-export function commandRows(context: CommandContext, connection: string | null): Row[] {
+export function commandRows(
+	context: CommandContext & {
+		/** The page is this server's, which has the gallery. */
+		web: boolean;
+		/** A search is shown, which can be saved as a smart folder. */
+		search: boolean;
+	},
+	connection: string | null
+): Row[] {
 	const rows = commands(context).map(({ id, icon, label, shortcut, reason }): Row => ({
 		key: id,
 		label,
@@ -68,6 +91,8 @@ export function commandRows(context: CommandContext, connection: string | null):
 			group: 'Actions',
 			target: { kind: 'navigation', action }
 		});
+	if (context.web) browse('gallery', 'Open gallery', Images);
+	if (context.search) browse('save-search', 'Save search', FolderSearch);
 	browse('settings', 'Settings', Settings);
 	browse('shortcuts', 'Keyboard shortcuts', Keyboard, 'F1');
 	browse('list', 'List view', List);
@@ -86,6 +111,8 @@ export interface Places {
 	showHidden: boolean;
 	web: boolean;
 	server?: string;
+	smartFolders?: readonly { id: string; name: string }[];
+	collections?: readonly { id: string; name: string; count: number }[];
 }
 
 export function placeRows({
@@ -98,7 +125,9 @@ export function placeRows({
 	showHidden,
 	web,
 	server,
-	catalog
+	catalog,
+	smartFolders = [],
+	collections = []
 }: Places): Row[] {
 	const rows: Row[] = [];
 	const navigate = (action: Navigation, label: string, icon: typeof Copy, keywords: string) =>
@@ -113,6 +142,7 @@ export function placeRows({
 	navigate('overview', 'Overview', LayoutDashboard, 'home drives devices');
 	if (web) {
 		navigate('recent', 'Recent', History, 'history');
+		navigate('library', 'Library', Layers, 'smart folders collections');
 		navigate('shared', 'Shared with me', Users, 'people');
 	}
 	navigate('trash', 'Trash', Trash2, 'bin restore');
@@ -160,6 +190,24 @@ export function placeRows({
 			target: { kind: 'place', path }
 		});
 	}
+	for (const { id, name } of smartFolders)
+		rows.push({
+			key: 'smart-folder:' + id,
+			label: name,
+			detail: 'Smart folder',
+			icon: FolderSearch,
+			group: 'Saved views',
+			target: { kind: 'page', place: { kind: 'smart-folder', id } }
+		});
+	for (const { id, name } of collections)
+		rows.push({
+			key: 'collection:' + id,
+			label: name,
+			detail: 'Collection',
+			icon: Layers,
+			group: 'Saved views',
+			target: { kind: 'page', place: { kind: 'collection', id } }
+		});
 	for (const { path, name } of favorites) saved(path, name, 'Favorite · ' + path, Star);
 	for (const [path, view] of Object.entries(views)) {
 		const mode = viewPerFolder ? view.mode : undefined;

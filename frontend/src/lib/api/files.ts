@@ -101,16 +101,6 @@ export interface DriveStatsResponse {
 }
 
 /**
- * Search results response
- */
-export interface SearchResponse {
-	path: string;
-	query: string;
-	results: FileInfo[];
-	count: number;
-}
-
-/**
  * Create file, directory or symlink request
  */
 type CreateItemRequest =
@@ -398,32 +388,6 @@ export async function deleteFile(
 		'delete response'
 	);
 	return { message: string(response.message, 'message') };
-}
-
-/**
- * Search for files by name
- * GET /api/v1/search?path=&q=
- */
-export async function search(
-	path: string,
-	query: string,
-	signal?: AbortSignal
-): Promise<SearchResponse> {
-	const source = parseRemotePath(path);
-	const response = record(
-		await api.get<unknown>(
-			sourceEndpoint(source, '/search'),
-			{ path: source.path, q: query },
-			signal
-		),
-		'search response'
-	);
-	return {
-		path: qualifyPath(source, string(response.path, 'search path')),
-		query: string(response.query, 'query'),
-		results: array(response.results, 'search results').map((file) => parseFile(file, source)),
-		count: number(response.count, 'count')
-	};
 }
 
 /**

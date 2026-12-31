@@ -9,6 +9,18 @@ import { sortFiles } from './sortFiles';
 import { isHidden } from './hidden';
 import { mountOf } from './mounts';
 import type { BrowseLocation } from './location.svelte';
+import { isLibraryPlace } from './browsePlace';
+
+/** What a library page lists, which the page itself loads and keeps current. */
+export interface PlaceView {
+	title: string;
+	items: FileInfo[];
+	/** Every item, also those not loaded yet. */
+	count: number;
+	loading: boolean;
+	error: string | null;
+	empty: string;
+}
 
 /**
  * What the browser shows for the current location: drives, a folder listing, search results or
@@ -23,6 +35,8 @@ export function useBrowseData(
 	const settings = $derived(settingsStore.current);
 	const inRecent = $derived(location.place.kind === 'recent');
 	const isSpecialPage = $derived(location.place.kind !== 'folder');
+	const inLibrary = $derived(isLibraryPlace(location.place));
+	let placeView = $state.raw<PlaceView | null>(null);
 	const source = $derived(parseRemotePath(location.path));
 	const isDeploymentRoot = $derived(source.kind === 'remote' && source.path === '');
 	const deploymentState = $derived.by((): RemoteCatalogState | null => {
@@ -96,6 +110,12 @@ export function useBrowseData(
 
 	const displayItems = $derived.by(() => {
 		if (source.kind === 'remote' && shown.error) return [];
+		const sort = location.listSort;
+		// A library page's items are its own, in its order; hidden ones were asked for.
+		if (inLibrary) {
+			const items = placeView?.items ?? [];
+			return sort ? sortFiles(items, sort.by, sort.dir) : items;
+		}
 		const items: FileInfo[] = inRecent
 			? (localCatalog.recent.value ?? [])
 			: location.isSearchActive
@@ -104,7 +124,6 @@ export function useBrowseData(
 		// Recent's were each opened by hand, hidden or not.
 		const visible =
 			settings.showHiddenFiles || inRecent ? items : items.filter((item) => !isHidden(item));
-		const sort = location.listSort;
 		return sort ? sortFiles(visible, sort.by, sort.dir) : visible;
 	});
 
@@ -144,12 +163,25 @@ export function useBrowseData(
 			(currentMount?.readOnly ?? false)
 	);
 	const fileListError = $derived(
-		isAtRoot
-			? (localCatalog.roots.error?.message ?? localCatalog.stats.error?.message ?? null)
-			: (shown.error?.message ?? null)
+		inLibrary
+			? (placeView?.error ?? null)
+			: isAtRoot
+				? (localCatalog.roots.error?.message ?? localCatalog.stats.error?.message ?? null)
+				: (shown.error?.message ?? null)
 	);
 
 	return {
+		get isLibrary() {
+			return inLibrary;
+		},
+		/** The title a library page gives itself, once it knows it. */
+		get placeTitle() {
+			return inLibrary ? (placeView?.title ?? null) : null;
+		},
+		/** A library page publishes what it lists; null when it closes. */
+		setPlaceView(view: PlaceView | null) {
+			placeView = view;
+		},
 		get isDeploymentRoot() {
 			return isDeploymentRoot;
 		},
@@ -174,11 +206,15 @@ export function useBrowseData(
 				: (localCatalog.roots.pending && !localCatalog.roots.value) ||
 						(localCatalog.stats.pending && !localCatalog.stats.value);
 		},
+		/** Indexed folders the search covers that are still being scanned. */
+		get indexing() {
+			return matches.value?.indexing ?? [];
+		},
 		get isSearching() {
 			return location.isSearchActive && matches.pending && !matches.value;
 		},
 		get isFileListLoading() {
-			return shown.pending && !shown.value;
+			return inLibrary ? (placeView?.loading ?? true) : shown.pending && !shown.value;
 		},
 		get fileListError() {
 			return fileListError;
@@ -199,12 +235,14 @@ export function useBrowseData(
 			return listing && listing.path === path ? listing.items.map((item) => item.name) : null;
 		},
 		get emptyListMessage() {
+			if (inLibrary) return placeView?.empty ?? '';
 			if (inRecent) return 'No recent files';
 			return location.isSearchActive
 				? `No matches for "${location.trimmedSearchQuery}" in this folder`
 				: 'This folder is empty';
 		},
 		get itemCount() {
+			if (inLibrary) return placeView?.count ?? 0;
 			return isAtRoot ? drives.length : displayItems.length;
 		},
 		get isReadOnly() {

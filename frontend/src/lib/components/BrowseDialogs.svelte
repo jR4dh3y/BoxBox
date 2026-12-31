@@ -51,9 +51,9 @@
 		<p class="m-0 mt-2 text-[13px] text-danger" role="alert">{createDialog.problem}</p>
 	{/if}
 	{#snippet footer()}
-		<Button variant="primary" disabled={createDialog.problem !== null} onclick={onCreateConfirm}
-			>Create</Button
-		>
+		<Button variant="primary" disabled={createDialog.problem !== null} onclick={onCreateConfirm}>
+			Create
+		</Button>
 	{/snippet}
 </Modal>
 
@@ -82,8 +82,8 @@
 		{/if}
 	</div>
 	{#snippet footer()}
-		<Button variant="danger" onclick={onDeleteConfirm}
-			>{deleteToTrash ? 'Move to Trash' : 'Delete'}</Button
-		>
+		<Button variant="danger" onclick={onDeleteConfirm}>
+			{deleteToTrash ? 'Move to Trash' : 'Delete'}
+		</Button>
 	{/snippet}
 </Modal>

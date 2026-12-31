@@ -16,6 +16,7 @@
 		Info,
 		Link2,
 		Palette,
+		Search,
 		SlidersHorizontal,
 		UserRound
 	} from 'lucide-svelte';
@@ -28,6 +29,7 @@
 	import AppearanceSettings from './AppearanceSettings.svelte';
 	import SettingsHeader, { SETTINGS_CLOSE } from './SettingsHeader.svelte';
 	import { profileArtStore } from '#lib/settings/profileArt.svelte.js';
+	import { accountStore } from '#lib/stores/account.svelte.js';
 
 	let {
 		onclose,
@@ -41,7 +43,8 @@
 
 	setContext(SETTINGS_CLOSE, () => onclose());
 
-	const sections = settingsSections(isLocalDesktop());
+	// Members never see Search; an account that turns owner sees it the next time Settings opens.
+	const sections = settingsSections(isLocalDesktop(), accountStore.isOwner);
 	const preferences = new Preferences();
 	onMount(() => {
 		void profileArtStore.load();
@@ -61,6 +64,7 @@
 	const icons = {
 		general: SlidersHorizontal,
 		appearance: Palette,
+		search: Search,
 		links: Link2,
 		account: UserRound,
 		connections: Cable,
@@ -108,7 +112,8 @@
 				</div>
 			</div>
 			<nav
-				class="grid grid-cols-5 px-1 pb-3 sm:flex sm:flex-col sm:gap-1 sm:px-0"
+				class="grid px-1 pb-3 sm:flex sm:flex-col sm:gap-1 sm:px-0"
+				style:grid-template-columns="repeat({sections.length}, minmax(0, 1fr))"
 				aria-label="Settings sections"
 			>
 				{#each sections as section (section.id)}
@@ -149,12 +154,12 @@
 			</button>
 		</aside>
 		<div class="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
-			{#if active !== 'account'}
+			{#if active !== 'account' && active !== 'search'}
 				<SettingsHeader title={activeLabel} />
 			{/if}
 			{#key active}
 				<div
-					class="min-h-0 min-w-0 flex-1 {active === 'account'
+					class="min-h-0 min-w-0 flex-1 {active === 'account' || active === 'search'
 						? 'overflow-hidden'
 						: 'overflow-y-auto px-4 pt-4 pb-6 motion-safe:animate-fade-in sm:px-8 sm:pt-1 sm:pb-8 lg:px-11'}"
 				>
@@ -172,6 +177,12 @@
 						{#await import('../desktop/ServersPage.svelte') then { default: ServersPage }}
 							<ServersPage onChanged={() => void browseRequests.changed()} />
 						{:catch}<LoadError label="connections" inline />{/await}
+					{:else if active === 'search'}
+						{#await import('./search/SearchSettings.svelte') then { default: SearchSettings }}
+							<SearchSettings />
+						{:catch}
+							<LoadError label="Search settings" inline />
+						{/await}
 					{:else if active === 'account'}
 						{#await import('./AccountSettings.svelte') then { default: AccountSettings }}
 							<AccountSettings {onclose} {onopenpath} />

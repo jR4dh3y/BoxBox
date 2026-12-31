@@ -243,8 +243,10 @@
 			<Button
 				variant="secondary"
 				disabled={isDefaultLook(look)}
-				onclick={() => (look = DEFAULT_LOOK)}>Reset</Button
+				onclick={() => (look = DEFAULT_LOOK)}
 			>
+				Reset
+			</Button>
 		</div>
 		<Button onclick={done}>Done</Button>
 	{/snippet}

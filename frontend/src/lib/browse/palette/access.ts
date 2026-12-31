@@ -1,5 +1,6 @@
 import { isLocalDesktop } from '#lib/api/desktop.js';
-import { getFileInfo, listRoots, search, type FileInfo, type MountPoint } from '#lib/api/files.js';
+import { getFileInfo, listRoots, type FileInfo, type MountPoint } from '#lib/api/files.js';
+import { search } from '#lib/api/search.js';
 import {
 	listMyAccess,
 	type EffectiveAccessEntry,

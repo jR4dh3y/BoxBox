@@ -3,6 +3,7 @@
 	 * Touch selection's two bars, as phone file managers show them: the top one counts the
 	 * selection and ends it, the bottom one acts on it.
 	 */
+	import type { Listing } from '#lib/browse/browsePlace.js';
 	import { CheckCheck, Ellipsis, SquareTerminal, X } from 'lucide-svelte';
 	import type { FileInfo } from '#lib/api/files.js';
 	import LoadError from '#lib/components/LoadError.svelte';
@@ -21,7 +22,7 @@
 		canPaste,
 		canCreate,
 		readOnly,
-		recent,
+		listing = 'folder',
 		favoritePaths,
 		onSelectAll,
 		onPalette,
@@ -35,7 +36,7 @@
 		canPaste: boolean;
 		canCreate: boolean;
 		readOnly: boolean;
-		recent?: boolean;
+		listing?: Listing;
 		favoritePaths: Set<string>;
 		onSelectAll: () => void;
 		onPalette: () => void;
@@ -132,7 +133,7 @@
 			{favoritePaths}
 			{canCreate}
 			{readOnly}
-			{recent}
+			{listing}
 			x={menu.x}
 			y={menu.y}
 			onSelect={(action) => void onAction(action, selected)}

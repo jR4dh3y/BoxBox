@@ -55,8 +55,10 @@
 						onclick={() => chooser.open(root.name)}
 					>
 						{#if root.name === 'root'}<HardDrive size={16} />{:else}<Folder size={16} />{/if}<span
-							class="truncate">{root.label || root.name}</span
+							class="truncate"
 						>
+							{root.label || root.name}
+						</span>
 					</button>
 				{/each}
 				<button
@@ -64,8 +66,9 @@
 					class="mt-2 flex w-full items-center gap-2 rounded px-2 py-2 text-left hover:bg-surface-tertiary focus-visible:outline-2 focus-visible:outline-accent"
 					class:bg-selection={chooser.view === 'locations'}
 					onclick={() => chooser.showLocations()}
-					><MapPin size={16} class="shrink-0" /><span>Other locations</span></button
 				>
+					<MapPin size={16} class="shrink-0" /><span>Other locations</span>
+				</button>
 			</nav>
 			<section aria-label="Files" class="flex min-w-0 flex-1 flex-col">
 				{#if chooser.view === 'locations'}
@@ -85,8 +88,10 @@
 								variant="ghost"
 								title="Parent folder"
 								disabled={!chooser.path.includes('/')}
-								onclick={() => chooser.parent()}><ArrowUp size={16} /></Button
+								onclick={() => chooser.parent()}
 							>
+								<ArrowUp size={16} />
+							</Button>
 							<label class="sr-only" for="chooser-location">Location</label><input
 								id="chooser-location"
 								class="min-w-0 flex-1 rounded border border-border-secondary bg-surface-primary px-3 py-2 outline-accent"
@@ -127,8 +132,10 @@
 									onclick={() => {
 										chooser.search('');
 										searchInput?.focus();
-									}}><X size={16} /></button
+									}}
 								>
+									<X size={16} />
+								</button>
 							{/if}
 						</form>
 					</div>
@@ -174,49 +181,50 @@
 		<footer
 			class="flex shrink-0 flex-wrap items-center gap-x-4 gap-y-3 border-t border-border-secondary px-4 py-3"
 		>
-			{#if chooser.request?.kind === 'save'}<label class="flex flex-1 items-center gap-2"
-					>Name <Input bind:value={chooser.name} placeholder="File name" /></label
-				>{/if}
+			{#if chooser.request?.kind === 'save'}<label class="flex flex-1 items-center gap-2">
+					Name <Input bind:value={chooser.name} placeholder="File name" />
+				</label>{/if}
 			{#if chooser.request?.kind === 'save-files'}<p>
 					Save {chooser.request.files.length} files in this folder
 				</p>{/if}
 			{#if chooser.request?.filters.length}
-				<label class="flex items-center gap-2"
-					>File type <select
+				<label class="flex items-center gap-2">
+					File type <select
 						class="max-w-64 rounded border border-border-secondary bg-surface-primary p-2"
 						bind:value={chooser.filter}
 					>
-						{#each chooser.request.filters as filter, index (index)}<option value={index}
-								>{filter.name}</option
-							>{/each}
-					</select></label
-				>
+						{#each chooser.request.filters as filter, index (index)}<option value={index}>
+								{filter.name}
+							</option>{/each}
+					</select>
+				</label>
 			{/if}
 			{#each chooser.request?.choices ?? [] as choice (choice.id)}
 				{#if choice.options.length}
-					<label class="flex items-center gap-2"
-						>{choice.label}<select
+					<label class="flex items-center gap-2">
+						{choice.label}<select
 							class="rounded border border-border-secondary bg-surface-primary p-2"
 							bind:value={chooser.choices[choice.id]}
-							>{#each choice.options as option (option.id)}<option value={option.id}
-									>{option.label}</option
-								>{/each}</select
-						></label
-					>
-				{:else}<label class="flex items-center gap-2"
-						><input
+						>
+							{#each choice.options as option (option.id)}<option value={option.id}>
+									{option.label}
+								</option>{/each}
+						</select>
+					</label>
+				{:else}<label class="flex items-center gap-2">
+						<input
 							type="checkbox"
 							class="accent-accent"
 							checked={chooser.choices[choice.id] === 'true'}
 							onchange={(event) =>
 								(chooser.choices[choice.id] = String(event.currentTarget.checked))}
-						/>{choice.label}</label
-					>{/if}
+						/>{choice.label}
+					</label>{/if}
 			{/each}
-			<label class="flex items-center gap-2"
-				><input type="checkbox" class="accent-accent" bind:checked={chooser.hidden} />Show hidden
-				files</label
-			>
+			<label class="flex items-center gap-2">
+				<input type="checkbox" class="accent-accent" bind:checked={chooser.hidden} />Show hidden
+				files
+			</label>
 			<div class="ml-auto flex shrink-0 items-center gap-2">
 				<Button variant="secondary" onclick={() => chooser.cancel()}>Cancel</Button>
 				<Button

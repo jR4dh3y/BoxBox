@@ -160,8 +160,10 @@
 								event.stopPropagation();
 								const bounds = event.currentTarget.getBoundingClientRect();
 								foldMenu = { x: bounds.left, y: bounds.bottom + 4 };
-							}}>…</button
+							}}
 						>
+							…
+						</button>
 						<span class="text-xs text-text-muted">/</span>
 					{/if}
 					{#if index === folded.shown.length - 1}
@@ -193,8 +195,10 @@
 								event.preventDefault();
 								event.stopPropagation();
 								onPlaceMenu?.({ kind: 'folder', path: segment.path }, event.clientX, event.clientY);
-							}}>{segment.label}</button
+							}}
 						>
+							{segment.label}
+						</button>
 					{/if}
 				{/each}
 			</div>

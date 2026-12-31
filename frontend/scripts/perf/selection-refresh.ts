@@ -77,7 +77,7 @@ export async function verifySelectionRefresh(
 		mkdirSync(join(folder, 'Child'), { recursive: true });
 		writeFileSync(join(folder, 'Child', 'nested-search.txt'), 'fixture\n');
 		await search.fill('nested-search');
-		await page.getByText('nested-search.txt', { exact: true }).click();
+		await page.getByTitle('nested-search.txt', { exact: true }).click();
 		await search.fill('');
 		await page.getByText('kept.txt', { exact: true }).waitFor();
 		const refreshed = page.waitForResponse(
@@ -87,9 +87,9 @@ export async function verifySelectionRefresh(
 		await refreshed;
 		await page.getByText('Child', { exact: true }).waitFor();
 		await search.fill('nested-search');
-		await page.getByText('nested-search.txt', { exact: true }).waitFor();
+		await page.getByTitle('nested-search.txt', { exact: true }).waitFor();
 		assert.equal(
-			await page.locator('[data-file-row="true"][aria-selected="true"]').count(),
+			await page.getByRole('option', { selected: true }).count(),
 			1,
 			'refreshing the parent cannot prune a selected recursive search result'
 		);

@@ -9,7 +9,16 @@
 	import type { DropQuestion } from '#lib/browse/fileDrop.js';
 	import type { HistoryPlace } from '#lib/browse/location.svelte.js';
 	import type { TransferSource } from '#lib/browse/transfers.js';
+	import { savedViews } from '#lib/library/saved.svelte.js';
 	import ContextMenu from './ui/ContextMenu.svelte';
+
+	const PAGE_NAMES = {
+		recent: 'Recent',
+		'shared-with-me': 'Shared with me',
+		trash: 'Trash',
+		gallery: 'Gallery',
+		library: 'Library'
+	};
 
 	let {
 		dropQuestion,
@@ -84,13 +93,13 @@
 		items={menu.places.map(({ index, place }) => ({
 			id: String(index),
 			label:
-				place.kind === 'recent'
-					? 'Recent'
-					: place.kind === 'shared-with-me'
-						? 'Shared with me'
-						: place.kind === 'trash'
-							? 'Trash'
-							: placeLabel(place.path)
+				place.kind === 'folder'
+					? placeLabel(place.path)
+					: place.kind === 'collection'
+						? (savedViews.collection(place.id)?.name ?? 'Collection')
+						: place.kind === 'smart-folder'
+							? (savedViews.smartFolder(place.id)?.name ?? 'Smart folder')
+							: PAGE_NAMES[place.kind]
 		}))}
 		x={menu.x}
 		y={menu.y}
