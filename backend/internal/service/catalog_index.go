@@ -231,6 +231,25 @@ var remoteFilesystems = map[int64]bool{
 	0x01161970: true, 0x7461636f: true, 0x0bd00bd0: true, 0x47504653: true,
 }
 
+// networkMounts are mount types where reading a file moves it over a
+// network: shares, and FUSE mounts of other machines and cloud storage.
+// Local FUSE filesystems such as mergerfs are not among them.
+var networkMounts = map[string]bool{
+	"nfs": true, "nfs4": true, "cifs": true, "smb3": true, "smbfs": true, "afs": true, "ceph": true, "davfs": true,
+	"fuse.rclone": true, "fuse.sshfs": true, "fuse.s3fs": true, "fuse.gcsfuse": true, "fuse.goofys": true,
+	"fuse.geesefs": true, "fuse.blobfuse": true, "fuse.blobfuse2": true, "fuse.mountpoint-s3": true,
+	"fuse.juicefs": true, "fuse.onedriver": true, "fuse.google-drive-ocamlfuse": true, "fuse.ceph-fuse": true,
+	"fuse.glusterfs": true, "fuse.seaweedfs": true, "fuse.smbnetfs": true, "fuse.curlftpfs": true,
+	"fuse.gvfsd-fuse": true,
+}
+
+// readsContentsByDefault decides a new folder's contents setting when the
+// owner leaves it out. On network mounts reading contents downloads every
+// file, so those start with names only; Baloo leaves them out entirely.
+func readsContentsByDefault(root string) bool {
+	return !networkMounts[filesystem.MountType(root)]
+}
+
 // connect resolves the folder as the account that added it and decides how
 // to follow its changes.
 func (f *indexedFolder) connect(ctx context.Context) error {

@@ -85,8 +85,7 @@ func (h *CatalogHandler) AddFolder(w http.ResponseWriter, r *http.Request) {
 	if !decode(w, r, &req) {
 		return
 	}
-	read := req.ReadContents == nil || *req.ReadContents
-	folder, err := h.catalog.AddFolder(r.Context(), actor(r), req.Path, read)
+	folder, err := h.catalog.AddFolder(r.Context(), actor(r), req.Path, req.ReadContents)
 	if err != nil {
 		HandleServiceError(w, err)
 		return

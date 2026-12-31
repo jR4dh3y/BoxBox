@@ -183,13 +183,13 @@ func TestCatalogSearchesFollowsChangesAndChecksAccessAsTheSearcher(t *testing.T)
 	transport := &countingTransport{}
 	f := newCatalogFixture(t, transport)
 	ctx := context.Background()
-	if _, err := f.catalog.AddFolder(ctx, "sam", "home", true); err == nil {
+	if _, err := f.catalog.AddFolder(ctx, "sam", "home", new(true)); err == nil {
 		t.Fatal("a member added an indexed folder")
 	}
-	if _, err := f.catalog.AddFolder(ctx, "mira", "home", true); err != nil {
-		t.Fatal(err)
+	if added, err := f.catalog.AddFolder(ctx, "mira", "home", nil); err != nil || !added.ReadContents {
+		t.Fatalf("a folder on a local disk: %+v %v", added, err)
 	}
-	if _, err := f.catalog.AddFolder(ctx, "mira", "pictures", true); err == nil {
+	if _, err := f.catalog.AddFolder(ctx, "mira", "pictures", new(true)); err == nil {
 		t.Fatal("a folder inside an indexed folder was added again")
 	}
 	f.ready()
@@ -342,11 +342,11 @@ func TestProcessingSendsOnlyWhatEachFolderAllowsWithinTheBudget(t *testing.T) {
 	defer ollama.Close()
 	f := newCatalogFixture(t, nil)
 	ctx := context.Background()
-	docs, err := f.catalog.AddFolder(ctx, "mira", "home/Documents", true)
+	docs, err := f.catalog.AddFolder(ctx, "mira", "home/Documents", new(true))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := f.catalog.AddFolder(ctx, "mira", "pictures", true); err != nil {
+	if _, err := f.catalog.AddFolder(ctx, "mira", "pictures", new(true)); err != nil {
 		t.Fatal(err)
 	}
 	f.ready()

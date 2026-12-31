@@ -319,7 +319,8 @@ func sortFolders(list []model.CatalogFolder) {
 }
 
 // AddFolder starts indexing a folder. In NAS mode BoxBox reads it as actor.
-func (c *CatalogService) AddFolder(ctx context.Context, actor, virtualPath string, readContents bool) (model.CatalogFolder, error) {
+// Without readContents, contents are read unless the folder is on a network mount.
+func (c *CatalogService) AddFolder(ctx context.Context, actor, virtualPath string, readContents *bool) (model.CatalogFolder, error) {
 	if err := c.requireOwner(actor); err != nil {
 		return model.CatalogFolder{}, err
 	}
@@ -354,7 +355,11 @@ func (c *CatalogService) AddFolder(ctx context.Context, actor, virtualPath strin
 			return model.CatalogFolder{}, fmt.Errorf("%w: %s", ErrCatalogFolderOverlaps, other.Path)
 		}
 	}
-	folder, err := c.store.AddFolder(ctx, clean, actor, readContents)
+	read := readsContentsByDefault(root)
+	if readContents != nil {
+		read = *readContents
+	}
+	folder, err := c.store.AddFolder(ctx, clean, actor, read)
 	if errors.Is(err, catalog.ErrExists) {
 		return model.CatalogFolder{}, ErrCatalogFolderExists
 	}
