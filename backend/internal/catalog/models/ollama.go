@@ -47,7 +47,7 @@ func (o *ollama) Embed(ctx context.Context, items []Item) ([][]float32, Usage, e
 	if len(reply.Embeddings) != len(items) {
 		return nil, usage, fmt.Errorf("asked for %d vectors, got %d", len(items), len(reply.Embeddings))
 	}
-	return reply.Embeddings, usage, nil
+	return o.cfg.shorten(reply.Embeddings), usage, nil
 }
 
 func (o *ollama) ReadImage(ctx context.Context, image Media) (string, Usage, error) {

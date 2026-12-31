@@ -13,9 +13,6 @@ import (
 // images, audio, video and PDFs in one call.
 type gemini struct{ base }
 
-// embedDimensions keeps hosted vectors as small as EmbeddingGemma's.
-const embedDimensions = 768
-
 func (g *gemini) auth() http.Header { return http.Header{"X-Goog-Api-Key": {g.cfg.APIKey}} }
 
 func (g *gemini) model(name string) string {
@@ -56,7 +53,7 @@ func (g *gemini) Embed(ctx context.Context, items []Item) ([][]float32, Usage, e
 			"model":                "models/" + g.cfg.EmbedModel,
 			"content":              map[string]any{"parts": parts},
 			"taskType":             task,
-			"outputDimensionality": embedDimensions,
+			"outputDimensionality": searchDimensions,
 		}
 		if item.Title != "" && item.Purpose == Document {
 			request["title"] = item.Title

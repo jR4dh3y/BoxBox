@@ -133,7 +133,8 @@ func (s *Store) Nearest(ctx context.Context, areas []Area, model string, query [
 			return err
 		}
 		defer rows.Close()
-		var stored []byte
+		// RawBytes reads each vector in place instead of copying it.
+		var stored sql.RawBytes
 		for rows.Next() {
 			var h VectorHit
 			var at int64

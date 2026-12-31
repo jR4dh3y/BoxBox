@@ -97,7 +97,7 @@ func (o *openAI) Embed(ctx context.Context, items []Item) ([][]float32, Usage, e
 			return nil, usage, fmt.Errorf("asked for %d vectors, got %d", len(items), len(reply.Data))
 		}
 	}
-	return vectors, usage, nil
+	return o.cfg.shorten(vectors), usage, nil
 }
 
 func (o *openAI) ReadImage(ctx context.Context, image Media) (string, Usage, error) {
