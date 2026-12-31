@@ -112,7 +112,7 @@ pub struct Preview {
 
 impl Preview {
     pub fn renames(&self) -> usize {
-        if self.broken.is_some() {
+        if self.broken.is_some() || self.rows.iter().any(|row| row.problem.as_ref().is_some_and(Problem::blocks)) {
             return 0;
         }
         self.rows.iter().filter(|row| row.renames()).count()
@@ -120,7 +120,7 @@ impl Preview {
 
     /// The moves Rename sends, as (path, new name), in the batch's order.
     pub fn moves(&self) -> Vec<(String, String)> {
-        if self.broken.is_some() {
+        if self.broken.is_some() || self.rows.iter().any(|row| row.problem.as_ref().is_some_and(Problem::blocks)) {
             return Vec::new();
         }
         self.rows.iter().filter(|row| row.renames()).map(|row| (row.path.clone(), row.new.clone())).collect()
@@ -295,7 +295,8 @@ mod tests {
         let new: Vec<&str> = preview.rows.iter().map(|row| row.new.as_str()).collect();
         assert_eq!(new, ["Lisbon 001.jpg", "Lisbon 002.jpg", "Lisbon 003.png", "Lisbon 004.mp4", "Lisbon 005.txt"]);
         assert_eq!(words(&preview), [None, None, Some("Is a JPEG".into()), None, Some("Name taken".into())]);
-        assert_eq!(preview.renames(), 4);
+        assert_eq!(preview.renames(), 0);
+        assert!(preview.moves().is_empty());
         assert_eq!(preview.summary().unwrap().0, "2 problems");
     }
 

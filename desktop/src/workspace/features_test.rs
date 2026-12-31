@@ -1964,3 +1964,55 @@ fn quick_look_text_reads_in_the_editor_and_gives_the_keyboard_back(cx: &mut Test
     cx.run_until_parked();
     assert!(view.read_with(cx, |workspace, _| workspace.quick_look.is_none()));
 }
+
+#[gpui::test]
+fn bulk_rename_numbers_before_extensions_and_undo_restores_the_files(cx: &mut TestAppContext) {
+    let (view, cx, fixture) = open(cx, &["a.txt", "b.txt"]);
+    cx.simulate_keystrokes("ctrl-a f2");
+    settle(cx);
+    click(cx, "rename-number");
+    settle(cx);
+    view.read_with(cx, |workspace, _| {
+        let state = workspace.bulk_rename.as_ref().unwrap();
+        assert_eq!(
+            state.preview.moves(),
+            [("home/a.txt".into(), "a001.txt".into()), ("home/b.txt".into(), "b002.txt".into())]
+        );
+    });
+    click(cx, "rename-confirm");
+    settle(cx);
+    assert!(fixture.root.join("a001.txt").is_file() && fixture.root.join("b002.txt").is_file());
+    cx.simulate_keystrokes("ctrl-z");
+    settle(cx);
+    assert_eq!(names(&view, cx), ["a.txt", "b.txt"]);
+}
+
+#[gpui::test]
+fn catalog_pages_have_distinct_history_and_search_tabs_filter_the_selection(cx: &mut TestAppContext) {
+    let (view, cx, _fixture) = open(cx, &["ticket.txt", "ticket.jpg"]);
+    click(cx, "sidebar-images");
+    settle(cx);
+    view.read_with(cx, |w, _| assert_eq!(w.pane().page, Some(crate::pane::Page::Gallery)));
+    click(cx, "sidebar-layers");
+    settle(cx);
+    view.read_with(cx, |w, _| assert_eq!(w.pane().page, Some(crate::pane::Page::Library)));
+    cx.simulate_keystrokes("alt-left");
+    settle(cx);
+    view.read_with(cx, |w, _| assert_eq!(w.pane().page, Some(crate::pane::Page::Gallery)));
+    cx.simulate_keystrokes("alt-left");
+    settle(cx);
+    view.update(cx, |w, cx| {
+        let pane = w.pane_mut();
+        pane.set_search_input("ticket".into());
+        w.run_search(0, cx);
+    });
+    settle(cx);
+    click(cx, "results-Documents");
+    settle(cx);
+    assert_eq!(names(&view, cx), ["ticket.txt"]);
+    cx.simulate_keystrokes("ctrl-a");
+    click(cx, "results-Photos");
+    settle(cx);
+    assert_eq!(names(&view, cx), ["ticket.jpg"]);
+    view.read_with(cx, |w, _| assert!(w.pane().selected.is_empty()));
+}

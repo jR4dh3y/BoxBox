@@ -87,6 +87,7 @@ impl Workspace {
 
     /// A place's name in the history menu: its folder name, or the drive's.
     pub(crate) fn place_label(&self, target: PaneTarget, place: &Place) -> String {
+        if let Some(page) = &place.page { return page.title(); }
         let path = place.path.as_str();
         if path.is_empty() {
             return "Overview".into();

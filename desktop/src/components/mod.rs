@@ -44,7 +44,7 @@ pub use progress_bar::{ProgressBar, ProgressSize, ProgressVariant};
 pub use select::Select;
 pub use selectable_text::{index_at, selectable_text, TextSelection};
 pub use settings::{settings_rows, SettingsRow, SettingsTab};
-pub use text_field::{bind_keys as text_field_bind_keys, InputEvent, TextField};
+pub use text_field::{bind_keys as text_field_bind_keys, InputEvent, Segment, TextField};
 pub use sidebar::{NavItem, SidebarSection};
 pub use toast::{Toast, ToastKind};
 

@@ -17,11 +17,11 @@ pub struct LocalCollection {
 
 impl LocalCollection {
     pub fn summary(&self) -> Collection {
-        Collection { id: self.id.clone(), name: self.name.clone(), count: self.paths.len() }
+        Collection { id: self.id.clone(), name: self.name.clone(), count: self.paths.len(), cover: Vec::new() }
     }
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct Library {
     pub smart_folders: Vec<SmartFolder>,
@@ -40,10 +40,13 @@ fn new_id() -> String {
 }
 
 impl Library {
-    /// Reads the saved library; a missing or unreadable file holds nothing.
-    /// Blocks on the disk.
-    pub fn load() -> Self {
-        std::fs::read(crate::persist::LIBRARY.path()).ok().and_then(|bytes| serde_json::from_slice(&bytes).ok()).unwrap_or_default()
+    /// Only a missing library may start empty. Never overwrite one we could not read.
+    pub fn load() -> anyhow::Result<Self> {
+        match std::fs::read(crate::persist::LIBRARY.path()) {
+            Ok(bytes) => Ok(serde_json::from_slice(&bytes)?),
+            Err(error) if error.kind()==std::io::ErrorKind::NotFound => Ok(Self::default()),
+            Err(error) => Err(error.into()),
+        }
     }
 
     pub fn encode(&self) -> Vec<u8> {
@@ -51,7 +54,7 @@ impl Library {
     }
 
     pub fn add_smart_folder(&mut self, name: String, query: Query) -> SmartFolder {
-        let folder = SmartFolder { id: new_id(), name, query };
+        let folder = SmartFolder { id: new_id(), name, query, count: 0, cover: Vec::new() };
         self.smart_folders.push(folder.clone());
         folder
     }
@@ -105,21 +108,22 @@ impl Library {
         before != self.smart_folders.len() + self.collections.len()
     }
 
-    /// Follows a rename or move BoxBox made: paths at or below `from` move
-    /// to `to`. Says whether anything changed.
-    pub fn moved(&mut self, from: &str, to: &str) -> bool {
-        let mut changed = false;
-        for collection in &mut self.collections {
-            for path in &mut collection.paths {
-                let rest = if path == from { Some("") } else { path.strip_prefix(from).filter(|rest| rest.starts_with('/')) };
-                if let Some(rest) = rest {
-                    *path = format!("{to}{rest}");
-                    changed = true;
+    /// Resolve every path against the original names so a swap only moves it once.
+    pub fn follow_moves(&mut self, moves: &[(String,String)]) {
+        let renamed: std::collections::HashMap<&str,&str> = moves.iter().map(|(a,b)|(a.as_str(),b.as_str())).collect();
+        for path in self.collections.iter_mut().flat_map(|collection| &mut collection.paths) {
+            let mut parent = path.as_str();
+            loop {
+                if let Some(to) = renamed.get(parent) {
+                    *path = format!("{to}{}", &path[parent.len()..]);
+                    break;
                 }
+                let Some((above, _)) = parent.rsplit_once('/') else {break};
+                parent = above;
             }
         }
-        changed
     }
+
 }
 
 fn add_unique(paths: &mut Vec<String>, added: Vec<String>) {
@@ -140,9 +144,12 @@ mod tests {
         let picks = library.add_collection("Wedding picks".into(), vec!["home/a.jpg".into(), "home/a.jpg".into(), "home/Trip/b.jpg".into()]);
         assert_eq!(picks.count, 2);
         assert_eq!(library.add_to_collection(&picks.id, vec!["home/a.jpg".into(), "home/c.jpg".into()]), Some(1));
-        assert!(library.moved("home/Trip", "home/Lisbon"));
-        assert!(library.moved("home/a.jpg", "home/first.jpg"));
-        assert!(!library.moved("home/Tri", "home/x"), "a prefix is not a folder");
+        library.follow_moves(&[
+            ("home/Tri".into(),"home/x".into()),
+            ("home/Trip".into(),"home/Lisbon".into()),
+            ("home/a.jpg".into(),"home/first.jpg".into()),
+            ("home/first.jpg".into(),"home/a.jpg".into()),
+        ]);
         assert_eq!(library.collection(&picks.id).unwrap().paths, ["home/first.jpg", "home/Lisbon/b.jpg", "home/c.jpg"]);
         assert!(library.remove_from_collection(&picks.id, &["home/c.jpg".into()]));
         assert_eq!(library.collection(&picks.id).unwrap().summary().count, 2);

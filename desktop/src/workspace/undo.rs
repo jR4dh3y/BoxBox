@@ -1,4 +1,5 @@
-//! `browse/undo.svelte.ts`: Ctrl+Z reverses the last move to Trash or rename.
+//! `browse/undo.svelte.ts`: Ctrl+Z reverses the last move to Trash, rename
+//! or bulk rename; a bulk rename goes back all at once where it was made so.
 
 use std::sync::Arc;
 
@@ -8,8 +9,20 @@ use super::Workspace;
 use crate::api::Api;
 
 pub(crate) enum Undo {
-    Trash { api: Arc<Api>, ids: Vec<String> },
-    Rename { api: Arc<Api>, before: String, after: String },
+    Trash {
+        api: Arc<Api>,
+        ids: Vec<String>,
+    },
+    Rename {
+        api: Arc<Api>,
+        before: String,
+        after: String,
+    },
+    /// A bulk rename, as the moves that undo it: each new path and its old name.
+    RenameMany {
+        api: Arc<Api>,
+        moves: Vec<(String, String)>,
+    },
 }
 
 impl Workspace {
@@ -37,7 +50,15 @@ impl Workspace {
     fn run_undo(&mut self, undo: Undo, cx: &mut Context<Self>) {
         let generation = self.begin_operation("Undoing…");
         let api = match &undo {
-            Undo::Trash { api, .. } | Undo::Rename { api, .. } => api.clone(),
+            Undo::Trash { api, .. } | Undo::Rename { api, .. } | Undo::RenameMany { api, .. } => api.clone(),
+        };
+        let changes = match &undo {
+            Undo::Rename { before, after, .. } => vec![(after.clone(), before.clone())],
+            Undo::RenameMany { moves, .. } => moves
+                .iter()
+                .map(|(path, name)| (path.clone(), super::bulk_rename::sibling(path, name)))
+                .collect(),
+            Undo::Trash { .. } => Vec::new(),
         };
         cx.spawn(async move |this, cx| {
             let result = cx
@@ -46,10 +67,14 @@ impl Workspace {
                     match undo {
                         Undo::Rename { api, before, after } => api.rename(&after, &before).map(|_| ()),
                         Undo::Trash { api, ids } => ids.iter().try_for_each(|id| api.restore_trash(id)),
+                        Undo::RenameMany { api, moves } => api.rename_many(&moves),
                     }
                 })
                 .await;
             this.update(cx, |this, cx| {
+                if result.is_ok() && api.is_local() && !changes.is_empty() {
+                    this.follow_moves(&changes, cx);
+                }
                 this.refresh_provider(api, cx);
                 this.refresh_trash_state(cx);
                 this.finish_operation(generation, result, cx);

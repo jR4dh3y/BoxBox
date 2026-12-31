@@ -118,6 +118,8 @@ pub enum Meaning {
 /// the answer reaches.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Found {
+    pub kinds: HashMap<String, super::Kind>,
+    pub durations: HashMap<String, u64>,
     /// Why each result matched, by path; a result without one matched by name.
     pub matches: HashMap<String, Match>,
     pub coverage: Coverage,
@@ -127,6 +129,10 @@ pub struct Found {
 }
 
 impl Found {
+    pub fn kind(&self, file:&crate::api::FileInfo) -> super::Kind {
+        self.kinds.get(&file.path).copied().unwrap_or_else(||super::Kind::of_name(&file.name,file.is_dir))
+    }
+
     /// A walk's answer: names only.
     pub fn names() -> Self {
         Self::default()

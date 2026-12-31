@@ -54,6 +54,9 @@ pub(crate) mod command_palette;
 pub(crate) mod properties;
 use properties::PropertiesState;
 pub(crate) mod rename;
+pub(crate) mod bulk_rename;
+pub(crate) mod library;
+pub(crate) mod pages;
 pub(crate) mod thumbnails;
 pub(crate) mod folder_peek;
 pub(crate) mod folder_looks;
@@ -351,6 +354,7 @@ pub struct Fonts {
 
 pub struct Workspace {
     directory_watches: watching::DirectoryWatches,
+    pub(crate) library: library::LocalLibrary,
     pub(crate) tabs: Vec<Pane>,
     pub(crate) active_tab: usize,
     pub(crate) split_panes: HashMap<usize, Pane>,
@@ -428,6 +432,8 @@ pub struct Workspace {
     pub(crate) dialog_field: Entity<TextField>,
     /// The name being edited in place, and its field.
     pub(crate) inline_rename: Option<rename::InlineRename>,
+    /// Renaming two or more items at once, while its dialog is open.
+    pub(crate) bulk_rename: Option<bulk_rename::BulkRename>,
     /// An item just created that opens for renaming once its folder lists it.
     pub(crate) pending_rename: Option<(PaneTarget, String)>,
     /// The templates folder's entries, read when a menu that offers them opens.
@@ -588,6 +594,7 @@ impl Workspace {
         let system_file_clipboard = crate::clipboard::writer(cx);
         let mut workspace = Self {
             directory_watches: watching::DirectoryWatches::default(),
+            library: library::LocalLibrary::default(),
             tabs: vec![initial_pane],
             active_tab: 0,
             split_panes: HashMap::new(),
@@ -646,6 +653,7 @@ impl Workspace {
             settings_focus: cx.focus_handle(),
             dialog_field: dialog_field.clone(),
             inline_rename: None,
+            bulk_rename: None,
             pending_rename: None,
             templates: Vec::new(),
             open_submenu: None,
@@ -734,6 +742,7 @@ impl Workspace {
             window_transparent: None,
             mutation_generation: 0,
         };
+        workspace.load_library(cx);
         workspace.reload_wallpaper(cx);
         workspace.warm_wallpaper(window, cx);
         match prefetch {
@@ -975,6 +984,10 @@ impl Workspace {
     #[track_caller]
     fn load_pane(&mut self, target: PaneTarget, cx: &mut Context<Self>) {
         let caller = std::panic::Location::caller();
+        if let Some(pane) = self.pane_mut_by_id(target.0).filter(|pane| pane.page.is_some()) {
+            let generation = pane.begin_load();
+            return self.load_page(target, generation, cx);
+        }
         self.remember_location(target, cx);
         self.apply_folder_view(target);
         let Some(pane) = self.pane_mut_by_id(target.0) else {
@@ -1582,7 +1595,15 @@ impl Workspace {
                     let mut progress = |items| {
                         let _ = partial.send_blocking(crate::pane::arrange(items, view));
                     };
-                    api.search(&request, &mut progress).map(|(items, found)| (crate::pane::arrange(items, view), found))
+                    api.search(&request, &mut progress).map(|(items, found)| {
+                        let items = crate::pane::arrange(items, view);
+                        if api.has_library() && !items.is_empty() {
+                            let tabs = crate::catalog::results::Results::new(items, &found);
+                            (tabs.groups[0].as_ref().clone(), found, Some(tabs))
+                        } else {
+                            (items,found,None)
+                        }
+                    })
                 })
                 .await;
             this.update(cx, |this, cx| {
@@ -1590,6 +1611,10 @@ impl Workspace {
                     if pane.search_generation == generation {
                         let succeeded = result.is_ok();
                         let api = pane.api.clone();
+                        let result = result.map(|(items, found, tabs)| {
+                            pane.results = tabs;
+                            (items,found)
+                        });
                         if pane.finish_found(result, view) {
                             this.resort(PaneTarget(pane_id), cx);
                         }
@@ -1659,7 +1684,7 @@ impl Workspace {
     }
 
     fn focus_search(&mut self, _: &FocusSearch, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.pane().is_at_root() && self.pane().api.capabilities().search {
+        if self.pane().page.is_none() && !self.pane().is_at_root() && self.pane().api.capabilities().search {
             if let Some(field) = self.search_field(self.active_pane.0) {
                 gpui::Focusable::focus_handle(field, cx).focus(window, cx);
             }
@@ -1718,6 +1743,7 @@ impl Workspace {
             || self.settings_open
             || self.properties.is_some()
             || self.operation_dialog.is_some()
+            || self.bulk_rename.is_some()
             || self.customize.is_some()
             || self.quick_look.is_some()
     }
@@ -1732,6 +1758,8 @@ impl Workspace {
         else if self.starting_point.is_some() { self.close_starting_point(window, cx); }
         else if self.command_palette.is_some() { return self.close_palette(window, cx); }
         else if self.settings_open { self.settings_open = false; self.settings_panel.dialog = None; }
+        else if self.bulk_rename.as_ref().is_some_and(|state| state.menu.is_some()) { if let Some(state) = self.bulk_rename.as_mut() { state.menu = None; } }
+        else if self.bulk_rename.is_some() { return self.close_bulk_rename(window, cx); }
         else if self.customize.take().is_some() {}
         else if self.properties.take().is_some() || self.context_menu.take().is_some() || self.drop_menu.take().is_some() {}
         // With nothing selected, Escape leaves the search, as it does in the field.
@@ -2009,6 +2037,7 @@ impl Render for Workspace {
             .when(self.operation_dialog.is_some(), |root| {
                 root.child(self.render_operation_dialog(window, cx))
             })
+            .when(self.bulk_rename.is_some(), |root| root.child(self.render_bulk_rename(window, cx)))
     }
 }
 

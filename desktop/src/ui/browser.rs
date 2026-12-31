@@ -25,6 +25,12 @@ impl Workspace {
         };
         let content: AnyElement = if self.trash_open {
             self.render_trash(cx).into_any_element()
+        } else if let Some(results) = &pane.results {
+            self.render_results(target,results,window,cx)
+        } else if let crate::workspace::pages::PageData::Library(cards) = &pane.page_data {
+            self.render_library(target, cards, window, cx)
+        } else if let crate::workspace::pages::PageData::Gallery(data) = &pane.page_data {
+            self.render_gallery(target, data, window, cx)
         } else {
             match (&pane.listing, pane.current_view_mode()) {
             (Listing::Root, mode) => match (&self.home.drives, self.storage()) {

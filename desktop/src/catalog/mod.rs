@@ -4,6 +4,7 @@
 //! questions from the system's index or a walk (`local/index/`). Parsed at
 //! the boundary into these types, which the rest trusts.
 
+pub mod results;
 pub mod search;
 pub mod store;
 
@@ -292,23 +293,39 @@ pub struct LibraryFolder {
     pub state: FolderState,
 }
 
-/// A saved query that updates as files change.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+/// A saved query that updates as files change. A server says how many
+/// files it holds and sends the first four as its cover; this computer
+/// counts them when the Library opens, and keeps only the query.
+#[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SmartFolder {
     pub id: String,
     pub name: String,
     pub query: Query,
+    #[serde(default, skip_serializing)]
+    pub count: usize,
+    #[serde(default, skip_serializing)]
+    pub cover: Vec<Item>,
+}
+
+impl PartialEq for SmartFolder {
+    fn eq(&self, other: &Self) -> bool {
+        (&self.id, &self.name, &self.query) == (&other.id, &other.name, &other.query)
+    }
 }
 
 /// Files someone picked, from any folder.
-#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[derive(Clone, Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Collection {
     pub id: String,
     pub name: String,
+    /// Every item, those gone included.
     #[serde(default)]
     pub count: usize,
+    /// Up to four items it holds, newest added first.
+    #[serde(default)]
+    pub cover: Vec<Item>,
 }
 
 /// A collection's items, and those gone or no longer open to the account.
@@ -363,6 +380,22 @@ mod tests {
         }
         let words: Vec<(String, bool)> = serde_json::from_str::<Folders>(body).unwrap().folders.iter().map(|folder| folder.state.word()).collect();
         assert_eq!(words, [("Ready".into(), false), ("Indexing, 4200 found".into(), false), ("Unavailable: The folder is missing".into(), true), (String::new(), false)]);
+    }
+
+    #[test]
+    fn saved_items_carry_their_count_and_cover() {
+        let body = r#"{"smartFolders":[{"id":"9f1c","name":"December photos","query":{"kinds":["image"]},"count":214,
+            "cover":[{"name":"a.jpg","path":"home/a.jpg","size":1,"isDir":false,"kind":"image"}],"createdAt":"x","updatedAt":"y"}]}"#;
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct Listed {
+            smart_folders: Vec<SmartFolder>,
+        }
+        let folder = &serde_json::from_str::<Listed>(body).unwrap().smart_folders[0];
+        assert_eq!((folder.count, folder.cover.len()), (214, 1));
+        assert!(!serde_json::to_string(folder).unwrap().contains("cover"), "a saved query keeps no cover");
+        let collection: Collection = serde_json::from_str(r#"{"id":"4be0","name":"Wedding picks","count":2}"#).unwrap();
+        assert!(collection.cover.is_empty());
     }
 
     #[test]

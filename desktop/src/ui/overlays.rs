@@ -70,6 +70,31 @@ impl Workspace {
             if single_file && can.download {
                 entries.push(self.menu_item("context-quick-look", "Quick Look", "eye", |this, window, cx| this.context_quick_look(window, cx), cx).shortcut("Space"));
             }
+            if single && (pane.page.is_some() || pane.is_searching()) && pane.api.has_library() {
+                entries.push(self.menu_item("context-reveal", "Show in folder", "folder-open", |this, _, cx| {
+                    if let Some((target, items)) = this.context_selection() {
+                        this.active_pane = target;
+                        this.reveal_palette_file(&items[0].path, cx);
+                    }
+                }, cx));
+            }
+            if pane.api.has_library() && items.iter().all(|item| !item.is_dir) {
+                entries.push(self.menu_item("context-collect", "Add to collection…", "layers", |this, window, cx| {
+                    if let Some((target, items)) = this.context_selection() {
+                        this.choose_collection(target, items.into_iter().map(|item| item.path).collect(), window, cx);
+                    }
+                }, cx));
+                if matches!(pane.page, Some(crate::pane::Page::Saved(crate::workspace::library::Saved::Collection { .. }))) {
+                    entries.push(self.menu_item("context-uncollect", "Remove from collection", "minus", |this, _, cx| {
+                        if let Some((target, items)) = this.context_selection() {
+                            let Some(pane) = this.pane_by_id(target.0) else { return };
+                            if let Some(crate::pane::Page::Saved(crate::workspace::library::Saved::Collection { id, .. })) = &pane.page {
+                                this.remove_from_collection(pane.api.clone(), id.clone(), items.into_iter().map(|item| item.path).collect(), cx);
+                            }
+                        }
+                    }, cx));
+                }
+            }
             // A provider's item also opens on its website.
             if single && pane.api.web_link(&items[0].path).is_some() {
                 entries.push(self.menu_item("context-open-web", "Open in Google Drive", "external-link", |this, _, cx| {
@@ -195,9 +220,9 @@ impl Workspace {
             if can.writable {
                 entries.push(MenuItem::Separator);
                 entries.push(
-                    self.menu_item("context-rename", "Rename", "pencil", |this, window, cx| this.context_rename(window, cx), cx)
+                    self.menu_item("context-rename", if single { "Rename" } else { "Rename…" }, "pencil", |this, window, cx| this.context_rename(window, cx), cx)
                         .shortcut("F2")
-                        .disabled(read_only || !single),
+                        .disabled(read_only),
                 );
                 if can.hide {
                     let hidden = crate::api::HiddenChange::of(items);

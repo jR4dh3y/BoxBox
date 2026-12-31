@@ -23,6 +23,9 @@ const RENAMES: usize = 5000;
 
 #[derive(Deserialize)]
 struct WireResult {
+    kind: Option<crate::catalog::Kind>,
+    #[serde(rename="durationMs")]
+    duration_ms: Option<u64>,
     #[serde(flatten)]
     file: FileInfo,
     #[serde(default, rename = "match")]
@@ -77,6 +80,8 @@ fn parse_search(response: SearchResponse, path: &str, query: &str) -> Result<Sea
     let mut items = Vec::with_capacity(response.results.len());
     for result in response.results {
         anyhow::ensure!(safe_entry(&result.file, Some(prefix)), "invalid search result {:?}", result.file.path);
+        if let Some(kind) = result.kind {found.kinds.insert(result.file.path.clone(),kind);}
+        if let Some(ms) = result.duration_ms {found.durations.insert(result.file.path.clone(),ms);}
         if let Some(matched) = result.found {
             found.matches.insert(result.file.path.clone(), matched);
         }
