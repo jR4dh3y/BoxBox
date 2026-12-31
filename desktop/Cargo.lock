@@ -877,6 +877,7 @@ dependencies = [
  "md-5 0.10.6",
  "oo7 0.5.0",
  "raw-window-handle",
+ "regex",
  "resvg 0.45.1",
  "roxmltree 0.20.0",
  "serde",

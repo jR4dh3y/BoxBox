@@ -6,6 +6,7 @@
 
 mod api;
 mod assets;
+mod catalog;
 #[cfg(target_os = "linux")]
 mod chooser;
 mod cli;
@@ -53,6 +54,7 @@ mod helper;
 mod library;
 mod quick_look;
 mod rclone;
+mod rename;
 mod root;
 mod s3;
 mod search;

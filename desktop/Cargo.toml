@@ -35,6 +35,8 @@ log = "0.4"
 material-colors = "0.4.2"
 # Thumbnail cache names on Linux, and the MD5 Google Drive reports to confirm an upload.
 md-5 = "0.10.6"
+# Find and replace in the bulk rename; already in the tree through GPUI.
+regex = "1"
 resvg = { version = "=0.45.1", default-features = false, features = ["text", "system-fonts"] }
 roxmltree = "0.20"
 serde = { version = "1", features = ["derive"] }
