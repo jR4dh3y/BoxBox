@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"slices"
 	"syscall"
 	"time"
@@ -412,6 +413,11 @@ func initializeServerWithResult(loadResult *config.LoadResult, devMode, desktopM
 		logSetup(token, generated)
 	}
 
+	thumbnailLimit, err := service.NewThumbnailLimitWithDisk(filepath.Join(cfg.DataDir, "thumbnails"), service.DefaultThumbnailDiskBytes)
+	if err != nil {
+		log.Warn().Err(err).Msg("Thumbnails are kept in memory only")
+		thumbnailLimit = service.NewThumbnailLimit()
+	}
 	userFS := func(string) (filesystem.FS, error) { return fs, nil }
 	if workers != nil {
 		userFS = func(account string) (filesystem.FS, error) {
@@ -430,13 +436,13 @@ func initializeServerWithResult(loadResult *config.LoadResult, devMode, desktopM
 		Notify:       hub,
 		PollEvery:    time.Duration(cfg.Catalog.PollMinutes) * time.Minute,
 		Processing:   cfg.Processing,
+		Thumbnails:   thumbnailLimit,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("initialize catalog: %w", err)
 	}
 
 	var stacks fileStacks
-	thumbnailLimit := service.NewThumbnailLimit()
 	// Shares read as any account, so every stack records its jobs' archives in one set.
 	archiveTemps := service.NewArchiveTemps()
 	var userFiles func(account string) (filesystem.FS, error)

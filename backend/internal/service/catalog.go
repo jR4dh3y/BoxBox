@@ -54,8 +54,9 @@ type CatalogConfig struct {
 	Processing model.ProcessingConfig
 	// Transport carries processor requests; tests replace it.
 	Transport http.RoundTripper
-	// Thumbnails renders images sent to a processor, scaled down.
-	Thumbnails ThumbnailRenderer
+	// Thumbnails, when it keeps thumbnails on disk, gets the gallery's made
+	// ahead as files are read.
+	Thumbnails *ThumbnailLimit
 }
 
 // CatalogService keeps the catalog of the folders owners chose to index, and
@@ -79,6 +80,7 @@ type CatalogService struct {
 	statusVersion atomic.Uint64
 	notify        chan struct{}
 	details       chan struct{}
+	thumbs        chan catalog.Row
 }
 
 // NewCatalogService opens the catalog in dataDir/catalog. Start begins indexing.
@@ -96,6 +98,7 @@ func NewCatalogService(cfg CatalogConfig) (*CatalogService, error) {
 		folders: map[int64]*indexedFolder{},
 		notify:  make(chan struct{}, 1),
 		details: make(chan struct{}, 1),
+		thumbs:  make(chan catalog.Row, 1024),
 	}
 	c.proc = newProcessing(c)
 	return c, nil
@@ -143,6 +146,7 @@ func (c *CatalogService) Start(ctx context.Context) error {
 		c.wg.Go(c.readDetails)
 	}
 	c.wg.Go(c.proc.run)
+	c.wg.Go(c.makeThumbnails)
 	return nil
 }
 
@@ -300,6 +304,9 @@ func (c *CatalogService) Status(ctx context.Context, actor string) (model.Catalo
 	}
 	sortFolders(status.Folders)
 	status.Storage.SettingsBytes, status.Storage.CatalogBytes = c.store.Sizes()
+	if disk := c.thumbnailDisk(); disk != nil {
+		status.Storage.ThumbnailBytes = disk.size()
+	}
 	return status, nil
 }
 
@@ -554,6 +561,9 @@ func (c *CatalogService) Rebuild(ctx context.Context, actor string) error {
 	}
 	if err := c.store.Rebuild(); err != nil {
 		return err
+	}
+	if disk := c.thumbnailDisk(); disk != nil {
+		disk.clear()
 	}
 	c.mu.Lock()
 	for _, f := range folders {

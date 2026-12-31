@@ -704,4 +704,67 @@ func (c *CatalogService) readOne(row catalog.Row) {
 	}
 	row.Details = result.Details
 	c.proc.consider(row, result)
+	if row.Kind == catalog.KindImage || row.Kind == catalog.KindVideo {
+		select {
+		case c.thumbs <- row:
+		default:
+			// The gallery renders the rest when someone looks.
+		}
+	}
+}
+
+// GalleryThumbnailSize is the box the gallery asks thumbnails for. Those are
+// made ahead, as files are read, so a first look at the gallery is quick.
+const GalleryThumbnailSize = 512
+
+func (c *CatalogService) thumbnailDisk() *thumbnailDisk {
+	if c.cfg.Thumbnails == nil {
+		return nil
+	}
+	return c.cfg.Thumbnails.disk
+}
+
+// makeThumbnails renders gallery thumbnails one at a time, behind people's
+// own thumbnail requests.
+func (c *CatalogService) makeThumbnails() {
+	disk := c.thumbnailDisk()
+	media := newMediaThumbnails()
+	for {
+		var row catalog.Row
+		select {
+		case <-c.ctx.Done():
+			return
+		case row = <-c.thumbs:
+		}
+		if disk == nil || c.isPaused() {
+			continue
+		}
+		f, ok := c.folder(row.Folder)
+		if !ok {
+			continue
+		}
+		f.mu.Lock()
+		fsys, root := f.fs, f.root
+		f.mu.Unlock()
+		file, err := fsys.Open(filepath.Join(root, filepath.FromSlash(row.Rel)))
+		if err != nil {
+			continue
+		}
+		id, ok := openFileIdentity(file)
+		name := diskKey(id, row.Size, row.ModTime, GalleryThumbnailSize, GalleryThumbnailSize)
+		if ok && !disk.has(name) {
+			select {
+			case c.cfg.Thumbnails.slots <- struct{}{}:
+				info := model.FileInfo{Name: row.Name, Size: row.Size, ModTime: row.ModTime}
+				ctx, cancel := context.WithTimeout(c.ctx, 30*time.Second)
+				if content, err := media.render(ctx, file, &info, GalleryThumbnailSize, GalleryThumbnailSize); err == nil {
+					disk.put(name, content)
+				}
+				cancel()
+				<-c.cfg.Thumbnails.slots
+			case <-c.ctx.Done():
+			}
+		}
+		_ = file.Close()
+	}
 }

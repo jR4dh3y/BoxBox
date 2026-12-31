@@ -48,31 +48,47 @@ type ThumbnailRenderer func(context.Context, File, *model.FileInfo, int, int) ([
 
 type thumbnailOpener func(context.Context, string) (File, *model.FileInfo, error)
 
-// ThumbnailLimit bounds renders across every service that shares it. NAS mode
-// has a service per account, and decode memory is a server-wide budget.
-type ThumbnailLimit struct{ slots chan struct{} }
+// ThumbnailLimit bounds renders across every service that shares it, and
+// holds the thumbnails kept on disk. NAS mode has a service per account, and
+// decode memory is a server-wide budget.
+type ThumbnailLimit struct {
+	slots chan struct{}
+	disk  *thumbnailDisk
+}
 
 func NewThumbnailLimit() *ThumbnailLimit {
 	return &ThumbnailLimit{slots: make(chan struct{}, maxConcurrentThumbnails)}
 }
 
+// NewThumbnailLimitWithDisk also keeps rendered thumbnails in dir, up to maxBytes.
+func NewThumbnailLimitWithDisk(dir string, maxBytes int64) (*ThumbnailLimit, error) {
+	disk, err := newThumbnailDisk(dir, maxBytes)
+	if err != nil {
+		return nil, err
+	}
+	return &ThumbnailLimit{slots: make(chan struct{}, maxConcurrentThumbnails), disk: disk}, nil
+}
+
 type thumbnailService struct {
 	open              thumbnailOpener
 	slots             chan struct{}
+	disk              *thumbnailDisk
 	cache             *thumbnailCache
 	render            ThumbnailRenderer
 	maxOutput         int
 	trustUncachedETag bool
 }
 
+// NewThumbnailService renders images, and with FFmpeg video, HEIC and AVIF.
 func NewThumbnailService(files FileStreamer, limit *ThumbnailLimit) ThumbnailService {
-	return NewThumbnailServiceWithRenderer(files, renderImageThumbnail, limit)
+	return NewThumbnailServiceWithRenderer(files, newMediaThumbnails().render, limit)
 }
 
 func NewThumbnailServiceWithRenderer(files FileStreamer, render ThumbnailRenderer, limit *ThumbnailLimit) ThumbnailService {
 	return &thumbnailService{
 		open:              files.OpenFile,
 		slots:             limit.slots,
+		disk:              limit.disk,
 		cache:             newThumbnailCache(),
 		render:            render,
 		maxOutput:         maxThumbnailOutput,
@@ -104,8 +120,18 @@ func (s *ShareThumbnailService) Supports(name string) bool {
 }
 
 func (s *ShareThumbnailService) renderFile(ctx context.Context, file File, info *model.FileInfo, width, height int) ([]byte, error) {
+	return mediaThumbnails{video: s.video}.render(ctx, file, info, width, height)
+}
+
+// mediaThumbnails renders still images in Go, and hands video and the image
+// formats Go cannot decode (HEIC, AVIF) to FFmpeg.
+type mediaThumbnails struct{ video videoThumbnailer }
+
+func newMediaThumbnails() mediaThumbnails { return mediaThumbnails{video: newVideoThumbnailer()} }
+
+func (m mediaThumbnails) render(ctx context.Context, file File, info *model.FileInfo, width, height int) ([]byte, error) {
 	if demuxer := videoDemuxer(info.Name); demuxer != "" {
-		return s.video.render(ctx, file, demuxer, width, height)
+		return m.video.render(ctx, file, demuxer, width, height)
 	}
 	return renderImageThumbnail(ctx, file, info, width, height)
 }
@@ -149,6 +175,19 @@ func (s *thumbnailService) Render(
 	if s.trustUncachedETag && ifNoneMatch == etag {
 		return nil, ErrThumbnailNotModified
 	}
+	// The file is open as the person asking, so a thumbnail on disk is theirs to see.
+	diskName := ""
+	if id, ok := openFileIdentity(file); ok && s.disk != nil {
+		diskName = diskKey(id, info.Size, info.ModTime, width, height)
+		if content, ok := s.disk.get(diskName); ok {
+			thumbnail := &Thumbnail{Content: content, ETag: etag}
+			s.cache.add(key, thumbnail)
+			if ifNoneMatch == etag {
+				return nil, ErrThumbnailNotModified
+			}
+			return thumbnail, nil
+		}
+	}
 	content, err := s.render(ctx, file, info, width, height)
 	if err != nil {
 		return nil, err
@@ -158,6 +197,9 @@ func (s *thumbnailService) Render(
 	}
 	thumbnail := &Thumbnail{Content: content, ETag: etag}
 	s.cache.add(key, thumbnail)
+	if diskName != "" {
+		s.disk.put(diskName, content)
+	}
 	// Public previews can fall back to a different image when a decoder is unavailable.
 	if ifNoneMatch == etag {
 		return nil, ErrThumbnailNotModified

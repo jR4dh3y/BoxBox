@@ -42,7 +42,8 @@ func (v videoThumbnailer) available() bool {
 
 func videoDemuxer(name string) string {
 	switch strings.ToLower(filepath.Ext(name)) {
-	case ".mp4", ".m4v", ".mov":
+	// HEIC and AVIF stills are ISO media too, which FFmpeg decodes and Go does not.
+	case ".mp4", ".m4v", ".mov", ".heic", ".heif", ".avif":
 		return "mov"
 	case ".mkv", ".webm":
 		return "matroska"
