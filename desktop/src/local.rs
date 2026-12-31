@@ -9,9 +9,11 @@ pub(crate) mod hidden_list;
 mod network;
 #[cfg(target_os = "linux")]
 mod recent;
+#[cfg(any(target_os = "linux", windows))]
+pub(crate) mod index;
 mod search;
 mod rename_many;
-pub(crate) use rename_many::Stopped as RenameStopped;
+mod library;
 pub(crate) mod capture;
 pub(crate) mod sniff;
 mod trash;

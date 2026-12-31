@@ -1582,7 +1582,7 @@ impl Workspace {
                     let mut progress = |items| {
                         let _ = partial.send_blocking(crate::pane::arrange(items, view));
                     };
-                    api.search(&request, &mut progress).map(|items| crate::pane::arrange(items, view))
+                    api.search(&request, &mut progress).map(|(items, found)| (crate::pane::arrange(items, view), found))
                 })
                 .await;
             this.update(cx, |this, cx| {
@@ -1590,7 +1590,7 @@ impl Workspace {
                     if pane.search_generation == generation {
                         let succeeded = result.is_ok();
                         let api = pane.api.clone();
-                        if pane.finish_search(result, view) {
+                        if pane.finish_found(result, view) {
                             this.resort(PaneTarget(pane_id), cx);
                         }
                         if succeeded {

@@ -17,11 +17,13 @@ use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 
 use super::{
-    encode_component, encode_path, parse_directory, parse_search, DriveStats, DriveStatsResponse,
+    encode_component, encode_path, parse_directory, DriveStats, DriveStatsResponse,
     FileInfo, FileList, MountPoint, RemoteAccessEntry, RemoteDirectShare, RemoteIdentity,
-    RemoteTrashRestoreConflict, RootsResponse, SearchResponse, SharePermissions, ShareSummary,
+    RemoteTrashRestoreConflict, RootsResponse, SharePermissions, ShareSummary,
     TrashItem,
 };
+
+pub(crate) mod library;
 
 const MAX_JSON_BYTES: usize = 8 * 1024 * 1024;
 const MAX_ERROR_BYTES: usize = 64 * 1024;
@@ -259,17 +261,26 @@ impl RemoteApi {
         Ok(item)
     }
 
-    /// The server matches one piece of text anywhere in the name, so it is asked for
-    /// the query's longest word and the answer is matched and ranked here.
-    pub(super) fn search(&self, request: &crate::search::Request) -> Result<Vec<FileInfo>> {
+    /// The server is asked for the query's plain words; patterns with `*`
+    /// and `?` are matched here. A server before 0.8 matches one piece of
+    /// text anywhere in the name, so it is asked again for the longest word.
+    /// Name matches are ranked here as a walk's are; matches by contents or
+    /// meaning follow them in the server's order.
+    pub(super) fn search(&self, request: &crate::search::Request) -> Result<(Vec<FileInfo>, crate::catalog::search::Found)> {
         let path = request.path;
         validate_remote_path(path)?;
-        let Some(filter) = request.query.broadest_filter() else {
+        let (Some(words), Some(broadest)) = (request.query.plain_words(), request.query.broadest_filter()) else {
             bail!("Search needs a word without * or ? on a server");
         };
-        let endpoint = format!("/search?path={}&q={}", encode_component(path), encode_component(filter));
-        let listed = parse_search(self.get::<SearchResponse>(&endpoint)?, path, filter)?;
-        Ok(crate::search::rank_listed(listed, request))
+        let mut searched = self.find(path, &words)?;
+        if !searched.words && words != broadest {
+            searched = self.find(path, broadest)?;
+        }
+        let found = searched.found;
+        let (by_contents, by_name): (Vec<FileInfo>, Vec<FileInfo>) = searched.items.into_iter().partition(|item| found.by_contents(&item.path));
+        let mut items = crate::search::rank_listed(by_name, request);
+        items.extend(by_contents.into_iter().filter(|item| crate::search::visible(item, request)));
+        Ok((items, found))
     }
 
     pub(super) fn create_directory(&self, parent: &str, name: &str) -> Result<FileInfo> {

@@ -4,7 +4,6 @@
 //! questions from the system's index or a walk (`local/index/`). Parsed at
 //! the boundary into these types, which the rest trusts.
 
-pub mod owner;
 pub mod search;
 pub mod store;
 
@@ -251,6 +250,48 @@ impl Timeline {
     }
 }
 
+/// How far an indexed folder is read.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(tag = "kind", rename_all = "lowercase")]
+pub enum FolderState {
+    Indexing {
+        #[serde(default)]
+        seen: u64,
+    },
+    Ready,
+    Paused,
+    Unavailable {
+        #[serde(default)]
+        reason: String,
+    },
+    #[serde(other)]
+    Unknown,
+}
+
+impl FolderState {
+    /// The state as Settings writes it, and whether it is a problem.
+    pub fn word(&self) -> (String, bool) {
+        match self {
+            Self::Indexing { seen } if *seen > 0 => (format!("Indexing, {seen} found"), false),
+            Self::Indexing { .. } => ("Indexing".into(), false),
+            Self::Ready => ("Ready".into(), false),
+            Self::Paused => ("Paused".into(), false),
+            Self::Unavailable { reason } if reason.is_empty() => ("Unavailable".into(), true),
+            Self::Unavailable { reason } => (format!("Unavailable: {reason}"), true),
+            Self::Unknown => (String::new(), false),
+        }
+    }
+}
+
+/// An indexed folder an account can see, by its own path, for the gallery's
+/// folder choice (`GET /api/v1/library/folders`).
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+pub struct LibraryFolder {
+    pub path: String,
+    pub name: String,
+    pub state: FolderState,
+}
+
 /// A saved query that updates as files change.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -308,6 +349,20 @@ mod tests {
         assert_eq!(serde_json::to_string(&query).unwrap(), r#"{"scope":["home/Pictures"],"kinds":["image","video"],"date":{"from":"2026-12-01","to":"2026-12-31"}}"#);
         let days: Query = serde_json::from_str(r#"{"date":{"lastDays":30}}"#).unwrap();
         assert_eq!(days.date, Some(DateRange::Days { last_days: 30 }));
+    }
+
+    #[test]
+    fn library_folders_say_how_far_they_are_read() {
+        let body = r#"{"folders":[{"path":"pictures","name":"pictures","state":{"kind":"ready"}},
+            {"path":"docs","name":"docs","state":{"kind":"indexing","seen":4200}},
+            {"path":"nas","name":"nas","state":{"kind":"unavailable","reason":"The folder is missing"}},
+            {"path":"new","name":"new","state":{"kind":"sideways"}}]}"#;
+        #[derive(Deserialize)]
+        struct Folders {
+            folders: Vec<LibraryFolder>,
+        }
+        let words: Vec<(String, bool)> = serde_json::from_str::<Folders>(body).unwrap().folders.iter().map(|folder| folder.state.word()).collect();
+        assert_eq!(words, [("Ready".into(), false), ("Indexing, 4200 found".into(), false), ("Unavailable: The folder is missing".into(), true), (String::new(), false)]);
     }
 
     #[test]

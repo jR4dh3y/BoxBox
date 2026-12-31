@@ -218,6 +218,8 @@ pub struct Pane {
     search_run: Option<Arc<search::Run>>,
     /// The folder's entries while `items` hold search results.
     folder_items: Arc<Vec<FileInfo>>,
+    /// Why each search result matched, and how far the answer reaches.
+    pub found: Arc<crate::catalog::search::Found>,
     pub sort: Sort,
     pub view_mode: ViewMode,
     pub show_hidden_files: bool,
@@ -303,6 +305,7 @@ impl Pane {
             search_sort: None,
             search_run: None,
             folder_items: Arc::default(),
+            found: Arc::default(),
             sort,
             view_mode,
             show_hidden_files,
@@ -687,6 +690,7 @@ impl Pane {
     }
 
     fn end_search(&mut self) {
+        self.found = Arc::default();
         if self.is_searching() {
             self.search = Search::Off;
             self.search_sort = None;
@@ -712,6 +716,16 @@ impl Pane {
     pub fn show_partial_search(&mut self, items: Vec<FileInfo>, view: View) -> bool {
         self.replace_items(items);
         view != self.search_view()
+    }
+
+    /// Like `finish_search`, with why each result matched.
+    pub fn finish_found(&mut self, result: anyhow::Result<(Vec<FileInfo>, crate::catalog::search::Found)>, view: View) -> bool {
+        let (result, found) = match result {
+            Ok((items, found)) => (Ok(items), found),
+            Err(error) => (Err(error), crate::catalog::search::Found::default()),
+        };
+        self.found = Arc::new(found);
+        self.finish_search(result, view)
     }
 
     /// Like `finish_load`, for search results.

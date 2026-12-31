@@ -25,6 +25,7 @@ pub(crate) mod live_resize;
 pub(crate) mod mail;
 pub(crate) mod recent;
 pub(crate) mod recycle_bin;
+pub(crate) mod search_index;
 
 use crate::api::{DriveStats, RootKind};
 use crate::local::{add_mount, canonical_directory, LocalFiles, Mount};
@@ -125,6 +126,14 @@ pub(super) fn known_folder(id: &GUID) -> Option<PathBuf> {
     };
     unsafe { CoTaskMemFree(path.cast()) };
     folder
+}
+
+/// The user's own folders, which Windows Search reads by default.
+pub(crate) fn user_folders() -> Vec<PathBuf> {
+    [FOLDERID_Desktop, FOLDERID_Documents, FOLDERID_Downloads, FOLDERID_Music, FOLDERID_Pictures, FOLDERID_Videos]
+        .iter()
+        .filter_map(|id| known_folder(id).and_then(|path| canonical_directory(&path).ok()))
+        .collect()
 }
 
 pub(super) fn local_files() -> Result<LocalFiles> {
