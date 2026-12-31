@@ -84,7 +84,7 @@ func (f *indexedFolder) describe(paused bool) model.CatalogFolder {
 	defer f.mu.Unlock()
 	view := model.CatalogFolder{
 		ID: f.ID, Path: f.Path, Name: filepath.Base(f.Path), AddedBy: f.AddedBy, AddedAt: f.AddedAt, ReadContents: f.ReadContents,
-		State: model.CatalogFolderState{Kind: f.state, Reason: f.reason}, Watch: f.watchMode,
+		State: model.CatalogFolderState{Kind: f.state, Reason: f.reason}, Watch: f.watchMode, Consent: []catalog.DataKind{},
 	}
 	if f.state == model.FolderIndexing {
 		view.State.Seen = f.seen
@@ -250,6 +250,23 @@ func readsContentsByDefault(root string) bool {
 	return !networkMounts[filesystem.MountType(root)]
 }
 
+// expectedWatch is how the kernel can report a folder's changes, before an
+// inotify instance is made for it.
+func expectedWatch(fsys filesystem.FS, root string) model.CatalogWatch {
+	watching, ok := fsys.(filesystem.Watching)
+	if !ok {
+		return model.CatalogWatch{Kind: model.WatchPolling, Reason: model.PollUnsupported}
+	}
+	kind, err := watching.FilesystemType(root)
+	switch {
+	case err != nil:
+		return model.CatalogWatch{Kind: model.WatchPolling, Reason: model.PollUnsupported}
+	case remoteFilesystems[kind]:
+		return model.CatalogWatch{Kind: model.WatchPolling, Reason: model.PollNetwork}
+	}
+	return model.CatalogWatch{Kind: model.WatchLive}
+}
+
 // connect resolves the folder as the account that added it and decides how
 // to follow its changes.
 func (f *indexedFolder) connect(ctx context.Context) error {
@@ -268,19 +285,17 @@ func (f *indexedFolder) connect(ctx context.Context) error {
 	if !info.IsDir() {
 		return ErrNotDirectory
 	}
-	mode := model.CatalogWatch{Kind: model.WatchPolling, Reason: model.PollUnsupported}
+	mode := expectedWatch(fsys, root)
 	var notify *watch.Inotify
-	if watching, ok := fsys.(filesystem.Watching); ok {
-		kind, err := watching.FilesystemType(root)
+	if mode.Kind == model.WatchLive {
+		n, err := watch.New()
 		switch {
-		case err == nil && remoteFilesystems[kind]:
-			mode.Reason = model.PollNetwork
 		case err == nil:
-			if n, err := watch.New(); err == nil {
-				notify, mode = n, model.CatalogWatch{Kind: model.WatchLive}
-			} else if errors.Is(err, watch.ErrLimit) {
-				mode.Reason = model.PollLimit
-			}
+			notify = n
+		case errors.Is(err, watch.ErrLimit):
+			mode = model.CatalogWatch{Kind: model.WatchPolling, Reason: model.PollLimit}
+		default:
+			mode = model.CatalogWatch{Kind: model.WatchPolling, Reason: model.PollUnsupported}
 		}
 	}
 	f.mu.Lock()

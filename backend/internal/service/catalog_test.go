@@ -186,7 +186,7 @@ func TestCatalogSearchesFollowsChangesAndChecksAccessAsTheSearcher(t *testing.T)
 	if _, err := f.catalog.AddFolder(ctx, "sam", "home", new(true)); err == nil {
 		t.Fatal("a member added an indexed folder")
 	}
-	if added, err := f.catalog.AddFolder(ctx, "mira", "home", nil); err != nil || !added.ReadContents {
+	if added, err := f.catalog.AddFolder(ctx, "mira", "home", nil); err != nil || !added.ReadContents || added.Consent == nil || added.Watch.Kind != model.WatchLive {
 		t.Fatalf("a folder on a local disk: %+v %v", added, err)
 	}
 	if _, err := f.catalog.AddFolder(ctx, "mira", "pictures", new(true)); err == nil {

@@ -287,18 +287,14 @@ func (c *CatalogService) Status(ctx context.Context, actor string) (model.Catalo
 	}
 	c.mu.Unlock()
 	for _, f := range c.folderList() {
-		view := f.describe(status.Paused)
+		view := c.describeFolder(f, status.Paused)
 		view.Files, view.Pending = counts[f.ID].Files, counts[f.ID].Pending
 		if st, ok := states[f.ID]; ok && !st.ScannedAt.IsZero() {
 			at := st.ScannedAt
 			view.ScannedAt = &at
 		}
-		view.Consent = consent[f.ID]
-		if view.Consent == nil {
-			view.Consent = []catalog.DataKind{}
-		}
-		if view.Watch.Kind == model.WatchPolling {
-			view.Watch.EveryMinutes = status.PollMinutes
+		if kinds := consent[f.ID]; kinds != nil {
+			view.Consent = kinds
 		}
 		status.Folders = append(status.Folders, view)
 	}
@@ -308,6 +304,15 @@ func (c *CatalogService) Status(ctx context.Context, actor string) (model.Catalo
 		status.Storage.ThumbnailBytes = disk.size()
 	}
 	return status, nil
+}
+
+// describeFolder is a folder as Settings shows it.
+func (c *CatalogService) describeFolder(f *indexedFolder, paused bool) model.CatalogFolder {
+	view := f.describe(paused)
+	if view.Watch.Kind == model.WatchPolling {
+		view.Watch.EveryMinutes = int(c.cfg.PollEvery / time.Minute)
+	}
+	return view
 }
 
 func sortFolders(list []model.CatalogFolder) {
@@ -367,12 +372,14 @@ func (c *CatalogService) AddFolder(ctx context.Context, actor, virtualPath strin
 		return model.CatalogFolder{}, err
 	}
 	indexed := newIndexedFolder(folder)
+	// Settings shows how the folder follows changes before it connects.
+	indexed.watchMode = expectedWatch(fsys, root)
 	c.mu.Lock()
 	c.folders[folder.ID] = indexed
 	c.mu.Unlock()
 	c.startFolder(folder.ID)
 	c.statusChanged()
-	return indexed.describe(c.isPaused()), nil
+	return c.describeFolder(indexed, c.isPaused()), nil
 }
 
 // within reports whether path is root or below it.
