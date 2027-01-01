@@ -38,15 +38,20 @@ try {
   await mkdir(join(appdir, "usr/bin"), { recursive: true });
   await cp(binary, join(appdir, "usr/bin/boxbox"));
   await symlink("usr/bin/boxbox", join(appdir, "AppRun"));
-  const entry = (
-    await readFile(
-      join(root, "desktop/packaging/dev.radhey.BoxBox.desktop"),
-      "utf8",
-    )
-  ).replace("@EXEC@", "boxbox");
+  const packaging = join(root, "desktop/packaging");
+  // Older tags declare Desktop Entry 1.5, which AppImageHub's validator
+  // rejects. The application version belongs in X-AppImage-Version.
+  const template = await readFile(
+    join(packaging, "dev.radhey.BoxBox.desktop"),
+    "utf8",
+  );
+  const entry = template
+    .replace(/^Version=1\.5\r?\n/m, "")
+    .replace("@EXEC@", "boxbox")
+    .replace("[Desktop Entry]", `[Desktop Entry]\nX-AppImage-Version=${version}`);
   await writeFile(join(appdir, "dev.radhey.BoxBox.desktop"), entry);
   await cp(
-    join(root, "desktop/packaging/icons/256.png"),
+    join(packaging, "icons/256.png"),
     join(appdir, "dev.radhey.BoxBox.png"),
   );
   // AppStream metadata, so appimagetool validates it and catalogs such as
@@ -55,15 +60,20 @@ try {
   await mkdir(join(share, "applications"), { recursive: true });
   await writeFile(join(share, "applications/dev.radhey.BoxBox.desktop"), entry);
   await mkdir(join(share, "metainfo"), { recursive: true });
-  await cp(
-    join(root, "desktop/packaging/dev.radhey.BoxBox.metainfo.xml"),
+  // AppStream 0.15 on Ubuntu 22.04 rejects the optional vcs-browser URL.
+  const metadata = await readFile(
+    join(packaging, "dev.radhey.BoxBox.metainfo.xml"),
+    "utf8",
+  );
+  await writeFile(
     join(share, "metainfo/dev.radhey.BoxBox.appdata.xml"),
+    metadata.replace(/^ *<url type="vcs-browser">[^<]*<\/url>\r?\n/m, ""),
   );
   for (const size of [16, 24, 32, 48, 64, 128, 256, 512]) {
     const icons = join(share, `icons/hicolor/${size}x${size}/apps`);
     await mkdir(icons, { recursive: true });
     await cp(
-      join(root, `desktop/packaging/icons/${size}.png`),
+      join(packaging, `icons/${size}.png`),
       join(icons, "dev.radhey.BoxBox.png"),
     );
   }

@@ -151,6 +151,10 @@ Release builds compile BoxBox's own Google "Desktop app" OAuth client into the d
 
 ## Desktop AppImages and Linux packages
 
+To reproduce the AppImageHub checks locally on Ubuntu 22.04, install `desktop-file-utils` and `appstream` alongside the desktop build dependencies. Run `bun run build:desktop` followed by `bash scripts/ci-appimage.sh`. This downloads and verifies the pinned packaging tools, builds the AppImage in `dist/appimages/`, then extracts it and checks the launcher, desktop entries, icons and AppStream tree without publishing anything.
+
+Keep `BoxBox` as the first README heading and the application name. The catalog accepts the `boxbox-desktop` filename prefix. Its older validators reject Desktop Entry `Version=1.5` and the AppStream `vcs-browser` URL type.
+
 While the GitHub release is still a draft, the release workflow calls [Publish desktop AppImages and Linux packages](../.github/workflows/appimages.yml). Native Ubuntu 24.04 runners build the x86_64 and ARM64 desktop app, then for each architecture:
 
 - an AppImage with its AppStream metadata, launched under Xvfb with software Vulkan until it paints a folder;

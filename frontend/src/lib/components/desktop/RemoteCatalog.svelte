@@ -6,6 +6,6 @@
 	let props: ComponentProps<typeof RemoteCatalogQueries> = $props();
 </script>
 
-<QueryClientProvider client={remoteCatalogClient}
-	><RemoteCatalogQueries {...props} /></QueryClientProvider
->
+<QueryClientProvider client={remoteCatalogClient}>
+	<RemoteCatalogQueries {...props} />
+</QueryClientProvider>

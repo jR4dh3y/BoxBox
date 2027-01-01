@@ -28,8 +28,10 @@
 			onclick={() => {
 				void volumes.load();
 				void chooser.loadServers();
-			}}><RefreshCw size={16} /></Button
+			}}
 		>
+			<RefreshCw size={16} />
+		</Button>
 	</div>
 	<ul aria-label="Local folders" class="mb-5">
 		{#each chooser.roots as root (root.name)}
@@ -43,12 +45,14 @@
 							size={20}
 							class="shrink-0"
 						/>{:else}<Folder size={20} class="shrink-0" />{/if}
-					<span class="min-w-0"
-						><span class="block truncate">{root.label || root.name}</span><span
+					<span class="min-w-0">
+						<span class="block truncate">{root.label || root.name}</span><span
 							class="block truncate text-xs text-text-secondary"
-							title={root.path}>{root.path}</span
-						></span
-					>
+							title={root.path}
+						>
+							{root.path}
+						</span>
+					</span>
 				</button>
 			</li>
 		{/each}
@@ -74,14 +78,17 @@
 						class="flex w-full min-w-0 items-center gap-3 rounded px-3 py-3 text-left hover:bg-surface-secondary focus-visible:outline-2 focus-visible:outline-accent disabled:opacity-50"
 						disabled={volumes.busy || (!volume.browsePath && !volume.canMount)}
 						onclick={() => chooser.openVolume(volume)}
-						><HardDrive size={20} class="shrink-0" /><span class="min-w-0 flex-1"
-							><span class="block truncate">{volume.name}</span><span
-								class="block truncate text-xs text-text-secondary"
-								>{volume.mountPath || volume.driveName}</span
-							></span
-						><span class="text-xs text-text-secondary">{volume.mounted ? 'Open' : 'Mount'}</span
-						></button
 					>
+						<HardDrive size={20} class="shrink-0" /><span class="min-w-0 flex-1">
+							<span class="block truncate">{volume.name}</span><span
+								class="block truncate text-xs text-text-secondary"
+							>
+								{volume.mountPath || volume.driveName}
+							</span>
+						</span><span class="text-xs text-text-secondary">
+							{volume.mounted ? 'Open' : 'Mount'}
+						</span>
+					</button>
 				</li>
 			{/each}
 		</ul>
@@ -120,9 +127,9 @@
 							class="mt-1 flex w-full min-w-0 items-center gap-3 rounded px-3 py-3 text-left hover:bg-surface-secondary focus-visible:outline-2 focus-visible:outline-accent"
 							onclick={() => chooser.open(root.name)}
 						>
-							<HardDrive size={20} class="shrink-0" /><span class="truncate"
-								>{root.label || root.name}</span
-							>
+							<HardDrive size={20} class="shrink-0" /><span class="truncate">
+								{root.label || root.name}
+							</span>
 						</button>
 					{/each}
 				{/if}

@@ -59,9 +59,9 @@
 				variant={DRIVE_USAGE_BAR[driveUsageLevel(drive.usedPct)]}
 			/>
 			<div class="flex justify-between gap-2">
-				<span class="min-w-0 truncate text-text-primary"
-					>{formatFileSize(drive.usedBytes)} / {formatFileSize(drive.totalBytes)}</span
-				>
+				<span class="min-w-0 truncate text-text-primary">
+					{formatFileSize(drive.usedBytes)} / {formatFileSize(drive.totalBytes)}
+				</span>
 				<span class="shrink-0 text-text-secondary">{drive.usedPct.toFixed(0)}% used</span>
 			</div>
 		</div>

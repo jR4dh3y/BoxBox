@@ -241,9 +241,9 @@
 					</span>
 				</div>
 				{#if rowLimitReached}
-					<span class="shrink-0 text-xs text-text-secondary"
-						>Showing first {visibleRows.length} rows</span
-					>
+					<span class="shrink-0 text-xs text-text-secondary">
+						Showing first {visibleRows.length} rows
+					</span>
 				{/if}
 			</div>
 

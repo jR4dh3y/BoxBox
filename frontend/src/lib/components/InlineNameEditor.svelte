@@ -69,7 +69,9 @@
 	{#if problem}
 		<span
 			class="absolute top-full left-0 z-20 mt-1 rounded border border-danger/60 bg-surface-elevated px-2 py-1 text-xs whitespace-nowrap text-danger shadow-lg"
-			role="alert">{problem}</span
+			role="alert"
 		>
+			{problem}
+		</span>
 	{/if}
 </span>

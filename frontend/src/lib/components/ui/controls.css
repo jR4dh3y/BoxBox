@@ -82,6 +82,12 @@ select[data-swatch='true'] {
 	.folder-search {
 		@apply block w-full rounded-md border border-border-primary bg-surface-primary pr-10 pl-10 text-sm text-text-primary placeholder-text-muted focus:border-border-focus focus:outline-none disabled:cursor-not-allowed disabled:opacity-50;
 	}
+	.folder-search-icon {
+		@apply pointer-events-none absolute inset-y-0 left-0 flex items-center pl-3;
+	}
+	.folder-search-clear {
+		@apply absolute inset-y-0 right-0 flex items-center pr-3 text-text-muted hover:text-text-secondary;
+	}
 	.file-column {
 		@apply sticky top-0 z-[5] border-b border-border-primary bg-surface-secondary px-3 py-0 text-left font-medium whitespace-nowrap text-text-secondary transition-colors duration-100 select-none focus:outline focus:outline-1 focus:-outline-offset-1 focus:outline-accent;
 	}
