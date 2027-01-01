@@ -12,6 +12,7 @@ import { verifyNavigation } from './navigation';
 import { verifyLazyLoadErrors } from './lazy-load-errors';
 import { verifyLazyFeatures } from './lazy-features';
 import { verifyTrashSelection } from './trash-selection';
+import { verifyCommandPalette } from './command-palette';
 
 const profiles = [
 	{ name: 'local', latency: 0, downloadThroughput: -1, uploadThroughput: -1 },
@@ -224,6 +225,7 @@ async function benchmark(base?: string, sha?: string) {
 		await verifySelectionRefresh(browser, head.url, head.credentials, fixture.mount);
 		await verifyLazyFeatures(browser, head.url, head.credentials, fixture.mount);
 		await verifyTrashSelection(browser, head.url, head.credentials);
+		await verifyCommandPalette(browser, join(repo, 'dist/boxbox'));
 	} finally {
 		writeFileSync(
 			join(results, 'browser.json'),

@@ -170,7 +170,7 @@ impl More {
 pub(crate) const AHEAD: usize = 20;
 /// Pages in a row a provider's own search asks for while the end of the
 /// results stays in view, before the person is asked.
-const AUTO_PAGES: usize = 3;
+pub(crate) const AUTO_PAGES: usize = 3;
 
 /// A page of a provider's own search as the pane takes it, `arrange`d off
 /// the UI thread: the results to show, how many hidden files kept out of

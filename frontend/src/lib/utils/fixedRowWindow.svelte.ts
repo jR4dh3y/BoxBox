@@ -13,6 +13,7 @@ interface FixedRowWindowOptions<T> {
 	columnsForWidth?: (width: number) => number;
 	/** An item to scroll into view once it is listed, such as one being renamed in place. */
 	revealKey?: () => string | null;
+	onReveal?: () => void;
 }
 
 interface RowGeometry {
@@ -235,6 +236,7 @@ export function createFixedRowWindow<T>(options: FixedRowWindowOptions<T>) {
 			if (index < 0) return;
 			revealedKey = key;
 			scrollToItem(index);
+			options.onReveal?.();
 		});
 	});
 

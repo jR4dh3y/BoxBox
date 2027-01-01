@@ -40,7 +40,8 @@ jobs:
       # Tests first: they share the release profile with the package build below, so the
       # package step mostly links. A broken test now fails ~10 min earlier than before.
       - name: Test desktop
-        run: cargo test --release --locked --workspace --manifest-path desktop/Cargo.toml
+        # GPUI's visual test selectors need debug assertions, even in release tests.
+        run: cargo test --release --locked --workspace --manifest-path desktop/Cargo.toml --config 'profile.release.package.gpui.debug-assertions=true' --config 'profile.release.package.gpui-macros.debug-assertions=true'
       - name: Build portable package
         if: ${{ inputs.smoke }}
         env:

@@ -55,6 +55,8 @@
 		viewKey,
 		emptyMessage = 'This folder is empty',
 		selectedPaths = new SvelteSet<string>(),
+		revealPath = null,
+		onRevealed,
 		isLoading = false,
 		zoom = DEFAULT_ZOOM,
 		cutPaths = new SvelteSet<string>(),
@@ -81,6 +83,8 @@
 		viewKey: string;
 		emptyMessage?: string;
 		selectedPaths?: Set<string>;
+		revealPath?: string | null;
+		onRevealed?: () => void;
 		isLoading?: boolean;
 		/** The grid's zoom step. */
 		zoom?: number;
@@ -156,7 +160,12 @@
 				1,
 				Math.floor((width - metrics.padding * 2 + metrics.gap) / (metrics.tileWidth + metrics.gap))
 			),
-		revealKey: () => renameEditor?.path ?? null
+		revealKey: () => renameEditor?.path ?? revealPath,
+		onReveal: () => {
+			if (renameEditor) return;
+			gridElement?.focus({ preventScroll: true });
+			onRevealed?.();
+		}
 	});
 	const attachRowWindow = rowWindow.attach;
 	// Labels are laid out in the page's own font, once it has loaded.

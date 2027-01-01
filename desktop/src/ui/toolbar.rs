@@ -408,12 +408,13 @@ impl Workspace {
     /// `SearchBar.svelte` (compact): the pane's text field with a search icon, or a
     /// spinner while a search runs, and a clear button.
     fn render_search(&self, target: PaneTarget, toolbar_width: f32, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
-        // `w-28 @lg:w-48 @3xl:w-64 @5xl:w-96` against the toolbar's container width.
+        // At narrow widths leave the path bar room for its overflow menu.
         let width = match toolbar_width {
             w if w >= 1024. => 384.,
             w if w >= 768. => 256.,
             w if w >= 512. => 192.,
-            _ => 112.,
+            w if w >= 464. => 112.,
+            _ => 80.,
         };
         let pane = self.pane_by_id(target.0).unwrap_or_else(|| self.pane());
         let field = self.search_field(target.0).cloned();
@@ -434,14 +435,14 @@ impl Workspace {
             .id("search")
             .w(px(width))
             .flex_shrink(1.)
-            .min_w(px(112.))
+            .min_w(px(width.min(112.)))
             .h(px(28.))
             .flex()
             .items_center()
             // The icon sits at left-3 of the outer box and the text at pl-10 inside the border.
-            .gap(px(13.))
-            .pl(px(11.))
-            .pr(px(12.))
+            .gap(px(if width < 112. { 5. } else { 13. }))
+            .pl(px(if width < 112. { 6. } else { 11. }))
+            .pr(px(if width < 112. { 6. } else { 12. }))
             .rounded(px(4.))
             .border_1()
             .border_color(c(if focused { BORDER_FOCUS } else { BORDER_PRIMARY }))
@@ -662,6 +663,16 @@ impl Workspace {
                                 .child(format!("Shelf ({count})")),
                         )
                     })
+                    .child(pressable(
+                        "command-palette",
+                        true,
+                        self.nav_button("command-palette", "square-terminal", 16., true)
+                            .tooltip(crate::components::Tooltip::text("Command palette (Ctrl+K)"))
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.active_pane = target;
+                                this.open_palette(&crate::workspace::OpenPalette, window, cx);
+                            })),
+                    ))
                     .child(pressable(
                         "settings",
                         true,

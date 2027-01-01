@@ -788,7 +788,7 @@ impl Workspace {
         .detach();
     }
 
-    fn paste_in_app(&mut self, target: PaneTarget, parent: String, cx: &mut Context<Self>) {
+    pub(super) fn paste_in_app(&mut self, target: PaneTarget, parent: String, cx: &mut Context<Self>) {
         if self.operation_status.is_busy() {
             return;
         }

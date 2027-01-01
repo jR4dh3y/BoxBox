@@ -36,6 +36,15 @@ impl FolderViews {
         serde_json::to_vec(self).unwrap_or_default()
     }
 
+    pub(super) fn saved<'a>(&'a self, api: &Api, preferences: &'a Preferences) -> impl Iterator<Item = (&'a str, Option<ViewMode>)> {
+        let prefix = key(api, "");
+        self.0.iter().filter_map(move |(key, view)| {
+            let path = key.strip_prefix(&prefix)?;
+            let mode = view.mode.filter(|_| preferences.view_per_folder);
+            (mode.is_some() || (preferences.sort_per_folder && view.sort.is_some())).then_some((path, mode))
+        })
+    }
+
     /// The view `path` opens in.
     pub fn mode(&self, api: &Api, path: &str, default: ViewMode) -> ViewMode {
         self.0.get(&key(api, path)).and_then(|view| view.mode).unwrap_or(default)

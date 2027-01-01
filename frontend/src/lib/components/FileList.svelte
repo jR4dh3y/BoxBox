@@ -52,6 +52,8 @@
 		sortDir = DEFAULT_SORT_DIR,
 		emptyMessage = 'This folder is empty',
 		selectedPaths = new SvelteSet<string>(),
+		revealPath = null,
+		onRevealed,
 		isLoading = false,
 		zoom = DEFAULT_ZOOM,
 		cutPaths = new SvelteSet<string>(),
@@ -85,6 +87,8 @@
 		sortDir?: SortDir;
 		emptyMessage?: string;
 		selectedPaths?: Set<string>;
+		revealPath?: string | null;
+		onRevealed?: () => void;
 		isLoading?: boolean;
 		/** The list's zoom step. */
 		zoom?: number;
@@ -156,7 +160,12 @@
 		rowHeight: () => metrics.rowHeight,
 		itemOffset: () => LIST_HEADER_HEIGHT,
 		viewportOffset: () => LIST_HEADER_HEIGHT,
-		revealKey: () => renameEditor?.path ?? null
+		revealKey: () => renameEditor?.path ?? revealPath,
+		onReveal: () => {
+			if (renameEditor) return;
+			focusTable();
+			onRevealed?.();
+		}
 	});
 	const attachRowWindow = rowWindow.attach;
 	type ShareStatusModule = typeof import('#lib/stores/shareStatus.svelte.js');
