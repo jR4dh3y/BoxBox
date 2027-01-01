@@ -293,6 +293,41 @@ jobs:
           path: dist/release/*
           retention-days: 3
 
+  appimagehub:
+    name: AppImageHub package validation
+    needs: [changes, desktop]
+    if: ${{ !cancelled() && needs.desktop.result == 'success' && (needs.changes.result != 'success' || needs.changes.outputs.desktop_package == 'true') }}
+    # Match the catalog's desktop-file-utils 0.26 and AppStream 0.15.
+    runs-on: ubuntu-22.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
+        with:
+          bun-version: 1.4.3
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: desktop-release-preview
+          path: dist/release
+      - name: Package the tested Linux binary and check the extracted AppImage
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends desktop-file-utils appstream
+          package="boxbox-desktop-v$(<VERSION)-linux-amd64"
+          tar -xzf "dist/release/$package.tar.gz" "$package/boxbox"
+          install -Dm755 "$package/boxbox" desktop/target/release/boxbox-gpui
+          bash scripts/ci-appimage.sh
+      - name: Rebuild with the v0.5.0 desktop entry
+        run: |
+          fixture=$(mktemp -d)
+          mkdir -p "$fixture/desktop/target/release"
+          cp VERSION "$fixture/"
+          cp -R desktop/packaging "$fixture/desktop/"
+          cp desktop/target/release/boxbox-gpui "$fixture/desktop/target/release/"
+          cp desktop/packaging/fixtures/v0.5.0.desktop.in "$fixture/desktop/packaging/dev.radhey.BoxBox.desktop"
+          cd "$fixture"
+          bash "$GITHUB_WORKSPACE/scripts/ci-appimage.sh"
+
   desktop-windows:
     name: Windows desktop package validation
     needs: changes
@@ -304,7 +339,7 @@ jobs:
   ci-ok:
     name: CI passed
     if: ${{ always() }}
-    needs: [changes, backend, frontend, website, docker, desktop, desktop-windows]
+    needs: [changes, backend, frontend, website, docker, desktop, desktop-windows, appimagehub]
     runs-on: ubuntu-24.04
     timeout-minutes: 2
     steps:

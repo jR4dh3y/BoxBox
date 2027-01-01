@@ -107,6 +107,7 @@ def affected_jobs(paths):
             "scripts/package-release.ts",
             "scripts/check-release-package.ts",
             "scripts/package-appimage.ts",
+            "scripts/ci-appimage.sh",
             "scripts/prepare-aur.sh",
             "scripts/package-windows.ps1",
             "scripts/desktop-smoke.ts",
