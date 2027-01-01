@@ -59,6 +59,7 @@ BoxBox is a self-hosted file manager for homelabs and NAS servers — a single D
 ## Features
 
 - **Browse & search:** Navigate multiple mounted drives and folder shortcuts from desktop or mobile.
+- **Command palette** — Press `Ctrl+K` (`⌘K` on Mac) to find files, switch drives, open saved views or act on a selection. Use `Alt+Enter` to show a result in its folder.
 - **Resumable uploads:** Upload large files and whole folders in chunks without losing nested paths.
 - **Preview & edit:** Quick Look (`Space`) for media, PDFs, and documents, plus a built-in Monaco code editor.
 - **Share links:** Expiring, revocable links (view, upload, or full access) that work without a recipient account ([guide](docs/share-nas-folder.md)).

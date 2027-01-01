@@ -5,6 +5,7 @@ export type FileShortcut =
 	| 'select-pattern'
 	| 'invert-selection'
 	| 'search'
+	| 'palette'
 	| 'new-folder'
 	| 'new-file'
 	| 'paste'
@@ -49,6 +50,8 @@ export function getFileShortcut(
 				return 'paste';
 			case 'f':
 				return 'search';
+			case 'k':
+				return 'palette';
 			case 'l':
 				return 'focus-location';
 			case '0':

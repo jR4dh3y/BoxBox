@@ -474,7 +474,7 @@ func (s *fileService) GetInfo(ctx context.Context, path string) (*model.FileInfo
 
 // EntryInfo describes the entry itself, so a symlink to a folder is not a folder.
 func (s *fileService) EntryInfo(ctx context.Context, path string) (*model.FileInfo, error) {
-	_, fsPath, err := s.resolveAuth(ctx, path, readEntry, ActionView)
+	mount, fsPath, err := s.resolveAuth(ctx, path, readEntry, ActionView)
 	if err != nil {
 		return nil, err
 	}
@@ -487,6 +487,10 @@ func (s *fileService) EntryInfo(ctx context.Context, path string) (*model.FileIn
 	}
 
 	fileInfo := fileutil.ToFileInfo(info.Name(), path, info)
+	if info.Mode()&fs.ModeSymlink != 0 {
+		links := linkResolver{fs: s.fs, mount: mount}
+		fileInfo.Link = links.target(fsPath)
+	}
 	return &fileInfo, nil
 }
 

@@ -130,7 +130,7 @@
 	>
 		<button
 			type="button"
-			class="flex h-4.5 w-4.5 shrink-0 cursor-pointer items-center justify-center border-none bg-transparent text-text-secondary hover:text-text-primary"
+			class="location-home"
 			onclick={(event) => {
 				event.stopPropagation();
 				onNavigate?.('');
@@ -171,7 +171,7 @@
 					{:else}
 						<button
 							type="button"
-							class="cursor-pointer border-none bg-transparent p-0 text-[13px] text-text-secondary hover:text-white hover:underline"
+							class="location-segment"
 							onclick={(event) => {
 								event.stopPropagation();
 								onNavigate?.(segment.path);

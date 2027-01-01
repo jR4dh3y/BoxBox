@@ -4,6 +4,8 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -11,6 +13,45 @@ import (
 	"github.com/jR4dh3y/BoxBox/backend/internal/pkg/filesystem"
 	"github.com/jR4dh3y/BoxBox/backend/internal/service"
 )
+
+func TestEntriesOnlyChecksSelectedPathsWithoutListingFolders(t *testing.T) {
+	root := t.TempDir()
+	if err := os.Mkdir(filepath.Join(root, "album"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"a.jpg", "b.jpg"} {
+		if err := os.WriteFile(filepath.Join(root, "album", name), []byte("photo"), 0644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	files := service.NewFileService(filesystem.NewOsFS(), service.FileServiceConfig{
+		MountPoints: []model.MountPoint{{Name: "media", Path: root}}, DirectoryEntryLimit: 1,
+	})
+	router := createFileTestRouter(NewFileHandler(files))
+	rec := httptest.NewRecorder()
+	router.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/v1/files/list/media/album", nil))
+	if rec.Code != http.StatusRequestEntityTooLarge {
+		t.Fatalf("expected an oversized folder, got %d", rec.Code)
+	}
+	entries := func(paths string) *httptest.ResponseRecorder {
+		body := strings.NewReader(`{"entriesOnly":true,"paths":` + paths + `}`)
+		rec := httptest.NewRecorder()
+		router.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/v1/files", body))
+		return rec
+	}
+	rec = entries(`["media/album/b.jpg","media/album/gone","media/album"]`)
+	var result struct{ Items []model.FileInfo }
+	if err := json.Unmarshal(rec.Body.Bytes(), &result); rec.Code != http.StatusOK || err != nil || len(result.Items) != 2 {
+		t.Fatalf("unexpected entries: %d %s", rec.Code, rec.Body.String())
+	}
+	file, folder := result.Items[0], result.Items[1]
+	if file.Path != "media/album/b.jpg" || file.Size != 5 || file.ModTime.IsZero() || folder.Path != "media/album" || !folder.IsDir {
+		t.Fatalf("unexpected metadata: %+v", result.Items)
+	}
+	if rec := entries(`["media/album/b.jpg","media/../outside"]`); rec.Code == http.StatusOK {
+		t.Fatal("accepted a path outside the mount")
+	}
+}
 
 func TestPeekPathReturnsAFewEntriesPicturesFirst(t *testing.T) {
 	handler, fs := setupTestFileHandler()

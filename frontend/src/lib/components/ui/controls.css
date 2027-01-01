@@ -82,7 +82,40 @@ select[data-swatch='true'] {
 	.folder-search {
 		@apply block w-full rounded-md border border-border-primary bg-surface-primary pr-10 pl-10 text-sm text-text-primary placeholder-text-muted focus:border-border-focus focus:outline-none disabled:cursor-not-allowed disabled:opacity-50;
 	}
-	.toolbar-button {
-		@apply flex h-7 w-7 shrink-0 cursor-pointer items-center justify-center rounded border-none bg-transparent text-text-secondary transition-all duration-100 hover:enabled:bg-surface-elevated hover:enabled:text-text-primary active:enabled:opacity-60 disabled:cursor-not-allowed disabled:text-text-disabled pointer-coarse:h-9 pointer-coarse:w-9;
+	.file-column {
+		@apply sticky top-0 z-[5] border-b border-border-primary bg-surface-secondary px-3 py-0 text-left font-medium whitespace-nowrap text-text-secondary transition-colors duration-100 select-none focus:outline focus:outline-1 focus:-outline-offset-1 focus:outline-accent;
+	}
+	.column-resizer {
+		@apply absolute top-1 right-0 bottom-1 z-[6] w-[6px] cursor-col-resize after:absolute after:inset-y-0 after:right-0 after:w-px after:bg-border-primary hover:after:bg-accent;
+	}
+	.sidebar-heading {
+		@apply flex w-full cursor-pointer items-center gap-1.5 border-none bg-transparent px-3 py-2.5 text-left text-[11px] font-medium tracking-wide text-text-secondary uppercase hover:text-text-primary;
+	}
+	.browse-toolbar {
+		@apply relative z-50 flex flex-wrap items-center gap-x-2 gap-y-1.5 border-b border-border-secondary bg-surface-primary px-3 py-1.5;
+	}
+	.browse-status {
+		@apply flex items-center justify-between border-t border-border-secondary bg-surface-primary px-3 py-1 text-xs text-text-secondary;
+	}
+	.location-home {
+		@apply flex h-4.5 w-4.5 shrink-0 cursor-pointer items-center justify-center border-none bg-transparent text-text-secondary hover:text-text-primary;
+	}
+	.location-segment {
+		@apply cursor-pointer border-none bg-transparent p-0 text-[13px] text-text-secondary hover:text-white hover:underline;
+	}
+	.file-more {
+		@apply -my-1 hidden h-8 w-8 shrink-0 items-center justify-center rounded text-text-secondary active:bg-surface-tertiary pointer-coarse:flex;
+	}
+	.drop-overlay {
+		@apply pointer-events-none absolute inset-0 z-20 flex items-center justify-center border-2 border-dashed border-accent bg-accent/10;
+	}
+	.palette-offline {
+		@apply fixed top-4 left-1/2 z-[110] flex -translate-x-1/2 items-center gap-3 rounded-lg bg-surface-elevated px-4 py-3 text-sm shadow-lg;
+	}
+	.refresh-failure {
+		@apply pointer-events-auto flex items-center gap-3 rounded-lg border border-border-primary bg-surface-secondary py-2 pr-2 pl-4 text-[13px] shadow-lg;
+	}
+	.notice-stack {
+		@apply pointer-events-none fixed right-4 bottom-11 z-[100] flex w-[380px] max-w-[calc(100vw-2rem)] flex-col gap-2;
 	}
 }

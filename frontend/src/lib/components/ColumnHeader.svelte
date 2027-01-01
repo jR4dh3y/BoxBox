@@ -45,8 +45,7 @@
 		if (column) columns.toggle(column);
 	}
 
-	const thClass =
-		'relative text-left px-3 py-0 bg-surface-secondary border-b border-border-primary font-medium text-text-secondary whitespace-nowrap select-none sticky top-0 z-[5] transition-colors duration-100 focus:outline focus:outline-1 focus:outline-accent focus:-outline-offset-1';
+	const thClass = 'file-column';
 </script>
 
 <colgroup>
@@ -110,7 +109,7 @@
 						<!-- A border drag, not a control: double-click puts the default width back. -->
 						<!-- svelte-ignore a11y_no_static_element_interactions -->
 						<span
-							class="absolute top-1 right-0 bottom-1 z-[6] w-[6px] cursor-col-resize after:absolute after:inset-y-0 after:right-0 after:w-px after:bg-border-primary hover:after:bg-accent"
+							class="column-resizer"
 							data-column-grip
 							onpointerdown={(event) => columns.startResize(event, spec.column, element)}
 							ondblclick={(event) => {

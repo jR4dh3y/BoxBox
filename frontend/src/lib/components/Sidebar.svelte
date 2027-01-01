@@ -193,11 +193,7 @@
 </script>
 
 {#snippet heading(label: string, collapsed: boolean, toggle: () => void)}
-	<button
-		type="button"
-		class="flex w-full cursor-pointer items-center gap-1.5 border-none bg-transparent px-3 py-2.5 text-left text-[11px] font-medium tracking-wide text-text-secondary uppercase hover:text-text-primary"
-		onclick={toggle}
-	>
+	<button type="button" class="sidebar-heading" onclick={toggle}>
 		<ChevronDown
 			size={14}
 			class="shrink-0 transition-transform duration-150 {collapsed ? '-rotate-90' : ''}"

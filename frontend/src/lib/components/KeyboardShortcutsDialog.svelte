@@ -39,6 +39,8 @@
 		{
 			title: 'Browse',
 			shortcuts: [
+				['Ctrl/Cmd + K', 'Open the command palette'],
+				['Alt + Enter in the palette', 'Show a result in its folder'],
 				['Ctrl/Cmd + L', 'Edit location'],
 				['Ctrl/Cmd + F', 'Search this folder'],
 				['Alt + Left · Right', 'Back · Forward'],

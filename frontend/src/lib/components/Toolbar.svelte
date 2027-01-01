@@ -10,6 +10,7 @@
 		PanelRight,
 		Plus,
 		RefreshCw,
+		SquareTerminal,
 		Settings
 	} from 'lucide-svelte';
 	import EditablePathBar from '#lib/components/EditablePathBar.svelte';
@@ -43,6 +44,7 @@
 		onNavigate?: (path: string) => void;
 		onRefresh?: () => void;
 		onSettings?: () => void;
+		onPalette: () => void;
 		/** Shows or hides the Details panel; absent where there is none. */
 		onToggleDetails?: () => void;
 		detailsOpen?: boolean;
@@ -80,6 +82,7 @@
 		onNavigate,
 		onRefresh,
 		onSettings,
+		onPalette,
 		onToggleDetails,
 		detailsOpen = false,
 		onToggleSidebar,
@@ -108,18 +111,14 @@
 		const bounds = event.currentTarget.getBoundingClientRect();
 		addMenu = { x: bounds.left, y: bounds.bottom + 4 };
 	}
-
-	const navBtnClass = 'toolbar-button';
 </script>
 
-<div
-	class="browse-chrome @container relative z-50 flex flex-wrap items-center gap-x-2 gap-y-1.5 border-b border-border-secondary bg-surface-primary px-3 py-1.5"
->
+<div class="browse-chrome browse-toolbar @container">
 	<!-- Navigation buttons -->
 	<div class="flex shrink-0 gap-0.5">
 		<button
 			type="button"
-			class="{navBtnClass} md:hidden"
+			class="toolbar-button md:hidden"
 			onclick={onToggleSidebar}
 			title="Sidebar"
 			aria-label="Show sidebar"
@@ -128,7 +127,7 @@
 		</button>
 		<button
 			type="button"
-			class={navBtnClass}
+			class="toolbar-button"
 			disabled={!canGoBack}
 			onclick={onBack}
 			oncontextmenu={(event) => {
@@ -144,7 +143,7 @@
 		<!-- Phones go forward with the browser; the room goes to the path. A pane's history is its own. -->
 		<button
 			type="button"
-			class="{navBtnClass} {browserHistory ? '@max-md:hidden' : ''}"
+			class="toolbar-button {browserHistory ? '@max-md:hidden' : ''}"
 			disabled={!canGoForward}
 			onclick={onForward}
 			oncontextmenu={(event) => {
@@ -193,7 +192,7 @@
 		{:else}
 			<button
 				type="button"
-				class={navBtnClass}
+				class="toolbar-button"
 				disabled={!canCreate && uploadDisabled}
 				onclick={openAddMenu}
 				title="New or upload"
@@ -205,7 +204,7 @@
 		{/if}
 		<button
 			type="button"
-			class={navBtnClass}
+			class="toolbar-button"
 			onclick={onRefresh}
 			disabled={refreshDisabled}
 			title="Refresh"
@@ -216,9 +215,7 @@
 		{#if onToggleDetails}
 			<button
 				type="button"
-				class="{navBtnClass} max-md:hidden {detailsOpen
-					? 'bg-surface-elevated text-text-primary'
-					: ''}"
+				class="toolbar-button max-md:hidden"
 				onclick={onToggleDetails}
 				title="Details (F11)"
 				aria-pressed={detailsOpen}
@@ -226,7 +223,18 @@
 				<PanelRight size={16} />
 			</button>
 		{/if}
-		<button type="button" class={navBtnClass} onclick={onSettings} title="Settings">
+		<button
+			type="button"
+			class="toolbar-button"
+			onclick={onPalette}
+			aria-label="Command palette"
+			aria-keyshortcuts="Control+k Meta+k"
+			aria-haspopup="dialog"
+			title="Command palette (Ctrl+K)"
+		>
+			<SquareTerminal size={16} />
+		</button>
+		<button type="button" class="toolbar-button" onclick={onSettings} title="Settings">
 			<Settings size={16} />
 		</button>
 	</div>

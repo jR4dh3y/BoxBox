@@ -51,6 +51,7 @@ pub(crate) mod move_to;
 pub(crate) mod run;
 pub(crate) mod startup;
 pub(crate) mod starting_point;
+pub(crate) mod command_palette;
 pub(crate) mod properties;
 use properties::PropertiesState;
 pub(crate) mod rename;
@@ -249,6 +250,7 @@ actions!(
         OpenSettings,
         CloseSettings,
         FocusSearch,
+        OpenPalette,
         CreateFolder,
         CreateFile,
         RenameSelected,
@@ -303,6 +305,7 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("escape", ClearSelection, Some("BrowseWorkspace")),
         KeyBinding::new("ctrl-,", OpenSettings, context),
         KeyBinding::new("ctrl-f", FocusSearch, context),
+        KeyBinding::new("ctrl-k", OpenPalette, context),
         KeyBinding::new("ctrl-l", FocusLocation, context),
         KeyBinding::new("ctrl-shift-n", CreateFolder, context),
         KeyBinding::new("ctrl-shift-e", CreateFile, context),
@@ -337,6 +340,7 @@ pub fn bind_keys(cx: &mut App) {
     ]);
     keyboard::bind_keys(cx);
     starting_point::bind_keys(cx);
+    command_palette::bind_keys(cx);
     crate::quick_look::bind_keys(cx);
 }
 
@@ -447,6 +451,8 @@ pub struct Workspace {
     pub(crate) shortcuts_open: bool,
     /// Add location, while it is open.
     pub(crate) starting_point: Option<starting_point::OpenCard>,
+    pub(crate) command_palette: Option<command_palette::Palette>,
+    pending_reveal: Option<command_palette::Reveal>,
     /// Quick Look over the folder, while it is open.
     pub(crate) quick_look: Option<Entity<crate::quick_look::QuickLook>>,
     /// Square crops of the thumbnails in Quick Look's strip.
@@ -679,6 +685,8 @@ impl Workspace {
             last_undo: None,
             shortcuts_open: false,
             starting_point: None,
+            command_palette: None,
+            pending_reveal: None,
             quick_look: None,
             strip_tiles: Default::default(),
             details_preview,
@@ -1613,6 +1621,7 @@ impl Workspace {
             || !self.questions.is_empty()
             || self.shortcuts_open
             || self.starting_point.is_some()
+            || self.command_palette.is_some()
             || self.settings_open
             || self.properties.is_some()
             || self.operation_dialog.is_some()
@@ -1628,6 +1637,7 @@ impl Workspace {
         else if matches!(self.questions.front(), Some(transfers::Asked::AddFiles(_))) { self.decline_adding_files(cx); }
         else if self.shortcuts_open { self.shortcuts_open = false; }
         else if self.starting_point.is_some() { self.close_starting_point(window, cx); }
+        else if self.command_palette.is_some() { return self.close_palette(window, cx); }
         else if self.settings_open { self.settings_open = false; self.settings_panel.dialog = None; }
         else if self.customize.take().is_some() {}
         else if self.properties.take().is_some() || self.context_menu.take().is_some() || self.drop_menu.take().is_some() {}
@@ -1763,6 +1773,7 @@ impl Render for Workspace {
             gpui::Focusable::focus_handle(&self.location_field, cx).focus(window, cx);
         }
         self.start_pending_rename(window, cx);
+        self.finish_reveal(window, cx);
         self.apply_window_background(window);
         self.request_details_preview(cx);
         let primary = PaneTarget(self.tabs[self.active_tab].id);
@@ -1775,6 +1786,7 @@ impl Render for Workspace {
         div()
             .key_context(match (self.starting_point_on_top(), self.dialog_open()) {
                 (true, _) => "BrowseWorkspace Dialog StartingPoint",
+                _ if self.palette_on_top() => "BrowseWorkspace Dialog CommandPalette",
                 (false, true) => "BrowseWorkspace Dialog",
                 (false, false) => "BrowseWorkspace",
             })
@@ -1816,6 +1828,13 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::open_settings))
             .on_action(cx.listener(Self::close_settings))
             .on_action(cx.listener(Self::focus_search))
+            .on_action(cx.listener(Self::open_palette))
+            .on_action(cx.listener(|this, _: &command_palette::Next, _, cx| this.step_palette(true, cx)))
+            .on_action(cx.listener(|this, _: &command_palette::Previous, _, cx| this.step_palette(false, cx)))
+            .on_action(cx.listener(|this, _: &command_palette::NextScope, _, cx| this.step_scope(true, cx)))
+            .on_action(cx.listener(|this, _: &command_palette::PreviousScope, _, cx| this.step_scope(false, cx)))
+            .on_action(cx.listener(|this, _: &command_palette::ShowInFolder, window, cx| this.choose_palette(true, window, cx)))
+            .on_action(cx.listener(|this, _: &command_palette::Choose, window, cx| this.choose_palette(false, window, cx)))
             .on_action(cx.listener(Self::create_folder))
             .on_action(cx.listener(Self::create_file))
             .on_action(cx.listener(Self::rename_selected))
@@ -1886,6 +1905,7 @@ impl Render for Workspace {
             .when(self.drop_menu.is_some(), |root| root.child(self.render_drop_menu(cx)))
             .when(self.properties.is_some(), |root| root.child(self.render_properties(cx)))
             .when(self.starting_point.is_some(), |root| root.child(self.render_starting_point(cx)))
+            .when(self.command_palette.is_some(), |root| root.child(self.render_palette(window, cx)))
             .child(self.render_notices(window, cx))
             .when(cfg!(target_os = "linux"), |root| {
                 #[cfg(target_os = "linux")]

@@ -115,8 +115,8 @@ func TestFileEntryInfoDescribesSymlink(t *testing.T) {
 	svc := NewFileService(filesystem.NewOsFS(), FileServiceConfig{MountPoints: mountList})
 
 	entry, err := svc.EntryInfo(context.Background(), "home/shortcut")
-	if err != nil || entry.IsDir {
-		t.Fatalf("EntryInfo(home/shortcut) = %+v, %v; want a non-directory entry", entry, err)
+	if err != nil || entry.IsDir || entry.Link != model.LinkToFolder {
+		t.Fatalf("EntryInfo(home/shortcut) = %+v, %v; want a link to a folder", entry, err)
 	}
 	followed, err := svc.GetInfo(context.Background(), "home/shortcut")
 	if err != nil || !followed.IsDir {

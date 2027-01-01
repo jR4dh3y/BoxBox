@@ -37,7 +37,11 @@ export async function startServer(
 	root: string,
 	mount: string,
 	label: string,
-	options: { readOnly?: boolean; additionalUsers?: string[] } = {}
+	options: {
+		readOnly?: boolean;
+		additionalUsers?: string[];
+		extraMounts?: { name: string; path: string; readOnly: boolean }[];
+	} = {}
 ) {
 	const port = await availablePort();
 	const config = join(root, `${label}.yaml`);
@@ -51,7 +55,12 @@ export async function startServer(
 			'mount_points:',
 			'  - name: "perf"',
 			`    path: ${JSON.stringify(mount)}`,
-			`    read_only: ${options.readOnly ?? true}`
+			`    read_only: ${options.readOnly ?? true}`,
+			...(options.extraMounts ?? []).flatMap((drive) => [
+				`  - name: ${JSON.stringify(drive.name)}`,
+				`    path: ${JSON.stringify(drive.path)}`,
+				`    read_only: ${drive.readOnly}`
+			])
 		].join('\n'),
 		{ mode: 0o600 }
 	);

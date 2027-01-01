@@ -5,6 +5,7 @@ import { mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 
 const ICONS = [
+	'ArrowUp', 'ArrowDown', 'CornerDownLeft', 'History', 'Inbox', 'Keyboard', 'LoaderCircle', 'SearchX',
 	'ArrowUpFromLine', 'ChevronDown', 'ChevronLeft', 'ChevronRight', 'ChevronUp', 'Columns2',
 	'Download', 'File', 'FileArchive', 'FileAudio', 'FileCode', 'FileImage', 'FileJson',
 	'FileSpreadsheet', 'FileText', 'FileVideo', 'Folder', 'FolderOpen', 'Globe', 'HardDrive',

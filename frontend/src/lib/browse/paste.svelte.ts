@@ -31,13 +31,13 @@ export function useBrowsePaste(location: BrowseLocation, data: BrowseData) {
 			return loading || (controller?.busy ?? false);
 		},
 		/** Pastes into the open folder, or into `into`, such as a path crumb or a sidebar place. */
-		async paste(into?: string) {
+		async paste(into?: string, approvedRevision?: number) {
 			const here = into === undefined || into === location.path;
 			const destination = into ?? location.path;
 			// From Drives the open path is empty, but a drive or place chosen to paste into is not.
 			if (!destination || (here && !data.canCreate)) return;
-			const opened = location.path;
-			const revision = getBrowseClipboardPublication().revision;
+			const opened = approvedRevision === undefined ? location.path : destination;
+			const revision = approvedRevision ?? getBrowseClipboardPublication().revision;
 			return run(async (runtime) => {
 				if (opened !== location.path || revision !== getBrowseClipboardPublication().revision) {
 					toastStore.info(
@@ -45,7 +45,7 @@ export function useBrowsePaste(location: BrowseLocation, data: BrowseData) {
 					);
 					return;
 				}
-				await runtime.paste(destination);
+				await runtime.paste(destination, approvedRevision !== undefined);
 			});
 		},
 		transfer(operation: TransferOperation, items: TransferSource[], destination: string) {

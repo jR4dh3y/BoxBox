@@ -54,6 +54,8 @@
 		emptyMessage = 'This folder is empty',
 		searchActive = false,
 		selectedPaths = new SvelteSet<string>(),
+		revealPath = null,
+		onRevealed,
 		isLoading = false,
 		zoom = DEFAULT_ZOOM,
 		cutPaths = new SvelteSet<string>(),
@@ -88,6 +90,8 @@
 		emptyMessage?: string;
 		searchActive?: boolean;
 		selectedPaths?: Set<string>;
+		revealPath?: string | null;
+		onRevealed?: () => void;
 		isLoading?: boolean;
 		/** The list's zoom step. */
 		zoom?: number;
@@ -159,7 +163,12 @@
 		rowHeight: () => metrics.rowHeight,
 		itemOffset: () => LIST_HEADER_HEIGHT,
 		viewportOffset: () => LIST_HEADER_HEIGHT,
-		revealKey: () => renameEditor?.path ?? null
+		revealKey: () => renameEditor?.path ?? revealPath,
+		onReveal: () => {
+			if (renameEditor) return;
+			focusTable();
+			onRevealed?.();
+		}
 	});
 	const attachRowWindow = rowWindow.attach;
 	type ShareStatusModule = typeof import('#lib/stores/shareStatus.svelte.js');
@@ -702,7 +711,7 @@
 												tabindex="-1"
 												aria-label={`More actions for ${item.name}`}
 												aria-haspopup="menu"
-												class="-my-1 hidden h-8 w-8 shrink-0 items-center justify-center rounded text-text-secondary active:bg-surface-tertiary pointer-coarse:flex"
+												class="file-more"
 												onclick={(event) => handleMoreClick(item, event)}
 												ondblclick={(event) => event.stopPropagation()}
 											>

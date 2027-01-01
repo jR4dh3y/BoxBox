@@ -1,84 +1,16 @@
 //! The file manager's behaviours, driven through the rendered workspace on a
 //! temporary folder: clicks, keys and the files they change.
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use gpui::{Entity, Modifiers, MouseButton, TestAppContext, VisualTestContext};
 
-use super::parity_test::{click, TestConfig};
+use super::parity_test::click;
+pub(super) use super::parity_test::{names, open, open_on, settle, Fixture};
 use super::*;
-
-pub(super) struct Fixture {
-    pub root: PathBuf,
-    _config: TestConfig,
-}
-
-impl Drop for Fixture {
-    fn drop(&mut self) {
-        // Read-only folders made by a test must be writable again to be removed.
-        let _ = std::process::Command::new("chmod").arg("-R").arg("u+rwx").arg(&self.root).status();
-        let _ = fs::remove_dir_all(&self.root);
-    }
-}
-
-/// A workspace on a fresh folder holding `files` (names ending in `/` are folders),
-/// opened at its root.
-pub(super) fn open<'a>(cx: &'a mut TestAppContext, files: &[&str]) -> (Entity<Workspace>, &'a mut VisualTestContext, Fixture) {
-    open_on(cx, files, TestConfig::new)
-}
-
-/// Open a folder with a custom settings profile.
-pub(super) fn open_on<'a>(cx: &'a mut TestAppContext, files: &[&str], profile: fn(PathBuf) -> TestConfig) -> (Entity<Workspace>, &'a mut VisualTestContext, Fixture) {
-    let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
-    let root = std::env::temp_dir().join(format!("boxbox-features-{}-{stamp}", std::process::id()));
-    let config = profile(root.with_extension("config"));
-    for file in files {
-        let path = root.join(file);
-        if file.ends_with('/') {
-            fs::create_dir_all(&path).unwrap();
-        } else {
-            fs::create_dir_all(path.parent().unwrap()).unwrap();
-            fs::write(&path, file.as_bytes()).unwrap();
-        }
-    }
-    fs::create_dir_all(&root).unwrap();
-    let api = Api::local_with_root(root.clone()).unwrap();
-    cx.update(bind_keys);
-    cx.update(crate::components::text_field_bind_keys);
-    // These run on the real filesystem and system services, whose threads wake the app.
-    cx.executor().allow_parking();
-    let (window_root, cx) = cx.add_window_view(|window, cx| {
-        let workspace = cx.new(|cx| Workspace::new(startup::Startup::deferred(api, "home"), Fonts { sans: "sans-serif".into(), mono: "monospace".into() }, window, cx));
-        crate::root::Root::new(workspace)
-    });
-    let view = window_root.read_with(cx, |window_root, _| window_root.workspace());
-    cx.update(|_, app| {
-        view.update(app, |workspace, cx| {
-            workspace.preferences = Preferences { default_sort: crate::sort::SortField::Name, default_sort_direction: crate::sort::SortDir::Asc, ..Preferences::default() };
-            // The settings file is shared by every test in the process: what another
-            // test saved must not reach the panes.
-            workspace.apply_preferences(cx);
-            workspace.choose_sort(PaneTarget(0), Sort { field: crate::sort::SortField::Name, dir: crate::sort::SortDir::Asc }, cx);
-        })
-    });
-    // Focus events reach their listeners only in an active window.
-    cx.update(|window, _| window.activate_window());
-    cx.run_until_parked();
-    (view, cx, Fixture { root, _config: config })
-}
-
-/// Draws a frame, which is when focus changes reach their listeners, then waits.
-pub(super) fn settle(cx: &mut VisualTestContext) {
-    cx.simulate_mouse_move(gpui::point(gpui::px(1.), gpui::px(1.)), None, Modifiers::default());
-    cx.run_until_parked();
-}
 
 pub(super) fn notices(view: &Entity<Workspace>, cx: &mut VisualTestContext) -> Vec<String> {
     view.read_with(cx, |workspace, _| workspace.notices.visible().iter().map(|notice| notice.message.clone()).collect())
-}
-
-pub(super) fn names(view: &Entity<Workspace>, cx: &mut VisualTestContext) -> Vec<String> {
-    view.read_with(cx, |workspace, _| workspace.pane().items.iter().map(|item| item.name.clone()).collect())
 }
 
 fn set_mode(path: &Path, mode: u32) {
