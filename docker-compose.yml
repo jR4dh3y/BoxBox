@@ -15,7 +15,7 @@
 
 services:
   boxbox:
-    image: ${BOXBOX_IMAGE:-ghcr.io/jr4dh3y/boxbox:v0.4.0}
+    image: ${BOXBOX_IMAGE:-ghcr.io/jr4dh3y/boxbox:v0.5.0}
     # Older images need Compose to set the identity. With an image that repairs
     # volume ownership at startup, set BOXBOX_USER=0:0 to let its entrypoint do it.
     user: "${BOXBOX_USER:-${PUID:-10001}:${PGID:-10001}}"
