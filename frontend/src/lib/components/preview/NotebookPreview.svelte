@@ -180,9 +180,9 @@
 							</span>
 						</div>
 						{#if cell.cell_type === 'code'}
-							<span class="font-mono text-xs text-[#8a94a6]"
-								>In [{cell.execution_count ?? ' '}]:</span
-							>
+							<span class="font-mono text-xs text-[#8a94a6]">
+								In [{cell.execution_count ?? ' '}]:
+							</span>
 						{/if}
 					</div>
 
