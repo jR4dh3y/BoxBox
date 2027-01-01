@@ -77,7 +77,7 @@
 
 <form onsubmit={handleSubmit} class="relative w-full max-w-md">
 	<div class="relative">
-		<div class="pointer-events-none absolute inset-y-0 left-0 flex items-center pl-3">
+		<div class="folder-search-icon">
 			{#if isLoading}
 				<Spinner size="sm" />
 			{:else}
@@ -101,7 +101,7 @@
 			<button
 				type="button"
 				onclick={handleClear}
-				class="absolute inset-y-0 right-0 flex items-center pr-3 text-text-muted hover:text-text-secondary"
+				class="folder-search-clear"
 				aria-label="Clear search"
 			>
 				<X size={16} />
