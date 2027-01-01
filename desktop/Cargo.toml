@@ -28,7 +28,7 @@ hex = "0.4"
 # S3 request signing (SigV4); already in the tree through oo7.
 hmac = "0.13"
 image = { version = "=0.25.10", default-features = false, features = ["jpeg", "png", "gif", "webp", "bmp", "tiff", "ico", "qoi"] }
-libc = "=0.2.191"
+libc = "=0.2.192"
 # GStreamer, Poppler and libarchive (on Windows, archiveint.dll) open at run time; already in the tree.
 libloading = "0.8"
 log = "0.4"
