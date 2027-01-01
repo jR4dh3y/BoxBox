@@ -18,6 +18,7 @@
 	import StatusBar from '#lib/components/StatusBar.svelte';
 	import LoadError from '#lib/components/LoadError.svelte';
 	import Notifications from '#lib/components/Notifications.svelte';
+	import { shelfUI } from '#lib/stores/shelfUI.svelte.js';
 	import { isLocalDesktop } from '#lib/api/desktop.js';
 	import { settingsStore } from '#lib/stores/settings.svelte.js';
 	import { uploadQueue } from '#lib/stores/uploadQueue.svelte.js';
@@ -812,6 +813,7 @@
 				{/if}
 			{/await}
 		{/if}
+		{@render shelfUI.current?.tray(location, data, Boolean(overlayOpen), actions?.openShare)}
 	</Notifications>{/if}
 {#if focused && jobsStore.waiting.length}
 	{#await import('./desktop/TransferQuestions.svelte') then { default: TransferQuestions }}

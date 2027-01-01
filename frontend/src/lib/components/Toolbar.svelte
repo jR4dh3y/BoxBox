@@ -12,6 +12,7 @@
 		RefreshCw,
 		Settings
 	} from 'lucide-svelte';
+	import { shelfUI } from '#lib/stores/shelfUI.svelte.js';
 	import EditablePathBar from '#lib/components/EditablePathBar.svelte';
 	import type { DropZone } from '#lib/browse/dropZone.svelte.js';
 	import type { Place } from '#lib/browse/placeMenu.js';
@@ -226,6 +227,7 @@
 				<PanelRight size={16} />
 			</button>
 		{/if}
+		{@render shelfUI.current?.button()}
 		<button type="button" class={navBtnClass} onclick={onSettings} title="Settings">
 			<Settings size={16} />
 		</button>
