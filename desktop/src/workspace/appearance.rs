@@ -123,6 +123,13 @@ fn prepare_wallpaper(bytes: &[u8]) -> Result<(Prepared, [Vec<u8>; 4])> {
     Ok((Prepared { dimensions, tile_dimensions, tint, accent }, pictures))
 }
 
+/// The GPUI window background matching the workspace's transparency setting.
+/// Blurred asks for KDE's blur protocol where there is one; Hyprland and niri
+/// blur transparent windows by their own rules.
+pub(crate) fn window_background_appearance(transparent: bool) -> WindowBackgroundAppearance {
+    if transparent { WindowBackgroundAppearance::Blurred } else { WindowBackgroundAppearance::Opaque }
+}
+
 impl Workspace {
     pub(crate) fn install_wallpaper(&mut self, path: PathBuf, cx: &mut Context<Self>) {
         self.wallpaper_generation = self.wallpaper_generation.wrapping_add(1);
@@ -231,9 +238,7 @@ impl Workspace {
         let transparent = self.transparent();
         if self.window_transparent != Some(transparent) {
             self.window_transparent = Some(transparent);
-            // Blurred asks for KDE's blur protocol where there is one; Hyprland and niri
-            // blur transparent windows by their own rules.
-            window.set_background_appearance(if transparent { WindowBackgroundAppearance::Blurred } else { WindowBackgroundAppearance::Opaque });
+            window.set_background_appearance(window_background_appearance(transparent));
         }
     }
 

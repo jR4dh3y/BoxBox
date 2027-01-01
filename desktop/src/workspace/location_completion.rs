@@ -84,6 +84,16 @@ pub(crate) fn split(text: &str) -> (&str, &str) {
     text.split_at(cut)
 }
 
+/// The folder a submitted path names, without the one `/` completion puts
+/// after it: a provider's path never ends in one. `/` itself, and an empty
+/// segment such as `a//`, are left for the provider to judge.
+pub(crate) fn submitted(text: &str) -> &str {
+    match text.strip_suffix('/') {
+        Some(folder) if !folder.is_empty() && !folder.ends_with('/') => folder,
+        _ => text,
+    }
+}
+
 /// The separator the typed path already uses, for after a completed folder.
 fn separator(base: &str) -> char {
     if cfg!(windows) && base.contains('\\') && !base.contains('/') { '\\' } else { '/' }
@@ -123,19 +133,27 @@ pub(crate) fn expand_home(text: &str) -> String {
 }
 
 /// The folders in `base`: a real folder for a typed real path on this
-/// computer, else the provider's own folder, or its drives at the top.
-fn read_folders(api: &Api, base: &str) -> Result<Vec<String>> {
+/// computer, else the provider's own folder, or its drives at the top. What
+/// the folder's `.hidden` names is left out unless hidden files are shown;
+/// `matching` decides dot names, which a typed dot asks for.
+fn read_folders(api: &Api, base: &str, show_hidden: bool) -> Result<Vec<String>> {
     let real = PathBuf::from(expand_home(base));
     if api.is_local() && real.is_absolute() {
+        #[cfg(unix)]
+        let listed = if show_hidden { Default::default() } else { crate::local::hidden_list::names(&real) };
+        #[cfg(not(unix))]
+        let listed = std::collections::HashSet::<String>::new();
         let entries = fs::read_dir(&real)?.flatten();
         let folders = entries.filter(|entry| entry.path().is_dir()).filter_map(|entry| entry.file_name().into_string().ok());
-        return Ok(folders.collect());
+        return Ok(folders.filter(|name| !listed.contains(name)).collect());
     }
     let folder = base.trim_end_matches('/');
     if folder.is_empty() {
         return Ok(api.roots()?.into_iter().map(|root| root.name).collect());
     }
-    Ok(api.list(folder)?.into_iter().filter(|item| item.is_dir).map(|item| item.name).collect())
+    let shown = |item: &crate::api::FileInfo| show_hidden || item.name.starts_with('.') || !item.is_hidden();
+    // The path's own segment, which is a Drive folder's ID rather than its name.
+    Ok(api.list(folder)?.into_iter().filter(|item| item.is_dir && shown(item)).filter_map(|item| item.path.rsplit('/').next().map(str::to_string)).collect())
 }
 
 impl Workspace {
@@ -159,7 +177,7 @@ impl Workspace {
             }
             let (base, _) = split(&text);
             let (api, base): (Arc<Api>, String) = (api, base.to_owned());
-            let folders = cx.background_executor().spawn(async move { read_folders(&api, &base) }).await;
+            let folders = cx.background_executor().spawn(async move { read_folders(&api, &base, show_hidden) }).await;
             this.update_in(cx, |this, window, cx| {
                 if !current(this, cx) {
                     return;
@@ -245,7 +263,7 @@ impl Workspace {
 
 #[cfg(test)]
 mod tests {
-    use super::{common_prefix, split, Completion};
+    use super::{common_prefix, split, submitted, Completion};
 
     fn names(list: &[&str]) -> Vec<String> {
         list.iter().map(|name| name.to_string()).collect()
@@ -266,6 +284,15 @@ mod tests {
 
         let mut shared = Completion::new("/srv/Pro", names(&["Projects-old", "Projects-new"]), false);
         assert_eq!(shared.next("/srv/Pro", false).as_deref(), Some("/srv/Projects-"));
+    }
+
+    #[test]
+    fn a_completed_folder_is_submitted_without_its_separator() {
+        for (text, path) in [("my-drive/", "my-drive"), ("my-drive/docs/", "my-drive/docs"), ("media/films/", "media/films"), ("my-drive/docs", "my-drive/docs"), ("/", "/"), ("", "")] {
+            assert_eq!(submitted(text), path, "{text}");
+        }
+        // An empty segment is the provider's to refuse.
+        assert_eq!(submitted("my-drive//"), "my-drive//");
     }
 
     #[test]

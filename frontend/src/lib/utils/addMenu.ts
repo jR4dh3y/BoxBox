@@ -1,7 +1,3 @@
-/**
- * The toolbar's "+" menu: everything that puts something new in the current folder.
- */
-
 import type { ContextMenuItem } from '#lib/components/ui/ContextMenu.svelte';
 import { isTemplateAction, type Template, type TemplateAction } from '#lib/browse/templates.js';
 import { ClipboardPaste, FilePlus, FolderPlus, FolderUp, Upload } from 'lucide-svelte';

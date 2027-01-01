@@ -54,6 +54,8 @@ The response holds every entry of the directory, hidden entries included, in no 
 
 A symbolic link is listed as the link itself: `isDir` is `false`, and `size`, `modTime` and `permissions` (which start with `L`) are the link's own. A link whose target resolves inside its mount also carries `"link": {"isDir": true}` or `{"isDir": false}`, saying whether it points to a folder; clients can open such a link as a folder. A link that is broken or points outside its mount has no `link` field. Clients that do not know the field keep treating every link as a non-folder entry.
 
+An entry the directory's `.hidden` file names carries `"hidden": true`. That file holds one name per line, as Nautilus, Thunar, Nemo and Dolphin read it, and [Hide and Unhide](#hide-or-unhide-an-item) edit it. A dot name is hidden without the field, so clients test `hidden` or a leading dot. [Search](#search) results carry it too. A `.hidden` that is a link, not a regular file, or larger than 1 MiB is ignored.
+
 BoxBox's file views default to folders first, then files, ordered by newest `modTime` within each group with natural filename ties. Saved preferences and explicit sorts override the default field and direction. The metadata exposes modification time, not creation time. Public shared-folder listings apply the default order on the server.
 
 Response:
@@ -79,7 +81,7 @@ Response:
 GET /api/v1/files/{path}?peek&hidden=1
 ```
 
-Up to three entries of a directory, for its grid tile: pictures the server can thumbnail first, then by name. Only the first 64 entries are read, so a huge folder costs no more than a small one. Hidden entries are left out unless `hidden=1`. Each entry carries its full `path`.
+Up to three entries of a directory, for its grid tile: pictures the server can thumbnail first, then by name. Only the first 64 entries are read, so a huge folder costs no more than a small one. Hidden entries, by a dot name or the directory's `.hidden`, are left out unless `hidden=1`. Each entry carries its full `path`.
 
 Response:
 
@@ -148,11 +150,11 @@ Gives one item the permission bits `mode`, `0` to `0o777` (`420` is `0o644`). Th
 { "mode": 420 }
 ```
 
-The same route saves file content when the body holds `content`. The body must hold exactly one of `content` and `mode`, not null. Errors:
+The same route saves file content when the body holds `content`, and hides or shows an item when it holds [`hidden`](#hide-or-unhide-an-item). The body must hold exactly one of `content`, `mode` and `hidden`, not null. Errors:
 
 | Status | Code | When |
 | --- | --- | --- |
-| `400` | `VALIDATION_ERROR` | `mode` is above `511` (`0o777`), negative or not a number; the body holds both fields, neither, or a null one; the item is a link. |
+| `400` | `VALIDATION_ERROR` | `mode` is above `511` (`0o777`), negative or not a number; the body holds more than one field, none, or a null one; the item is a link. |
 | `403` | `PERMISSION_DENIED` | The mount is read-only in BoxBox, or the kernel refused: the item belongs to someone else, or is immutable or append-only (`Only the owner can change these permissions, and only if the item is not locked`). |
 | `403` | `PERMISSION_DENIED` | The item has setgid and the server's file identity is neither root nor in its group, so the kernel would clear setgid along with the change. Nothing is changed (`You are not in this folder's group, so changing its permissions would stop new files from inheriting the group.`). |
 | `403` | `PERMISSION_DENIED` | The server did not foresee that case and the kernel cleared setgid along with the change. The server puts the old permission bits back; setgid stays cleared until an administrator sets it again. |
@@ -161,6 +163,36 @@ The same route saves file content when the body holds `content`. The body must h
 | `501` | `VALIDATION_ERROR` | The server does not run on Linux. |
 
 To change everything inside a folder, start a [`chmod` job](api-system.md#jobs).
+
+## Hide or Unhide an Item
+
+```http
+PATCH /api/v1/files/{path}
+Content-Type: application/json
+
+{ "hidden": true }
+```
+
+Hides an item without renaming it: `true` adds its name to the `.hidden` file of the folder that holds it, and `false` takes the name out. Other lines of that file stay as they are, in order; an emptied file is removed. A dot name is hidden already and is not added. A link is hidden itself, not its target. The file is replaced whole, so another reader sees the old list or the new one. The response is the item, with `"hidden": true` while the folder's `.hidden` names it:
+
+```json
+{
+  "name": "notes.txt",
+  "path": "home/notes.txt",
+  "size": 14,
+  "isDir": false,
+  "hidden": true,
+  "modTime": "2026-12-20T10:30:00Z",
+  "permissions": "-rw-r--r--"
+}
+```
+
+| Status | Code | When |
+| --- | --- | --- |
+| `400` | `VALIDATION_ERROR` | The path is a mount itself, which has no folder on the mount to be listed in, or the name has a line break or ends in a carriage return, which a `.hidden` line cannot hold. |
+| `403` | `PERMISSION_DENIED` | The mount is read-only in BoxBox, or the kernel refused to write the folder. |
+| `404` | `NOT_FOUND` | The item does not exist. |
+| `409` | `CONFLICT` | The folder's `.hidden` is a link, not a regular file, or larger than 1 MiB, so it is left alone. |
 
 ## Get File Info
 
@@ -242,6 +274,8 @@ GET /api/v1/search?path=home&q=invoice
 ```
 
 Both `path` and `q` are required.
+
+Results include hidden entries. Each carries `"hidden": true` when its folder's `.hidden` names it, and `"insideHidden": true` when a folder between `path` and the result is hidden, by a dot name or its folder's `.hidden`. A client that hides hidden files leaves out both, along with dot names.
 
 
 ## Recent Files

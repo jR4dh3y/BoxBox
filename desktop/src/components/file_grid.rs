@@ -176,6 +176,8 @@ pub struct FileTile {
     selected: bool,
     active: bool,
     cut: bool,
+    /// Hidden by a dot name, its folder's `.hidden` or Windows' attribute: its content is greyed.
+    hidden: bool,
     drop_target: bool,
     metrics: GridMetrics,
     /// The tile's width when tiles share the pane's; the step's otherwise.
@@ -203,6 +205,7 @@ impl FileTile {
             selected: false,
             active: false,
             cut: false,
+            hidden: false,
             drop_target: false,
             metrics: GridMetrics::new(1),
             width: None,
@@ -273,6 +276,12 @@ impl FileTile {
         self
     }
 
+    /// Greys the icon and text, not the row, so a selection shows as strongly.
+    pub fn hidden(mut self, hidden: bool) -> Self {
+        self.hidden = hidden;
+        self
+    }
+
     /// A dragged item is over this folder and would be dropped into it.
     pub fn drop_target(mut self, drop_target: bool) -> Self {
         self.drop_target = drop_target;
@@ -310,6 +319,7 @@ impl RenderOnce for FileTile {
         let tile_width = self.width.unwrap_or(metrics.tile_width).max(metrics.tile_width);
         let group = SharedString::from(format!("file-tile-{}", self.id));
         let tone = c(self.tint.unwrap_or(if self.is_dir { FOLDER } else { TEXT_SECONDARY }));
+        let greyed = self.hidden && self.editor.is_none();
         // As tall as the zoom step says. A thumbnail sits in thumbnailClass's frame
         // (rounded border bg-surface-primary); an icon stands on its own, as in Thunar.
         let preview = div()
@@ -320,6 +330,7 @@ impl RenderOnce for FileTile {
             .items_center()
             .justify_center()
             .overflow_hidden()
+            .when(greyed, |slot| slot.opacity(super::file_list::HIDDEN_OPACITY))
             .map(|slot| match (self.thumbnail, self.image) {
                 (Some(image), _) => {
                     // A quarter of the icon's size, kept legible on the smallest tiles.
@@ -340,20 +351,22 @@ impl RenderOnce for FileTile {
                 (None, EntryIcon::Glyph) if !self.peek.is_empty() => slot.child(peeking(thin_icon(self.icon, metrics.theme_icon(), tone), self.peek, metrics.theme_icon(), tone)),
                 (None, EntryIcon::Glyph) => slot.child(super::file_list::emblemed(thin_icon(self.icon, metrics.theme_icon(), tone), self.emblem, metrics.theme_icon(), tone)),
             });
+        let font = cx.try_global::<super::UiFont>().map_or_else(|| window.text_style().font(), |ui| gpui::font(ui.0.clone()));
+        // The tile's border and padding.
+        let text_width = tile_width - 18.;
+        let detail_selector = format!("{group}-detail");
         let label = div()
             .w_full()
             .mt(px(6.))
             .min_w_0()
             .overflow_hidden()
+            .when(greyed, |label| label.opacity(super::file_list::HIDDEN_OPACITY))
             .map(|label| match self.editor {
                 Some(editor) => label.child(div().text_size(px(13.)).child(editor)),
                 // text-[13px] leading-4, two lines at most, and always two lines tall, so
                 // the size under it lines up across a row (issue #186).
                 None => {
-                    let font = cx.try_global::<super::UiFont>().map_or_else(|| window.text_style().font(), |ui| gpui::font(ui.0.clone()));
-                    // The tile's border and padding.
-                    let width = tile_width - 18.;
-                    let (first, second) = super::tile_label::lines(&self.name, width, &font, 13., window);
+                    let (first, second) = super::tile_label::lines(&self.name, text_width, &font, 13., window);
                     label.child(
                         div()
                             .w_full()
@@ -371,8 +384,10 @@ impl RenderOnce for FileTile {
             })
             .child(
                 // mt-0.5 truncate text-[11px] leading-3.5. GPUI's ellipsis collapses centred
-                // text to "…", so this clips instead.
+                // text to "…", and clipping it hides both ends, so it is cut to fit
+                // here and keeps its start: a duplicate's hint leads with what sets it apart.
                 div()
+                    .debug_selector(move || detail_selector)
                     .w_full()
                     .mt(px(2.))
                     .overflow_hidden()
@@ -381,7 +396,7 @@ impl RenderOnce for FileTile {
                     .text_size(px(11.))
                     .line_height(px(14.))
                     .text_color(c(if self.selected { TEXT_PRIMARY } else { TEXT_MUTED }))
-                    .child(self.detail),
+                    .child(super::tile_label::fit_start(&self.detail, text_width, &font, 11., window)),
             );
         let feedback_id = self.id.clone();
         // The cursor tile and a drop target keep their own fill; the others ease in a

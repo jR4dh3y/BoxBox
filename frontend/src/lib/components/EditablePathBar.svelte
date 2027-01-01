@@ -121,7 +121,7 @@
 	<div
 		bind:this={pathBar}
 		bind:clientWidth={barWidth}
-		class="relative flex min-w-0 flex-1 cursor-text items-center gap-1.5 rounded border border-border-primary bg-surface-secondary px-2 py-1 focus-within:border-border-focus pointer-coarse:min-h-9"
+		class="location-bar"
 		role="button"
 		tabindex="0"
 		aria-label="Edit location"
@@ -130,7 +130,7 @@
 	>
 		<button
 			type="button"
-			class="flex h-4.5 w-4.5 shrink-0 cursor-pointer items-center justify-center border-none bg-transparent text-text-secondary hover:text-text-primary"
+			class="location-home"
 			onclick={(event) => {
 				event.stopPropagation();
 				onNavigate?.('');
@@ -160,8 +160,10 @@
 								event.stopPropagation();
 								const bounds = event.currentTarget.getBoundingClientRect();
 								foldMenu = { x: bounds.left, y: bounds.bottom + 4 };
-							}}>…</button
+							}}
 						>
+							…
+						</button>
 						<span class="text-xs text-text-muted">/</span>
 					{/if}
 					{#if index === folded.shown.length - 1}
@@ -169,7 +171,7 @@
 					{:else}
 						<button
 							type="button"
-							class="cursor-pointer border-none bg-transparent p-0 text-[13px] text-text-secondary hover:text-white hover:underline"
+							class="location-segment"
 							onclick={(event) => {
 								event.stopPropagation();
 								onNavigate?.(segment.path);
@@ -193,8 +195,10 @@
 								event.preventDefault();
 								event.stopPropagation();
 								onPlaceMenu?.({ kind: 'folder', path: segment.path }, event.clientX, event.clientY);
-							}}>{segment.label}</button
+							}}
 						>
+							{segment.label}
+						</button>
 					{/if}
 				{/each}
 			</div>

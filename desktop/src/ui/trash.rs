@@ -6,20 +6,18 @@
 use std::rc::Rc;
 
 use chrono::{Datelike as _, Local, NaiveDate};
-use gpui::{div, prelude::*, px, uniform_list, AnyElement, ClickEvent, Context, SharedString};
+use gpui::{div, prelude::*, uniform_list, AnyElement, ClickEvent, Context, SharedString};
 
-use super::{icon, TextScale};
 use crate::api::{FileInfo, TrashItem};
-use crate::components::{sideways, table_frame, Button, ButtonSize, ButtonVariant, Column, ColumnSpec, FileRow, ListMetrics, Table};
+use crate::components::{pane_message, sideways, table_frame, Button, ButtonSize, ButtonVariant, Column, ColumnSpec, FileRow, ListMetrics, Table};
 use crate::format::{deletion_millis, file_date_at, type_description, Kind};
-use crate::theme::*;
 use crate::workspace::trash_table::location;
 use crate::workspace::{Load, Workspace};
 
 /// What the icon cache needs of a trashed item: its name and kind. It has no
 /// path a listing could read.
 fn icon_entry(item: &TrashItem) -> FileInfo {
-    FileInfo { name: item.name.clone(), path: String::new(), size: 0, is_dir: item.is_dir, hidden: false, mod_time: None }
+    FileInfo { name: item.name.clone(), path: String::new(), size: 0, is_dir: item.is_dir, hidden: crate::api::Hidden::No, mod_time: None }
 }
 
 impl Workspace {
@@ -44,24 +42,10 @@ impl Workspace {
     }
 
     pub(crate) fn render_trash(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let message = |text: SharedString, glyph: Option<&str>| {
-            div()
-                .flex()
-                .flex_col()
-                .flex_1()
-                .items_center()
-                .justify_center()
-                .gap(px(12.))
-                .text_sm_tw()
-                .text_color(c(TEXT_SECONDARY))
-                .when_some(glyph, |el, glyph| el.child(icon(glyph, 32., alpha(TEXT_MUTED, 0.5))))
-                .child(text)
-                .into_any_element()
-        };
         let body: AnyElement = match &self.trash {
-            Load::Loading => message("Loading Trash…".into(), None),
-            Load::Failed(error) => message(error.clone().into(), Some("alert-triangle")),
-            Load::Loaded(items) if items.is_empty() => message("Trash is empty".into(), Some("trash-2")),
+            Load::Loading => pane_message("trash", "Loading Trash…").flex_1().into_any_element(),
+            Load::Failed(error) => self.listing_error(error, cx),
+            Load::Loaded(items) if items.is_empty() => pane_message("trash", "Trash is empty").flex_1().into_any_element(),
             Load::Loaded(items) => {
                 let layout = self.preferences.columns(Table::Trash);
                 let specs: Rc<[ColumnSpec]> = Rc::from(layout.specs(Table::Trash));

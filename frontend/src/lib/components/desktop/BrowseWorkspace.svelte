@@ -1,6 +1,6 @@
 <script lang="ts">
 	import { rootLabel } from '#lib/browse/rootLabel.js';
-	import { ArrowUpFromLine, Columns2, HardDrive, Plus, Trash2, X } from 'lucide-svelte';
+	import { ArrowUpFromLine, Columns2, HardDrive, Plus, X } from 'lucide-svelte';
 	import BrowseBrowser from '../BrowseBrowser.svelte';
 	import Sidebar from '../Sidebar.svelte';
 	import RemoteCatalog from './RemoteCatalog.svelte';
@@ -28,10 +28,12 @@
 		currentPath={active?.location.path ?? ''}
 		roots={runtime?.data.roots ?? []}
 		onNavigate={(path) => active?.location.navigate(path)}
+		trashActive={active?.location.page === 'trash'}
+		onTrash={() => active?.location.openPage('trash')}
 		open={workspace.sidebarOpen}
 		onClose={workspace.closeSidebar}
 	>
-		{#snippet devices(navItemClass, handleNavigate)}
+		{#snippet devices(navItemClass, handleNavigate, isActive)}
 			{@const drives = volumes.snapshot.value?.volumes ?? []}
 			{#if drives.length > 0}
 				<div class="border-b border-border-secondary py-2">
@@ -41,6 +43,7 @@
 							<button
 								type="button"
 								class={navItemClass}
+								class:sidebar-current={volume.browsePath && isActive(volume.browsePath)}
 								disabled={volumes.busy || (!volume.browsePath && !volume.canMount)}
 								onclick={() =>
 									volume.mounted && volume.browsePath
@@ -62,9 +65,6 @@
 					{/each}
 				</div>
 			{/if}
-			<button type="button" class={navItemClass} onclick={() => active?.location.openPage('trash')}>
-				<Trash2 size={16} />Trash
-			</button>
 		{/snippet}
 	</Sidebar>
 	<div class="flex min-h-0 min-w-0 flex-1 flex-col">
@@ -72,9 +72,9 @@
 			class="browse-chrome flex h-8 shrink-0 items-center gap-1 overflow-x-auto border-b border-border-secondary px-2"
 			aria-label="Browse tabs"
 		>
-			<button type="button" class="px-2 text-xs md:hidden" onclick={workspace.toggleSidebar}
-				>Sidebar</button
-			>
+			<button type="button" class="px-2 text-xs md:hidden" onclick={workspace.toggleSidebar}>
+				Sidebar
+			</button>
 			{#each tabs.tabs as tab (tab.id)}
 				{@const path = tab.panes[0]?.location.path ?? ''}
 				{@const source = parseRemotePath(path)}
@@ -93,31 +93,39 @@
 						type="button"
 						class="max-w-44 truncate px-2 py-1 text-xs"
 						aria-current={tab.id === tabs.activeTabId ? 'page' : undefined}
-						onclick={() => tabs.activateTab(tab.id)}>{title}</button
+						onclick={() => tabs.activateTab(tab.id)}
 					>
+						{title}
+					</button>
 					{#if tabs.tabs.length > 1}<button
 							type="button"
-							class="p-1"
+							class="cursor-pointer rounded p-1 text-text-secondary hover:bg-white/10 hover:text-text-primary"
 							aria-label="Close tab"
-							onclick={() => tabs.closeTab(tab.id)}><X size={12} /></button
-						>{/if}
+							onclick={() => tabs.closeTab(tab.id)}
+						>
+							<X size={12} />
+						</button>{/if}
 				</div>
 			{/each}
 			<button
 				type="button"
-				class="p-1 text-text-secondary"
+				class="cursor-pointer rounded p-1 text-text-secondary hover:bg-white/10 hover:text-text-primary aria-pressed:bg-surface-elevated"
 				aria-label="New tab"
 				title="New tab (Ctrl+T)"
-				onclick={() => tabs.newTab()}><Plus size={14} /></button
+				onclick={() => tabs.newTab()}
 			>
+				<Plus size={14} />
+			</button>
 			<button
 				type="button"
-				class="ml-auto p-1 text-text-secondary"
+				class="ml-auto cursor-pointer rounded p-1 text-text-secondary hover:bg-white/10 hover:text-text-primary aria-pressed:bg-surface-elevated"
 				aria-label="Split pane"
 				aria-pressed={tabs.hasSplit}
 				title="Split pane (F3)"
-				onclick={tabs.toggleSplit}><Columns2 size={14} /></button
+				onclick={tabs.toggleSplit}
 			>
+				<Columns2 size={14} />
+			</button>
 		</nav>
 		<div class="flex min-h-0 flex-1 divide-x divide-border-secondary">
 			{#each tabs.visiblePanes as pane (pane.id)}

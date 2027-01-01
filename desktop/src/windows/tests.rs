@@ -107,7 +107,7 @@ fn windows_remote_programs_are_not_opened_as_documents() {
             path: format!("home/{name}"),
             size: 0,
             is_dir: false,
-            hidden: false,
+            hidden: crate::api::Hidden::No,
             mod_time: None,
         };
         let error = crate::media::open_file(&api, &item).unwrap_err();
@@ -118,7 +118,7 @@ fn windows_remote_programs_are_not_opened_as_documents() {
 
 #[test]
 fn windows_hidden_attribute_survives_the_folder_listing() {
-    use windows_sys::Win32::Storage::FileSystem::{SetFileAttributesW, FILE_ATTRIBUTE_HIDDEN};
+    use windows_sys::Win32::Storage::FileSystem::{SetFileAttributesW, FILE_ATTRIBUTE_HIDDEN, FILE_ATTRIBUTE_SYSTEM};
     let fixture = Fixture::new();
     let path = fixture.0.join("hidden.txt");
     fs::write(&path, "hidden").unwrap();
@@ -127,6 +127,19 @@ fn windows_hidden_attribute_survives_the_folder_listing() {
         .unwrap();
     let files = crate::local::LocalFiles::with_root(fixture.0.clone()).unwrap();
     assert!(files.list("home").unwrap()[0].is_hidden());
+
+    // Unhide clears the attribute Hide sets; a system file keeps its own and stays hidden.
+    files.set_hidden(&["home/hidden.txt".into()], false).unwrap();
+    let item = files.list("home").unwrap().remove(0);
+    assert_eq!(item.hidden, crate::api::Hidden::No);
+    files.set_hidden(&["home/hidden.txt".into()], true).unwrap();
+    assert!(files.list("home").unwrap()[0].can_unhide());
+    super::ensure_win32(unsafe { SetFileAttributesW(wide.as_ptr(), FILE_ATTRIBUTE_HIDDEN | FILE_ATTRIBUTE_SYSTEM) })
+        .unwrap();
+    files.set_hidden(&["home/hidden.txt".into()], false).unwrap();
+    let item = files.list("home").unwrap().remove(0);
+    assert_eq!((item.hidden, item.can_unhide()), (crate::api::Hidden::System, false));
+    super::ensure_win32(unsafe { SetFileAttributesW(wide.as_ptr(), windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_NORMAL) }).unwrap();
 }
 
 #[test]

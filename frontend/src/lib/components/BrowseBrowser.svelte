@@ -1,13 +1,15 @@
 <script lang="ts">
+	import PaneMessage from './ui/PaneMessage.svelte';
 	/**
 	 * Browse page - the file browser. The logic lives in `#lib/browse`; this page wires it to the UI.
 	 */
 	import { flushSync, onMount, untrack, type Snippet } from 'svelte';
 	import { createDropZone } from '#lib/browse/dropZone.svelte.js';
-	import { useFileDrop, type DropQuestion } from '#lib/browse/fileDrop.js';
+	import type { DropQuestion } from '#lib/browse/fileDrop.js';
+	import type { FileDropHandler } from '#lib/browse/fileDrag.js';
 	import { browseRequests } from '#lib/browse/requests.svelte.js';
-	import { watchDesktopDirectory } from '#lib/browse/desktopWatch.js';
 	import { isNativePath } from '#lib/api/desktop.js';
+	import type { BrowsePanel } from './BrowseOverlays.svelte';
 	import type { BrowsePaneState } from '#lib/browse/pane.svelte.js';
 	import type { RemoteCatalogSnapshot } from '#lib/browse/catalog.js';
 	import type { BrowseRuntime } from '#lib/browse/runtime.js';
@@ -17,7 +19,7 @@
 	import StatusBar from '#lib/components/StatusBar.svelte';
 	import LoadError from '#lib/components/LoadError.svelte';
 	import Notifications from '#lib/components/Notifications.svelte';
-	import Button from '#lib/components/ui/Button.svelte';
+	import { isLocalDesktop } from '#lib/api/desktop.js';
 	import { settingsStore } from '#lib/stores/settings.svelte.js';
 	import { uploadQueue } from '#lib/stores/uploadQueue.svelte.js';
 	import { jobsStore } from '#lib/stores/jobs.svelte.js';
@@ -73,7 +75,23 @@
 	const actions = $derived(files.controller);
 	const uploads = useBrowseUploads(location, data);
 	let dropQuestion = $state<DropQuestion | null>(null);
-	const dropHandler = useFileDrop(data, files.paste, (question) => (dropQuestion = question));
+	let loadedDropHandler: FileDropHandler | null = null;
+	let loadingDropHandler = false;
+	function ensureDropHandler() {
+		if (loadedDropHandler || loadingDropHandler) return;
+		loadingDropHandler = true;
+		void import('#lib/browse/fileDrop.js')
+			.then(({ useFileDrop }) => {
+				loadedDropHandler = useFileDrop(data, files.paste, (q) => (dropQuestion = q));
+			})
+			.finally(() => (loadingDropHandler = false));
+	}
+	const dropHandler: FileDropHandler = {
+		over: (event, dest) =>
+			loadedDropHandler ? loadedDropHandler.over(event, dest) : (ensureDropHandler(), false),
+		drop: (event, dest) =>
+			loadedDropHandler ? loadedDropHandler.drop(event, dest) : ensureDropHandler()
+	};
 	// A drag held on a folder, a crumb or a place opens it, so a drop can go deeper.
 	const drop = createDropZone(
 		() => dropHandler,
@@ -83,8 +101,9 @@
 	);
 	const settings = $derived(settingsStore.current);
 	const inRecent = $derived(location.place.kind === 'recent');
-	let settingsOpen = $state(false);
-	let settingsSection = $state<'general' | 'connections'>('general');
+	const inSharedWithMe = $derived(location.place.kind === 'shared-with-me');
+	const inServerTrash = $derived(location.place.kind === 'trash');
+	let panel = $state<BrowsePanel>(null);
 	let sidebarOpen = $state(false);
 	let toolbar: Toolbar | undefined;
 	function handleAdd(action: AddAction) {
@@ -93,6 +112,7 @@
 		else if (action === 'paste') void files.paste.paste();
 		else void files.handleContextMenuAction(action, []);
 	}
+
 	// Places are the special folders, such as Downloads, whose folders carry an emblem.
 	const places = $derived(
 		new Set(data.roots.filter((root) => root.kind === 'place').map((root) => root.name))
@@ -113,7 +133,8 @@
 			await stats.load();
 			if (stats.error) throw stats.error;
 			return stats.value?.drives ?? [];
-		}
+		},
+		roots: () => data.roots
 	});
 	// A press, scroll, key, drag or new folder covers or moves what the card describes.
 	$effect(() => {
@@ -140,22 +161,28 @@
 	const selectedBytes = $derived(selectedFileBytes(data.displayItems, selection.paths));
 	$effect(() => {
 		const path = location.path;
-		if (paneState && path && isNativePath(path))
-			return watchDesktopDirectory(path, () => {
-				data.reload();
-			});
+		if (!paneState || !path || !isNativePath(path)) return;
+		let active = true;
+		let stop: (() => void) | undefined;
+		void import('#lib/browse/desktopWatch.js').then(({ watchDesktopDirectory }) => {
+			if (active) stop = watchDesktopDirectory(path, () => data.reload());
+		});
+		return () => {
+			active = false;
+			stop?.();
+		};
 	});
 	// Uploads keep running without their panel, so closing the error only hides the message.
 	let uploadErrorDismissed = $state(false);
 
 	function closeDialogs() {
-		actions?.closeCreate();
+		actions?.closeNameDialog();
 		actions?.closeDelete();
 		actions?.closeProperties();
 	}
 	// Overlays load on first use, so they stay out of the browse page's first download.
 	const hasOpenDialog = $derived(
-		actions?.createDialog.open || actions?.deleteDialog.open || actions?.propertiesItems != null
+		actions?.nameDialog != null || actions?.deleteDialog.open || actions?.propertiesItems != null
 	);
 	const onFolderHover = createHoverIntent(
 		data.prefetchDirectory,
@@ -172,7 +199,10 @@
 		dropTarget: drop,
 		items: data.displayItems,
 		emptyMessage: data.emptyListMessage,
+		searchActive: location.isSearchActive,
 		selectedPaths: selection.paths,
+		revealPath: location.isSearchActive || inRecent ? null : selection.revealPath,
+		onRevealed: selection.revealed,
 		isLoading: data.isFileListLoading,
 		cutPaths: files.cutPaths,
 		favoritePaths: files.favoritePaths,
@@ -193,7 +223,42 @@
 		onContextMenuAction: files.handleContextMenuAction
 	});
 
-	let shortcutsOpen = $state(false);
+	let initialQuery = $state('');
+	let paletteRequested = false;
+	function openPalette() {
+		initialQuery = '';
+		// Browsers can retain a failed import after the network returns.
+		if (!paletteRequested && !navigator.onLine && !isLocalDesktop()) {
+			panel = 'offline';
+			return;
+		}
+		sidebarOpen = false;
+		paletteRequested = true;
+		panel = 'palette';
+	}
+
+	// Capture typing before the lazy dialog takes focus, including keys the grid would act on.
+	function pendingPaletteKey(event: KeyboardEvent) {
+		if (!focused || (panel !== 'palette' && panel !== 'offline')) return;
+		if (
+			document.activeElement?.closest('dialog') ||
+			(event.key !== 'Escape' && document.activeElement?.closest('[role="alert"]'))
+		)
+			return;
+		event.preventDefault();
+		event.stopPropagation();
+		if (event.key === 'Escape') panel = null;
+		else if (
+			panel === 'palette' &&
+			!event.ctrlKey &&
+			!event.metaKey &&
+			!event.altKey &&
+			!event.isComposing
+		) {
+			if (event.key === 'Backspace') initialQuery = initialQuery.slice(0, -1);
+			else if (event.key.length === 1) initialQuery += event.key;
+		}
+	}
 	// Presses of Refresh still loading; the icon turns while any is.
 	let refreshes = $state(0);
 	async function refreshAll() {
@@ -210,6 +275,14 @@
 			detailsPanel: !settingsStore.current.detailsPanel
 		});
 	}
+	const detailsVisible = $derived(settings.detailsPanel && !paneState);
+	let detailsMounted = $state(untrack(() => settingsStore.current.detailsPanel && !paneState));
+	let detailsSlot = $state<HTMLDivElement>();
+	$effect(() => {
+		if (detailsVisible) detailsMounted = true;
+		else if (!detailsSlot?.offsetParent || matchMedia('(prefers-reduced-motion: reduce)').matches)
+			detailsMounted = false;
+	});
 	/** A path as the path bar names it: the drive's label, then the folders under it. */
 	function locationLabel(path: string): string {
 		if (!path) return data.serverName ?? rootLabel();
@@ -239,7 +312,8 @@
 				break;
 			case 'copy-path':
 				try {
-					await navigator.clipboard.writeText(place.path);
+					const { copyText } = await import('#lib/utils/clipboard.js');
+					await copyText(place.path);
 				} catch {
 					toastStore.error('The path could not be copied');
 				}
@@ -276,21 +350,21 @@
 		const root = data.roots.find((candidate) => candidate.name === path);
 		return root?.label ?? path.split('/').at(-1) ?? path;
 	}
+	const activeView = $derived(data.isAtRoot ? location.driveViewMode : location.viewMode);
 	const wheelZoom = new WheelZoom();
 	/** Ctrl+wheel over the listing zooms it instead of the page. */
 	function zoomWheel(node: HTMLElement) {
 		const wheel = (event: WheelEvent) => {
-			if (!(event.ctrlKey || event.metaKey) || data.isAtRoot) return;
+			if (!(event.ctrlKey || event.metaKey)) return;
 			event.preventDefault();
 			const steps = wheelZoom.steps(event.deltaY, event.deltaMode);
 			for (let step = 0; step < Math.abs(steps); step++)
-				settingsStore.zoom(location.viewMode, steps > 0 ? 'in' : 'out');
+				settingsStore.zoom(activeView, steps > 0 ? 'in' : 'out');
 		};
 		// Not passive, so the browser's own page zoom can be held back.
 		node.addEventListener('wheel', wheel, { passive: false });
 		return { destroy: () => node.removeEventListener('wheel', wheel) };
 	}
-	let patternOpen = $state(false);
 	// The last pattern comes back, as the desktop app keeps it for the session.
 	let lastPattern = $state('');
 
@@ -308,6 +382,7 @@
 		if (
 			editable &&
 			shortcut !== 'focus-location' &&
+			shortcut !== 'palette' &&
 			shortcut !== 'search' &&
 			shortcut !== 'shortcuts'
 		)
@@ -319,6 +394,10 @@
 			flushSync();
 		}
 		switch (shortcut) {
+			case 'palette':
+				if (event.isComposing || renameEditor) return;
+				openPalette();
+				break;
 			case 'focus-location':
 				toolbar?.focusLocation();
 				break;
@@ -327,7 +406,7 @@
 				toolbar?.focusSearch();
 				break;
 			case 'shortcuts':
-				shortcutsOpen = true;
+				panel = 'shortcuts';
 				break;
 			case 'details':
 				toggleDetails();
@@ -344,9 +423,10 @@
 				if (!data.canCreate) return;
 				void files.paste.paste();
 				break;
+			case 'new-file':
 			case 'new-folder':
 				if (!data.canCreate) return;
-				void files.handleContextMenuAction('new-folder', []);
+				void files.handleContextMenuAction(shortcut, []);
 				break;
 			case 'select-all':
 				if (!inFolder) return;
@@ -358,14 +438,13 @@
 				break;
 			case 'select-pattern':
 				if (!inFolder) return;
-				patternOpen = true;
+				panel = 'pattern';
 				break;
 			case 'zoom-in':
 			case 'zoom-out':
 			case 'zoom-reset':
-				if (!inFolder) return;
 				settingsStore.zoom(
-					location.viewMode,
+					activeView,
 					shortcut === 'zoom-in' ? 'in' : shortcut === 'zoom-out' ? 'out' : 'reset'
 				);
 				break;
@@ -380,13 +459,31 @@
 		}
 		event.preventDefault();
 	}
+	const overlayOpen = $derived(
+		(actions?.previewFile && focused) ||
+			hasOpenDialog ||
+			actions?.permanentDeleteDialog.open ||
+			actions?.openWithFile ||
+			actions?.customizeFolder ||
+			actions?.shareItem ||
+			dropQuestion ||
+			placeMenu ||
+			historyMenu ||
+			panel
+	);
 </script>
 
 {#snippet browserToolbar(
 	extraActions?: Snippet,
 	refresh: () => void = () => void refreshAll(),
 	refreshDisabled = false,
-	pageTitle: string | null = inRecent ? 'Recent' : null
+	pageTitle: string | null = inRecent
+		? 'Recent'
+		: inSharedWithMe
+			? 'Shared with me'
+			: inServerTrash
+				? 'Trash'
+				: null
 )}
 	<Toolbar
 		bind:this={toolbar}
@@ -404,14 +501,14 @@
 		onPlaceMenu={openPlaceMenu}
 		onNavigate={location.navigate}
 		onRefresh={refresh}
+		onPalette={openPalette}
 		{refreshDisabled}
 		refreshing={refreshes > 0}
 		actions={extraActions}
 		onToggleDetails={paneState ? undefined : toggleDetails}
 		detailsOpen={settings.detailsPanel}
 		onSettings={() => {
-			settingsSection = 'general';
-			settingsOpen = true;
+			panel = 'general';
 		}}
 		onToggleSidebar={() => (onToggleSidebar ? onToggleSidebar() : (sidebarOpen = !sidebarOpen))}
 		onAdd={handleAdd}
@@ -439,6 +536,7 @@
 			recent={inRecent}
 			favoritePaths={files.favoritePaths}
 			onSelectAll={() => selection.set(new Set(data.displayItems.map((item) => item.path)))}
+			onPalette={openPalette}
 			onClear={selection.clear}
 			onAction={(action, items) => files.handleContextMenuAction(action, items)}
 		/>
@@ -448,6 +546,10 @@
 {/snippet}
 
 <svelte:window
+	onkeydowncapture={pendingPaletteKey}
+	ononline={() => {
+		if (panel === 'offline') openPalette();
+	}}
 	onkeydown={(event) => {
 		hideHoverCard();
 		keydown(event);
@@ -469,6 +571,8 @@
 	class="browse-shell flex h-full min-h-0 w-full overflow-hidden bg-surface-primary"
 	onpointerdown={onFocus}
 	onfocusin={onFocus}
+	ondragenter={ensureDropHandler}
+	ondragstart={ensureDropHandler}
 	role="region"
 	aria-label="File browser pane"
 >
@@ -477,11 +581,16 @@
 			currentPath={location.path}
 			recentActive={inRecent}
 			onRecent={'openRecent' in location ? location.openRecent : undefined}
+			sharedWithMeActive={inSharedWithMe}
+			onSharedWithMe={!isLocalDesktop() && 'openSharedWithMe' in location
+				? location.openSharedWithMe
+				: undefined}
+			trashActive={inServerTrash}
+			onTrash={!isLocalDesktop() && 'openTrash' in location ? location.openTrash : undefined}
 			roots={data.roots}
 			onNavigate={location.navigate}
 			{onFolderHover}
-			onDriveHover={(drive) =>
-				drive ? hover.drive(drive.path, drive.name, drive.at) : hover.hide()}
+			onRowHover={hover.point}
 			dropTarget={drop}
 			onPlaceMenu={openPlaceMenu}
 			{renamingDrive}
@@ -519,9 +628,7 @@
 			>
 				<!-- Drag-drop overlay -->
 				{#if drop.overPath === location.path && !data.isAtRoot}
-					<div
-						class="pointer-events-none absolute inset-0 z-20 flex items-center justify-center border-2 border-dashed border-accent bg-accent/10"
-					>
+					<div class="drop-overlay">
 						<div class="rounded-lg bg-surface-primary/90 px-6 py-4 shadow-lg backdrop-blur-sm">
 							<span class="text-lg font-medium text-accent">Drop files to upload here</span>
 						</div>
@@ -534,28 +641,43 @@
 							toolbar={browserToolbar}
 							selectionCheckboxes={settings.selectionCheckboxes}
 						/>{/await}
+				{:else if inSharedWithMe}
+					{#await import('#lib/components/SharedWithMeView.svelte') then { default: SharedWithMeView }}
+						<SharedWithMeView onOpenFolder={(path) => location.navigate(path)} />
+					{:catch}
+						<LoadError label="Shared with me" inline />
+					{/await}
+				{:else if inServerTrash}
+					{#await import('#lib/components/ServerTrashView.svelte') then { default: ServerTrashView }}
+						<ServerTrashView />
+					{:catch}
+						<LoadError label="Trash" inline />
+					{/await}
 				{:else if data.isDeploymentRoot && data.deploymentError}
 					<div class="space-y-3 p-6 text-sm text-text-secondary">
 						<p>
 							{data.deploymentError}
 						</p>
-						<Button
+						<button
+							type="button"
+							class="app-button"
+							data-variant="primary"
+							data-size="md"
 							onclick={() => {
-								settingsSection = 'connections';
-								settingsOpen = true;
+								panel = 'connections';
 							}}
 						>
 							Open Connections
-						</Button>
+						</button>
 					</div>
 				{:else if data.isAtRoot}
 					<!-- The drives page loads alongside the drive list, so folder pages never download it. -->
-					{#await import('#lib/components/DrivesView.svelte') then { default: DrivesView }}
-						<DrivesView
+					{#await import('#lib/components/Overview.svelte') then { default: Overview }}
+						<Overview
 							drives={data.drives}
 							isLoading={data.isLoadingDrives}
 							viewMode={location.driveViewMode}
-							compact={settings.listZoom === 0}
+							zoom={activeView === 'grid' ? settings.gridZoom : settings.listZoom}
 							onOpen={(drive) => location.navigate(drive.name)}
 							{onFolderHover}
 						/>
@@ -563,16 +685,17 @@
 						<LoadError label="drives" inline />
 					{/await}
 				{:else if data.fileListError && data.displayItems.length === 0}
-					<div role="alert" class="flex h-full items-center justify-center gap-3 p-6 text-sm">
-						<span>{data.fileListError}</span>
+					<PaneMessage error message={data.fileListError}>
 						<button
 							type="button"
-							class="rounded border border-border-primary px-3 py-1 hover:bg-surface-secondary"
+							class="app-button"
+							data-variant="secondary"
+							data-size="sm"
 							onclick={data.reload}
 						>
 							Retry
 						</button>
-					</div>
+					</PaneMessage>
 				{:else if location.viewMode === 'grid'}
 					{#await import('#lib/components/FileGrid.svelte') then { default: FileGrid }}
 						<FileGrid
@@ -595,9 +718,23 @@
 					/>
 				{/if}
 			</div>
-			{#if settings.detailsPanel && !paneState}
-				<!-- It opens by its width, so the columns make room as it comes. -->
-				<div class="details-slot h-full shrink-0 overflow-hidden max-md:hidden">
+			<!-- It opens and closes by its width, so the columns make room as it moves. -->
+			<div
+				bind:this={detailsSlot}
+				class="details-slot h-full shrink-0 overflow-hidden max-md:hidden"
+				data-open={detailsVisible ? '' : undefined}
+				inert={!detailsVisible}
+				ontransitionend={(event) => {
+					if (
+						event.target === event.currentTarget &&
+						event.propertyName === 'width' &&
+						!detailsVisible
+					) {
+						detailsMounted = false;
+					}
+				}}
+			>
+				{#if detailsMounted}
 					{#await import('#lib/components/DetailsPanel.svelte') then { default: DetailsPanel }}
 						<DetailsPanel
 							selected={selectedItems}
@@ -611,8 +748,8 @@
 					{:catch}
 						<LoadError label="Details" inline />
 					{/await}
-				</div>
-			{/if}
+				{/if}
+			</div>
 		</div>
 
 		<!-- Status bar -->
@@ -623,14 +760,26 @@
 				itemCount={data.itemCount}
 				selectedCount={selection.count}
 				{selectedBytes}
-				viewMode={data.isAtRoot ? location.driveViewMode : location.viewMode}
+				viewMode={activeView}
 				onViewModeChange={location.setViewMode}
 			/>
 		{/if}
 	</div>
 </div>
 
-{#if (actions?.previewFile && focused) || hasOpenDialog || actions?.openWithFile || actions?.customizeFolder || actions?.shareItem || dropQuestion || placeMenu || historyMenu || shortcutsOpen || patternOpen || settingsOpen || hover.cards?.drive.state.kind === 'shown' || hover.cards?.file.state.kind === 'shown'}
+{#if panel === 'offline'}
+	<div role="alert" class="palette-offline">
+		Offline. Waiting to reconnect…
+		<button
+			class="app-button"
+			data-variant="secondary"
+			data-size="sm"
+			onclick={() => (panel = null)}
+		>
+			Cancel
+		</button>
+	</div>
+{:else if overlayOpen || hover.cards?.shown}
 	{#await import('./BrowseOverlays.svelte') then { default: BrowseOverlays }}
 		<BrowseOverlays
 			{actions}
@@ -654,15 +803,12 @@
 			onCloseDrop={() => (dropQuestion = null)}
 			onClosePlace={() => (placeMenu = null)}
 			onCloseHistory={() => (historyMenu = null)}
-			{shortcutsOpen}
-			onCloseShortcuts={() => (shortcutsOpen = false)}
-			{patternOpen}
+			bind:panel
+			{initialQuery}
+			{selectedItems}
+			{catalog}
 			{lastPattern}
 			rememberPattern={(pattern) => (lastPattern = pattern)}
-			onClosePattern={() => (patternOpen = false)}
-			{settingsOpen}
-			{settingsSection}
-			onCloseSettings={() => (settingsOpen = false)}
 		/>
 	{:catch}
 		<LoadError label="file browser controls" />
@@ -691,12 +837,17 @@
 				/>{/await}{/if}
 		{#if data.fileListError && data.displayItems.length > 0}
 			<!-- The stale list stays visible, so the failure is a notice instead of a page error. -->
-			<div
-				role="alert"
-				class="pointer-events-auto flex items-center gap-3 rounded-lg border border-border-primary bg-surface-secondary py-2 pr-2 pl-4 text-[13px] shadow-lg"
-			>
+			<div role="alert" class="refresh-failure">
 				<span class="min-w-0 flex-1 text-text-primary">{data.fileListError}</span>
-				<Button variant="secondary" size="sm" onclick={data.reload}>Retry</Button>
+				<button
+					type="button"
+					class="app-button"
+					data-variant="secondary"
+					data-size="sm"
+					onclick={data.reload}
+				>
+					Retry
+				</button>
 			</div>
 		{/if}
 		{#if uploadQueue.store?.hasUploads}
@@ -717,20 +868,19 @@
 
 <style>
 	.details-slot {
-		animation: details-open 200ms cubic-bezier(0.2, 0, 0, 1);
+		width: 0;
+		opacity: 0;
+		transition:
+			width 200ms cubic-bezier(0.2, 0, 0, 1),
+			opacity 200ms cubic-bezier(0.2, 0, 0, 1);
 	}
-	@keyframes details-open {
-		from {
-			width: 0;
-			opacity: 0;
-		}
-		to {
-			width: 260px;
-		}
+	.details-slot[data-open] {
+		width: 260px;
+		opacity: 1;
 	}
 	@media (prefers-reduced-motion: reduce) {
 		.details-slot {
-			animation: none;
+			transition: none;
 		}
 	}
 </style>

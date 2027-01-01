@@ -1,79 +1,16 @@
 //! The file manager's behaviours, driven through the rendered workspace on a
 //! temporary folder: clicks, keys and the files they change.
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use gpui::{Entity, Modifiers, MouseButton, TestAppContext, VisualTestContext};
 
-use super::parity_test::{click, TestConfig};
+use super::parity_test::click;
+pub(super) use super::parity_test::{names, open, open_on, settle, Fixture};
 use super::*;
-
-pub(super) struct Fixture {
-    pub root: PathBuf,
-    _config: TestConfig,
-}
-
-impl Drop for Fixture {
-    fn drop(&mut self) {
-        // Read-only folders made by a test must be writable again to be removed.
-        let _ = std::process::Command::new("chmod").arg("-R").arg("u+rwx").arg(&self.root).status();
-        let _ = fs::remove_dir_all(&self.root);
-    }
-}
-
-/// A workspace on a fresh folder holding `files` (names ending in `/` are folders),
-/// opened at its root.
-pub(super) fn open<'a>(cx: &'a mut TestAppContext, files: &[&str]) -> (Entity<Workspace>, &'a mut VisualTestContext, Fixture) {
-    let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
-    let root = std::env::temp_dir().join(format!("boxbox-features-{}-{stamp}", std::process::id()));
-    let config = TestConfig::new(root.with_extension("config"));
-    for file in files {
-        let path = root.join(file);
-        if file.ends_with('/') {
-            fs::create_dir_all(&path).unwrap();
-        } else {
-            fs::create_dir_all(path.parent().unwrap()).unwrap();
-            fs::write(&path, file.as_bytes()).unwrap();
-        }
-    }
-    fs::create_dir_all(&root).unwrap();
-    let api = Api::local_with_root(root.clone()).unwrap();
-    cx.update(bind_keys);
-    cx.update(crate::components::text_field_bind_keys);
-    // These run on the real filesystem and system services, whose threads wake the app.
-    cx.executor().allow_parking();
-    let (window_root, cx) = cx.add_window_view(|window, cx| {
-        let workspace = cx.new(|cx| Workspace::new(startup::Startup::deferred(api, "home"), Fonts { sans: "sans-serif".into(), mono: "monospace".into() }, window, cx));
-        crate::root::Root::new(workspace)
-    });
-    let view = window_root.read_with(cx, |window_root, _| window_root.workspace());
-    cx.update(|_, app| {
-        view.update(app, |workspace, cx| {
-            workspace.preferences = Preferences { default_sort: crate::sort::SortField::Name, default_sort_direction: crate::sort::SortDir::Asc, ..Preferences::default() };
-            // The settings file is shared by every test in the process: what another
-            // test saved must not reach the panes.
-            workspace.apply_preferences(cx);
-            workspace.choose_sort(PaneTarget(0), Sort { field: crate::sort::SortField::Name, dir: crate::sort::SortDir::Asc }, cx);
-        })
-    });
-    // Focus events reach their listeners only in an active window.
-    cx.update(|window, _| window.activate_window());
-    cx.run_until_parked();
-    (view, cx, Fixture { root, _config: config })
-}
-
-/// Draws a frame, which is when focus changes reach their listeners, then waits.
-pub(super) fn settle(cx: &mut VisualTestContext) {
-    cx.simulate_mouse_move(gpui::point(gpui::px(1.), gpui::px(1.)), None, Modifiers::default());
-    cx.run_until_parked();
-}
 
 pub(super) fn notices(view: &Entity<Workspace>, cx: &mut VisualTestContext) -> Vec<String> {
     view.read_with(cx, |workspace, _| workspace.notices.visible().iter().map(|notice| notice.message.clone()).collect())
-}
-
-pub(super) fn names(view: &Entity<Workspace>, cx: &mut VisualTestContext) -> Vec<String> {
-    view.read_with(cx, |workspace, _| workspace.pane().items.iter().map(|item| item.name.clone()).collect())
 }
 
 fn set_mode(path: &Path, mode: u32) {
@@ -284,7 +221,7 @@ pub(super) fn drag(cx: &mut VisualTestContext, from: &'static str, to: &'static 
 
 #[gpui::test]
 fn servers_drives_sit_beside_this_computers(cx: &mut TestAppContext) {
-    use crate::settings_state::SavedConnection;
+    use crate::settings_state::ServerConnection;
     use servers::ServerState;
     let (view, cx, _fixture) = open(cx, &["a.txt"]);
     let server = Arc::new(Api::new("http://nas:8080", None));
@@ -300,8 +237,8 @@ fn servers_drives_sit_beside_this_computers(cx: &mut TestAppContext) {
         read_only: false,
     };
     view.update(cx, |workspace, _| {
-        workspace.desktop_settings.connections.push(SavedConnection { id: "nas".into(), name: "nas".into(), url: "http://nas:8080".into() });
-        workspace.desktop_settings.connections.push(SavedConnection { id: "office".into(), name: "office".into(), url: "http://office:8080".into() });
+        workspace.desktop_settings.connections.push(ServerConnection { id: "nas".into(), name: "nas".into(), url: "http://nas:8080".into() });
+        workspace.desktop_settings.connections.push(ServerConnection { id: "office".into(), name: "office".into(), url: "http://office:8080".into() });
         workspace.servers.set("nas", ServerState::Ready { api: server.clone(), drives: vec![drive("media"), drive("backups")] });
         workspace.servers.set("office", ServerState::Offline("cannot reach BoxBox server".into()));
     });
@@ -335,10 +272,10 @@ fn server_drive(name: &str) -> crate::api::DriveStats {
 
 #[gpui::test]
 fn remembered_server_drives_hold_their_places_until_the_server_answers(cx: &mut TestAppContext) {
-    use crate::settings_state::SavedConnection;
+    use crate::settings_state::ServerConnection;
     use servers::ServerState;
     let (view, cx, _fixture) = open(cx, &["a.txt"]);
-    let pico = SavedConnection { id: "pico".into(), name: "pico".into(), url: "http://127.0.0.1:9".into() };
+    let pico = ServerConnection { id: "pico".into(), name: "pico".into(), url: "http://127.0.0.1:9".into() };
     view.update(cx, |workspace, cx| {
         workspace.desktop_settings.connections.push(pico.clone());
         // What the last run saw, as the start-up thread reads it back.
@@ -433,7 +370,7 @@ fn stats_server(bodies: Vec<String>) -> (String, Arc<std::sync::atomic::AtomicUs
 
 #[gpui::test]
 fn refresh_on_the_overview_lists_a_servers_drives_again(cx: &mut TestAppContext) {
-    use crate::settings_state::SavedConnection;
+    use crate::settings_state::ServerConnection;
     use servers::ServerState;
     let (view, cx, _fixture) = open(cx, &["a.txt"]);
     let drive = |name: &str, free: u64| format!(r#"{{"name":"{name}","totalBytes":100,"freeBytes":{free},"usedBytes":{},"usedPct":{}}}"#, 100 - free, 100 - free);
@@ -441,7 +378,7 @@ fn refresh_on_the_overview_lists_a_servers_drives_again(cx: &mut TestAppContext)
     let (url, hits) = stats_server(vec![listed.clone(), listed.clone(), listed]);
     let server = Arc::new(Api::new(&url, None));
     view.update(cx, |workspace, cx| {
-        workspace.desktop_settings.connections.push(SavedConnection { id: "nas".into(), name: "nas".into(), url: url.clone() });
+        workspace.desktop_settings.connections.push(ServerConnection { id: "nas".into(), name: "nas".into(), url: url.clone() });
         workspace.servers.set("nas", ServerState::Ready { api: server.clone(), drives: vec![server_drive("media")] });
         workspace.navigate(String::new(), cx);
     });
@@ -514,10 +451,10 @@ fn refresh_waits_on_everything_it_started(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn leaving_a_server_closes_its_tabs_even_after_it_went_offline(cx: &mut TestAppContext) {
-    use crate::settings_state::SavedConnection;
+    use crate::settings_state::ServerConnection;
     use servers::ServerState;
     let (view, cx, _fixture) = open(cx, &["a.txt"]);
-    let nas = SavedConnection { id: "nas".into(), name: "nas".into(), url: "http://127.0.0.1:9/".into() };
+    let nas = ServerConnection { id: "nas".into(), name: "nas".into(), url: "http://127.0.0.1:9/".into() };
     // The tab holds the `Api` it opened with; the state lost it when a refresh failed.
     let server = Arc::new(Api::new("http://127.0.0.1:9", None));
     view.update(cx, |workspace, cx| {
@@ -925,6 +862,7 @@ fn item_menus_link_compress_open_tabs_and_send(cx: &mut TestAppContext) {
     click(cx, "row-0-0");
     cx.simulate_keystrokes("shift-down");
     menu_on(cx, "row-0-1");
+    assert_eq!(cx.debug_bounds("context-new-tab").unwrap().size.height, gpui::px(24.));
     click(cx, "context-new-tab");
     view.read_with(cx, |workspace, _| {
         assert_eq!(workspace.tabs.len(), 3);
@@ -957,7 +895,8 @@ fn item_menus_link_compress_open_tabs_and_send(cx: &mut TestAppContext) {
     let send = cx.debug_bounds("send-to").unwrap().center();
     cx.simulate_mouse_move(send, None, Modifiers::default());
     click(cx, "send-to-0");
-    cx.run_until_parked();
+    // The copy runs on its own thread.
+    wait_for_transfers(&view, cx);
     assert!(fixture.root.join("Desktop/y.txt").is_file() && fixture.root.join("y.txt").is_file());
 }
 
@@ -1158,6 +1097,40 @@ fn a_folder_keeps_the_sort_picked_in_it(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn settings_previews_groups_and_accent_follow_saved_preferences(cx: &mut TestAppContext) {
+    let (view, cx, _fixture) = open(cx, &["note.txt"]);
+    cx.simulate_keystrokes("ctrl-,");
+    click(cx, "setting-view-grid");
+    settle(cx);
+    assert_eq!(Preferences::load().default_view, ViewMode::Grid);
+    click(cx, "setting-view-list");
+    click(cx, "general-interaction");
+    let before = view.read_with(cx, |workspace, _| workspace.preferences.hover_details);
+    click(cx, "setting-hover-details");
+    settle(cx);
+    assert_eq!(Preferences::load().hover_details, !before);
+    click(cx, "setting-hover-details");
+    click(cx, "settings-links");
+    assert!(cx.debug_bounds("shares-create").is_none(), "local folders cannot host links");
+    click(cx, "settings-appearance");
+    click(cx, "accent-Mint");
+    click(cx, "accent-color-input");
+    cx.simulate_keystrokes("ctrl-a 1 2 escape");
+    view.read_with(cx, |workspace, _| assert!(!workspace.settings_open));
+    settle(cx);
+    assert_eq!(DesktopSettings::load().custom_accent, Some(0x44cc99));
+    assert_eq!(Preferences::load().default_view, ViewMode::List);
+    cx.simulate_keystrokes("ctrl-,");
+    assert!(cx.debug_bounds("setting-extensions").is_some());
+    click(cx, "settings-appearance");
+    view.read_with(cx, |workspace, cx| assert_eq!(workspace.accent_field.read(cx).text(), "#44cc99"));
+    click(cx, "accent-default");
+    settle(cx);
+    assert_eq!(DesktopSettings::load().custom_accent, None);
+    view.read_with(cx, |workspace, cx| assert!(workspace.accent_field.read(cx).text().is_empty()));
+}
+
+#[gpui::test]
 fn grid_sort_follows_the_per_folder_toggle(cx: &mut TestAppContext) {
     let (view, cx, fixture) = open(cx, &["a.txt", "b.pdf", "c.txt", "d.pdf", "docs/e.txt", "docs/f.pdf"]);
     click(cx, "view-grid");
@@ -1171,6 +1144,7 @@ fn grid_sort_follows_the_per_folder_toggle(cx: &mut TestAppContext) {
     assert_eq!(names(&view, cx), ["docs", "a.txt", "c.txt", "b.pdf", "d.pdf"]);
 
     cx.simulate_keystrokes("ctrl-,");
+    click(cx, "general-folders");
     click(cx, "setting-sort-per-folder");
     click(cx, "close-settings");
     settle(cx);
@@ -1189,6 +1163,7 @@ fn grid_sort_follows_the_per_folder_toggle(cx: &mut TestAppContext) {
     settle(cx);
     assert_eq!(names(&view, cx), ["docs", "b.pdf", "d.pdf", "a.txt", "c.txt"]);
     cx.simulate_keystrokes("ctrl-,");
+    click(cx, "general-folders");
     click(cx, "setting-sort-per-folder");
     click(cx, "close-settings");
     settle(cx);
@@ -1280,7 +1255,7 @@ fn a_paste_asks_about_a_taken_name(cx: &mut TestAppContext) {
     let asked = |view: &Entity<Workspace>, cx: &mut VisualTestContext| {
         for _ in 0..300 {
             cx.run_until_parked();
-            if view.read_with(cx, |workspace, _| workspace.transfer_question.is_some()) {
+            if view.read_with(cx, |workspace, _| !workspace.questions.is_empty()) {
                 return;
             }
             std::thread::sleep(std::time::Duration::from_millis(10));
@@ -1289,7 +1264,7 @@ fn a_paste_asks_about_a_taken_name(cx: &mut TestAppContext) {
     };
     asked(&view, cx);
     view.read_with(cx, |workspace, _| {
-        let pending = workspace.transfer_question.as_ref().unwrap();
+        let pending = workspace.transfer_question().unwrap();
         assert!(matches!(&pending.question, crate::transfer::Question::Conflict { name, .. } if name == "a.txt"));
         assert!(pending.more, "a second item follows, so Apply to all is offered");
     });
@@ -2025,4 +2000,47 @@ fn quick_look_text_reads_in_the_editor_and_gives_the_keyboard_back(cx: &mut Test
     cx.simulate_keystrokes("escape");
     cx.run_until_parked();
     assert!(view.read_with(cx, |workspace, _| workspace.quick_look.is_none()));
+}
+
+#[gpui::test]
+fn compact_name_commands_switch_restore_drafts_and_rename(cx: &mut TestAppContext) {
+    let (view, cx, fixture) = open(cx, &["a.txt", "b.txt"]);
+    click(cx, "row-0-0");
+    cx.simulate_keystrokes("ctrl-shift-n d r a f t");
+    settle(cx);
+    let height = cx.debug_bounds("modal-panel").unwrap().size.height;
+    assert!(height < gpui::px(120.), "no separate action row");
+    click(cx, "name-command");
+    cx.simulate_keystrokes("r e escape");
+    view.read_with(cx, |workspace, app| assert_eq!(workspace.dialog_field.read(app).text(), "draft"));
+    cx.simulate_keystrokes("ctrl-k r e n enter c enter");
+    settle(cx);
+    assert!(fixture.root.join("c.txt").is_file());
+    cx.simulate_keystrokes("ctrl-z");
+    settle(cx);
+    assert!(fixture.root.join("a.txt").is_file());
+    cx.simulate_keystrokes("ctrl-shift-n ctrl-k down enter x enter");
+    settle(cx);
+    assert!(fixture.root.join("x.txt").is_file());
+}
+
+#[gpui::test]
+fn overview_zooms_the_current_view(cx: &mut TestAppContext) {
+    let (view, cx, _fixture) = open(cx, &["a.txt"]);
+    view.update(cx, |workspace, cx| {
+        workspace.navigate(String::new(), cx);
+        workspace.pane_mut().set_view_mode(ViewMode::Grid);
+    });
+    settle(cx);
+    cx.simulate_keystrokes("ctrl-=");
+    view.read_with(cx, |workspace, _| assert_eq!(workspace.preferences.grid_zoom, 2));
+    view.update(cx, |workspace, cx| {
+        workspace.pane_mut().set_view_mode(ViewMode::List);
+        cx.notify();
+    });
+    settle(cx);
+    cx.simulate_keystrokes("ctrl-=");
+    view.read_with(cx, |workspace, _| assert_eq!(workspace.preferences.list_zoom, 2));
+    cx.simulate_keystrokes("ctrl-0");
+    view.read_with(cx, |workspace, _| assert_eq!(workspace.preferences.list_zoom, 1));
 }

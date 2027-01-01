@@ -7,9 +7,12 @@ import { isNativePath, supportsServerTransfer } from '#lib/api/desktop.js';
 import type { ContextMenuItem } from '#lib/components/ui/ContextMenu.svelte';
 import type { FileInfo } from '#lib/api/files.js';
 import { templateAction, type Template } from '#lib/browse/templates.js';
+import { hiddenChange } from '#lib/browse/hiddenChange.js';
 import {
 	CircleCheck,
 	Copy,
+	Eye,
+	EyeOff,
 	Scissors,
 	ClipboardPaste,
 	FilePlus,
@@ -44,6 +47,8 @@ export type FileContextAction =
 	| 'pin'
 	| 'unpin'
 	| 'rename'
+	| 'hide'
+	| 'unhide'
 	| 'delete'
 	| 'download'
 	| 'share'
@@ -121,6 +126,7 @@ export function getFileContextMenuItems(options: FileContextMenuOptions): Contex
 	const singleItem = items.length === 1;
 	const singleFolder = !hasMultiple && items[0]?.isDir ? items[0] : null;
 	const isFavorite = singleFolder ? favoritePaths.has(singleFolder.path) : false;
+	const hidden = hiddenChange(items);
 	const createItems: ContextMenuItem[] =
 		includeCreateActions && !recent
 			? [
@@ -205,6 +211,13 @@ export function getFileContextMenuItems(options: FileContextMenuOptions): Contex
 			icon: Pencil,
 			shortcut: 'F2',
 			disabled: readOnly || hasMultiple
+		},
+		// Unhide is greyed out for a dot name, which only a rename shows again.
+		{
+			id: hidden.kind,
+			label: hidden.kind === 'hide' ? 'Hide' : 'Unhide',
+			icon: hidden.kind === 'hide' ? EyeOff : Eye,
+			disabled: readOnly || hidden.items.length === 0
 		},
 		{
 			id: 'delete',

@@ -1,14 +1,15 @@
-//! Loads only the Vulkan driver of the GPU the compositor draws with, on Wayland.
+//! Loads only the Vulkan driver(s) for GPUs actually present on this Linux machine.
 //!
-//! GPUI picks the compositor's GPU itself, from the `linux-dmabuf` feedback,
+//! On Wayland, GPUI picks the compositor's GPU from `linux-dmabuf` feedback,
 //! but the Vulkan loader still starts every installed driver to list them.
 //! Starting NVIDIA's took 58 ms of a 134 ms launch on a laptop drawing with its
 //! AMD GPU, and can wake a sleeping discrete GPU. This asks the compositor for
-//! its GPU first and has the loader start only that one's driver.
+//! its GPU first and keeps lavapipe available for software fallback.
 //!
-//! GPUI loads the Vulkan libraries on the UI thread after building its font list.
-//! Loading them first on another thread, while that list is built, took 10 ms off
-//! a 64 ms launch; GPUI then finds them loaded.
+//! On X11 or Wayland compositors without `linux-dmabuf` feedback, scanning
+//! `/sys/class/drm/renderD*` avoids loading drivers for hardware that is not
+//! installed (or loading hardware ICDs at all on software-only VMs). Any
+//! unrecognized DRM render driver disables filtering so fallbacks stay intact.
 
 use anyhow::{bail, Context as _, Result};
 use wayland_client::globals::{registry_queue_init, GlobalListContents};
@@ -93,6 +94,8 @@ fn vulkan_drivers(kernel_driver: &str) -> &'static [&'static str] {
         "i915" | "xe" => &["intel"],
         "nvidia" => &["nvidia"],
         "nouveau" => &["nouveau"],
+        "virtio-pci" | "virtio_gpu" => &["virtio"],
+        "asahi" => &["asahi"],
         _ => &[],
     }
 }
@@ -121,60 +124,70 @@ fn is_driver_of(manifest: &std::path::Path, fragments: &[&str]) -> bool {
     fragments.iter().any(|fragment| manifest_name(manifest).contains(fragment))
 }
 
-/// The `VK_LOADER_DRIVERS_SELECT` globs for the drawing GPU, when one of its
-/// drivers is installed. Without a match nothing is filtered, or GPUI would have
-/// no driver at all.
-fn driver_select(kernel_driver: &str, manifests: &[std::path::PathBuf]) -> Option<String> {
-    let fragments = vulkan_drivers(kernel_driver);
-    let installed = manifests.iter().any(|manifest| is_driver_of(manifest, fragments));
-    installed.then(|| fragments.iter().map(|fragment| format!("*{fragment}*")).collect::<Vec<_>>().join(","))
-}
-
-/// Returns the driver libraries the loader will start.
-fn load_only_drivers_for(sysfs: &std::path::Path) -> Vec<std::path::PathBuf> {
-    if DRIVER_CHOICES.iter().any(|name| std::env::var_os(name).is_some()) {
-        return Vec::new();
-    }
-    let Some(kernel_driver) = std::fs::read_link(sysfs.join("driver")).ok().and_then(|link| Some(link.file_name()?.to_str()?.to_string())) else {
-        return Vec::new();
-    };
-    let manifests = installed_manifests();
-    let Some(select) = driver_select(&kernel_driver, &manifests) else { return Vec::new() };
-    log::info!("Loading only the {kernel_driver} Vulkan drivers ({select})");
-    std::env::set_var("VK_LOADER_DRIVERS_SELECT", select);
-    let fragments = vulkan_drivers(&kernel_driver);
-    manifests.iter().filter(|manifest| is_driver_of(manifest, fragments)).filter_map(|manifest| driver_library(manifest)).collect()
-}
-
-/// The `ICD.library_path` of a driver manifest, resolved as the loader does: a
-/// relative path with a slash is relative to the manifest, a bare name is searched for.
-fn driver_library(manifest: &std::path::Path) -> Option<std::path::PathBuf> {
-    let text = std::fs::read_to_string(manifest).ok()?;
-    let json: serde_json::Value = serde_json::from_str(&text).ok()?;
-    let library = std::path::Path::new(json.get("ICD")?.get("library_path")?.as_str()?);
-    Some(match library.is_relative() && library.components().count() > 1 {
-        true => manifest.parent()?.join(library),
-        false => library.to_path_buf(),
-    })
-}
-
-/// Loads the Vulkan loader and `drivers` on a thread, ahead of GPUI. Call it after
-/// starting other threads: `dlopen` holds a lock that creating a thread waits for.
-pub fn preload(drivers: Vec<std::path::PathBuf>) {
-    use std::os::unix::ffi::OsStrExt as _;
-    let spawned = std::thread::Builder::new().name("vulkan preload".into()).spawn(move || {
-        let _span = crate::profile::span("vulkan preload");
-        let libraries = std::iter::once(std::ffi::OsStr::new("libvulkan.so.1").as_bytes().to_vec())
-            .chain(drivers.iter().map(|driver| driver.as_os_str().as_bytes().to_vec()));
-        for library in libraries.filter_map(|bytes| std::ffi::CString::new(bytes).ok()) {
-            // The handle is never closed: GPUI keeps the same libraries loaded for good.
-            // SAFETY: the name is NUL-terminated; lazy local binding is what the loader uses.
-            unsafe { libc::dlopen(library.as_ptr(), libc::RTLD_LAZY | libc::RTLD_LOCAL) };
+/// Both loader filters must allow lavapipe if hardware initialization fails.
+/// Leave discovery alone if we cannot account for every selected GPU.
+fn driver_filter(drivers: &[String], manifests: &[std::path::PathBuf]) -> Option<(std::ffi::OsString, String)> {
+    let mut fragments = Vec::new();
+    for driver in drivers {
+        let candidates = vulkan_drivers(driver);
+        if !manifests.iter().any(|path| is_driver_of(path, candidates)) {
+            return None;
         }
-    });
-    if let Err(error) = spawned {
-        log::debug!("Could not preload Vulkan: {error}");
+        for &fragment in candidates {
+            if !fragments.contains(&fragment) {
+                fragments.push(fragment);
+            }
+        }
     }
+    fragments.push("lvp");
+    let paths: Vec<_> = manifests.iter().filter(|path| is_driver_of(path, &fragments)).collect();
+    if paths.is_empty() {
+        return None;
+    }
+    let files = std::env::join_paths(&paths).ok()?;
+    let select = fragments.into_iter()
+        .filter(|fragment| paths.iter().any(|path| is_driver_of(path, &[*fragment])))
+        .map(|fragment| format!("*{fragment}*"))
+        .collect::<Vec<_>>().join(",");
+    Some((files, select))
+}
+
+fn load_drivers(drivers: &[String]) -> bool {
+    let Some((files, select)) = driver_filter(drivers, &installed_manifests()) else { return false };
+    log::info!("Loading Vulkan drivers matching {select}");
+    std::env::set_var("VK_DRIVER_FILES", files);
+    std::env::set_var("VK_LOADER_DRIVERS_SELECT", select);
+    true
+}
+
+/// Kernel GPU driver names for every `/sys/class/drm/renderD*` node (plus
+/// proprietary NVIDIA when `/dev/nvidiactl` or `/sys/module/nvidia` is present).
+fn present_drm_drivers() -> Vec<String> {
+    let mut drivers = Vec::new();
+    if let Ok(entries) = std::fs::read_dir("/sys/class/drm") {
+        for entry in entries.flatten() {
+            let name = entry.file_name();
+            let Some(name) = name.to_str() else { continue };
+            if !name.starts_with("renderD") {
+                continue;
+            }
+            if let Some(driver) = std::fs::read_link(entry.path().join("device/driver"))
+                .ok()
+                .and_then(|link| Some(link.file_name()?.to_str()?.to_string()))
+            {
+                if !drivers.contains(&driver) {
+                    drivers.push(driver);
+                }
+            }
+        }
+    }
+    if (std::path::Path::new("/dev/nvidiactl").exists()
+        || std::path::Path::new("/sys/module/nvidia").exists())
+        && !drivers.iter().any(|driver| driver == "nvidia")
+    {
+        drivers.push("nvidia".to_string());
+    }
+    drivers
 }
 
 fn parse_id(text: &str) -> Result<u32> {
@@ -186,29 +199,34 @@ fn parse_id(text: &str) -> Result<u32> {
 }
 
 /// Call before GPUI starts and before any thread does. A GPU the user chose stays
-/// chosen. Returns the Vulkan driver libraries to `preload`, when known.
-pub fn follow_compositor() -> Vec<std::path::PathBuf> {
-    if std::env::var_os(OVERRIDE).is_some() || std::env::var_os("WAYLAND_DISPLAY").is_none_or(|display| display.is_empty()) {
-        return Vec::new();
+/// chosen.
+pub fn follow_compositor() {
+    if std::env::var_os(OVERRIDE).is_some() || DRIVER_CHOICES.iter().any(|name| std::env::var_os(name).is_some()) {
+        return;
     }
-    let found = compositor_device().and_then(|device| device.map(|device| {
-        let sysfs = sysfs_device(device);
-        pci_device_id(&sysfs).map(|id| (sysfs, id))
-    }).transpose());
-    match found {
-        Ok(Some((sysfs, id))) => {
-            log::info!("The compositor draws with PCI device {id:04x}; loading only its Vulkan driver");
-            load_only_drivers_for(&sysfs)
-        }
-        Ok(None) => {
-            log::info!("The compositor does not name its GPU; GPUI picks one");
-            Vec::new()
-        }
-        Err(error) => {
-            log::warn!("Could not find the compositor's GPU: {error:#}");
-            Vec::new()
+    if std::env::var_os("WAYLAND_DISPLAY").is_some_and(|display| !display.is_empty()) {
+        let found = compositor_device().and_then(|device| device.map(|device| {
+            let sysfs = sysfs_device(device);
+            pci_device_id(&sysfs).map(|id| (sysfs, id))
+        }).transpose());
+        match found {
+            Ok(Some((sysfs, id))) => {
+                log::info!("The compositor draws with PCI device {id:04x}; loading only its Vulkan driver and any software fallback");
+                let driver = std::fs::read_link(sysfs.join("driver")).ok()
+                    .and_then(|link| Some(link.file_name()?.to_str()?.to_owned()));
+                if driver.is_some_and(|driver| load_drivers(&[driver])) {
+                    return;
+                }
+            }
+            Ok(None) => {
+                log::info!("The compositor does not name its GPU; filtering by present DRM drivers");
+            }
+            Err(error) => {
+                log::warn!("Could not find the compositor's GPU: {error:#}");
+            }
         }
     }
+    load_drivers(&present_drm_drivers());
 }
 
 #[cfg(test)]
@@ -224,30 +242,50 @@ mod tests {
     }
 
     #[test]
-    fn only_the_drawing_gpus_drivers_load_and_only_when_installed() {
-        let manifests = ["/usr/share/vulkan/icd.d/nvidia_icd.json".into(), "/usr/share/vulkan/icd.d/radeon_icd.json".into()];
-        assert_eq!(driver_select("amdgpu", &manifests).as_deref(), Some("*radeon*,*amd*"));
-        assert_eq!(driver_select("nvidia", &manifests).as_deref(), Some("*nvidia*"));
-        // Filtering to a driver that is not installed would leave none.
-        assert_eq!(driver_select("i915", &manifests), None);
-        assert_eq!(driver_select("virtio_gpu", &manifests), None);
+    fn compositor_filter_keeps_software_fallback_in_both_loader_variables() {
+        let manifests = ["nvidia_icd.json".into(), "radeon_icd.json".into(), "lvp_icd.json".into()];
+        let (files, select) = driver_filter(&["amdgpu".into()], &manifests).unwrap();
+        assert_eq!(files, "radeon_icd.json:lvp_icd.json");
+        assert_eq!(select, "*radeon*,*lvp*");
+        assert_eq!(driver_filter(&["i915".into()], &manifests), None);
+        assert_eq!(driver_filter(&[], &[]), None);
     }
 
     #[test]
-    fn driver_libraries_resolve_as_the_loader_does() {
-        let directory = std::env::temp_dir().join(format!("boxbox-icd-{}", std::process::id()));
-        std::fs::create_dir_all(&directory).unwrap();
-        let manifest = directory.join("radeon_icd.json");
-        for (library, expected) in [
-            ("libvulkan_radeon.so", std::path::PathBuf::from("libvulkan_radeon.so")),
-            ("/usr/lib/libvulkan_radeon.so", "/usr/lib/libvulkan_radeon.so".into()),
-            ("lib/libvulkan_radeon.so", directory.join("lib/libvulkan_radeon.so")),
-        ] {
-            std::fs::write(&manifest, format!(r#"{{"ICD": {{"library_path": "{library}"}}}}"#)).unwrap();
-            assert_eq!(driver_library(&manifest), Some(expected));
-        }
-        std::fs::write(&manifest, "not json").unwrap();
-        assert_eq!(driver_library(&manifest), None);
-        std::fs::remove_dir_all(&directory).unwrap();
+    fn system_driver_filter_selects_present_gpus_or_lvp_and_preserves_unknown() {
+        let system_driver_select = |drivers: &[String], manifests: &[std::path::PathBuf]| {
+            driver_filter(drivers, manifests).map(|(_, select)| select)
+        };
+        let manifests = [
+            "/usr/share/vulkan/icd.d/radeon_icd.json".into(),
+            "/usr/share/vulkan/icd.d/intel_icd.json".into(),
+            "/usr/share/vulkan/icd.d/nvidia_icd.json".into(),
+            "/usr/share/vulkan/icd.d/virtio_icd.json".into(),
+            "/usr/share/vulkan/icd.d/lvp_icd.json".into(),
+        ];
+        assert_eq!(system_driver_select(&[], &manifests).as_deref(), Some("*lvp*"));
+        assert_eq!(
+            system_driver_select(&["amdgpu".into()], &manifests).as_deref(),
+            Some("*radeon*,*lvp*"),
+        );
+        assert_eq!(
+            system_driver_select(&["virtio-pci".into()], &manifests).as_deref(),
+            Some("*virtio*,*lvp*"),
+        );
+        assert_eq!(
+            system_driver_select(&["i915".into(), "nvidia".into()], &manifests).as_deref(),
+            Some("*intel*,*nvidia*,*lvp*"),
+        );
+        // Without lavapipe installed, keep only the present hardware driver.
+        let hw_only = ["/usr/share/vulkan/icd.d/radeon_icd.json".into()];
+        assert_eq!(
+            system_driver_select(&["amdgpu".into()], &hw_only).as_deref(),
+            Some("*radeon*"),
+        );
+        // A present hardware driver with no installed manifest disables filtering.
+        assert_eq!(system_driver_select(&["i915".into()], &hw_only), None);
+        // Any unrecognized hardware driver disables filtering.
+        assert_eq!(system_driver_select(&["panfrost".into()], &manifests), None);
+        assert_eq!(system_driver_select(&["amdgpu".into(), "panfrost".into()], &manifests), None);
     }
 }

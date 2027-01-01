@@ -70,7 +70,13 @@ func TestRecentFilesKeepEachAccountsNewestExistingFiles(t *testing.T) {
 	if got, want := recentPaths(t, recent, "bob"), []string{"media/docs/c.txt"}; !slices.Equal(got, want) {
 		t.Fatalf("bob = %v, want %v", got, want)
 	}
+	if err := fs.WriteFile("/srv/media/docs/.hidden", []byte("b.txt\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
 	files, _ := recent.List(ctx, "alice")
+	if len(files) != 2 || files[0].Hidden || !files[1].Hidden {
+		t.Fatalf("recent files should stay visible with the current hidden marks: %+v", files)
+	}
 	if files[0].Name != "a.txt" || files[0].IsDir || files[0].Size != 5 || !files[0].UsedAt.After(files[1].UsedAt) {
 		t.Fatalf("entry = %+v, want a.txt described and used after b.txt", files[0])
 	}

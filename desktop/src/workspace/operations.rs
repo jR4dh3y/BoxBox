@@ -10,6 +10,7 @@ use gpui::Focusable as _;
 use gpui::{Context, Window};
 
 use crate::os_clipboard;
+use super::name_prompt::{NameCommand, Picker};
 use super::confirm::Confirm;
 use super::undo::Undo;
 use crate::api::{Api, FileInfo};
@@ -80,8 +81,21 @@ pub(crate) struct OperationDialog {
 pub(crate) enum DialogKind {
     New { parent: String, folder: bool },
     SelectPattern,
+    Rename(Box<FileInfo>),
+    Picker(Picker),
     /// The name shown for a drive; `own` is the drive's own name.
     RenameDrive { key: super::drive_names::DriveKey, own: String },
+}
+
+impl DialogKind {
+    pub(crate) fn name_command(&self) -> Option<NameCommand> {
+        match self {
+            Self::New { folder: true, .. } => Some(NameCommand::Folder),
+            Self::New { folder: false, .. } => Some(NameCommand::File),
+            Self::Rename(_) => Some(NameCommand::Rename),
+            _ => None,
+        }
+    }
 }
 
 impl OperationDialog {
@@ -90,6 +104,8 @@ impl OperationDialog {
             DialogKind::New { folder: true, .. } => "New folder",
             DialogKind::New { folder: false, .. } => "New file",
             DialogKind::SelectPattern => "Select by Pattern",
+            DialogKind::Rename(_) => "Rename",
+            DialogKind::Picker(_) => "Search commands",
             DialogKind::RenameDrive { .. } => "Rename Drive",
         }
     }
@@ -98,7 +114,8 @@ impl OperationDialog {
         match self.kind {
             DialogKind::New { .. } => "Create",
             DialogKind::SelectPattern => "Select",
-            DialogKind::RenameDrive { .. } => "Rename",
+            DialogKind::RenameDrive { .. } | DialogKind::Rename(_) => "Rename",
+            DialogKind::Picker(_) => "Choose",
         }
     }
 }
@@ -216,6 +233,18 @@ impl Workspace {
         false
     }
 
+    /// Whether files can be pasted or dropped into the pane's folder: one
+    /// that can be changed, or a folder of Google Drive, where nothing
+    /// changes in place but copies come in, once the person allows it.
+    pub(crate) fn takes_copies(&self, target: PaneTarget) -> bool {
+        let Some(pane) = self.pane_by_id(target.0) else { return false };
+        let can = pane.api.capabilities();
+        match can.writable {
+            true => !self.read_only(target),
+            false => can.takes_copies() && !pane.is_at_root(),
+        }
+    }
+
     fn operation_target(&self, target: PaneTarget) -> Option<(&Pane, Arc<Api>, String)> {
         self.pane_by_id(target.0)
             .map(|pane| (pane, pane.api.clone(), pane.path.clone()))
@@ -284,6 +313,8 @@ impl Workspace {
                 let end = super::names::basename_end(&text, *folder);
                 (text, 0..end)
             }
+            DialogKind::Rename(item) => (item.name.clone(), 0..super::names::basename_end(&item.name, item.is_dir)),
+            DialogKind::Picker(_) => return,
             DialogKind::SelectPattern => {
                 let text = self.last_pattern.clone();
                 let end = text.len();
@@ -305,6 +336,9 @@ impl Workspace {
 
     /// Enter and Escape in the dialog's name field.
     pub(crate) fn on_dialog_field(&mut self, event: &InputEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if self.picker_input(event, window, cx) {
+            return;
+        }
         match event {
             InputEvent::Submit => {
                 self.submit_operation_dialog(cx);
@@ -313,7 +347,10 @@ impl Workspace {
                 }
             }
             InputEvent::Cancel => self.close_dialog(window, cx),
-            InputEvent::Changed => {}
+            InputEvent::Changed => {
+                self.dialog_error = None;
+                cx.notify();
+            }
         }
     }
 
@@ -378,6 +415,9 @@ impl Workspace {
         let Some(dialog) = self.operation_dialog.take() else {
             return;
         };
+        if dialog.kind.name_command().is_some() && !self.ensure_writable(PaneTarget(dialog.target_id), cx) {
+            return;
+        }
         let input = self.dialog_field.read(cx).text().trim().to_string();
         if let DialogKind::RenameDrive { key, own } = &dialog.kind {
             // An empty name gives the drive its own back.
@@ -394,7 +434,19 @@ impl Workspace {
                 self.select_pattern(dialog, input, cx);
                 return;
             }
-            DialogKind::RenameDrive { .. } => return,
+            DialogKind::RenameDrive { .. } | DialogKind::Picker(_) => return,
+            DialogKind::Rename(item) => {
+                if input != item.name {
+                    if let Some(problem) = super::names::name_problem(&input, pane.items.iter().filter(|entry| entry.path != item.path).map(|entry| entry.name.as_str())) {
+                        self.dialog_error = Some(problem);
+                        self.operation_dialog = Some(dialog);
+                    } else {
+                        self.run_rename(PaneTarget(dialog.target_id), item.path.clone(), input, cx);
+                    }
+                }
+                cx.notify();
+                return;
+            }
         };
         if let Some(problem) = super::names::name_problem(&input, pane.items.iter().map(|item| item.name.as_str())) {
             self.operation_dialog = Some(dialog);
@@ -479,6 +531,7 @@ impl Workspace {
             self.connect_location(target, path, cx);
             return;
         }
+        let path = super::location_completion::submitted(&path).to_string();
         if path.contains('\0') || path.split('/').any(|part| part == "..") {
             self.set_operation_error("Enter a valid provider path.", cx);
             return;
@@ -582,6 +635,10 @@ impl Workspace {
         if mode == ClipboardMode::Cut && !self.ensure_writable(target, cx) {
             return;
         }
+        if !api.capabilities().download {
+            self.notify(crate::components::ToastKind::Info, "Items here can be opened, but not copied", cx);
+            return;
+        }
         self.publish_files(api.clone(), &items, mode, cx);
         self.file_clipboard = Some(FileClipboard {
             mode,
@@ -648,7 +705,11 @@ impl Workspace {
     /// Pastes what another app copied when the system clipboard holds its files;
     /// otherwise BoxBox's own clipboard.
     pub(crate) fn paste_into(&mut self, target: PaneTarget, cx: &mut Context<Self>) {
-        if self.operation_status.is_busy() || !self.ensure_writable(target, cx) {
+        if self.operation_status.is_busy() {
+            return;
+        }
+        if !self.takes_copies(target) {
+            self.notify(crate::components::ToastKind::Info, "This location is read-only or unavailable", cx);
             return;
         }
         let Some(folder) = self.pane_by_id(target.0).map(|pane| pane.path.clone()) else { return };
@@ -725,6 +786,8 @@ impl Workspace {
             this.update(cx, |this, cx| match entries {
                 Some(Ok(entries)) => this.run_paste(target, FileClipboard { mode, entries }, destination, parent, cx),
                 Some(Err(error)) => this.report(Err(format!("Could not paste: {error:#}")), cx),
+                // Into a provider whose names can meet (Google Drive, a bucket), through the transfer, which asks about each.
+                None if !destination.capabilities().unique_names => this.receive_from_this_computer(target, destination, parent, files, cx),
                 // Not reachable through this provider: copied in instead.
                 None => this.import_paths_to(destination, parent, files.paths, cx),
             })
@@ -733,7 +796,39 @@ impl Workspace {
         .detach();
     }
 
-    fn paste_in_app(&mut self, target: PaneTarget, parent: String, cx: &mut Context<Self>) {
+    /// Files from another app, as items of this computer's own provider, so
+    /// the transfer copies them, or moves them with the originals going to
+    /// the usual Trash.
+    fn receive_from_this_computer(&mut self, target: PaneTarget, destination: Arc<Api>, parent: String, files: os_clipboard::Files, cx: &mut Context<Self>) {
+        let mode = match files.op {
+            os_clipboard::FileOp::Copy => ClipboardMode::Copy,
+            os_clipboard::FileOp::Cut => ClipboardMode::Cut,
+        };
+        cx.spawn(async move |this, cx| {
+            let entries = cx
+                .background_executor()
+                .spawn(async move {
+                    let local = Arc::new(Api::local()?);
+                    files
+                        .paths
+                        .iter()
+                        .map(|path| {
+                            let virtual_path = local.virtual_entry_path(path).with_context(|| format!("{} is not on this computer's drives", path.display()))?;
+                            Ok(ClipboardEntry { api: local.clone(), item: local.stat(&virtual_path)? })
+                        })
+                        .collect::<anyhow::Result<Vec<_>>>()
+                })
+                .await;
+            this.update(cx, |this, cx| match entries {
+                Ok(entries) => this.run_paste(target, FileClipboard { mode, entries }, destination, parent, cx),
+                Err(error) => this.report(Err(format!("Could not copy: {error:#}")), cx),
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    pub(super) fn paste_in_app(&mut self, target: PaneTarget, parent: String, cx: &mut Context<Self>) {
         if self.operation_status.is_busy() {
             return;
         }
@@ -763,9 +858,21 @@ impl Workspace {
     ) {
         let requires_confirmation = clipboard.mode == ClipboardMode::Cut
             && clipboard.entries.iter().any(|entry| {
-                !entry.api.is_local() && !same_provider(&entry.api, &destination)
+                (!entry.api.is_local() || !entry.api.capabilities().trash) && !same_provider(&entry.api, &destination)
             });
-        if requires_confirmation {
+        // A bucket moves nothing in place: each item is copied, then deleted.
+        let copies_to_move = clipboard.mode == ClipboardMode::Cut
+            && destination.capabilities().copy_then_delete
+            && clipboard.entries.iter().all(|entry| same_provider(&entry.api, &destination));
+        if copies_to_move {
+            let confirm = Confirm::new(
+                "Move by copying?",
+                "Buckets cannot move files in place. BoxBox copies each item to the new folder, then deletes the original.",
+                "Move",
+                move |this, cx| this.run_paste(target, clipboard, destination, parent, cx),
+            );
+            self.ask(confirm, cx);
+        } else if requires_confirmation {
             let confirm = Confirm::new(
                 "Move from a remote provider?",
                 "This copies the items, then permanently deletes the remote originals.",
@@ -835,11 +942,16 @@ impl Workspace {
             return;
         };
         // A move to Trash can be undone from its notice, so only a deletion asks, as in Nautilus and Dolphin.
-        if api.is_local() && !permanent {
+        if api.capabilities().trash && !permanent {
             self.run_delete(target, api, items, false, cx);
             return;
         }
-        let confirm = Confirm::question(delete_question(items.iter().map(|item| item.name.as_str())), move |this, cx| this.run_delete(target, api, items, permanent, cx));
+        let question = delete_question(items.iter().map(|item| item.name.as_str()));
+        // A bucket says plainly that nothing can be taken back.
+        let confirm = match api.capabilities().copy_then_delete {
+            true => Confirm::new(question, "Buckets have no Trash, so deleted items are gone for good.", "Delete", move |this, cx| this.run_delete(target, api, items, permanent, cx)),
+            false => Confirm::question(question, move |this, cx| this.run_delete(target, api, items, permanent, cx)),
+        };
         self.ask(confirm, cx);
     }
 
@@ -855,7 +967,7 @@ impl Workspace {
             return;
         }
         let count = items.len();
-        let to_trash = api.is_local() && !permanent;
+        let to_trash = api.capabilities().trash && !permanent;
         let generation = self.begin_operation(if to_trash {
             format!("Moving {count} item(s) to Trash…")
         } else {
@@ -863,34 +975,51 @@ impl Workspace {
         });
         let refresh_api = api.clone();
         cx.spawn(async move |this, cx| {
-            let is_local = api.is_local();
+            let has_trash = api.capabilities().trash;
             let result = cx
                 .background_executor()
                 .spawn(async move {
                     let mut trashed = Vec::new();
+                    let mut unavailable = Vec::new();
                     for item in &items {
                         if to_trash {
-                            trashed.push(api.move_to_trash(&item.path)?.id);
+                            match api.move_to_trash(&item.path) {
+                                Ok(entry) => trashed.push(entry.id),
+                                Err(err) => {
+                                    if let Some(unavail) = err.downcast_ref::<crate::api::RecoveryUnavailable>() {
+                                        unavailable.push((item.clone(), unavail.reason.clone()));
+                                    } else {
+                                        return Err(err);
+                                    }
+                                }
+                            }
                         } else {
                             api.delete(&item.path, true)?;
                         }
                     }
-                    Ok(trashed)
+                    Ok((trashed, unavailable))
                 })
                 .await;
 
             let _ = this.update(cx, |this, cx| {
-                let result = result.map(|trashed| {
+                let mut unavailable_for_confirm = Vec::new();
+                let result = result.map(|(trashed, unavailable)| {
                     if !trashed.is_empty() {
                         this.last_undo = Some(Undo::Trash { api: refresh_api.clone(), ids: trashed.clone() });
                         // The items leave the view, so say where they went and offer them back.
-                        let message = if count == 1 { "Moved 1 item to Trash".to_string() } else { format!("Moved {count} items to Trash") };
+                        let trashed_count = trashed.len();
+                        let message = if trashed_count == 1 {
+                            "Moved 1 item to Trash".to_string()
+                        } else {
+                            format!("Moved {trashed_count} items to Trash")
+                        };
                         let api = refresh_api.clone();
                         this.notify_with_action(crate::components::ToastKind::Success, message, "Undo", move |this, cx| this.undo_trash(api.clone(), trashed.clone(), cx), cx);
                     }
+                    unavailable_for_confirm = unavailable;
                 });
                 this.refresh_provider(refresh_api.clone(), cx);
-                if is_local {
+                if has_trash {
                     this.refresh_trash_state(cx);
                 }
                 if this.pane_by_id(target.0).is_none() && result.is_ok() {
@@ -898,6 +1027,20 @@ impl Workspace {
                     cx.notify();
                 } else {
                     this.finish_operation(generation, result, cx);
+                }
+                if !unavailable_for_confirm.is_empty() {
+                    let confirm_items: Vec<FileInfo> = unavailable_for_confirm.iter().map(|(item, _)| item.clone()).collect();
+                    let question = delete_question(confirm_items.iter().map(|item| item.name.as_str()));
+                    let body = unavailable_for_confirm
+                        .iter()
+                        .map(|(_, reason)| reason.as_str())
+                        .collect::<Vec<_>>()
+                        .join("\n");
+                    let confirm_api = refresh_api.clone();
+                    let confirm = Confirm::new(question, body, "Delete permanently", move |this, cx| {
+                        this.run_delete(target, confirm_api.clone(), confirm_items.clone(), true, cx);
+                    });
+                    this.ask(confirm, cx);
                 }
             });
         })
@@ -931,6 +1074,10 @@ impl Workspace {
             self.set_operation_error("Select at least one item to download.", cx);
             return;
         }
+        if !api.capabilities().download {
+            self.notify(crate::components::ToastKind::Info, "Items here can be opened, but not copied", cx);
+            return;
+        }
         self.operation_status = OperationStatus::Running("Choose a download folder…".into());
         cx.notify();
         let paths = cx.prompt_for_paths(gpui::PathPromptOptions {
@@ -944,7 +1091,14 @@ impl Workspace {
             let _ = this.update(cx, |this, cx| match result {
                 Ok(Ok(Some(paths))) if !paths.is_empty() => {
                     this.operation_status = OperationStatus::Idle;
-                    this.run_download(api, items, paths[0].clone(), cx);
+                    let directory = paths[0].clone();
+                    // Where names can meet in a folder, as in Google Drive, a
+                    // folder has no download of its own: the items arrive as a
+                    // paste does, a Doc as `Plan.docx` and folders walked.
+                    match api.capabilities().unique_names {
+                        true => this.run_download(api, items, directory, cx),
+                        false => this.download_into(items.into_iter().map(|item| (api.clone(), item)).collect(), directory, cx),
+                    }
                 }
                 Ok(Ok(None)) => {
                     this.operation_status = OperationStatus::Idle;
@@ -1029,7 +1183,11 @@ impl Workspace {
             let _ = this.update(cx, |this, cx| match result {
                 Ok(Ok(Some(paths))) if !paths.is_empty() => {
                     this.operation_status = OperationStatus::Idle;
-                    this.import_paths_to(api, parent, paths, cx);
+                    if !api.capabilities().unique_names {
+                        this.receive_from_this_computer(target, api, parent, os_clipboard::Files { op: os_clipboard::FileOp::Copy, paths }, cx);
+                    } else {
+                        this.import_paths_to(api, parent, paths, cx);
+                    }
                 }
                 Ok(Ok(None)) => {
                     this.operation_status = OperationStatus::Idle;
@@ -1059,8 +1217,6 @@ impl Workspace {
         if self.operation_status.is_busy() || paths.is_empty() {
             return;
         }
-        let count = paths.len();
-        let generation = self.begin_operation(format!("Importing {count} item(s)…"));
         let title = match paths.as_slice() {
             [path] => path.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default(),
             paths => format!("{} items", paths.len()),
@@ -1080,7 +1236,7 @@ impl Workspace {
                 .await;
             let _ = this.update(cx, |this, cx| {
                 this.refresh_provider(refresh_api, cx);
-                this.finish_transfer(job, generation, result, cx);
+                this.finish_transfer(job, result, cx);
             });
         })
         .detach();
@@ -1105,13 +1261,17 @@ impl Workspace {
 
     /// Adds a folder of `api` to Favorites; the caller saves them.
     pub(crate) fn pin_folder(&mut self, api: &Api, name: String, path: String, cx: &mut Context<Self>) {
+        let Some(provider) = FavoriteProvider::for_api(api) else {
+            self.notify(crate::components::ToastKind::Info, "Folders here cannot be pinned to Favorites", cx);
+            return;
+        };
         let connection_id = self
             .desktop_settings
             .connections
             .iter()
             .find(|connection| api.server_url() == Some(connection.url.as_str()))
             .map(|connection| connection.id.clone());
-        self.favorites.add(Favorite { name, path, provider: FavoriteProvider::for_api(api), connection_id, uri: None });
+        self.favorites.add(Favorite { name, path, provider, connection_id, uri: None });
         cx.notify();
     }
 
@@ -1161,7 +1321,7 @@ impl Workspace {
                     .tabs
                     .iter()
                     .chain(self.split_panes.values())
-                    .find(|pane| pane.api.server_url() == Some(url.as_str()))
+                    .find(|pane| pane.api.identity() == crate::api::ProviderId::Server { url: url.clone() })
                     .map(|pane| pane.id);
                 if let Some(id) = target {
                     self.activate_pane_id(id, cx);
@@ -1205,8 +1365,12 @@ impl Workspace {
 
     /// The menu for the folder a pane shows, which clears the selection first.
     pub(crate) fn show_folder_context_menu(&mut self, target: PaneTarget, position: gpui::Point<gpui::Pixels>, window: &Window, cx: &mut Context<Self>) {
-        if let Some(pane) = self.pane_mut_by_id(target.0) {
-            pane.clear_selection();
+        let Some(pane) = self.pane_mut_by_id(target.0) else { return };
+        pane.clear_selection();
+        // Everything that menu offers puts something into the folder.
+        if !pane.api.capabilities().writable {
+            cx.notify();
+            return;
         }
         self.open_submenu = None;
         self.refresh_templates(cx);
@@ -1258,7 +1422,7 @@ impl Workspace {
     pub(crate) fn context_favorite_index(&self) -> Option<usize> {
         let (target, items) = self.context_selection()?;
         let [item] = items.as_slice() else { return None; };
-        let provider = FavoriteProvider::for_api(&self.pane_by_id(target.0)?.api);
+        let provider = FavoriteProvider::for_api(&self.pane_by_id(target.0)?.api)?;
         self.favorites.entries.iter().position(|favorite| favorite.path == item.path && favorite.provider == provider)
     }
 
@@ -1296,6 +1460,17 @@ impl Workspace {
             .unwrap_or(self.active_pane);
         self.context_menu = None;
         self.paste_into(target, cx);
+    }
+
+    /// Hide or Unhide, as the item menu names it for the selection.
+    pub(crate) fn context_change_hidden(&mut self, cx: &mut Context<Self>) {
+        let Some((target, items)) = self.context_selection() else {
+            return;
+        };
+        self.context_menu = None;
+        if self.ensure_writable(target, cx) {
+            self.change_hidden(target, crate::api::HiddenChange::of(&items), cx);
+        }
     }
 
     pub(crate) fn context_rename(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -1341,7 +1516,7 @@ impl Workspace {
         let Some((target, items)) = self.context_selection() else { return; };
         let [item] = items.as_slice() else { return; };
         let Some(pane) = self.pane_by_id(target.0) else { return; };
-        if pane.api.is_local() { return; }
+        if !pane.api.capabilities().shares { return; }
         let path = item.path.clone();
         self.active_pane = target;
         self.context_menu = None;
@@ -1435,15 +1610,26 @@ impl Workspace {
         let Some((_, api, _)) = self.operation_target(target) else {
             return;
         };
-        let generation = self.begin_operation(format!("Opening {}…", item.name));
+        let generation = self.begin_operation(format!("Opening {}…", api.representation(&item, crate::api::Purpose::Copy).name));
         cx.spawn(async move |this, cx| {
+            let (opened, shown) = (api.clone(), item.clone());
             let result = cx
                 .background_executor()
                 .spawn(async move {
-                    crate::media::open_file(&api, &item).map(|_| ())
+                    crate::media::open_file(&opened, &shown).map(|_| ())
                 })
                 .await;
-            let _ = this.update(cx, |this, cx| this.finish_operation(generation, result, cx));
+            let _ = this.update(cx, |this, cx| match result.as_ref().err().and_then(crate::api::unavailable) {
+                // Google would not convert it after all: its page opens instead.
+                Some(crate::api::Unavailable::WebOnly(reason)) => {
+                    this.finish_operation(generation, Ok(()), cx);
+                    this.notify(crate::components::ToastKind::Info, format!("“{}”: {}", item.name, crate::api::Unavailable::WebOnly(reason)), cx);
+                    if api.web_link(&item.path).is_some() {
+                        this.open_on_web(&api, &item, cx);
+                    }
+                }
+                _ => this.finish_operation(generation, result, cx),
+            });
         })
         .detach();
     }
@@ -1465,7 +1651,7 @@ impl Workspace {
         let Some(pane) = self.pane_by_id(target.0) else {
             return;
         };
-        if !has_inline_thumbnail(&item.name) {
+        if !pane.api.has_thumbnail(&item) {
             return;
         }
         let api = pane.api.clone();

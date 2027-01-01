@@ -96,6 +96,7 @@ func matchOrigin(origin, allowed string) bool {
 func (h *WebSocketHandler) ServeWS(w http.ResponseWriter, r *http.Request) {
 	userID := "dev"
 	username := "dev"
+	sessionID := ""
 
 	// Extract token from query parameter or Authorization header
 	if !h.devMode {
@@ -113,6 +114,7 @@ func (h *WebSocketHandler) ServeWS(w http.ResponseWriter, r *http.Request) {
 		}
 		userID = claims.UserID
 		username = claims.Username
+		sessionID = claims.SessionID
 	}
 
 	// Upgrade the HTTP connection to WebSocket
@@ -123,7 +125,7 @@ func (h *WebSocketHandler) ServeWS(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Create a new client and register with the hub
-	client := ws.NewClient(h.hub, conn, userID, username)
+	client := ws.NewClientWithSession(h.hub, conn, userID, username, sessionID)
 	h.hub.Register(client)
 
 	// Start the client's read and write pumps in separate goroutines

@@ -22,6 +22,7 @@ import { homedir, tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { spawn, type Subprocess } from "bun";
 
+const firstRun = process.argv.includes("--setup");
 const backendHost = process.env.BOXBOX_LOCAL_BACKEND_HOST ?? "127.0.0.1";
 let backendPort = Number(process.env.BOXBOX_LOCAL_BACKEND_PORT ?? "8080");
 const frontendHost = process.env.BOXBOX_LOCAL_FRONTEND_HOST ?? "127.0.0.1";
@@ -62,7 +63,7 @@ const lineHandlers = new WeakMap<Subprocess, (line: string) => void>();
 const tempDir = mkdtempSync(join(tmpdir(), "boxbox-local-"));
 // BOXBOX_LOCAL_DATA_DIR keeps data (share links, sessions, wallpapers) across
 // restarts; by default it lives in the temp dir and is removed on exit.
-const dataDir = process.env.BOXBOX_LOCAL_DATA_DIR
+const dataDir = !firstRun && process.env.BOXBOX_LOCAL_DATA_DIR
   ? resolve(process.env.BOXBOX_LOCAL_DATA_DIR)
   : join(tempDir, "data");
 const quickAccessStubRoot = join(tempDir, "home-folders");
@@ -154,6 +155,21 @@ function writeQuickAccessMounts(): string {
 
 async function writeLocalConfig(): Promise<string> {
   const configPath = join(tempDir, "config.yaml");
+  if (firstRun) {
+    const files = join(tempDir, "files");
+    mkdirSync(join(files, "Documents"), { recursive: true });
+    mkdirSync(join(files, "Photos"), { recursive: true });
+    writeFileSync(configPath, `port: ${backendPort}
+host: ${yamlString(backendHost)}
+jwt_secret: ${yamlString(crypto.randomUUID())}
+rate_limit_rps: 50
+data_dir: ${yamlString(dataDir)}
+mount_points:
+  - name: "home"
+    path: ${yamlString(files)}
+`);
+    return configPath;
+  }
   quickAccessMounts = getQuickAccessMounts();
   const passwordHash = await hashPassword(password);
 
@@ -243,6 +259,12 @@ function spawnWithPrefix(
     ...env,
     FORCE_COLOR: "1",
   } as Record<string, string>;
+  if (firstRun && name === "backend") {
+    // A developer's .env can contain real accounts, mounts, and a signing key.
+    for (const key of Object.keys(childEnv)) {
+      if (/^(BOXBOX|FM)_/.test(key)) delete childEnv[key];
+    }
+  }
   delete childEnv.NO_COLOR;
 
   const proc = spawn({
@@ -474,7 +496,10 @@ async function findAvailablePort(
 }
 
 async function main(): Promise<void> {
-  if (!existsSync(homePath)) {
+  if (firstRun && (!isLoopback(frontendHost) || !isLoopback(backendHost))) {
+    throw new Error("First-run testing requires loopback addresses.");
+  }
+  if (!firstRun && !existsSync(homePath)) {
     throw new Error(`BOXBOX_LOCAL_HOME does not exist: ${homePath}`);
   }
 
@@ -527,12 +552,13 @@ ${colors.dim}No Docker. No air. Temporary config is in ${tempDir}.${colors.reset
 
 Frontend: ${colors.bold}http://${frontendHost}:${frontendPort}${colors.reset}
 Backend:  http://${backendHost}:${backendPort}
-Login:    use the local test credentials (see docs/development.md)
+${firstRun ? `Setup:    open /setup.html and enter setup_token from the server log
+Mounts:   home -> ${join(tempDir, "files")}` : `Login:    use the local test credentials (see docs/development.md)
 Mounts:   home -> ${homePath}
           quick -> ${quickAccessMounts.map(({ name, path }) => `${name}:${path}`).join(", ")}
           repo -> ${repoRoot}
           root -> / (read-only)
-          drives -> ${driveRoots.length > 0 ? driveRoots.join(", ") : "none"}
+          drives -> ${driveRoots.length > 0 ? driveRoots.join(", ") : "none"}`}
 Data:     ${dataDir}
 `);
 

@@ -1,7 +1,20 @@
 import { isNativePath } from '#lib/api/desktop.js';
 import { createDirectory, createFile, deleteFile, rename, type FileInfo } from '#lib/api/files.js';
+import { setHidden } from '#lib/api/hidden.js';
 import { createChmodJob, createDeleteJob } from '#lib/api/jobs.js';
 import { jobsStore } from '#lib/stores/jobs.svelte.js';
+
+/** One request per item; the server edits each one's folder's .hidden in turn. */
+export async function setItemsHidden(
+	items: readonly FileInfo[],
+	hidden: boolean,
+	signal: AbortSignal
+): Promise<void> {
+	for (const item of items) {
+		signal.throwIfAborted();
+		await setHidden(item.path, hidden, signal);
+	}
+}
 
 export function createItem(
 	type: 'file' | 'directory',
@@ -43,6 +56,30 @@ export async function deleteItems(items: readonly FileInfo[], signal: AbortSigna
 			await deleteFile(item.path, false, signal);
 		}
 	}
+}
+
+/** Moves server items to bounded Trash; returns counts plus items requiring permanent confirmation. */
+export async function trashServerItems(
+	items: readonly FileInfo[],
+	signal: AbortSignal
+): Promise<{ moved: number; failedItems: FileInfo[]; reasons: string[] }> {
+	signal.throwIfAborted();
+	const { moveToServerTrash } = await import('#lib/api/trash.js');
+	signal.throwIfAborted();
+	const res = await moveToServerTrash(
+		items.map((item) => item.path),
+		signal
+	);
+	const byPath: Record<string, FileInfo> = {};
+	for (const item of items) byPath[item.path] = item;
+	const failedItems: FileInfo[] = [];
+	const reasons: string[] = [];
+	for (const entry of res.recoveryUnavailable ?? []) {
+		const found = byPath[entry.path];
+		if (found) failedItems.push(found);
+		reasons.push(entry.reason);
+	}
+	return { moved: res.items.length, failedItems, reasons };
 }
 
 /**

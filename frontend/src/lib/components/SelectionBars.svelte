@@ -3,7 +3,7 @@
 	 * Touch selection's two bars, as phone file managers show them: the top one counts the
 	 * selection and ends it, the bottom one acts on it.
 	 */
-	import { CheckCheck, Ellipsis, X } from 'lucide-svelte';
+	import { CheckCheck, Ellipsis, SquareTerminal, X } from 'lucide-svelte';
 	import type { FileInfo } from '#lib/api/files.js';
 	import LoadError from '#lib/components/LoadError.svelte';
 	import {
@@ -24,6 +24,7 @@
 		recent,
 		favoritePaths,
 		onSelectAll,
+		onPalette,
 		onClear,
 		onAction
 	}: {
@@ -37,6 +38,7 @@
 		recent?: boolean;
 		favoritePaths: Set<string>;
 		onSelectAll: () => void;
+		onPalette: () => void;
 		onClear: () => void;
 		onAction: (action: string, items: FileInfo[]) => Promise<boolean>;
 	} = $props();
@@ -55,7 +57,7 @@
 	}
 
 	const iconButton =
-		'flex h-10 w-10 shrink-0 items-center justify-center rounded-full text-text-secondary active:bg-surface-tertiary';
+		'flex h-10 w-10 shrink-0 items-center justify-center rounded-lg text-text-secondary active:bg-surface-tertiary';
 </script>
 
 {#if placement === 'top'}
@@ -68,6 +70,15 @@
 		<span class="min-w-0 flex-1 truncate text-[15px] font-medium text-text-primary" role="status">
 			{selected.length} selected
 		</span>
+		<button
+			type="button"
+			class={iconButton}
+			aria-label="Command palette"
+			aria-haspopup="dialog"
+			onclick={onPalette}
+		>
+			<SquareTerminal size={20} />
+		</button>
 		<button
 			type="button"
 			class="{iconButton} disabled:text-text-disabled"

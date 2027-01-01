@@ -62,6 +62,13 @@ mod tests {
         );
         std::fs::write(root.join("recently-used.xbel"), xbel).unwrap();
         assert_eq!(files(&root, 10), [root.join("new file.txt"), root.join("old.txt")]);
+        std::fs::write(root.join(".hidden"), "old.txt\n").unwrap();
+        let mut local = crate::local::LocalFiles::with_root(root.clone()).unwrap();
+        local.trash_data_home = root.clone();
+        let recent = local.recent();
+        assert_eq!(recent.len(), 2);
+        assert!(!recent[0].can_unhide());
+        assert!(recent[1].can_unhide());
         std::fs::remove_dir_all(root).unwrap();
     }
 }

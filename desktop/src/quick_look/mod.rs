@@ -72,9 +72,9 @@ pub(crate) const MARGIN_Y: f32 = 36.;
 const TEXT_SIZE: f32 = 13.;
 const TEXT_SIZES: (f32, f32) = (9., 32.);
 
-/// GPUI Kit's bindings first, so Escape in the text reaches Quick Look.
+/// Quick Look's bindings. Re-run after GPUI Kit installs lazily for text files
+/// so Escape in the text still reaches Quick Look.
 pub fn bind_keys(cx: &mut App) {
-    reader::install(cx);
     // In the text, the editor keeps its keys: letters search, arrows move the cursor.
     let context = Some("QuickLook && !Input");
     cx.bind_keys([
@@ -279,6 +279,11 @@ impl QuickLook {
         quick_look.load(subject, cx);
         quick_look.arm_hide(cx);
         quick_look
+    }
+
+    /// Who holds the file shown, so a disconnected provider's preview closes.
+    pub(crate) fn provider(&self) -> crate::api::ProviderId {
+        self.subject.api.identity()
     }
 
     /// What the overlay shows, in words, for the workspace's tests.

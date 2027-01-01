@@ -159,11 +159,13 @@ export function useBrowsePaste(location: BrowseLocation, data: BrowseData) {
 		get busy() {
 			return busy;
 		},
-		async paste(destination: string = location.path) {
+		async paste(destination: string = location.path, reviewed = false) {
 			const here = destination === location.path;
 			if (!destination || (here && !data.canCreate)) return;
 			await run('Paste failed', async () => {
-				const { clipboard, selectionId, items, operation } = await readPasteSource(destination);
+				const { clipboard, selectionId, items, operation } = reviewed
+					? inAppPasteSource()
+					: await readPasteSource(destination);
 				if (!items.length || !operation) {
 					toastStore.info('The clipboard has no files to paste');
 					return;

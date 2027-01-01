@@ -1,4 +1,7 @@
-//! Settings modal for the GPUI desktop experiment.
+//! Settings navigation, connections and shared links.
+
+mod preferences;
+mod preview;
 
 use gpui::{
     div, prelude::*, px, AnyElement, App, Context, MouseButton, PathPromptOptions, Window,
@@ -13,13 +16,16 @@ use crate::pane::ViewMode;
 use crate::sort::{SortDir, SortField};
 use crate::api::{Api, SharePermissions, ShareSummary};
 use crate::settings_state::{
-    validate_connection, AccentColor, DesktopSettings, SavedConnection, SettingsDialog, ShareExpiry,
+    validate_connection, AccentColor, DesktopSettings, ServerConnection, SettingsDialog, ShareExpiry,
     ShareListState, WallpaperFit,
 };
 use crate::theme::*;
 use crate::workspace::{IconStyle, Preferences, SettingsSection, StartLocation, Workspace};
 
-const ACCENT_SOURCES: [(bool, &str); 2] = [(true, "From wallpaper"), (false, "Custom")];
+pub(super) fn provider_label(logo: &'static str, name: &'static str) -> impl IntoElement {
+    div().flex().items_center().gap(px(8.)).text_sm_tw().text_color(c(TEXT_PRIMARY))
+        .child(gpui::img(logo).size(px(21.))).child(name)
+}
 
 /// What the window shows behind the files. A see-through window hides any wallpaper.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -42,7 +48,7 @@ impl Background {
 }
 
 /// Which settings text field a dialog input uses.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum SettingsField {
     /// A connection's name, a share path or an upload limit.
     First,
@@ -50,6 +56,21 @@ pub(crate) enum SettingsField {
     Second,
     /// The pairing code a server's Settings show.
     Code,
+    /// An own Google OAuth client's ID, under Advanced.
+    ClientId,
+    /// Its secret.
+    ClientSecret,
+    /// A bucket's endpoint URL, for MinIO and other servers.
+    BucketEndpoint,
+    /// A Cloudflare account ID.
+    BucketAccount,
+    BucketRegion,
+    BucketName,
+    BucketKeyId,
+    /// The masked secret access key.
+    BucketSecret,
+    /// The folder of the bucket to show.
+    BucketFolder,
 }
 
 #[derive(Clone, Copy)]
@@ -67,9 +88,14 @@ impl Workspace {
             "Reset",
             |this, cx| {
                 this.preferences = Preferences::default();
+                this.sync_accent_field(None, cx);
+                this.wallpaper_choice = this.wallpaper_choice.wrapping_add(1);
                 this.commit_preferences(cx);
                 let connections = std::mem::take(&mut this.desktop_settings.connections);
-                this.desktop_settings = DesktopSettings { connections, ..DesktopSettings::default() };
+                let google_drives = std::mem::take(&mut this.desktop_settings.google_drives);
+                let rclone_drives = std::mem::take(&mut this.desktop_settings.rclone_drives);
+                let buckets = std::mem::take(&mut this.desktop_settings.buckets);
+                this.desktop_settings = DesktopSettings { connections, google_drives, rclone_drives, buckets, ..DesktopSettings::default() };
                 this.favorites.entries.retain(|favorite| favorite.provider == crate::workspace::favorites::FavoriteProvider::Local);
                 this.save_favorites(false, cx);
                 this.reload_wallpaper(cx);
@@ -79,21 +105,10 @@ impl Workspace {
         self.ask(confirm, cx);
     }
 
-    fn settings_tab(&self, id: &'static str, label: &'static str, section: SettingsSection, cx: &mut Context<Self>) -> SettingsTab {
-        SettingsTab::new(id, label, self.selection_color()).active(self.settings_section == section).on_click(cx.listener(
-            move |this, _, _, cx| {
-                this.select_settings_section(section, cx);
-                if section == SettingsSection::Links {
-                    this.load_shares(cx);
-                }
-            },
-        ))
-    }
-
     /// A toggle for one boolean preference.
     fn preference_toggle(&self, id: &'static str, checked: bool, field: fn(&mut Preferences) -> &mut bool, cx: &mut Context<Self>) -> Toggle {
         let workspace = cx.entity().downgrade();
-        Toggle::new(id, checked).on_change(move |value, _, _, cx| {
+        Toggle::new(id, checked).accent(self.accent_hex()).on_change(move |value, _, _, cx| {
             workspace
                 .update(cx, |this, cx| {
                     *field(&mut this.preferences) = value;
@@ -104,9 +119,9 @@ impl Workspace {
     }
 
     /// Applies the accent field as it is typed, once it holds a colour.
-    pub(crate) fn on_accent_field(&mut self, event: &InputEvent, cx: &mut Context<Self>) {
-        if !matches!(event, InputEvent::Changed | InputEvent::Submit) {
-            return;
+    pub(crate) fn on_accent_field(&mut self, event: &InputEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if matches!(event, InputEvent::Cancel) {
+            return self.close_settings(&crate::workspace::CloseSettings, window, cx);
         }
         let text = self.accent_field.read(cx).text().to_string();
         match parse_hex_color(&text) {
@@ -119,225 +134,6 @@ impl Workspace {
             None => self.accent_invalid = !text.trim().is_empty(),
         }
         cx.notify();
-    }
-
-    fn render_general_settings(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let p = &self.preferences;
-        #[cfg(target_os = "linux")]
-        let picker = {
-            let workspace = cx.entity().downgrade();
-            Toggle::new("setting-picker", self.settings_panel.picker).disabled(self.settings_panel.busy).on_change(move |on, _, _, cx| {
-                workspace.update(cx, |this, cx| this.set_picker(on, cx)).ok();
-            })
-        };
-        settings_rows(vec![
-            SettingsRow::new("Show hidden files")
-                .control(self.preference_toggle("setting-hidden", p.show_hidden_files, |p| &mut p.show_hidden_files, cx)),
-            SettingsRow::new("Show file extensions")
-                .control(self.preference_toggle("setting-extensions", p.show_file_extensions, |p| &mut p.show_file_extensions, cx)),
-            SettingsRow::new("Selection checkboxes")
-                .control(self.preference_toggle("setting-checkboxes", p.selection_checkboxes, |p| &mut p.selection_checkboxes, cx)),
-            // Selects are w-40.
-            SettingsRow::new("Default sort").control(self.select("setting-sort", p.default_sort, &SortField::OPTIONS, 160., cx, |this, value, cx| {
-                this.preferences.default_sort = value;
-                this.commit_preferences(cx);
-            })),
-            SettingsRow::new("Default sort direction").control(self.select(
-                "setting-sort-direction",
-                p.default_sort_direction,
-                &SortDir::OPTIONS,
-                160.,
-                cx,
-                |this, value, cx| {
-                    this.preferences.default_sort_direction = value;
-                    this.commit_preferences(cx);
-                },
-            )),
-            SettingsRow::new("Default view").control(self.select("setting-view", p.default_view, &ViewMode::OPTIONS, 160., cx, |this, value, cx| {
-                this.preferences.default_view = value;
-                this.commit_preferences(cx);
-            })),
-            // Off, List or Grid picked in any folder is the view of every folder.
-            SettingsRow::new("Remember view per folder")
-                .control(self.preference_toggle("setting-view-per-folder", p.view_per_folder, |p| &mut p.view_per_folder, cx)),
-            SettingsRow::new("Remember sort per folder")
-                .control(self.preference_toggle("setting-sort-per-folder", p.sort_per_folder, |p| &mut p.sort_per_folder, cx)),
-            #[cfg(target_os = "linux")]
-            SettingsRow::new("Use BoxBox for Open and Save dialogs").control(picker),
-            SettingsRow::new("Start location").control(self.select(
-                "setting-start",
-                p.start_location,
-                &StartLocation::OPTIONS,
-                160.,
-                cx,
-                |this, value, cx| {
-                    this.preferences.start_location = value;
-                    this.commit_preferences(cx);
-                },
-            )),
-        ])
-    }
-
-    fn render_appearance_settings(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let preferences = &self.preferences;
-        let settings = &self.desktop_settings;
-        let background = Background::of(settings);
-        let note = |text: String, color: u32| div().pb(px(8.)).text_xs_tw().text_color(c(color)).child(text);
-
-        // What the window shows behind the files; each choice brings only its own options.
-        let mut look = vec![SettingsRow::new("Background").control(self.select(
-            "setting-background",
-            background,
-            &Background::OPTIONS,
-            160.,
-            cx,
-            |this, choice, cx| this.set_background(choice, cx),
-        ))];
-        #[cfg(windows)]
-        look.push(SettingsRow::new("Window controls in tab bar").control(self.preference_toggle(
-            "setting-window-controls",
-            preferences.window_controls_in_tab_bar,
-            |p| &mut p.window_controls_in_tab_bar,
-            cx,
-        )));
-        if background == Background::Wallpaper {
-            let label = settings.wallpaper.as_ref().and_then(|path| path.file_name()).map(|name| name.to_string_lossy().into_owned());
-            look.push(SettingsRow::new("Image").control(
-                div()
-                    .flex()
-                    .min_w_0()
-                    .items_center()
-                    .gap(px(8.))
-                    .when_some(label, |row, label| row.child(div().max_w(px(160.)).truncate().text_xs_tw().text_color(c(TEXT_SECONDARY)).child(label)))
-                    .child(
-                        Button::new("wallpaper-choose")
-                            .label("Change…")
-                            .variant(ButtonVariant::Secondary)
-                            .size(ButtonSize::Sm)
-                            .on_click(cx.listener(|this, _, _, cx| this.choose_wallpaper(cx))),
-                    ),
-            ));
-            look.push(SettingsRow::new("Fit").control(self.select(
-                "setting-wallpaper-fit",
-                settings.wallpaper_fit,
-                &WallpaperFit::OPTIONS,
-                160.,
-                cx,
-                |this, fit, cx| {
-                    this.desktop_settings.wallpaper_fit = fit;
-                    this.save_desktop_settings(cx);
-                },
-            )));
-            look.push(SettingsRow::new("Frosted glass").control(self.preference_toggle("setting-frost", preferences.frosted_glass, |p| &mut p.frosted_glass, cx)));
-            look.push(SettingsRow::new("Tint panels with its colors").control(self.preference_toggle(
-                "setting-tint",
-                preferences.wallpaper_tint,
-                |p| &mut p.wallpaper_tint,
-                cx,
-            )));
-        }
-        let look_note = match (&self.wallpaper, background) {
-            (crate::workspace::appearance::WallpaperState::Failed(error), Background::Wallpaper) => Some(note(error.clone(), DANGER)),
-            (_, Background::Transparent) => Some(note("The desktop shows through. Blur, if any, comes from your compositor.".into(), TEXT_SECONDARY)),
-            _ => None,
-        };
-
-        // The accent can follow the wallpaper only while one is shown.
-        let mut accent = Vec::new();
-        let from_wallpaper = background == Background::Wallpaper && settings.accent_from_wallpaper;
-        if background == Background::Wallpaper {
-            accent.push(SettingsRow::new("Accent color").control(self.select(
-                "accent-source",
-                settings.accent_from_wallpaper,
-                &ACCENT_SOURCES,
-                160.,
-                cx,
-                |this, from_wallpaper, cx| {
-                    this.desktop_settings.accent_from_wallpaper = from_wallpaper;
-                    this.save_desktop_settings(cx);
-                },
-            )));
-        }
-        if !from_wallpaper {
-            let field = self.accent_field.clone();
-            let focused = field.read(cx).is_focused(window);
-            let label = if background == Background::Wallpaper { "Custom color" } else { "Accent color" };
-            accent.push(SettingsRow::new(label).control(
-                // The swatch, the hex field and Reset share the selects' 32px height;
-                // Reset shows only once a custom colour replaces the default.
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(8.))
-                    .child(div().size(px(32.)).flex_none().rounded(px(6.)).border_1().border_color(c(BORDER_PRIMARY)).bg(c(self.accent_hex())))
-                    .child(
-                        div()
-                            .id("accent-color-input")
-                            .debug_selector(|| "accent-color-input".into())
-                            .w(px(112.))
-                            .child(Input::new("").placeholder("#4a9eff").focused(focused).invalid(self.accent_invalid).editor(field)),
-                    )
-                    .when(settings.custom_accent.is_some(), |row| {
-                        row.child(
-                            Button::new("accent-default")
-                                .label("Reset")
-                                .variant(ButtonVariant::Secondary)
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.desktop_settings.custom_accent = None;
-                                    this.desktop_settings.accent = AccentColor::default();
-                                    this.accent_field.update(cx, |field, cx| field.set_text("", 0..0, cx));
-                                    this.accent_invalid = false;
-                                    this.save_desktop_settings(cx);
-                                })),
-                        )
-                    }),
-            ));
-        }
-        let accent_note = match &self.wallpaper {
-            _ if !from_wallpaper => None,
-            crate::workspace::appearance::WallpaperState::Ready { accent: Some(_), .. } => None,
-            crate::workspace::appearance::WallpaperState::Ready { accent: None, .. } => Some(format!(
-                "No usable color in this image; using {}",
-                if settings.custom_accent.is_some() { "your custom color" } else { "the default blue" }
-            )),
-            crate::workspace::appearance::WallpaperState::Failed(_) => None,
-            _ => Some("Matching wallpaper…".to_string()),
-        };
-
-        // Selects are w-40.
-        let mut icons = vec![
-            SettingsRow::new("File icons").control(self.select("setting-icons", preferences.file_icons, &IconStyle::OPTIONS, 160., cx, |this, value, cx| {
-                this.preferences.file_icons = value;
-                this.commit_preferences(cx);
-            })),
-        ];
-        // Windows' own file icons already are the app's.
-        #[cfg(target_os = "linux")]
-        icons.push(SettingsRow::new("Files show their app's icon").control(self.preference_toggle("setting-app-icons", preferences.app_icons, |p| &mut p.app_icons, cx)));
-        // They draw on BoxBox's own folder, not the theme's.
-        if preferences.file_icons != IconStyle::System {
-            icons.push(SettingsRow::new("Folders show what they hold").control(self.preference_toggle("setting-folder-previews", preferences.folder_previews, |p| &mut p.folder_previews, cx)));
-        }
-        icons.extend([
-            SettingsRow::new("Details on hover").control(self.preference_toggle("setting-hover-details", preferences.hover_details, |p| &mut p.hover_details, cx)),
-            // The desktop's own setting also turns them off (`motion`).
-            SettingsRow::new("Animations").control(self.preference_toggle("setting-animations", preferences.animations, |p| &mut p.animations, cx)),
-        ]);
-        div()
-            .flex()
-            .flex_col()
-            .child(settings_rows(look))
-            .when(cfg!(windows), |panel| {
-                #[cfg(windows)]
-                let panel = panel.when(self.integrated_window_controls != preferences.window_controls_in_tab_bar, |panel| {
-                    panel.child(note("Restart BoxBox to apply the window controls setting.".into(), TEXT_SECONDARY))
-                });
-                panel
-            })
-            .when_some(look_note, |panel, note| panel.child(note))
-            .child(div().border_t_1().border_color(c(BORDER_SECONDARY)).child(settings_rows(accent)))
-            .when_some(accent_note, |panel, text| panel.child(note(text, TEXT_SECONDARY)))
-            .child(div().border_t_1().border_color(c(BORDER_SECONDARY)).child(settings_rows(icons)))
     }
 
     /// Routes other apps' file dialogs to BoxBox, or back. The portal restarts, off the UI thread.
@@ -393,7 +189,7 @@ impl Workspace {
         self.save_desktop_settings(cx);
     }
 
-    fn settings_button(
+    pub(super) fn settings_button(
         &self,
         id: String,
         label: String,
@@ -417,6 +213,15 @@ impl Workspace {
             SettingsField::First => &self.settings_fields[0],
             SettingsField::Second => &self.settings_fields[1],
             SettingsField::Code => &self.settings_fields[2],
+            SettingsField::ClientId => &self.settings_fields[3],
+            SettingsField::ClientSecret => &self.settings_fields[4],
+            SettingsField::BucketEndpoint => &self.settings_fields[5],
+            SettingsField::BucketAccount => &self.settings_fields[6],
+            SettingsField::BucketRegion => &self.settings_fields[7],
+            SettingsField::BucketName => &self.settings_fields[8],
+            SettingsField::BucketKeyId => &self.settings_fields[9],
+            SettingsField::BucketSecret => &self.settings_fields[10],
+            SettingsField::BucketFolder => &self.settings_fields[11],
         }
     }
 
@@ -443,7 +248,8 @@ impl Workspace {
     }
 
     /// A labelled field (`text-xs` label over the input).
-    fn settings_text_field(&self, id: &'static str, label: &'static str, field: SettingsField, window: &Window, cx: &App) -> impl IntoElement {
+    pub(super) fn settings_text_field(&self, id: &'static str, label: &'static str, field: SettingsField, window: &Window, cx: &App) -> impl IntoElement {
+        let inset = matches!(self.settings_panel.dialog, Some(SettingsDialog::GoogleDrive(_) | SettingsDialog::Bucket(_)));
         let entity = self.settings_field(field).clone();
         let focused = entity.read(cx).is_focused(window);
         div()
@@ -451,7 +257,7 @@ impl Workspace {
             .flex_col()
             .gap(px(4.))
             .child(div().text_xs_tw().text_color(c(TEXT_SECONDARY)).child(label))
-            .child(div().id(id).debug_selector(move || id.to_string()).child(Input::new("").focused(focused).editor(entity)))
+            .child(div().id(id).debug_selector(move || id.to_string()).child(Input::new("").inset(inset).focused(focused).editor(entity)))
     }
 
     /// Enter submits and Escape cancels the open settings dialog.
@@ -459,14 +265,14 @@ impl Workspace {
         match event {
             InputEvent::Submit => self.submit_settings_dialog(cx),
             InputEvent::Cancel => self.cancel_settings_dialog(window, cx),
-            InputEvent::Changed => {}
+            InputEvent::Changed => self.bucket_field_changed(cx),
         }
     }
 
     fn cancel_settings_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.settings_panel.dialog = None;
         self.settings_panel.error = None;
-        window.focus(&self.focus_handle, cx);
+        window.focus(&self.settings_focus, cx);
         cx.notify();
     }
 
@@ -519,7 +325,7 @@ impl Workspace {
             .error
             .as_deref()
             .or(self.desktop_settings.load_error.as_deref());
-        let mut notices = div().flex().flex_col().gap(px(5.));
+        let mut notices = div().flex().flex_col().gap(px(5.)).when(error.is_some() || self.settings_panel.notice.is_some(), |notices| notices.mt(px(10.)));
         if let Some(error) = error {
             notices = notices.child(
                 div()
@@ -549,8 +355,8 @@ impl Workspace {
             .flex()
             .items_center()
             .justify_between()
-            .py(px(8.))
-            .border_b_1()
+            .pt(px(10.))
+            .border_t_1()
             .border_color(c(BORDER_SECONDARY))
             .child(
                 div()
@@ -581,6 +387,21 @@ impl Workspace {
                 let connection_id = connection.id.clone();
                 let name = connection.name.clone();
                 let url = connection.url.clone();
+                let identity = self.servers.identity(&connection_id).cloned();
+                let counts = self.servers.access_counts(&connection_id);
+                let is_ready = matches!(self.servers.state(&connection_id), Some(crate::workspace::servers::ServerState::Ready { .. }));
+                let is_owner = identity.as_ref().is_some_and(|id| id.role == "owner");
+                let identity_line = identity.as_ref().map(|id| {
+                    let who = if id.display_name.is_empty() { id.username.as_str() } else { id.display_name.as_str() };
+                    let role = if id.role == "owner" { "Owner" } else { "Member" };
+                    match counts {
+                        Some((access, shared)) if shared > 0 => format!("{who} · {role} · {access} access · {shared} shared"),
+                        Some((access, _)) if access > 0 => format!("{who} · {role} · {access} access"),
+                        _ => format!("{who} · {role}"),
+                    }
+                });
+                let account_conn = connection.clone();
+                let rescan_conn = connection.clone();
                 div()
                     .w_full()
                     .flex()
@@ -603,13 +424,36 @@ impl Workspace {
                                     .text_color(c(TEXT_MUTED))
                                     .truncate()
                                     .child(url),
-                            ),
+                            )
+                            .when_some(identity_line, |col, line| {
+                                col.child(div().text_xs_tw().text_color(c(TEXT_SECONDARY)).truncate().child(line))
+                            }),
                     )
                     .child(
                         div()
                             .flex()
                             .items_center()
                             .gap(px(5.))
+                            .when(is_ready && identity.is_none(), |row| {
+                                let conn = account_conn.clone();
+                                row.child(self.settings_button(
+                                    format!("connection-account-{connection_id}"),
+                                    "Account".to_string(),
+                                    true,
+                                    cx,
+                                    move |this, cx| this.check_server_identity(conn.clone(), cx),
+                                ))
+                            })
+                            .when(is_owner, |row| {
+                                let conn = rescan_conn.clone();
+                                row.child(self.settings_button(
+                                    format!("connection-rescan-{connection_id}"),
+                                    "Rescan".to_string(),
+                                    true,
+                                    cx,
+                                    move |this, cx| this.rescan_server(conn.clone(), cx),
+                                ))
+                            })
                             .child(self.settings_button(
                                 format!("connection-open-{connection_id}"),
                                 "Open".to_string(),
@@ -634,7 +478,8 @@ impl Workspace {
                     )
             })
             .collect::<Vec<_>>();
-        div()
+        let group = || div().rounded(px(12.)).bg(c(SURFACE_PRIMARY)).p(px(14.));
+        let servers = div()
             .flex()
             .flex_col()
             .gap(px(8.))
@@ -645,27 +490,25 @@ impl Workspace {
                     .items_center()
                     .justify_between()
                     .child(
-                        div()
-                            .text_sm_tw()
-                            .text_color(c(TEXT_PRIMARY))
-                            .child("Saved server connections"),
+                        provider_label("logos/boxbox.png", "Saved server connections"),
                     )
                     .child(self.settings_button(
                         "connection-add".to_string(),
                         "Add server".to_string(),
                         true,
                         cx,
-                        |this, cx| {
-                            this.open_settings_dialog(
-                                SettingsDialog::EditConnection { index: None },
-                                &[(SettingsField::First, String::new()), (SettingsField::Second, String::new()), (SettingsField::Code, String::new())],
-                                cx,
-                            );
-                        },
+                        |this, cx| this.open_add_server(cx),
                     )),
             )
             .child(local)
-            .children(connections)
+            .children(connections);
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(12.))
+            .child(group().child(servers))
+            .child(group().child(self.render_google_drives(cx)))
+            .child(group().child(self.render_buckets(cx)))
     }
     fn open_local_provider(&mut self, cx: &mut Context<Self>) {
         match Api::local() {
@@ -700,11 +543,11 @@ impl Workspace {
     /// connection; on failure the dialog comes back with the server's reason.
     fn pair_connection(
         &mut self,
-        connection: SavedConnection,
+        connection: ServerConnection,
         code: String,
         dialog: SettingsDialog,
         cx: &mut Context<Self>,
-        done: impl FnOnce(&mut Self, SavedConnection, &mut Context<Self>) + 'static,
+        done: impl FnOnce(&mut Self, ServerConnection, &mut Context<Self>) + 'static,
     ) {
         self.settings_panel.busy = true;
         self.settings_panel.error = None;
@@ -786,12 +629,12 @@ impl Workspace {
             cx.notify();
             return;
         }
-        let connection = SavedConnection { id: existing.as_ref().map_or(connection.id.clone(), |existing| existing.id.clone()), ..connection };
+        let connection = ServerConnection { id: existing.as_ref().map_or(connection.id.clone(), |existing| existing.id.clone()), ..connection };
         let code = self.settings_field(SettingsField::Code).read(cx).text().trim().to_string();
         // A credential belongs to one server, so a new address needs a new code.
         let paired = existing.as_ref().is_some_and(|existing| existing.url == connection.url);
         if code.is_empty() && !paired {
-            self.settings_panel.error = Some("Enter the pairing code from that server’s Settings → Account.".into());
+            self.settings_panel.error = Some("Enter the pairing code from that server’s Settings → Account → Devices → Pair a desktop.".into());
             self.settings_panel.dialog = Some(SettingsDialog::EditConnection { index });
             cx.notify();
             return;
@@ -811,7 +654,7 @@ impl Workspace {
     }
 
     /// Saves a connection over the one with its id, or as a new one.
-    fn keep_connection(&mut self, connection: SavedConnection, cx: &mut Context<Self>) {
+    fn keep_connection(&mut self, connection: ServerConnection, cx: &mut Context<Self>) {
         match self.desktop_settings.connections.iter_mut().find(|existing| existing.id == connection.id) {
             Some(existing) => *existing = connection,
             None => self.desktop_settings.connections.push(connection),
@@ -847,6 +690,23 @@ impl Workspace {
                 self.remove_saved_connection(index, cx);
             }
             Some(SettingsDialog::RevokeShare { .. }) => self.revoke_share(cx),
+            Some(SettingsDialog::GoogleDrive(crate::settings_state::GoogleSignIn::Choosing { advanced: true })) => self.sign_in_with_own_client(cx),
+            Some(SettingsDialog::DisconnectGoogleDrive { id, .. }) => {
+                let id = id.clone();
+                self.settings_panel.dialog = None;
+                self.disconnect_google_drive(&id, cx);
+            }
+            Some(SettingsDialog::RemoveRcloneDrive { id, .. }) => {
+                let id = id.clone();
+                self.settings_panel.dialog = None;
+                self.remove_rclone_drive(&id, cx);
+            }
+            Some(SettingsDialog::Bucket(_)) => self.test_bucket(true, cx),
+            Some(SettingsDialog::RemoveBucket { id, .. }) => {
+                let id = id.clone();
+                self.settings_panel.dialog = None;
+                self.remove_bucket(&id, cx);
+            }
             _ => {}
         }
     }
@@ -856,7 +716,7 @@ impl Workspace {
         &mut self,
     ) -> Option<(std::sync::Arc<Api>, String, u64)> {
         let api = self.active_api();
-        if api.is_local() {
+        if !api.capabilities().shares {
             self.settings_panel.error =
                 Some("Public sharing requires a connected BoxBox server.".into());
             return None;
@@ -872,133 +732,83 @@ impl Workspace {
         self.settings_panel.notice = None;
         Some((api, server, self.settings_panel.share_request))
     }
+
     fn render_share_management(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let api = self.active_api();
-        if api.is_local() {
-            return div()
+        let empty = |message: &'static str| {
+            div()
+                .h_full()
+                .min_h(px(205.))
                 .flex()
                 .flex_col()
-                .gap(px(8.))
-                .child(
-                    div()
-                        .text_sm_tw()
-                        .text_color(c(TEXT_PRIMARY))
-                        .child("Shared links require a connected BoxBox server."),
-                )
-                .child(
-                    div()
-                        .text_13()
-                        .text_color(c(TEXT_SECONDARY))
-                        .child("The local provider does not host a reachable public sharing service. No public links can be created in local mode."),
-                );
+                .items_center()
+                .justify_center()
+                .gap(px(16.))
+                .child(gpui::img("share-plane.png").w(px(256.)).h(px(140.)))
+                .child(div().text_size(px(16.)).text_center().text_color(c(TEXT_PRIMARY)).child(message))
+        };
+        if !api.capabilities().shares {
+            return empty("Open a BoxBox server to manage shared links.");
         }
 
         let server = api.server_url().unwrap_or_default().to_string();
         let shares: AnyElement = match &self.settings_panel.shares {
-            ShareListState::Loading {
-                server: loaded,
-                provider,
-            } if loaded == &server && std::sync::Arc::ptr_eq(provider, &api) => div()
-                .py(px(12.))
-                .text_13()
-                .text_color(c(TEXT_SECONDARY))
-                .child("Loading shared links…")
-                .into_any_element(),
-            ShareListState::Loaded {
-                server: loaded,
-                provider,
-                shares,
-            } if loaded == &server && std::sync::Arc::ptr_eq(provider, &api) => {
+            ShareListState::Loading { server: loaded, provider } if loaded == &server && std::sync::Arc::ptr_eq(provider, &api) => {
+                div().py(px(12.)).text_13().text_color(c(TEXT_SECONDARY)).child("Loading shared links…").into_any_element()
+            }
+            ShareListState::Loaded { server: loaded, provider, shares } if loaded == &server && std::sync::Arc::ptr_eq(provider, &api) => {
                 if shares.is_empty() {
-                    div()
-                        .py(px(12.))
-                        .text_13()
-                        .text_color(c(TEXT_SECONDARY))
-                        .child("No shared links on this server.")
-                        .into_any_element()
+                    empty("No shared links.").into_any_element()
                 } else {
+                    let count = shares.len();
                     div()
                         .flex()
                         .flex_col()
-                        .children(
-                            shares
-                                .iter()
-                                .map(|share| self.render_share_row(share, cx)),
+                        .gap(px(12.))
+                        .child(div().text_13().text_color(c(TEXT_SECONDARY)).child(format!("{count} active {}", if count == 1 { "link" } else { "links" })))
+                        .child(
+                            div()
+                                .rounded(px(12.))
+                                .bg(c(SURFACE_PRIMARY))
+                                .px(px(14.))
+                                .children(shares.iter().enumerate().map(|(i, share)| self.render_share_row(share, i + 1 == count, cx))),
                         )
                         .into_any_element()
                 }
             }
-            ShareListState::Failed {
-                server: loaded,
-                provider,
-                error,
-            } if loaded == &server && std::sync::Arc::ptr_eq(provider, &api) => div()
-                .py(px(12.))
-                .text_13()
-                .text_color(c(DANGER))
-                .child(error.clone())
-                .into_any_element(),
-            _ => div()
-                .py(px(12.))
-                .text_13()
-                .text_color(c(TEXT_SECONDARY))
-                .child("Load shared links from the active server.")
-                .into_any_element(),
+            ShareListState::Failed { server: loaded, provider, error } if loaded == &server && std::sync::Arc::ptr_eq(provider, &api) => {
+                div().py(px(12.)).text_13().text_color(c(DANGER)).child(error.clone()).into_any_element()
+            }
+            _ => div().py(px(12.)).text_13().text_color(c(TEXT_SECONDARY)).child("Load shared links from the active server.").into_any_element(),
         };
 
         div()
             .flex()
             .flex_col()
-            .gap(px(9.))
-            .w_full()
+            .gap(px(12.))
+            .size_full()
             .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .child(
-                        div()
-                            .min_w_0()
-                            .text_xs_tw()
-                            .text_color(c(TEXT_MUTED))
-                            .truncate()
-                            .child(server),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(px(6.))
-                            .child(self.settings_button(
-                                "shares-refresh".to_string(),
-                                if self.settings_panel.busy {
-                                    "Loading…".to_string()
-                                } else {
-                                    "Refresh".to_string()
-                                },
-                                !self.settings_panel.busy,
-                                cx,
-                                |this, cx| this.load_shares(cx),
-                            ))
-                            .child(self.settings_button(
-                                "shares-create".to_string(),
-                                "Create share".to_string(),
-                                !self.settings_panel.busy,
-                                cx,
-                                |this, cx| this.open_create_share(String::new(), cx),
-                            )),
-                    ),
+                div().flex().items_center().justify_between().child(div().min_w_0().text_xs_tw().text_color(c(TEXT_MUTED)).truncate().child(server)).child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(6.))
+                        .child(self.settings_button(
+                            "shares-refresh".to_string(),
+                            if self.settings_panel.busy { "Loading…".to_string() } else { "Refresh".to_string() },
+                            !self.settings_panel.busy,
+                            cx,
+                            |this, cx| this.load_shares(cx),
+                        ))
+                        .child(self.settings_button("shares-create".to_string(), "Create share".to_string(), !self.settings_panel.busy, cx, |this, cx| {
+                            this.open_create_share(String::new(), cx)
+                        })),
+                ),
             )
-            .child(
-                div()
-                    .text_xs_tw()
-                    .text_color(c(TEXT_MUTED))
-                    .child("Expiry is selected when a link is created; existing expiry cannot be changed by this server API."),
-            )
-            .child(shares)
+            .child(div().flex_1().child(shares))
     }
 
-    fn render_share_row(&self, share: &ShareSummary, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render_share_row(&self, share: &ShareSummary, last: bool, cx: &mut Context<Self>) -> impl IntoElement {
         let copy_id = share.id.clone();
         let edit_id = share.id.clone();
         let revoke_id = share.id.clone();
@@ -1020,9 +830,8 @@ impl Workspace {
             .items_center()
             .justify_between()
             .gap(px(10.))
-            .py(px(9.))
-            .border_b_1()
-            .border_color(c(BORDER_SECONDARY))
+            .py(px(12.))
+            .when(!last, |row| row.border_b_1().border_color(c(BORDER_SECONDARY)))
             .child(
                 div()
                     .flex()
@@ -1100,7 +909,7 @@ impl Workspace {
 
     fn load_shares(&mut self, cx: &mut Context<Self>) {
         let api = self.active_api();
-        if api.is_local() {
+        if !api.capabilities().shares {
             self.settings_panel.share_request = self.settings_panel.share_request.wrapping_add(1);
             self.settings_panel.shares = ShareListState::Idle;
             self.settings_panel.busy = false;
@@ -1262,7 +1071,7 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> SettingsRow {
         let workspace = cx.entity().downgrade();
-        SettingsRow::new(label).control(Toggle::new(id, checked).on_change(move |_, _, _, cx| {
+        SettingsRow::new(label).control(Toggle::new(id, checked).accent(self.accent_hex()).on_change(move |_, _, _, cx| {
             workspace.update(cx, |this, cx| this.toggle_share_permission(field, cx)).ok();
         }))
     }
@@ -1433,6 +1242,8 @@ impl Workspace {
         let Some(dialog) = &self.settings_panel.dialog else {
             return div().into_any_element();
         };
+        let has_actions = !matches!(dialog, SettingsDialog::GoogleDrive(crate::settings_state::GoogleSignIn::Choosing { advanced: false })
+            if self.google_drives.config.built_in.is_none());
         let busy = self.settings_panel.busy;
         let hint = |text: &'static str| div().text_xs_tw().text_color(c(TEXT_MUTED)).child(text);
         let confirm = |id: &'static str, label: &'static str, enabled: bool, variant: ButtonVariant, cx: &mut Context<Self>| {
@@ -1454,9 +1265,9 @@ impl Workspace {
                     .child(self.settings_text_field("settings-connection-url", "Server URL", SettingsField::Second, window, cx))
                     .child(self.settings_text_field("settings-connection-code", "Pairing code", SettingsField::Code, window, cx))
                     .child(hint(if index.is_some() {
-                        "From that server’s Settings → Account. Leave it blank to keep this computer’s pairing."
+                        "From that server’s Settings → Account → Devices → Pair a desktop. Leave it blank to keep this computer’s pairing."
                     } else {
-                        "From that server’s Settings → Account."
+                        "From that server’s Settings → Account → Devices → Pair a desktop."
                     }))
                     .into_any_element(),
                 confirm("settings-connection-save", if index.is_some() { "Save" } else { "Pair and open" }, !busy, ButtonVariant::Primary, cx),
@@ -1471,7 +1282,7 @@ impl Workspace {
                     .child(div().text_xs_tw().text_color(c(TEXT_MUTED)).child(connection.url.clone()))
                     .child(div().text_13().text_color(c(TEXT_SECONDARY)).child(reason.clone()))
                     .child(self.settings_text_field("settings-connection-code", "Pairing code", SettingsField::Code, window, cx))
-                    .child(hint("From that server’s Settings → Account."))
+                    .child(hint("From that server’s Settings → Account → Devices → Pair a desktop."))
                     .into_any_element(),
                 confirm("settings-connection-pair", "Pair and open", !busy, ButtonVariant::Primary, cx),
             ),
@@ -1560,6 +1371,47 @@ impl Workspace {
                     .into_any_element(),
                 confirm("settings-share-revoke-confirm", "Revoke link", !busy, ButtonVariant::Danger, cx),
             ),
+            SettingsDialog::GoogleDrive(sign_in) => {
+                let (body, confirm) = self.render_google_sign_in(sign_in, window, cx);
+                ("Google Drive", body, confirm)
+            }
+            SettingsDialog::DisconnectGoogleDrive { account, .. } => (
+                "Disconnect Google Drive",
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(6.))
+                    .child(div().text_13().text_color(c(TEXT_PRIMARY)).child(account.clone()))
+                    .child(div().text_13().text_color(c(TEXT_SECONDARY)).child("This removes access on this computer. Your files stay in Google Drive."))
+                    .into_any_element(),
+                confirm("settings-google-disconnect-confirm", "Disconnect Google Drive", true, ButtonVariant::Danger, cx),
+            ),
+            SettingsDialog::RemoveRcloneDrive { remote, .. } => (
+                "Remove from BoxBox",
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(6.))
+                    .child(div().text_13().text_color(c(TEXT_PRIMARY)).child(crate::workspace::rclone_drives::label(remote)))
+                    .child(div().text_13().text_color(c(TEXT_SECONDARY)).child("Your existing connection and files will stay in place."))
+                    .into_any_element(),
+                confirm("settings-rclone-remove-confirm", "Remove from BoxBox", true, ButtonVariant::Danger, cx),
+            ),
+            SettingsDialog::Bucket(dialog) => {
+                let (body, confirm) = self.render_bucket_dialog(dialog, window, cx);
+                (if dialog.editing.is_some() { "Edit bucket" } else { "Add bucket" }, body, confirm)
+            }
+            SettingsDialog::RemoveBucket { label, .. } => (
+                "Remove from BoxBox",
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(6.))
+                    .child(div().text_13().text_color(c(TEXT_PRIMARY)).child(label.clone()))
+                    .child(div().text_13().text_color(c(TEXT_SECONDARY)).child("BoxBox forgets this bucket and its keys on this computer. Your files stay in the bucket."))
+                    .into_any_element(),
+                confirm("settings-bucket-remove-confirm", "Remove from BoxBox", true, ButtonVariant::Danger, cx),
+            ),
         };
         div()
             .id("settings-dialog-overlay")
@@ -1570,76 +1422,109 @@ impl Workspace {
             .child(
                 Modal::new()
                     .title(title)
+                    .map(|modal| match dialog {
+                        SettingsDialog::GoogleDrive(_) => modal.leading(gpui::img("logos/google-drive.png").size(px(26.))),
+                        SettingsDialog::Bucket(bucket) => modal
+                            .when(bucket.service == crate::s3::service::Kind::Aws, |m| m.leading(gpui::img("logos/amazon-s3.png").size(px(26.))))
+                            .footer(self.bucket_test_button(bucket, cx)),
+                        SettingsDialog::EditConnection { .. } | SettingsDialog::Pair { .. } => modal.leading(gpui::img("logos/boxbox.png").size(px(28.))),
+                        _ => modal.without_close_button(),
+                    })
                     .on_close(cx.listener(|this, _, window, cx| this.cancel_settings_dialog(window, cx)))
-                    .body(div().flex().flex_col().gap(px(10.)).child(body).child(self.render_settings_notices()))
-                    .footer(
-                        Button::new("settings-dialog-cancel")
+                    .body(div().flex().flex_col().child(body).child(self.render_settings_notices()))
+                    .when(has_actions, |modal| {
+                        let cancel = Button::new("settings-dialog-cancel")
                             .label("Cancel")
                             .variant(ButtonVariant::Secondary)
-                            .on_click(cx.listener(|this, _, window, cx| this.cancel_settings_dialog(window, cx))),
-                    )
-                    .footer(confirm),
+                            .on_click(cx.listener(|this, _, window, cx| this.cancel_settings_dialog(window, cx)));
+                        modal.footer(cancel).footer(confirm)
+                    }),
             )
             .into_any_element()
     }
 
-    /// `SettingsModal.svelte`: a 26rem body with the section nav on the left.
+    /// Each section scrolls independently of the sidebar and close button.
     pub(crate) fn render_settings(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
         let content: AnyElement = match self.settings_section {
-            SettingsSection::General => self.render_general_settings(cx).into_any_element(),
+            SettingsSection::General => self.render_general_settings(window, cx).into_any_element(),
             SettingsSection::Appearance => self.render_appearance_settings(window, cx).into_any_element(),
             SettingsSection::Links => self.render_share_management(cx).into_any_element(),
             SettingsSection::Connections => self.render_connections(cx).into_any_element(),
             SettingsSection::About => self.render_about(cx).into_any_element(),
         };
-        // nav: w-40 flex-col gap-0.5 border-r p-2, with Reset to defaults at the foot
+        use SettingsSection::*;
+        let sections = [General, Appearance, Links, Connections, About];
+        let tab = |section| match section {
+            General => ("settings-general", "General", "sliders-horizontal"),
+            Appearance => ("settings-appearance", "Appearance", "palette"),
+            Links => ("settings-links", "Shared links", "link"),
+            Connections => ("settings-connections", "Connections", "server"),
+            About => ("settings-about", "About", "info"),
+        };
+        let compact = window.viewport_size().width < px(850.);
+        let inset = px(if compact { 16. } else { 40. });
+        let heading = |title: &'static str| {
+            div()
+                .flex_none()
+                .h(px(66.))
+                .flex()
+                .items_center()
+                .text_size(px(20.))
+                .font_weight(gpui::FontWeight::SEMIBOLD)
+                .text_color(c(TEXT_PRIMARY))
+                .child(title)
+        };
         let nav = div()
-            .w(px(160.))
+            .w(px(if compact { 166. } else { 210. }))
             .flex_none()
+            .bg(c(SURFACE_PRIMARY))
             .flex()
             .flex_col()
-            .gap(px(2.))
-            .border_r_1()
-            .border_color(c(BORDER_SECONDARY))
-            .p(px(8.))
-            .child(self.settings_tab("settings-general", "General", SettingsSection::General, cx))
-            .child(self.settings_tab("settings-appearance", "Appearance", SettingsSection::Appearance, cx))
-            .child(self.settings_tab("settings-links", "Shared links", SettingsSection::Links, cx))
-            .child(self.settings_tab("settings-connections", "Connections", SettingsSection::Connections, cx))
-            .child(self.settings_tab("settings-about", "About", SettingsSection::About, cx))
+            .gap(px(4.))
+            .px(px(if compact { 6. } else { 12. }))
+            .pb(px(12.))
+            .child(heading("Settings").pl(px(10.)))
+            .children(sections.map(|section| {
+                let (id, label, glyph) = tab(section);
+                SettingsTab::new(id, label, glyph, c(self.accent_hex())).active(self.settings_section == section).on_click(cx.listener(
+                    move |this, _, window, cx| {
+                        this.settings_focus.focus(window, cx);
+                        this.select_settings_section(section, cx);
+                        if section == SettingsSection::Appearance {
+                            this.sync_accent_field(this.desktop_settings.custom_accent, cx);
+                        }
+                        if section == SettingsSection::Links {
+                            this.load_shares(cx);
+                        }
+                    },
+                ))
+            }))
             .child(div().flex_1())
             .child(
-                SettingsTab::new("settings-reset-button", "Reset to defaults", self.selection_color())
+                SettingsTab::new("settings-reset-button", "Reset to defaults", "rotate-ccw", c(TEXT_SECONDARY))
                     .quiet()
                     .on_click(cx.listener(|this, _, _, cx| this.confirm_reset_preferences(cx))),
             );
-        let body = div()
-            .flex()
-            .h(px(416.))
-            .child(nav)
-            .child(
-                // flex-1 overflow-y-auto px-5 py-2
-                div()
-                    .id("settings-content")
-                    .flex_1()
-                    .min_w_0()
-                    .min_h_0()
-                    .overflow_y_scroll()
-                    .px(px(20.))
-                    .py(px(8.))
-                    .child(content)
-                    .child(self.render_settings_notices()),
-            );
+        let (_, title, _) = tab(self.settings_section);
+        let body = div().flex().flex_none().h(px(660_f32.min(f32::from(window.viewport_size().height) - 34.))).child(nav).child(
+            div()
+                .flex()
+                .flex_col()
+                .min_w_0()
+                .flex_1()
+                .child(heading(title).pl(inset))
+                .child(div().id(title).flex_1().min_h_0().overflow_y_scroll().px(inset).pb(px(16.)).child(content).child(self.render_settings_notices())),
+        );
         div()
             .id("settings-overlay")
-            .when(self.settings_panel.dialog.is_none(), |panel| panel.track_focus(&self.settings_focus).key_context("SettingsPanel"))
+            .track_focus(&self.settings_focus)
+            .when(self.settings_panel.dialog.is_none(), |panel| panel.key_context("SettingsPanel"))
             .absolute()
             .inset_0()
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .child(
                 Modal::new()
-                    .title("Settings")
-                    .size(ModalSize::Xl)
+                    .size(ModalSize::Settings)
                     .padded(false)
                     .close_selector("close-settings")
                     .on_close(cx.listener(|this, _, window, cx| this.close_settings(&crate::workspace::CloseSettings, window, cx)))

@@ -175,10 +175,16 @@ type RecentFiles struct {
 	store  *RecentStore
 	fs     filesystem.FS
 	mounts *mounts
+	authz  Authorizer
 }
 
 func NewRecentFiles(store *RecentStore, fsys filesystem.FS, mountPoints []model.MountPoint) *RecentFiles {
 	return &RecentFiles{store: store, fs: fsys, mounts: newMounts(fsys, fixedMounts(mountPoints))}
+}
+
+// NewRecentFilesWithAuth constructs RecentFiles backed by a dynamic mount provider and Authorizer.
+func NewRecentFilesWithAuth(store *RecentStore, fsys filesystem.FS, mountList func() []model.MountPoint, authz Authorizer) *RecentFiles {
+	return &RecentFiles{store: store, fs: fsys, mounts: newMounts(fsys, mountList), authz: authz}
 }
 
 // List returns the readable files, newest first. Only an entry whose file was
@@ -196,6 +202,12 @@ func (r *RecentFiles) List(ctx context.Context, username string) ([]model.Recent
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
+		if IsTrashReservedPath(record.Path) {
+			continue
+		}
+		if r.authz != nil && !r.authz.CanSeePath(username, record.Path) {
+			continue
+		}
 		info, err := r.regularFile(record.Path)
 		if err == nil {
 			files = append(files, model.RecentFile{FileInfo: *info, UsedAt: record.UsedAt})
@@ -206,6 +218,25 @@ func (r *RecentFiles) List(ctx context.Context, username string) ([]model.Recent
 	if len(gone) > 0 {
 		if err := r.store.forget(username, gone); err != nil {
 			return nil, err
+		}
+	}
+	// Read each folder's list once, without keeping all lists in memory.
+	folders := make(map[string][]int)
+	for i, file := range files {
+		parent := virtualParent(file.Path)
+		folders[parent] = append(folders[parent], i)
+	}
+	for parent, indices := range folders {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		_, dir, err := r.mounts.resolve(parent, readExisting)
+		if err != nil {
+			continue
+		}
+		listed := filesystem.HiddenNames(r.fs, dir)
+		for _, i := range indices {
+			_, files[i].Hidden = listed[files[i].Name]
 		}
 	}
 	return files, nil
@@ -222,6 +253,12 @@ func (r *RecentFiles) Record(ctx context.Context, username string, paths []strin
 	for _, path := range paths {
 		if err := ctx.Err(); err != nil {
 			return err
+		}
+		if IsTrashReservedPath(path) {
+			return ErrPathNotFound
+		}
+		if r.authz != nil && !r.authz.CanSeePath(username, path) {
+			return ErrPermissionDenied
 		}
 		info, err := r.regularFile(path)
 		if errors.Is(err, errNotRecordable) {

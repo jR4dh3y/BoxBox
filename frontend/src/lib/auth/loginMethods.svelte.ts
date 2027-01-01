@@ -12,11 +12,6 @@ export class LoginMethodsStore {
 		this.state = { kind: 'loading' };
 		try {
 			const methods = await fetch();
-			// The form is /setup.html, outside the initial script budget.
-			if (methods.kind === 'setup') {
-				location.href = '/setup.html';
-				return;
-			}
 			this.state = { kind: 'ready', methods };
 		} catch (error) {
 			// Older servers answer a missing route with 404 or the HTML app shell.

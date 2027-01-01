@@ -10,34 +10,43 @@ use std::process::Command;
 
 use anyhow::{bail, Context, Result};
 
-use crate::api::{Api, FileInfo};
+use crate::api::{Api, FileInfo, Purpose};
 
 const MAX_STAGED_NAME_BYTES: usize = 240;
 static STAGING_SEQUENCE: AtomicU64 = AtomicU64::new(0);
 
 /// Resolve a file to a local real path or stage a private remote copy for desktop use.
 pub fn prepare_file(api: &Api, item: &FileInfo) -> Result<PathBuf> {
-    prepare_file_at_most(api, item, None)
+    prepare_file_at_most(api, item, Purpose::Copy, None)
 }
 
-/// As `prepare_file`, but a server's file is copied only up to `limit` bytes,
-/// whatever its listing said; past that, the copy stops and is removed.
-pub fn prepare_file_at_most(api: &Api, item: &FileInfo, limit: Option<u64>) -> Result<PathBuf> {
+/// As `prepare_file`, for `purpose`, but a provider's file is copied only up
+/// to `limit` bytes, whatever its listing said; past that, the copy stops and
+/// is removed. The copy is named as its representation says, so a Google Doc
+/// staged for a preview is a `.pdf`; one that gives no bytes is `Unavailable`.
+pub fn prepare_file_at_most(api: &Api, item: &FileInfo, purpose: Purpose, limit: Option<u64>) -> Result<PathBuf> {
     ensure_file(item)?;
     if let Some(path) = local_file(api, &item.path)? {
         return Ok(path);
     }
+    // A shortcut's target, looked up by ID, names the copy: `Paper.pdf`.
+    let item = &api.resolve(item)?;
+    ensure_file(item)?;
+    let representation = api.representation(item, purpose);
+    if let Some(unavailable) = representation.unavailable() {
+        return Err(unavailable.into());
+    }
 
     let staging_dir = create_staging_dir()?;
     let mut staged_item = item.clone();
-    staged_item.name = safe_staged_name(&item.name);
+    staged_item.name = safe_staged_name(&representation.name);
     let target = staging_dir.join(&staged_item.name);
     let result = (|| {
         if target.try_exists()? {
             bail!("staging target already exists");
         }
         let downloaded = api
-            .download_at_most(&staged_item, &staging_dir, limit)
+            .download_at_most(&staged_item, purpose, &staging_dir, limit)
             .with_context(|| format!("cannot stage remote file {}", item.path))?;
         if downloaded != target || !downloaded.is_file() {
             bail!("provider returned an unexpected staged file path");
@@ -52,8 +61,14 @@ pub fn prepare_file_at_most(api: &Api, item: &FileInfo, limit: Option<u64>) -> R
 
 /// Prepare a file and ask the platform's default application to open it.
 pub fn open_file(api: &Api, item: &FileInfo) -> Result<PathBuf> {
+    // As it is staged: a shortcut named `Tool` to `tool.exe` is a program.
     #[cfg(windows)]
-    if !api.is_local() && crate::launch::program(Path::new(&safe_staged_name(&item.name))) {
+    let item = &match api.is_local() {
+        true => item.clone(),
+        false => api.resolve(item)?,
+    };
+    #[cfg(windows)]
+    if !api.is_local() && crate::launch::program(Path::new(&safe_staged_name(&api.representation(item, Purpose::Copy).name))) {
         bail!("Download this program before running it");
     }
     let path = prepare_file(api, item)?;

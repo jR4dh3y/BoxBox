@@ -80,7 +80,7 @@
 					type="button"
 					aria-pressed={segment.on}
 					disabled={!editable}
-					class="h-[22px] w-[52px] rounded border text-xs transition-colors enabled:cursor-pointer {segment.on
+					class="h-[22px] w-[44px] rounded border text-xs transition-colors enabled:cursor-pointer sm:w-[52px] {segment.on
 						? 'border-accent/60 bg-accent/15 text-text-primary'
 						: 'border-transparent text-text-muted hover:enabled:bg-surface-tertiary hover:enabled:text-text-secondary'}"
 					onclick={() => writes.toggle(segment.bit)}
@@ -93,14 +93,14 @@
 {/each}
 {#if editable && isDir}
 	<dt class="self-center text-text-secondary">Contents</dt>
-	<dd class="m-0">
+	<dd class="m-0 text-right">
 		<Button variant="secondary" size="sm" disabled={writes.writing} onclick={apply}>
 			Apply to contents
 		</Button>
 	</dd>
 {/if}
 <dt class="text-text-secondary">Mode</dt>
-<dd class="m-0 font-mono text-text-primary select-text">
+<dd class="m-0 text-right font-mono text-text-primary select-text">
 	{modeString(writes.shown, kind)}&ensp;{octalMode(writes.shown)}
 </dd>
 {#if permissions.lock}

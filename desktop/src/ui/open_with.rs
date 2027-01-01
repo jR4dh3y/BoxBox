@@ -89,15 +89,13 @@ impl Workspace {
                     .flex_col()
                     .child(Input::new("").focused(focused).editor(search))
                     .child(
-                        // mt-2 max-h-72 overflow-y-auto rounded border
                         div()
                             .id("open-with-list")
                             .mt(px(8.))
                             .max_h(px(288.))
                             .overflow_y_scroll()
-                            .rounded(px(4.))
-                            .border_1()
-                            .border_color(c(BORDER_SECONDARY))
+                            .rounded(px(12.))
+                            .bg(c(SURFACE_PRIMARY))
                             .flex()
                             .flex_col()
                             .child(heading("Recommended", false))

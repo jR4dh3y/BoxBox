@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 use anyhow::{Context as _, Result};
 
 use super::{skip_search_directory, LocalFiles, Mount};
-use crate::api::FileInfo;
+use crate::api::{FileInfo, Hidden};
 use crate::search::{best_by, prune_by, Hit, Request, LIMIT};
 
 /// How often the matches so far are shown while the walk goes on.
@@ -25,7 +25,13 @@ struct Found {
     real: PathBuf,
     parent: String,
     inspected: bool,
+    /// How it is hidden beyond what inspecting the entry alone tells: inside a
+    /// hidden folder, or named in its folder's `.hidden`.
+    mark: Hidden,
 }
+
+/// A folder to search, with whether a hidden folder holds it.
+type Pending = (PathBuf, String, usize, bool);
 
 impl LocalFiles {
     /// Keeps the best matches, inspects those not yet inspected, and returns them.
@@ -34,7 +40,10 @@ impl LocalFiles {
         best_by(found, |found| &found.hit);
         found.retain_mut(|found| {
             if !found.inspected {
-                let Ok(item) = self.info_for_path(mount, &found.parent, &found.real) else { return false };
+                let Ok(mut item) = self.info_for_path(mount, &found.parent, &found.real) else { return false };
+                if found.mark != Hidden::No {
+                    item.hidden = found.mark;
+                }
                 (found.hit.item, found.inspected) = (item, true);
             }
             true
@@ -47,15 +56,16 @@ impl LocalFiles {
     ///
     /// Names are matched from the directory entry alone; only the best are inspected.
     /// Linked folders are not entered, which also keeps the walk free of loops, and
-    /// hidden folders are entered only when hidden files are shown.
+    /// hidden folders are entered only when hidden files are shown. Then what they
+    /// hold is marked `Hidden::Inside`.
     pub fn search(&self, request: &Request, progress: &mut dyn FnMut(Vec<FileInfo>)) -> Result<Vec<FileInfo>> {
         let (mount, start) = self.resolve_directory(request.path)?;
         let mut hits: Vec<Found> = Vec::new();
-        let mut pending = VecDeque::from([(start.clone(), request.path.to_owned(), 0usize)]);
+        let mut pending: VecDeque<Pending> = VecDeque::from([(start.clone(), request.path.to_owned(), 0usize, false)]);
         let (mut reported, mut unreported) = (Instant::now(), false);
         let mut lower_scratch = String::with_capacity(128);
         let mut chars_scratch = Vec::new();
-        while let Some((directory, virtual_directory, depth)) = pending.pop_front() {
+        while let Some((directory, virtual_directory, depth, inside)) = pending.pop_front() {
             if request.cancel.load(Ordering::Relaxed) {
                 break;
             }
@@ -67,14 +77,23 @@ impl LocalFiles {
                 // A folder this user cannot read hides its contents, not the search.
                 Err(_) => continue,
             };
+            // What this folder adds, which its `.hidden` applies to once the folder is read:
+            // the file may come after the names it lists.
+            #[cfg(unix)]
+            let (first_hit, first_folder, mut has_list) = (hits.len(), pending.len(), false);
             for entry in entries.flatten() {
                 let name = entry.file_name();
                 let Some(name) = name.to_str() else { continue };
-                if !request.hidden && name.starts_with('.') {
-                    continue;
+                #[cfg(unix)]
+                {
+                    has_list |= name == super::hidden_list::NAME;
                 }
+                // On Windows the folder listing already holds the attributes.
                 #[cfg(windows)]
-                if !request.hidden && entry.metadata().is_ok_and(|metadata| super::hidden_attribute(&metadata)) {
+                let hidden = name.starts_with('.') || entry.metadata().is_ok_and(|metadata| super::hidden_attribute(&metadata) != Hidden::No);
+                #[cfg(not(windows))]
+                let hidden = name.starts_with('.');
+                if !request.hidden && hidden {
                     continue;
                 }
                 let is_folder = entry.file_type().is_ok_and(|kind| kind.is_dir());
@@ -88,13 +107,18 @@ impl LocalFiles {
                 virtual_path.push('/');
                 virtual_path.push_str(name);
                 if let Some(rank) = rank {
-                    let item = FileInfo { name: name.to_owned(), path: virtual_path.clone(), size: 0, is_dir: is_folder, hidden: false, mod_time: None };
-                    hits.push(Found { hit: Hit { item, rank, depth }, real: path.clone(), parent: virtual_directory.clone(), inspected: false });
+                    let item = FileInfo { name: name.to_owned(), path: virtual_path.clone(), size: 0, is_dir: is_folder, hidden: Hidden::No, mod_time: None };
+                    let mark = if inside { Hidden::Inside } else { Hidden::No };
+                    hits.push(Found { hit: Hit { item, rank, depth }, real: path.clone(), parent: virtual_directory.clone(), inspected: false, mark });
                     unreported = true;
                 }
                 if is_folder && !skip_search_directory(&mount, &path) {
-                    pending.push_back((path, virtual_path, depth + 1));
+                    pending.push_back((path, virtual_path, depth + 1, inside || hidden));
                 }
+            }
+            #[cfg(unix)]
+            if has_list {
+                apply_hidden_list(&directory, request.hidden, &mut hits, first_hit, &mut pending, first_folder);
             }
             // Past the limit only better matches matter; keep memory bounded in O(N).
             if hits.len() > LIMIT * 2 {
@@ -107,6 +131,33 @@ impl LocalFiles {
         }
         Ok(self.best_items(&mount, &mut hits))
     }
+}
+
+/// Applies `directory`'s `.hidden` to the matches and folders it added, from
+/// `first_hit` and `first_folder` on: leaves out what it names unless hidden
+/// files are shown, and marks it otherwise.
+#[cfg(unix)]
+fn apply_hidden_list(directory: &std::path::Path, shown: bool, hits: &mut Vec<Found>, first_hit: usize, pending: &mut VecDeque<Pending>, first_folder: usize) {
+    let listed = super::hidden_list::names(directory);
+    if listed.is_empty() {
+        return;
+    }
+    let named = |virtual_path: &str| virtual_path.rsplit_once('/').is_some_and(|(_, name)| listed.contains(name));
+    if shown {
+        for found in &mut hits[first_hit..] {
+            if found.mark == Hidden::No && listed.contains(&found.hit.item.name) {
+                found.mark = Hidden::Marked;
+            }
+        }
+        for (_, virtual_path, _, inside) in pending.range_mut(first_folder..) {
+            *inside |= named(virtual_path);
+        }
+        return;
+    }
+    let kept: Vec<Found> = hits.drain(first_hit..).filter(|found| !listed.contains(&found.hit.item.name)).collect();
+    hits.extend(kept);
+    let kept: Vec<Pending> = pending.drain(first_folder..).filter(|(_, virtual_path, ..)| !named(virtual_path)).collect();
+    pending.extend(kept);
 }
 
 #[cfg(all(test, unix))]
@@ -160,6 +211,33 @@ mod tests {
         assert_eq!(find(&local, "home", "report", false), ["home/docs/report.pdf"]);
         // Exact names lead, by name when equally deep; `.report` only holds the word.
         assert_eq!(find(&local, "home", "report", true), ["home/docs/report.pdf", "home/.cache/report.tmp", "home/.report"]);
+    }
+
+    #[test]
+    fn what_a_folders_hidden_list_names_is_hidden_from_search_too() {
+        let (fixture, local) = Fixture::new("listed", &["kept/report.tmp", "docs/report.pdf", "docs/report.txt"]);
+        fs::write(fixture.0.join(".hidden"), "kept\n").unwrap();
+        fs::write(fixture.0.join("docs/.hidden"), "report.txt\n").unwrap();
+        assert_eq!(find(&local, "home", "report", false), ["home/docs/report.pdf"]);
+        let (query, cancel) = (Query::parse("report"), AtomicBool::new(false));
+        let request = Request { path: "home", query: &query, hidden: true, cancel: &cancel };
+        let found = local.search(&request, &mut |_| {}).unwrap();
+        let marked: Vec<&str> = found.iter().filter(|item| item.can_unhide()).map(|item| item.path.as_str()).collect();
+        assert_eq!(marked, ["home/docs/report.txt"]);
+        assert_eq!(found.len(), 3);
+        // What a hidden folder holds hides with it, and Unhide leaves it alone.
+        let held = found.iter().find(|item| item.path == "home/kept/report.tmp").unwrap();
+        assert_eq!(held.hidden, Hidden::Inside);
+    }
+
+    #[test]
+    fn what_a_dot_folder_holds_is_marked_when_shown() {
+        let (_fixture, local) = Fixture::new("inside", &[".cache/deep/report.tmp", "docs/report.pdf"]);
+        let (query, cancel) = (Query::parse("report"), AtomicBool::new(false));
+        let request = Request { path: "home", query: &query, hidden: true, cancel: &cancel };
+        let found = local.search(&request, &mut |_| {}).unwrap();
+        let marks: Vec<(&str, Hidden)> = found.iter().map(|item| (item.path.as_str(), item.hidden)).collect();
+        assert_eq!(marks, [("home/docs/report.pdf", Hidden::No), ("home/.cache/deep/report.tmp", Hidden::Inside)]);
     }
 
     #[test]

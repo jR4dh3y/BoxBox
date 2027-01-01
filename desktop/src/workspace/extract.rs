@@ -88,7 +88,6 @@ impl Workspace {
             self.notify(crate::components::ToastKind::Error, format!("Could not extract {}: another operation is running", item.name), cx);
             return;
         }
-        let generation = self.begin_operation(format!("Extracting {}…", item.name));
         let label = self.folder_label(&api, &folder);
         let (job, progress) = self.start_job(item.name.clone(), label, false, cx);
         let worker: Arc<Api> = api.clone();
@@ -96,7 +95,7 @@ impl Workspace {
             let result = cx.background_executor().spawn(async move { progress.scope(|| worker.extract(&item.path, &folder)) }).await;
             this.update(cx, |this, cx| {
                 this.refresh_provider(api, cx);
-                this.finish_transfer(job, generation, result.map(|_| ()), cx);
+                this.finish_transfer(job, result.map(|_| ()), cx);
             })
             .ok();
         })
@@ -109,7 +108,7 @@ mod tests {
     use super::*;
 
     fn file(name: &str) -> FileInfo {
-        FileInfo { name: name.into(), path: format!("home/{name}"), size: 1, is_dir: false, hidden: false, mod_time: None }
+        FileInfo { name: name.into(), path: format!("home/{name}"), size: 1, is_dir: false, hidden: crate::api::Hidden::No, mod_time: None }
     }
 
     #[test]

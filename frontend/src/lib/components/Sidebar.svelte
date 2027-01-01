@@ -15,6 +15,8 @@
 		Music,
 		LayoutDashboard,
 		Star,
+		Trash2,
+		Users,
 		Video,
 		X
 	} from 'lucide-svelte';
@@ -25,19 +27,25 @@
 	import type { MountPoint } from '#lib/api/files.js';
 	import { draggedSources, type FileDropTarget } from '#lib/browse/fileDrag.js';
 	import type { Place } from '#lib/browse/placeMenu.js';
-	import { hoverPoint, type HoverPoint } from '#lib/browse/hoverPoint.js';
+	import { hoverPoint, type SidebarHover } from '#lib/browse/hoverPoint.js';
 
 	interface Props {
 		currentPath?: string;
 		recentActive?: boolean;
 		onRecent?: () => void;
-		devices?: Snippet<[itemClass: string, navigate: (path: string) => void]>;
+		sharedWithMeActive?: boolean;
+		onSharedWithMe?: () => void;
+		trashActive?: boolean;
+		onTrash?: () => void;
+		devices?: Snippet<
+			[itemClass: string, navigate: (path: string) => void, isActive: (path: string) => boolean]
+		>;
 		roots?: MountPoint[];
 		onNavigate?: (path: string) => void;
 		/** Path of the folder under the pointer, or null once it leaves */
 		onFolderHover?: (path: string | null) => void;
-		/** The pointer is on a drive's row, or null once it leaves or presses; its card waits for it to rest. */
-		onDriveHover?: (drive: { path: string; name: string; at: HoverPoint } | null) => void;
+		/** The pointer is on a drive, place or favorite, or null once it leaves or presses; its card waits for it to rest. */
+		onRowHover?: (row: SidebarHover | null) => void;
 		/** On narrow windows the sidebar is a drawer, shown only while this is true. */
 		open?: boolean;
 		onClose?: () => void;
@@ -54,11 +62,15 @@
 		currentPath = '',
 		recentActive = false,
 		onRecent,
+		sharedWithMeActive = false,
+		onSharedWithMe,
+		trashActive = false,
+		onTrash,
 		devices,
 		roots = [],
 		onNavigate,
 		onFolderHover,
-		onDriveHover,
+		onRowHover,
 		open = false,
 		onClose,
 		dropTarget,
@@ -127,13 +139,31 @@
 		return list;
 	});
 
-	/** Overview's row is the drives page, which shows every card already. */
-	function restOnDrive(drive: { path: string; name: string }, event: PointerEvent) {
-		if (drive.path) onDriveHover?.({ path: drive.path, name: drive.name, at: hoverPoint(event) });
+	function rest(
+		kind: 'drive' | 'place' | 'favorite',
+		{ path, name }: { path: string; name: string },
+		event: PointerEvent
+	) {
+		const at = hoverPoint(event);
+		onRowHover?.(
+			kind !== 'drive'
+				? { kind: 'folder', folder: { kind, path, name }, at }
+				: // Overview's row is the drives page, which shows every card already.
+					path
+					? { kind: 'drive', path, name, at }
+					: null
+		);
+	}
+
+	/** The pointer left a row or pressed it, so its card goes. */
+	const unrest = () => onRowHover?.(null);
+
+	function restOnRecent(event: PointerEvent) {
+		onRowHover?.({ kind: 'folder', folder: { kind: 'recent' }, at: hoverPoint(event) });
 	}
 
 	function isActive(path: string): boolean {
-		if (recentActive) return false;
+		if (recentActive || sharedWithMeActive || trashActive) return false;
 		if (path === '') return currentPath === '';
 		// "media" owns "media/movies" but not "media2".
 		return currentPath === path || currentPath.startsWith(`${path}/`);
@@ -153,9 +183,8 @@
 	let placesCollapsed = $state(false);
 	let favoritesCollapsed = $state(false);
 
-	const navItemClass =
-		'w-full flex items-center gap-2.5 py-1.5 px-3 pl-5 bg-transparent border-none text-text-primary text-[13px] cursor-pointer text-left transition-colors duration-100 hover:bg-surface-secondary';
-	const navItemActiveClass = 'bg-selection text-white hover:bg-selection-hover';
+	const navItemClass = 'sidebar-item';
+	const navItemActiveClass = 'sidebar-current';
 
 	function handleUnpin(path: string, event: MouseEvent) {
 		event.stopPropagation();
@@ -164,11 +193,7 @@
 </script>
 
 {#snippet heading(label: string, collapsed: boolean, toggle: () => void)}
-	<button
-		type="button"
-		class="flex w-full cursor-pointer items-center gap-1.5 border-none bg-transparent px-3 py-2.5 text-left text-[11px] font-medium tracking-wide text-text-secondary uppercase hover:text-text-primary"
-		onclick={toggle}
-	>
+	<button type="button" class="sidebar-heading" onclick={toggle}>
 		<ChevronDown
 			size={14}
 			class="shrink-0 transition-transform duration-150 {collapsed ? '-rotate-90' : ''}"
@@ -200,14 +225,14 @@
 		}}
 		onpointerenter={(event) => {
 			if (item.path) onFolderHover?.(item.path);
-			if (kind === 'drive') restOnDrive(item, event);
+			rest(kind, item, event);
 		}}
-		onpointermove={(event) => kind === 'drive' && restOnDrive(item, event)}
+		onpointermove={(event) => rest(kind, item, event)}
 		onpointerleave={() => {
 			onFolderHover?.(null);
-			if (kind === 'drive') onDriveHover?.(null);
+			unrest();
 		}}
-		onpointerdown={() => kind === 'drive' && onDriveHover?.(null)}
+		onpointerdown={unrest}
 	>
 		{#if item.serverIcon}<DeploymentIcon icon={item.serverIcon} />{:else}<Icon
 				size={16}
@@ -273,6 +298,10 @@
 								onRecent?.();
 								onClose?.();
 							}}
+							onpointerenter={restOnRecent}
+							onpointermove={restOnRecent}
+							onpointerleave={unrest}
+							onpointerdown={unrest}
 						>
 							<Clock size={16} class="shrink-0 opacity-80" />Recent
 						</button>
@@ -285,7 +314,36 @@
 		</div>
 	{/if}
 
-	{@render devices?.(navItemClass, handleNavigate)}
+	{@render devices?.(navItemClass, handleNavigate, isActive)}
+
+	{#if onSharedWithMe || onTrash}
+		<div class="border-b border-border-secondary py-1.5">
+			{#if onSharedWithMe}
+				<button
+					type="button"
+					class="{navItemClass} {sharedWithMeActive ? navItemActiveClass : ''}"
+					onclick={() => {
+						onSharedWithMe?.();
+						onClose?.();
+					}}
+				>
+					<Users size={16} class="shrink-0 opacity-80" />Shared with me
+				</button>
+			{/if}
+			{#if onTrash}
+				<button
+					type="button"
+					class="{navItemClass} {trashActive ? navItemActiveClass : ''}"
+					onclick={() => {
+						onTrash?.();
+						onClose?.();
+					}}
+				>
+					<Trash2 size={16} class="shrink-0 opacity-80" />Trash
+				</button>
+			{/if}
+		</div>
+	{/if}
 
 	<!-- Favorites Section: a folder dropped here, not on a favorite, is pinned. -->
 	<div
@@ -331,7 +389,7 @@
 							{@render folderRow('favorite', fav, Star)}
 							<button
 								type="button"
-								class="absolute top-1 right-2 flex h-6 w-6 items-center justify-center rounded border-none bg-transparent text-text-muted opacity-0 transition-opacity group-hover:opacity-100 hover:bg-surface-secondary hover:text-text-primary"
+								class="sidebar-unpin"
 								onclick={(event) => handleUnpin(fav.path, event)}
 								title="Unpin"
 								aria-label="Unpin {fav.name}"

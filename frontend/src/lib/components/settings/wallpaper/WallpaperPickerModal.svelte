@@ -1,4 +1,5 @@
 <script lang="ts">
+	import WallpaperPreview from './WallpaperPreview.svelte';
 	import { onDestroy, onMount, untrack } from 'svelte';
 	import { SettingsOperations } from '#lib/utils/settingsOperation.js';
 	import {
@@ -19,7 +20,6 @@
 	import {
 		DEFAULT_BACKGROUND_IMAGE_MODE,
 		WALLPAPER_DISPLAY_OPTIONS,
-		getWallpaperBackgroundStyle,
 		isWallpaperImageFile,
 		normalizeBackgroundImageMode,
 		readFileAsDataUrl,
@@ -46,20 +46,17 @@
 	interface Props {
 		open?: boolean;
 		currentMode?: BackgroundImageMode;
-		frostedGlass?: boolean;
 		showHiddenFiles: boolean;
 		/** A file the desktop's native picker already chose. Server folders do not apply there. */
 		file?: File;
 		onapply?: (selection: WallpaperSelection) => void;
 		onclose?: () => void;
 	}
-	const PREVIEW_ROWS = [0, 1, 2, 3, 4, 5];
 	const SERVER_WALLPAPER_ITEMS_LIMIT = 200;
 
 	let {
 		open = true,
 		currentMode = DEFAULT_BACKGROUND_IMAGE_MODE,
-		frostedGlass = false,
 		showHiddenFiles,
 		file,
 		onapply,
@@ -102,7 +99,6 @@
 	const previewImageStyle = $derived(
 		previewImageUrl ? `url(${JSON.stringify(previewImageUrl)})` : undefined
 	);
-	const previewBackgroundStyle = $derived(getWallpaperBackgroundStyle(previewMode));
 
 	async function chooseWallpaperSource(source: WallpaperSource) {
 		wallpaperSource = source;
@@ -205,12 +201,11 @@
 
 		try {
 			localWallpaperUploading = true;
-			localWallpaperProgressLabel = 'Preparing wallpaper upload...';
+			localWallpaperProgressLabel = 'Reading image…';
 			const image = await readFileAsDataUrl(file, (progress) => {
 				if (signal.aborted) return;
 				localWallpaperProgress = progress;
-				localWallpaperProgressLabel =
-					progress >= 100 ? 'Preparing preview...' : 'Uploading wallpaper...';
+				localWallpaperProgressLabel = progress >= 100 ? 'Preparing preview…' : 'Reading image…';
 			});
 			signal.throwIfAborted();
 			await decodeWallpaperImage(image);
@@ -267,11 +262,7 @@
 
 {#snippet localStatus()}
 	{#if localWallpaperUploading}
-		<div
-			class="rounded border border-border-primary bg-surface-secondary px-3 py-2"
-			role="status"
-			aria-live="polite"
-		>
+		<div class="rounded-xl bg-surface-primary px-3 py-2" role="status" aria-live="polite">
 			<div class="mb-2 flex items-center justify-between gap-3 text-xs">
 				<span class="text-text-secondary">{localWallpaperProgressLabel}</span>
 				<span class="shrink-0 font-medium text-accent">{localWallpaperProgress}%</span>
@@ -318,68 +309,25 @@
 	{/snippet}
 
 	{#if isPreviewing}
-		<div class="flex flex-col gap-4">
-			<div
-				class="relative h-85 overflow-hidden rounded-lg border border-border-primary bg-surface-secondary"
-				style:background-image={previewImageStyle}
-				style:background-size={previewBackgroundStyle.size}
-				style:background-repeat={previewBackgroundStyle.repeat}
-				style:background-position={previewBackgroundStyle.position}
-			>
-				<div class="wallpaper-scrim absolute inset-0"></div>
-				<div
-					class="wallpaper-preview relative flex h-full overflow-hidden rounded"
-					data-frosted-glass={frostedGlass ? 'true' : undefined}
-				>
-					<div class="browse-chrome w-28 shrink-0 border-r border-white/10 p-3 sm:w-36">
-						<div class="space-y-2">
-							<div class="preview-field h-7 rounded"></div>
-							<div class="preview-field preview-field-accent h-7 rounded"></div>
-							<div class="preview-field h-7 rounded"></div>
-							<div class="preview-field h-7 rounded"></div>
-						</div>
-					</div>
-					<div class="flex min-w-0 flex-1 flex-col">
-						<div class="browse-chrome flex h-12 items-center gap-2 border-b border-white/10 px-3">
-							<div class="preview-field h-7 w-7 rounded"></div>
-							<div class="preview-field h-7 flex-1 rounded"></div>
-							<div class="preview-field h-7 w-20 rounded"></div>
-						</div>
-						<div class="flex-1 p-4">
-							<div class="overflow-hidden rounded border border-white/10">
-								{#each PREVIEW_ROWS as row (`preview-row-${row}`)}
-									<div
-										class="grid grid-cols-[minmax(0,1fr)_minmax(30px,90px)_minmax(30px,110px)] items-center gap-4 border-b border-white/10 px-3 py-3 last:border-b-0"
-									>
-										<div class="flex items-center gap-2">
-											<div class="preview-field preview-field-accent h-4 w-4 rounded"></div>
-											<div class="preview-field preview-field-strong h-2.5 w-32 rounded"></div>
-										</div>
-										<div class="preview-field preview-field-muted h-2.5 rounded"></div>
-										<div class="preview-field preview-field-muted h-2.5 rounded"></div>
-									</div>
-								{/each}
-							</div>
-						</div>
-					</div>
-				</div>
-			</div>
+		<div class="flex flex-col gap-4 motion-safe:animate-fade-in">
+			<WallpaperPreview large image={previewImageStyle} mode={previewMode} />
 
 			<div class="flex flex-wrap items-center justify-end gap-3">
 				<div
-					class="group relative flex min-w-0 flex-1 items-center gap-2 text-sm font-medium text-text-primary"
+					class="group relative flex min-w-0 flex-1 items-center gap-2 text-sm font-medium text-text-primary max-sm:basis-full"
 				>
 					<ImageIcon size={16} class="shrink-0 text-accent" />
-					<span class="block w-56 truncate" title={previewName}>{previewName}</span>
+					<span class="block min-w-0 truncate" title={previewName}>{previewName}</span>
 					<span
 						class="pointer-events-none absolute top-6 left-6 z-10 hidden max-w-md rounded border border-border-primary bg-surface-elevated px-2 py-1 text-xs font-normal whitespace-normal text-text-primary shadow-lg group-hover:block"
 					>
 						{previewName}
 					</span>
 				</div>
-				<div class="w-48 shrink-0">
+				<div class="min-w-28 flex-1 sm:w-48 sm:flex-none">
 					<Select
 						id="wallpaper-preview-mode"
+						label="Wallpaper fit"
 						options={WALLPAPER_DISPLAY_OPTIONS}
 						bind:value={previewMode}
 					/>
@@ -402,15 +350,15 @@
 			{/if}
 		</div>
 	{:else if wallpaperSource === null}
-		<div class="flex flex-col gap-4">
+		<div class="flex flex-col gap-4 motion-safe:animate-fade-in">
 			<div class="flex flex-col gap-3">
 				<button
 					type="button"
-					class="flex cursor-pointer items-center gap-3 rounded-lg border border-border-primary bg-surface-secondary p-3 text-left transition-colors hover:bg-surface-tertiary"
+					class="flex cursor-pointer items-center gap-3 rounded-2xl bg-surface-primary p-3 text-left transition-colors hover:bg-surface-elevated"
 					onclick={() => chooseWallpaperSource('server')}
 				>
 					<span
-						class="flex h-10 w-10 shrink-0 items-center justify-center rounded bg-accent-base/10 text-accent-base"
+						class="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-accent-base/15 text-accent-icon"
 					>
 						<HardDrive size={22} />
 					</span>
@@ -421,13 +369,13 @@
 				</button>
 				<button
 					type="button"
-					class="flex cursor-pointer items-center gap-3 rounded-lg border border-border-primary bg-surface-secondary p-3 text-left transition-colors hover:bg-surface-tertiary disabled:cursor-not-allowed disabled:opacity-60"
+					class="flex cursor-pointer items-center gap-3 rounded-2xl bg-surface-primary p-3 text-left transition-colors hover:bg-surface-elevated disabled:cursor-not-allowed disabled:opacity-60"
 					onclick={openLocalWallpaperPicker}
 					disabled={localWallpaperUploading}
 					aria-busy={localWallpaperUploading}
 				>
 					<span
-						class="flex h-10 w-10 shrink-0 items-center justify-center rounded bg-accent-base/10 text-accent-base"
+						class="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-accent-base/15 text-accent-icon"
 					>
 						<Upload size={22} />
 					</span>
@@ -441,10 +389,8 @@
 			{@render localStatus()}
 		</div>
 	{:else if wallpaperSource === 'server'}
-		<div class="flex flex-col gap-3">
-			<div
-				class="min-w-0 rounded border border-border-primary bg-surface-secondary px-3 py-2 text-xs text-text-secondary"
-			>
+		<div class="flex flex-col gap-3 motion-safe:animate-fade-in">
+			<div class="min-w-0 rounded-xl bg-surface-primary px-3 py-2 text-xs text-text-secondary">
 				<button
 					type="button"
 					class="cursor-pointer border-none bg-transparent p-0 text-text-primary hover:text-accent"
@@ -479,14 +425,12 @@
 
 			{#if serverWallpaperLoad}
 				<div
-					class="rounded border border-border-primary bg-surface-secondary px-3 py-8 text-center text-sm text-text-secondary"
+					class="rounded-xl bg-surface-primary px-3 py-8 text-center text-sm text-text-secondary"
 				>
-					Loading server folders...
+					Loading server folders…
 				</div>
 			{:else if !serverWallpaperPath}
-				<div
-					class="max-h-72 overflow-auto rounded border border-border-primary bg-surface-secondary"
-				>
+				<div class="max-h-72 overflow-auto rounded-xl bg-surface-primary">
 					{#if serverWallpaperRoots.length === 0}
 						<div class="px-3 py-8 text-center text-sm text-text-secondary">
 							No server folders are available.
@@ -508,9 +452,7 @@
 					{/if}
 				</div>
 			{:else}
-				<div
-					class="max-h-72 overflow-auto rounded border border-border-primary bg-surface-secondary"
-				>
+				<div class="max-h-72 overflow-auto rounded-xl bg-surface-primary">
 					{#if serverWallpaperEntries.length === 0}
 						<div class="px-3 py-8 text-center text-sm text-text-secondary">
 							No image files found in this folder.
@@ -544,21 +486,3 @@
 		</div>
 	{/if}
 </Modal>
-
-<style>
-	.preview-field {
-		background: rgb(255 255 255 / 0.12);
-	}
-
-	.preview-field-muted {
-		background: rgb(255 255 255 / 0.2);
-	}
-
-	.preview-field-strong {
-		background: rgb(255 255 255 / 0.35);
-	}
-
-	.preview-field-accent {
-		background: color-mix(in srgb, var(--color-accent) 55%, transparent);
-	}
-</style>

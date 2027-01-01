@@ -36,7 +36,7 @@ pub(crate) enum DropTarget {
     Favorites,
 }
 
-/// The provider a sidebar entry belongs to: this computer or a paired server.
+/// The provider a sidebar entry belongs to: this computer, a paired server or a Google account.
 /// Two handles to one provider are the same place.
 #[derive(Clone)]
 pub(crate) struct Provider(pub Arc<Api>);
@@ -51,7 +51,7 @@ impl Eq for Provider {}
 
 impl std::fmt::Debug for Provider {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        formatter.write_str(self.0.server_url().unwrap_or("local"))
+        write!(formatter, "{:?}", self.0.identity())
     }
 }
 
@@ -315,15 +315,17 @@ impl Workspace {
             }
         }
         let allowed = match (origin, &target) {
-            (Origin::Window, DropTarget::Trash) => self.drag_drop.source.as_ref().is_some_and(|source| source.api.is_local()),
+            (Origin::Window, DropTarget::Trash) => self.drag_drop.source.as_ref().is_some_and(|source| source.api.capabilities().trash),
             (Origin::Outside, DropTarget::Trash) => true,
             (_, DropTarget::Back(pane)) => self.pane_by_id(pane.0).is_some_and(|pane| pane.can_go_back()),
-            (Origin::Window, DropTarget::Favorites) => self.drag_drop.source.as_ref().is_some_and(|source| source.items.iter().any(|item| item.is_dir)),
+            (Origin::Window, DropTarget::Favorites) => self.drag_drop.source.as_ref().is_some_and(|source| {
+                source.items.iter().any(|item| item.is_dir) && super::favorites::FavoriteProvider::for_api(&source.api).is_some()
+            }),
             // Whether they are folders is known once they are read, at the drop.
             (Origin::Outside, DropTarget::Favorites) => self.home.api.is_local(),
             (Origin::Window, _) => self.drop_allowed(&target, request(window.modifiers())),
             // The Overview holds drives, not files; any folder takes files from outside.
-            (Origin::Outside, _) => self.drop_destination(&target).is_some_and(|(_, _, folder)| takes_files(&folder)),
+            (Origin::Outside, _) => self.drop_destination(&target).is_some_and(|(_, api, folder)| takes_files(&folder) && api.capabilities().takes_copies()),
         };
         if allowed {
             self.drag_drop.candidate = Some(target);
@@ -350,11 +352,20 @@ impl Workspace {
             return false;
         };
         let same = same_provider(&source.api, &api);
+        let into = api.capabilities();
+        // Bytes leave a provider only by download, and arrive only where it
+        // takes them; Google Drive takes them only from another provider.
+        if !into.takes_copies() || (!same && !source.api.capabilities().download) || (same && !into.writable) {
+            return false;
+        }
+        // A read-only provider's items are copied, never moved.
+        let moves = source.api.capabilities().writable;
         match request {
             Request::Link => links(&source.api, &api) && takes_files(&folder),
             // The menu offers a copy, which any folder takes.
             Request::Ask | Request::Copy => accepts(&source.items, same, &folder, false),
-            Request::Move | Request::Auto => accepts(&source.items, same, &folder, true),
+            Request::Move => moves && accepts(&source.items, same, &folder, true),
+            Request::Auto => accepts(&source.items, same, &folder, moves),
         }
     }
 
@@ -371,6 +382,7 @@ impl Workspace {
         let request = request(window.modifiers());
         let Some((pane, destination, folder)) = self.drop_destination(&target) else { return };
         let same = same_provider(&source.api, &destination);
+        let moves = source.api.capabilities().writable;
         // The keys may have changed since the pointer last moved.
         match request {
             Request::Link if links(&source.api, &destination) && takes_files(&folder) => {
@@ -378,7 +390,7 @@ impl Workspace {
             }
             Request::Ask if accepts(&source.items, same, &folder, false) => {
                 self.drop_menu = Some(DropMenu {
-                    can_move: accepts(&source.items, same, &folder, true),
+                    can_move: moves && accepts(&source.items, same, &folder, true),
                     can_link: links(&source.api, &destination),
                     source,
                     pane,
@@ -391,10 +403,10 @@ impl Workspace {
             Request::Copy if accepts(&source.items, same, &folder, false) => {
                 self.drop_with(pane, source, destination, folder, ClipboardMode::Copy, cx);
             }
-            Request::Move if accepts(&source.items, same, &folder, true) => {
+            Request::Move if moves && accepts(&source.items, same, &folder, true) => {
                 self.drop_with(pane, source, destination, folder, ClipboardMode::Cut, cx);
             }
-            Request::Auto if accepts(&source.items, same, &folder, true) => {
+            Request::Auto if accepts(&source.items, same, &folder, moves) => {
                 let first = source.items.first().map(|item| item.path.clone()).unwrap_or_default();
                 let (from, to, inside) = (source.api.clone(), destination.clone(), folder.clone());
                 cx.spawn(async move |this, cx| {
@@ -554,7 +566,7 @@ mod tests {
     use super::*;
 
     fn item(path: &str, is_dir: bool) -> FileInfo {
-        FileInfo { name: path.rsplit('/').next().unwrap().into(), path: path.into(), size: 0, is_dir, hidden: false, mod_time: None }
+        FileInfo { name: path.rsplit('/').next().unwrap().into(), path: path.into(), size: 0, is_dir, hidden: crate::api::Hidden::No, mod_time: None }
     }
 
     #[test]

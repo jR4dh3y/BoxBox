@@ -3,6 +3,8 @@
 mod archive;
 mod copy;
 pub(crate) mod extract;
+#[cfg(unix)]
+pub(crate) mod hidden_list;
 #[cfg(target_os = "linux")]
 mod network;
 #[cfg(target_os = "linux")]
@@ -23,12 +25,25 @@ use std::path::{Component, Path, PathBuf};
 
 use anyhow::{bail, ensure, Context as _, Result};
 
-use crate::api::{DriveStats, FileInfo, MountPoint, RootKind, TrashItem};
+use crate::api::{DriveStats, FileInfo, Hidden, MountPoint, RootKind, TrashItem};
 
 #[derive(Clone)]
 pub(super) struct Mount {
     pub(super) point: MountPoint,
     pub(super) path: PathBuf,
+}
+
+/// Which file an entry is, whatever its name, and how it stood: its device
+/// and inode on Unix, its creation time elsewhere (a rename keeps both),
+/// with its size and modification time.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Identity {
+    #[cfg(unix)]
+    file: (u64, u64),
+    #[cfg(not(unix))]
+    file: Option<std::time::SystemTime>,
+    size: u64,
+    modified: Option<std::time::SystemTime>,
 }
 
 /// Local files exposed through the same virtual paths as the remote file API.
@@ -215,16 +230,72 @@ impl LocalFiles {
             // not UTF-8 has no virtual path to reach it, so it is left out, not the folder.
             .filter(|result| !matches!(result, Err(error) if is_not_found(error) || error.is::<NotUtf8Name>()))
             .collect::<Result<Vec<_>>>()?;
+        #[cfg(unix)]
+        let items = mark_listed(items, &directory);
         Ok(items)
     }
 
+    /// Hides or shows entries without renaming them (`Api::set_hidden`). A place
+    /// such as Documents can be hidden in Home, as Nautilus allows, since that
+    /// changes Home's list and not the place.
+    pub fn set_hidden(&self, paths: &[String], hidden: bool) -> Result<()> {
+        #[cfg(unix)]
+        {
+            // One edit of each folder's list.
+            let mut folders: Vec<(PathBuf, Vec<&str>)> = Vec::new();
+            for path in paths {
+                let (_, entry) = self.resolve_entry(path)?;
+                let (Some(folder), Some((_, name))) = (entry.parent(), path.rsplit_once('/')) else {
+                    bail!("cannot hide {path}");
+                };
+                match folders.iter_mut().find(|(known, _)| known == folder) {
+                    Some((_, names)) => names.push(name),
+                    None => folders.push((folder.to_path_buf(), vec![name])),
+                }
+            }
+            folders.iter().try_for_each(|(folder, names)| hidden_list::set(folder, names, hidden))
+        }
+        #[cfg(windows)]
+        paths.iter().try_for_each(|path| {
+            let (_, entry) = self.resolve_entry(path)?;
+            crate::windows::set_hidden_attribute(&entry, hidden).with_context(|| format!("cannot change {path}"))
+        })
+    }
+
     pub fn create_directory(&self, parent: &str, name: &str) -> Result<FileInfo> {
+        self.create_directory_with(parent, name, &fs::DirBuilder::new())
+    }
+
+    /// As `create_directory`, for a copy to fill: only this user can open it
+    /// until `set_permissions` gives it its source's, as `cp -a` does.
+    pub fn create_private_directory(&self, parent: &str, name: &str) -> Result<FileInfo> {
+        let mut builder = fs::DirBuilder::new();
+        #[cfg(unix)]
+        std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
+        self.create_directory_with(parent, name, &builder)
+    }
+
+    fn create_directory_with(&self, parent: &str, name: &str, builder: &fs::DirBuilder) -> Result<FileInfo> {
         validate_name(name)?;
         let (mount, directory) = self.resolve_directory(parent)?;
         let target = directory.join(name);
         self.ensure_mutable_target(&target, true)?;
-        fs::create_dir(&target).with_context(|| format!("cannot create directory {name:?}"))?;
+        builder.create(&target).with_context(|| format!("cannot create directory {name:?}"))?;
         self.info_for_path(&mount, parent, &target)
+    }
+
+    /// The permissions of the entry at `path` itself, not of a link's target.
+    pub fn permissions(&self, path: &str) -> Result<fs::Permissions> {
+        let (_, entry) = self.resolve_entry(path)?;
+        Ok(fs::symlink_metadata(&entry).with_context(|| format!("cannot inspect {path}"))?.permissions())
+    }
+
+    /// Gives the folder at `path` the permissions a copy's source had.
+    pub fn set_permissions(&self, path: &str, permissions: fs::Permissions) -> Result<()> {
+        let (_, entry) = self.resolve_entry(path)?;
+        ensure!(fs::symlink_metadata(&entry)?.is_dir(), "{path} is not a real directory");
+        self.ensure_mutable_target(&entry, false)?;
+        fs::set_permissions(&entry, permissions).with_context(|| format!("cannot set the permissions of {path}"))
     }
 
     pub fn rename(&self, old_path: &str, new_path: &str) -> Result<FileInfo> {
@@ -310,7 +381,7 @@ impl LocalFiles {
         if let Some(mount) = self.mount(path) {
             let metadata = fs::metadata(&mount.path).with_context(|| format!("cannot inspect {path}"))?;
             let mod_time = metadata.modified().ok().and_then(crate::api::mod_time);
-            return Ok(FileInfo { name: mount.point.display_name().to_string(), path: path.to_string(), size: metadata.len(), is_dir: true, hidden: false, mod_time });
+            return Ok(FileInfo { name: mount.point.display_name().to_string(), path: path.to_string(), size: metadata.len(), is_dir: true, hidden: crate::api::Hidden::No, mod_time });
         }
         let (mount, real) = self.resolve_entry(path)?;
         let parent = path.rsplit_once('/').map_or("", |(parent, _)| parent);
@@ -436,6 +507,21 @@ impl LocalFiles {
             return self.local_path(path);
         }
         Ok(self.resolve_entry(path)?.1)
+    }
+
+    /// The entry at `path` itself, a final link not followed, as a move
+    /// checks it before deleting it.
+    pub fn identity(&self, path: &str) -> Result<Identity> {
+        let entry = self.entry_path(path)?;
+        let metadata = fs::symlink_metadata(&entry).with_context(|| format!("cannot inspect {path}"))?;
+        #[cfg(unix)]
+        let file = {
+            use std::os::unix::fs::MetadataExt as _;
+            (metadata.dev(), metadata.ino())
+        };
+        #[cfg(not(unix))]
+        let file = metadata.created().ok();
+        Ok(Identity { file, size: metadata.len(), modified: metadata.modified().ok() })
     }
 
     pub fn create_file(&self, parent: &str, name: &str, content: &str) -> Result<FileInfo> {
@@ -569,9 +655,28 @@ impl LocalFiles {
         let recent = recent::files(&self.trash_data_home, 200);
         #[cfg(windows)]
         let recent = if self.host_filesystem { crate::windows::recent::files(200) } else { Vec::new() };
-        recent.into_iter()
-            .filter_map(|real| self.stat(&self.virtual_path(&real)?).ok())
-            .collect()
+        #[cfg(unix)]
+        let mut folders = std::collections::HashMap::<PathBuf, Vec<usize>>::new();
+        let mut files = Vec::new();
+        for real in recent {
+            let Some(path) = self.virtual_path(&real) else { continue };
+            let Ok(file) = self.stat(&path) else { continue };
+            #[cfg(unix)]
+            if let Some(parent) = real.parent() {
+                folders.entry(parent.to_owned()).or_default().push(files.len());
+            }
+            files.push(file);
+        }
+        #[cfg(unix)]
+        for (parent, indices) in folders {
+            let listed = hidden_list::names(&parent);
+            for i in indices {
+                if listed.contains(&files[i].name) {
+                    files[i].hidden = Hidden::Marked;
+                }
+            }
+        }
+        files
     }
 
     pub fn trash_has_items(&self) -> bool {
@@ -758,15 +863,36 @@ fn build_file_info(mount: &Mount, parent: &str, name: String, metadata: fs::Meta
 
 /// Native hidden flags supplement dot-prefixed names.
 #[cfg(windows)]
-fn hidden_attribute(metadata: &fs::Metadata) -> bool {
+fn hidden_attribute(metadata: &fs::Metadata) -> Hidden {
     use std::os::windows::fs::MetadataExt as _;
     use windows_sys::Win32::Storage::FileSystem::{FILE_ATTRIBUTE_HIDDEN, FILE_ATTRIBUTE_SYSTEM};
-    metadata.file_attributes() & (FILE_ATTRIBUTE_HIDDEN | FILE_ATTRIBUTE_SYSTEM) != 0
+    let attributes = metadata.file_attributes();
+    if attributes & FILE_ATTRIBUTE_SYSTEM != 0 {
+        Hidden::System
+    } else if attributes & FILE_ATTRIBUTE_HIDDEN != 0 {
+        Hidden::Marked
+    } else {
+        Hidden::No
+    }
 }
 
+/// Linux marks hidden entries in their folder's `.hidden` instead (`mark_listed`).
 #[cfg(not(windows))]
-fn hidden_attribute(_: &fs::Metadata) -> bool {
-    false
+fn hidden_attribute(_: &fs::Metadata) -> Hidden {
+    Hidden::No
+}
+
+/// Marks the entries `directory`'s `.hidden` names. It is read only when the
+/// folder has one, so other listings cost nothing more.
+#[cfg(unix)]
+fn mark_listed(mut items: Vec<FileInfo>, directory: &Path) -> Vec<FileInfo> {
+    if items.iter().any(|item| item.name == hidden_list::NAME && !item.is_dir) {
+        let listed = hidden_list::names(directory);
+        for item in items.iter_mut().filter(|item| listed.contains(&item.name)) {
+            item.hidden = Hidden::Marked;
+        }
+    }
+    items
 }
 
 /// Whether this process may add, rename and remove entries in `folder`.
@@ -829,7 +955,7 @@ pub const NETWORK: &str = "network";
 fn network_entries() -> Result<Vec<FileInfo>> {
     Ok(network::browse()?
         .into_iter()
-        .map(|server| FileInfo { name: format!("{} ({})", server.name, server.kind), path: server.uri, size: 0, is_dir: true, hidden: false, mod_time: None })
+        .map(|server| FileInfo { name: format!("{} ({})", server.name, server.kind), path: server.uri, size: 0, is_dir: true, hidden: crate::api::Hidden::No, mod_time: None })
         .collect())
 }
 

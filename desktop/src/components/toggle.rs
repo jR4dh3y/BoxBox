@@ -10,13 +10,19 @@ type ChangeHandler = Box<dyn Fn(bool, &ClickEvent, &mut Window, &mut App) + 'sta
 pub struct Toggle {
     id: ElementId,
     checked: bool,
+    accent: u32,
     disabled: bool,
     on_change: Option<ChangeHandler>,
 }
 
 impl Toggle {
     pub fn new(id: impl Into<ElementId>, checked: bool) -> Self {
-        Self { id: id.into(), checked, disabled: false, on_change: None }
+        Self { id: id.into(), checked, accent: ACCENT, disabled: false, on_change: None }
+    }
+
+    pub fn accent(mut self, accent: u32) -> Self {
+        self.accent = accent;
+        self
     }
 
     pub fn disabled(mut self, disabled: bool) -> Self {
@@ -34,7 +40,6 @@ impl Toggle {
 impl RenderOnce for Toggle {
     fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
         let checked = self.checked;
-        // relative h-5 w-10 rounded-full; knob: absolute top-0.5 left-0.5 h-4 w-4, translate-x-5 when on
         div()
             .debug_selector({
                 let id = self.id.to_string();
@@ -43,25 +48,27 @@ impl RenderOnce for Toggle {
             .id(self.id)
             .relative()
             .flex_none()
-            .h(px(20.))
-            .w(px(40.))
+            .h(px(24.))
+            .w(px(44.))
             .rounded_full()
-            .bg(c(if checked { ACCENT_SOLID } else { SURFACE_ELEVATED }))
+            .bg(c(if checked { self.accent } else { SURFACE_TERTIARY }))
+            .border_1()
+            .border_color(if checked { c(self.accent) } else { alpha(WHITE, 0.28) })
             .when(self.disabled, |el| el.opacity(0.5))
             .when(!self.disabled, |el| el.cursor_pointer())
             .child(
                 div()
                     .absolute()
-                    .top(px(2.))
-                    .left(px(if checked { 22. } else { 2. }))
-                    .size(px(16.))
+                    .top(px(if checked { 2. } else { 4. }))
+                    .left(px(if checked { 22. } else { 4. }))
+                    .size(px(if checked { 18. } else { 14. }))
                     .rounded_full()
-                    // CSS dims the disabled control as one layer; GPUI dims each element,
-                    // so the knob blends with the track (a known gallery exception).
-                    .bg(c(WHITE)),
+                    .bg(c(if checked { WHITE } else { TEXT_SECONDARY }))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .when(checked, |thumb| thumb.child(crate::ui::icon("check", 14., c(ACCENT_SOLID)))),
             )
-            .when_some(self.on_change.filter(|_| !self.disabled), |el, handler| {
-                el.on_click(move |event, window, cx| handler(!checked, event, window, cx))
-            })
+            .when_some(self.on_change.filter(|_| !self.disabled), |el, handler| el.on_click(move |event, window, cx| handler(!checked, event, window, cx)))
     }
 }

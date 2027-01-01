@@ -2,6 +2,7 @@ package filesystem
 
 import (
 	"io/fs"
+	"slices"
 	"sort"
 	"strings"
 
@@ -15,9 +16,14 @@ func (a *AferoFS) ReadDirPreview(name string, includeHidden bool) ([]fs.FileInfo
 // ReadDirectoryPreview ranks the first 64 entries before asking for their metadata.
 // Call it where the filesystem lives so a worker only serializes the selected entries.
 func ReadDirectoryPreview(fsys FS, name string, includeHidden bool) ([]fs.FileInfo, error) {
-	entries, _, err := fsys.ReadDirLimit(name, 64)
+	entries, more, err := fsys.ReadDirLimit(name, 64)
 	if err != nil {
 		return nil, err
+	}
+	var listed map[string]struct{}
+	// A .hidden past the first entries still hides what it names.
+	if !includeHidden && (more || slices.ContainsFunc(entries, func(entry fs.DirEntry) bool { return entry.Name() == HiddenListName })) {
+		listed = HiddenNames(fsys, name)
 	}
 	type candidate struct {
 		entry   fs.DirEntry
@@ -27,7 +33,8 @@ func ReadDirectoryPreview(fsys FS, name string, includeHidden bool) ([]fs.FileIn
 	shown := make([]candidate, 0, len(entries))
 	for _, entry := range entries {
 		name := entry.Name()
-		if includeHidden || !strings.HasPrefix(name, ".") {
+		_, isListed := listed[name]
+		if includeHidden || (!strings.HasPrefix(name, ".") && !isListed) {
 			shown = append(shown, candidate{
 				entry:   entry,
 				folded:  strings.ToLower(name),

@@ -102,7 +102,7 @@ impl FolderLooks {
     /// The folder's real path when it is known, else its path as written.
     fn key(&self, api: &Api, path: &str) -> Option<String> {
         match Written::of(api, path)? {
-            Written::Server(key) => Some(key),
+            Written::Remote(key) => Some(key),
             Written::Local(written) => Some(self.real.get(&written).cloned().unwrap_or(written)),
         }
     }
@@ -110,16 +110,16 @@ impl FolderLooks {
 
 /// A folder as its path names it.
 enum Written {
-    /// On a server, which has no links to follow.
-    Server(String),
+    /// On a server or Google Drive, which have no links to follow.
+    Remote(String),
     Local(String),
 }
 
 impl Written {
     fn of(api: &Api, path: &str) -> Option<Self> {
-        match api.server_url() {
-            Some(url) => Some(Self::Server(format!("{url} {path}"))),
-            None => api.lexical_path(path).map(|written| Self::Local(written.display().to_string())),
+        match api.identity() {
+            crate::api::ProviderId::Local => api.lexical_path(path).map(|written| Self::Local(written.display().to_string())),
+            remote => Some(Self::Remote(remote.scoped(path))),
         }
     }
 }
@@ -241,7 +241,7 @@ impl Workspace {
         cx.notify();
         let Some(written) = Written::of(&dialog.api, &dialog.folder.path) else { return };
         let real = match written {
-            Written::Server(key) => Task::ready(key),
+            Written::Remote(key) => Task::ready(key),
             Written::Local(written) => {
                 let (api, path) = (dialog.api.clone(), dialog.folder.path.clone());
                 cx.background_executor().spawn(async move { resolve(&api, &path).unwrap_or(written) })

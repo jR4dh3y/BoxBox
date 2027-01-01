@@ -7,7 +7,7 @@ use std::{
 };
 
 use anyhow::Result;
-use gpui::{point, px, App, Bounds, DragMoveEvent, Global, Window};
+use gpui::{point, px, App, Bounds, DragMoveEvent, Global, WeakEntity, Window};
 use windows::{
     core::PCWSTR,
     Win32::{
@@ -26,8 +26,9 @@ use windows::{
     },
 };
 
-use super::{stage, DraggedItem, Prepare};
+use super::{staging, DraggedItem, Prepare};
 use crate::api::{Api, FileInfo};
+use crate::workspace::Workspace;
 
 #[derive(Default)]
 struct Pending {
@@ -37,17 +38,18 @@ struct Pending {
 
 impl Global for Pending {}
 
-pub(super) fn prepare(files: Vec<FileInfo>, api: Arc<Api>, cx: &mut App) {
+pub(super) fn prepare(files: Vec<FileInfo>, api: Arc<Api>, workspace: WeakEntity<Workspace>, cx: &mut App) {
     if !cx.has_global::<Pending>() {
         cx.set_global(Pending::default());
     }
-    let pending = cx.global_mut::<Pending>();
-    pending.sequence = pending.sequence.wrapping_add(1);
-    pending.paths = (!files.is_empty()).then(|| {
+    let paths = (!files.is_empty()).then(|| {
         let local = api.is_local();
-        let prepare: Prepare = Box::new(move || stage(&api, &files));
+        let prepare: Prepare = staging(api, files, workspace, cx);
         (local, prepare)
     });
+    let pending = cx.global_mut::<Pending>();
+    pending.sequence = pending.sequence.wrapping_add(1);
+    pending.paths = paths;
 }
 
 pub(super) fn moved(event: &DragMoveEvent<DraggedItem>, window: &mut Window, cx: &mut App) {
@@ -95,11 +97,16 @@ pub(super) fn moved(event: &DragMoveEvent<DraggedItem>, window: &mut Window, cx:
     .detach();
 }
 
-/// Removes the folder `stage` downloaded remote files into.
+/// Removes the folder `stage` downloaded remote files into (either flat
+/// `boxbox-gpui-drag-…/<file>` or per-item `boxbox-gpui-drag-…/<index>/<file>`).
 fn discard_staged(paths: &[PathBuf]) {
-    let Some(folder) = paths.first().and_then(|path| path.parent()) else { return };
-    let staged = folder.file_name().and_then(|name| name.to_str()).is_some_and(|name| name.starts_with(super::STAGE_PREFIX));
-    if staged && folder.starts_with(std::env::temp_dir()) {
+    let temp = std::env::temp_dir();
+    let Some(first) = paths.first() else { return };
+    let root = first.ancestors().skip(1).take(2).find(|folder| {
+        folder.parent() == Some(temp.as_path())
+            && folder.file_name().and_then(|name| name.to_str()).is_some_and(|name| name.starts_with(super::STAGE_PREFIX))
+    });
+    if let Some(folder) = root {
         if let Err(error) = std::fs::remove_dir_all(folder) {
             log::debug!("Could not remove {}: {error}", folder.display());
         }
@@ -161,6 +168,12 @@ mod tests {
         std::fs::write(staged.join("a.txt"), "a").unwrap();
         discard_staged(&[staged.join("a.txt")]);
         assert!(!staged.exists());
+
+        let nested = std::env::temp_dir().join(format!("{}nested-{}", super::super::STAGE_PREFIX, std::process::id()));
+        std::fs::create_dir_all(nested.join("0")).unwrap();
+        std::fs::write(nested.join("0/a.txt"), "a").unwrap();
+        discard_staged(&[nested.join("0/a.txt")]);
+        assert!(!nested.exists(), "per-item staging root is removed too");
 
         let other = tempfile::tempdir().unwrap();
         std::fs::write(other.path().join("b.txt"), "b").unwrap();

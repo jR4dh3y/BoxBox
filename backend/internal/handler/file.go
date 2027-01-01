@@ -103,7 +103,8 @@ func (h *FileHandler) peekPath(w http.ResponseWriter, r *http.Request, path stri
 
 // PropertiesRequest names the items Properties describes.
 type PropertiesRequest struct {
-	Paths []string `json:"paths"`
+	Paths       []string `json:"paths"`
+	EntriesOnly bool     `json:"entriesOnly"`
 }
 
 // Properties returns owners, dates and totals for a selection.
@@ -118,12 +119,36 @@ func (h *FileHandler) Properties(w http.ResponseWriter, r *http.Request) {
 		writeError(w, "Choose between 1 and 1000 items", model.ErrCodeValidationError, http.StatusBadRequest)
 		return
 	}
+	if request.EntriesOnly {
+		h.entries(w, r, request.Paths)
+		return
+	}
 	properties, err := h.fileService.Properties(r.Context(), request.Paths)
 	if err != nil {
 		HandleServiceError(w, err)
 		return
 	}
 	writeJSON(w, properties, http.StatusOK)
+}
+
+// Return the surviving entries in request order without listing or walking folders.
+func (h *FileHandler) entries(w http.ResponseWriter, r *http.Request, paths []string) {
+	items := make([]model.FileInfo, 0, len(paths))
+	for _, path := range paths {
+		if r.Context().Err() != nil {
+			return
+		}
+		item, err := h.fileService.EntryInfo(r.Context(), path)
+		if errors.Is(err, service.ErrPathNotFound) {
+			continue
+		}
+		if err != nil {
+			HandleServiceError(w, err)
+			return
+		}
+		items = append(items, *item)
+	}
+	writeJSON(w, map[string][]model.FileInfo{"items": items}, http.StatusOK)
 }
 
 // MountPointResponse represents a mount point in API responses
@@ -155,7 +180,7 @@ type RenameRequest struct {
 
 // A missing field leaves value nil. An explicit null is invalid even when
 // the other field carries a valid write.
-type patchField[T string | uint32] struct {
+type patchField[T string | uint32 | bool] struct {
 	value *T
 }
 
@@ -169,11 +194,23 @@ func (f *patchField[T]) UnmarshalJSON(data []byte) error {
 	return nil
 }
 
-// PatchFileRequest saves a file's content or changes an item's permission bits. The body
-// holds exactly one of the two, so a body without content never empties a file.
+// PatchFileRequest saves a file's content, changes an item's permission bits, or hides or
+// shows it. The body holds exactly one of the three, so a body without content never empties
+// a file.
 type PatchFileRequest struct {
 	Content patchField[string] `json:"content"`
 	Mode    patchField[uint32] `json:"mode"`
+	Hidden  patchField[bool]   `json:"hidden"`
+}
+
+func (r PatchFileRequest) fields() int {
+	count := 0
+	for _, set := range []bool{r.Content.value != nil, r.Mode.value != nil, r.Hidden.value != nil} {
+		if set {
+			count++
+		}
+	}
+	return count
 }
 
 // ModeResponse is an item's permission bits after a change.
@@ -181,10 +218,10 @@ type ModeResponse struct {
 	Mode uint32 `json:"mode"`
 }
 
-// ListRoots returns all configured mount points
+// ListRoots returns all configured mount points (filtered by per-user grants for non-owners)
 // GET /api/v1/files
 func (h *FileHandler) ListRoots(w http.ResponseWriter, r *http.Request) {
-	mounts := h.fileService.ListMountPoints()
+	mounts := h.fileService.ListMountPointsForUser(r.Context())
 
 	roots := make([]MountPointResponse, len(mounts))
 	for i, mount := range mounts {
@@ -333,7 +370,7 @@ func (h *FileHandler) CreateItem(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, info, http.StatusCreated)
 }
 
-// PatchFile overwrites an existing file's content or changes an item's mode
+// PatchFile overwrites an existing file's content, changes an item's mode, or hides or shows it
 // PATCH /api/v1/files/*path
 func (h *FileHandler) PatchFile(w http.ResponseWriter, r *http.Request) {
 	path := chi.URLParam(r, "*")
@@ -347,12 +384,21 @@ func (h *FileHandler) PatchFile(w http.ResponseWriter, r *http.Request) {
 		writeError(w, "Invalid request body", model.ErrCodeValidationError, http.StatusBadRequest)
 		return
 	}
-	if (req.Content.value == nil) == (req.Mode.value == nil) {
-		writeError(w, "Send either content or mode", model.ErrCodeValidationError, http.StatusBadRequest)
+	if req.fields() != 1 {
+		writeError(w, "Send one of content, mode or hidden", model.ErrCodeValidationError, http.StatusBadRequest)
 		return
 	}
 	if req.Mode.value != nil {
 		h.setMode(w, r, path, *req.Mode.value)
+		return
+	}
+	if req.Hidden.value != nil {
+		info, err := h.fileService.SetHidden(r.Context(), path, *req.Hidden.value)
+		if err != nil {
+			HandleServiceError(w, err)
+			return
+		}
+		writeJSON(w, info, http.StatusOK)
 		return
 	}
 

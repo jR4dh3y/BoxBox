@@ -190,7 +190,7 @@ mod tests {
             path: name.into(),
             size,
             is_dir,
-            hidden: false,
+            hidden: crate::api::Hidden::No,
             mod_time: None,
         }
     }

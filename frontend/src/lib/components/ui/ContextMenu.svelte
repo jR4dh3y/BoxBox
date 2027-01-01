@@ -136,15 +136,15 @@
 {#snippet rows(list: ContextMenuItem[], nested: boolean)}
 	{#each list as item (item.id)}
 		{#if item.separator}
-			<div class="mx-2 my-1 h-px bg-border-secondary"></div>
+			<div class="mx-2 my-1 h-px bg-white/10"></div>
 		{:else}
 			<button
 				type="button"
-				class="flex w-full items-center gap-3 px-3 py-2 text-left text-[13px] transition-colors pointer-coarse:py-2.5
+				class="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-left text-[13px] transition-colors pointer-coarse:py-2.5
 						{item.disabled
 					? 'cursor-not-allowed text-text-disabled'
-					: 'cursor-pointer text-text-primary hover:bg-surface-secondary'}
-						{submenu?.id === item.id ? 'bg-surface-secondary' : ''}"
+					: 'cursor-pointer text-text-primary hover:bg-surface-elevated focus-visible:bg-surface-elevated'}
+						{submenu?.id === item.id ? 'bg-surface-elevated' : ''}"
 				disabled={item.disabled}
 				onclick={(event) => handleItemClick(item, event.currentTarget)}
 				onpointerenter={(event) => {
@@ -195,7 +195,7 @@
 	<div
 		bind:offsetWidth={menuWidth}
 		bind:offsetHeight={menuHeight}
-		class="fixed max-h-[calc(100dvh-16px)] w-max max-w-[min(17.5rem,calc(100dvw-16px))] origin-top-left overflow-y-auto overscroll-contain rounded-lg border border-border-primary bg-surface-context-menu py-1 shadow-xl motion-safe:animate-pop-in sm:min-w-45"
+		class="app-menu origin-top-left motion-safe:animate-pop-in"
 		style:left={`${adjustedX}px`}
 		style:top={`${adjustedY}px`}
 		onscroll={closeSubmenuOnScroll}
@@ -210,7 +210,7 @@
 			bind:offsetHeight={submenuHeight}
 			onpointerenter={() => closeSoon(null)}
 			tabindex="-1"
-			class="fixed max-h-[calc(100dvh-16px)] w-max max-w-[min(17.5rem,calc(100dvw-16px))] overflow-y-auto overscroll-contain rounded-lg border border-border-primary bg-surface-context-menu py-1 shadow-xl sm:min-w-45"
+			class="app-menu"
 			style:left={`${submenuX}px`}
 			style:top={`${submenuY}px`}
 			role="menu"

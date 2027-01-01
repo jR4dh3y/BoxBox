@@ -10,6 +10,12 @@ on:
         description: Package and launch the app. PRs only need build + tests.
         type: boolean
         default: true
+    # Only releases pass BoxBox's Google client; without it the package has no built-in sign-in.
+    secrets:
+      BOXBOX_GOOGLE_CLIENT_ID:
+        required: false
+      BOXBOX_GOOGLE_CLIENT_SECRET:
+        required: false
 
 permissions:
   contents: read
@@ -34,11 +40,14 @@ jobs:
       # Tests first: they share the release profile with the package build below, so the
       # package step mostly links. A broken test now fails ~10 min earlier than before.
       - name: Test desktop
-        run: cargo test --release --locked --workspace --manifest-path desktop/Cargo.toml
+        # GPUI's visual test selectors need debug assertions, even in release tests.
+        run: cargo test --release --locked --workspace --manifest-path desktop/Cargo.toml --config 'profile.release.package.gpui.debug-assertions=true' --config 'profile.release.package.gpui-macros.debug-assertions=true'
       - name: Build portable package
         if: ${{ inputs.smoke }}
         env:
           RELEASE_TAG: ${{ inputs.release-tag }}
+          BOXBOX_GOOGLE_CLIENT_ID: ${{ secrets.BOXBOX_GOOGLE_CLIENT_ID }}
+          BOXBOX_GOOGLE_CLIENT_SECRET: ${{ secrets.BOXBOX_GOOGLE_CLIENT_SECRET }}
         run: ./scripts/package-windows.ps1
       - name: Launch the packaged app until it paints a folder
         if: ${{ inputs.smoke }}

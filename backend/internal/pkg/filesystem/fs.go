@@ -30,6 +30,10 @@ type FS interface {
 	// ReadDirPreview selects up to three entries for a folder tile.
 	ReadDirPreview(name string, includeHidden bool) ([]fs.FileInfo, error)
 
+	// ReadHiddenList and SetHidden use a single pinned, already resolved folder.
+	ReadHiddenList(dir string) ([]byte, error)
+	SetHidden(dir, name string, hidden bool) (listed bool, err error)
+
 	// ReadDirFileInfoLimit reads metadata for a bounded directory listing.
 	ReadDirFileInfoLimit(name string, limit int) ([]fs.FileInfo, bool, error)
 

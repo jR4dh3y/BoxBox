@@ -9,9 +9,9 @@ import (
 	"os"
 	"path/filepath"
 	"syscall"
-	"uuid"
 
 	"github.com/jR4dh3y/BoxBox/backend/internal/model"
+	"github.com/jR4dh3y/BoxBox/backend/internal/pkg/authcontext"
 	"github.com/jR4dh3y/BoxBox/backend/internal/pkg/filesystem"
 	"github.com/jR4dh3y/BoxBox/backend/internal/pkg/fileutil"
 )
@@ -75,6 +75,8 @@ type DirectoryReader interface {
 	EntryInfo(ctx context.Context, path string) (*model.FileInfo, error)
 	// ListMountPoints returns all configured mount points
 	ListMountPoints() []model.MountPoint
+	// ListMountPointsForUser returns the mount points or granted folders visible to the authenticated user.
+	ListMountPointsForUser(ctx context.Context) []model.MountPoint
 	// GetDriveStats returns disk usage statistics for all mount points
 	GetDriveStats(ctx context.Context) (*model.DriveStatsResponse, error)
 }
@@ -91,6 +93,8 @@ type FileCommander interface {
 	SetMode(ctx context.Context, path string, perm fs.FileMode) (fs.FileMode, error)
 	// CreateLink makes a symlink in folder to target, at name or the first free numbered name
 	CreateLink(ctx context.Context, folder, name, target string) (*model.FileInfo, error)
+	// SetHidden lists an item in its folder's .hidden file, or takes it out, and returns the item
+	SetHidden(ctx context.Context, path string, hidden bool) (*model.FileInfo, error)
 }
 
 // FileStreamer contains streaming-oriented filesystem operations.
@@ -118,6 +122,7 @@ type FileService interface {
 type fileService struct {
 	fs                  filesystem.FS
 	mounts              *mounts
+	authz               Authorizer
 	directoryEntryLimit int
 	// identity is whom the kernel checks file access against; nil where unknown.
 	identity     *Identity
@@ -127,6 +132,10 @@ type fileService struct {
 // FileServiceConfig holds configuration for the file service
 type FileServiceConfig struct {
 	MountPoints []model.MountPoint
+	// Mounts supplies a dynamic mount list; when non-nil it takes precedence over MountPoints.
+	Mounts func() []model.MountPoint
+	// Authorizer enforces per-user folder grants and direct shares when non-nil.
+	Authorizer Authorizer
 	// DirectoryEntryLimit uses the default 10,000-entry cap when zero; negative disables the cap.
 	DirectoryEntryLimit int
 	// Identity is the NAS worker's, which files are reached as; nil means this process's.
@@ -141,13 +150,31 @@ func NewFileService(fsys filesystem.FS, cfg FileServiceConfig) FileService {
 	if directoryEntryLimit == 0 {
 		directoryEntryLimit = defaultDirectoryEntryLimit
 	}
+	mountList := cfg.Mounts
+	if mountList == nil {
+		mountList = fixedMounts(cfg.MountPoints)
+	}
 	return &fileService{
 		fs:                  fsys,
-		mounts:              newMounts(fsys, fixedMounts(cfg.MountPoints)),
+		mounts:              newMounts(fsys, mountList),
+		authz:               cfg.Authorizer,
 		directoryEntryLimit: directoryEntryLimit,
 		identity:            actingIdentity(cfg.Identity),
 		archiveTemps:        cfg.ArchiveTemps,
 	}
+}
+
+func (s *fileService) resolveAuth(ctx context.Context, path string, access pathAccess, action AccessAction) (*model.MountPoint, string, error) {
+	mount, fsPath, err := s.mounts.resolve(path, access)
+	if err != nil {
+		return nil, "", err
+	}
+	if s.authz != nil {
+		if err := s.authz.CheckPath(ctx, authcontext.Username(ctx), path, fsPath, action); err != nil {
+			return nil, "", err
+		}
+	}
+	return mount, fsPath, nil
 }
 
 // ListMountPoints returns all configured mount points
@@ -155,11 +182,23 @@ func (s *fileService) ListMountPoints() []model.MountPoint {
 	return s.mounts.list()
 }
 
+// ListMountPointsForUser returns only the roots or granted folders visible to the current user.
+func (s *fileService) ListMountPointsForUser(ctx context.Context) []model.MountPoint {
+	all := s.mounts.list()
+	if s.authz == nil {
+		return all
+	}
+	return s.authz.FilterMounts(authcontext.Username(ctx), all)
+}
+
 // GetDriveStats returns disk usage statistics for all mount points
 // Mount points with auto_discover enabled are expanded to their discovered sub-mounts
 func (s *fileService) GetDriveStats(ctx context.Context) (*model.DriveStatsResponse, error) {
 	// Expand auto-discover mount points
 	effectiveMounts := DiscoverMountPoints(s.fs, s.mounts.list())
+	if s.authz != nil {
+		effectiveMounts = s.authz.FilterMounts(authcontext.Username(ctx), effectiveMounts)
+	}
 	drives := make([]model.DriveStats, 0, len(effectiveMounts))
 
 	for _, mount := range effectiveMounts {
@@ -206,6 +245,11 @@ func (s *fileService) ResolveForWrite(path string) (*model.MountPoint, string, e
 	return s.mounts.resolve(path, writeMaybeMissing)
 }
 
+// ResolveForWriteContext confines a virtual path and enforces upload/write authorization for ctx's user.
+func (s *fileService) ResolveForWriteContext(ctx context.Context, path string) (*model.MountPoint, string, error) {
+	return s.resolveAuth(ctx, path, writeMaybeMissing, ActionUpload)
+}
+
 // List returns every entry of a directory, hidden ones included, in directory order, subject to
 // the server entry limit. The client sorts and filters, so one read serves every view of the folder.
 func (s *fileService) List(ctx context.Context, path string) (*model.FileList, error) {
@@ -214,7 +258,7 @@ func (s *fileService) List(ctx context.Context, path string) (*model.FileList, e
 	}
 
 	// Resolve the path to filesystem path
-	mount, fsPath, err := s.mounts.resolve(path, readExisting)
+	mount, fsPath, err := s.resolveAuth(ctx, path, readExisting, ActionView)
 	if err != nil {
 		return nil, err
 	}
@@ -249,9 +293,13 @@ func (s *fileService) List(ctx context.Context, path string) (*model.FileList, e
 	modeStrings := make(map[fs.FileMode]string)
 	parentPath := filepath.Clean(path)
 	links := linkResolver{fs: s.fs, mount: mount}
+	hasHiddenList := false
 	for _, entry := range entries {
 		if err := ctx.Err(); err != nil {
 			return nil, err
+		}
+		if entry.Name() == model.TrashStorageDirName {
+			continue
 		}
 		mode := entry.Mode()
 		permissions, ok := modeStrings[mode]
@@ -268,7 +316,12 @@ func (s *fileService) List(ctx context.Context, path string) (*model.FileList, e
 		if mode&fs.ModeSymlink != 0 {
 			item.Link = links.target(joinListingPath(fsPath, entry.Name()))
 		}
+		hasHiddenList = hasHiddenList || (mode.IsRegular() && entry.Name() == filesystem.HiddenListName)
 		items = append(items, item)
+	}
+	// Read only when the folder has one, so other listings cost nothing more.
+	if hasHiddenList {
+		markHidden(items, filesystem.HiddenNames(s.fs, fsPath))
 	}
 
 	return &model.FileList{
@@ -277,10 +330,19 @@ func (s *fileService) List(ctx context.Context, path string) (*model.FileList, e
 	}, nil
 }
 
+func markHidden(items []model.FileInfo, listed map[string]struct{}) {
+	if len(listed) == 0 {
+		return
+	}
+	for index := range items {
+		_, items[index].Hidden = listed[items[index].Name]
+	}
+}
+
 // Peek returns up to three entries of a directory, pictures first and then by name,
 // chosen from its first entries, as the desktop app draws a folder's contents in its tile.
 func (s *fileService) Peek(ctx context.Context, path string, includeHidden bool) ([]model.FileInfo, error) {
-	_, fsPath, err := s.mounts.resolve(path, readExisting)
+	_, fsPath, err := s.resolveAuth(ctx, path, readExisting, ActionView)
 	if err != nil {
 		return nil, err
 	}
@@ -304,6 +366,9 @@ func (s *fileService) Peek(ctx context.Context, path string, includeHidden bool)
 	parentPath := filepath.Clean(path)
 	items := make([]model.FileInfo, 0, len(infos))
 	for _, info := range infos {
+		if info.Name() == model.TrashStorageDirName {
+			continue
+		}
 		items = append(items, fileutil.ToFileInfoWithPermissions(
 			info.Name(), joinListingPath(parentPath, info.Name()), info, info.Mode().String(),
 		))
@@ -332,7 +397,7 @@ func (s *fileService) Properties(ctx context.Context, paths []string) (*model.Pr
 	exhausted := false
 	for _, path := range paths {
 		// The item itself, so a selected link is described, not its target.
-		mount, fsPath, err := s.mounts.resolve(path, readEntry)
+		mount, fsPath, err := s.resolveAuth(ctx, path, readEntry, ActionView)
 		if err != nil {
 			return nil, err
 		}
@@ -389,7 +454,7 @@ func (s *fileService) Properties(ctx context.Context, paths []string) (*model.Pr
 // GetInfo returns metadata for a file or directory
 func (s *fileService) GetInfo(ctx context.Context, path string) (*model.FileInfo, error) {
 	// Resolve the path to filesystem path
-	_, fsPath, err := s.mounts.resolve(path, readExisting)
+	_, fsPath, err := s.resolveAuth(ctx, path, readExisting, ActionView)
 	if err != nil {
 		return nil, err
 	}
@@ -409,7 +474,7 @@ func (s *fileService) GetInfo(ctx context.Context, path string) (*model.FileInfo
 
 // EntryInfo describes the entry itself, so a symlink to a folder is not a folder.
 func (s *fileService) EntryInfo(ctx context.Context, path string) (*model.FileInfo, error) {
-	_, fsPath, err := s.mounts.resolve(path, readEntry)
+	mount, fsPath, err := s.resolveAuth(ctx, path, readEntry, ActionView)
 	if err != nil {
 		return nil, err
 	}
@@ -422,13 +487,17 @@ func (s *fileService) EntryInfo(ctx context.Context, path string) (*model.FileIn
 	}
 
 	fileInfo := fileutil.ToFileInfo(info.Name(), path, info)
+	if info.Mode()&fs.ModeSymlink != 0 {
+		links := linkResolver{fs: s.fs, mount: mount}
+		fileInfo.Link = links.target(fsPath)
+	}
 	return &fileInfo, nil
 }
 
 // CreateDir creates a new directory
 func (s *fileService) CreateDir(ctx context.Context, path string) error {
 	// Resolve the path to filesystem path
-	_, fsPath, err := s.mounts.resolve(path, writeMaybeMissing)
+	_, fsPath, err := s.resolveAuth(ctx, path, writeMaybeMissing, ActionEdit)
 	if err != nil {
 		return err
 	}
@@ -449,7 +518,7 @@ func (s *fileService) CreateDir(ctx context.Context, path string) error {
 // Rename renames/moves a file or directory
 func (s *fileService) Rename(ctx context.Context, oldPath, newPath string) error {
 	// Resolve old path; a symlink is renamed itself, not its target
-	_, oldFsPath, err := s.mounts.resolve(oldPath, writeEntry)
+	_, oldFsPath, err := s.resolveAuth(ctx, oldPath, writeEntry, ActionEdit)
 	if err != nil {
 		return err
 	}
@@ -459,7 +528,7 @@ func (s *fileService) Rename(ctx context.Context, oldPath, newPath string) error
 	}
 
 	// Resolve new path
-	newMount, newFsPath, err := s.mounts.resolve(newPath, writeMaybeMissing)
+	newMount, newFsPath, err := s.resolveAuth(ctx, newPath, writeMaybeMissing, ActionEdit)
 	if err != nil {
 		return err
 	}
@@ -504,7 +573,7 @@ func (s *fileService) Rename(ctx context.Context, oldPath, newPath string) error
 // Delete removes a file or directory
 func (s *fileService) Delete(ctx context.Context, path string) error {
 	// Resolve the path to filesystem path; a symlink is removed itself, not its target
-	_, fsPath, err := s.mounts.resolve(path, writeEntry)
+	_, fsPath, err := s.resolveAuth(ctx, path, writeEntry, ActionDelete)
 	if err != nil {
 		return err
 	}
@@ -528,7 +597,7 @@ func (s *fileService) Delete(ctx context.Context, path string) error {
 
 // RemoveEmptyDirectory removes an emptied source folder after a move.
 func (s *fileService) RemoveEmptyDirectory(ctx context.Context, path string) error {
-	mount, fsPath, err := s.mounts.resolve(path, writeEntry)
+	mount, fsPath, err := s.resolveAuth(ctx, path, writeEntry, ActionDelete)
 	if err != nil {
 		return err
 	}
@@ -554,7 +623,7 @@ func (s *fileService) RemoveEmptyDirectory(ctx context.Context, path string) err
 // OpenFile opens a file for reading using the filesystem abstraction
 func (s *fileService) OpenFile(ctx context.Context, path string) (File, *model.FileInfo, error) {
 	// Resolve the path to filesystem path
-	mount, fsPath, err := s.mounts.resolve(path, readExisting)
+	mount, fsPath, err := s.resolveAuth(ctx, path, readExisting, ActionDownload)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -594,7 +663,7 @@ func (s *fileService) PrepareDirectoryArchive(ctx context.Context, path string) 
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	mount, fsPath, err := s.mounts.resolve(path, readExisting)
+	mount, fsPath, err := s.resolveAuth(ctx, path, readExisting, ActionDownload)
 	if err != nil {
 		return nil, err
 	}
@@ -604,7 +673,7 @@ func (s *fileService) PrepareDirectoryArchive(ctx context.Context, path string) 
 // CreateFile creates a new file for writing using the filesystem abstraction
 func (s *fileService) CreateFile(ctx context.Context, path string) (WriteFile, error) {
 	// Resolve the path to filesystem path
-	_, fsPath, err := s.mounts.resolve(path, writeMaybeMissing)
+	_, fsPath, err := s.resolveAuth(ctx, path, writeMaybeMissing, ActionUpload)
 	if err != nil {
 		return nil, err
 	}
@@ -636,7 +705,7 @@ func (s *fileService) CreateFile(ctx context.Context, path string) (WriteFile, e
 // WriteFile overwrites an existing file using the filesystem abstraction
 func (s *fileService) WriteFile(ctx context.Context, path string, content []byte) error {
 	// Resolve the path to filesystem path
-	_, fsPath, err := s.mounts.resolve(path, writeExisting)
+	_, fsPath, err := s.resolveAuth(ctx, path, writeExisting, ActionEdit)
 	if err != nil {
 		return err
 	}
@@ -651,30 +720,7 @@ func (s *fileService) WriteFile(ctx context.Context, path string, content []byte
 	if info.IsDir() {
 		return ErrNotFile
 	}
-
-	temporary := fsPath + ".saving." + uuid.New().String()
-	file, err := s.fs.OpenFile(temporary, os.O_WRONLY|os.O_CREATE|os.O_EXCL, info.Mode().Perm())
-	if err != nil {
-		return err
-	}
-	complete := false
-	defer func() {
-		_ = file.Close()
-		if !complete {
-			_ = s.fs.Remove(temporary)
-		}
-	}()
-	if _, err := file.Write(content); err != nil {
-		return err
-	}
-	if err := file.Close(); err != nil {
-		return err
-	}
-	if err := s.fs.Rename(temporary, fsPath); err != nil {
-		return err
-	}
-	complete = true
-	return nil
+	return filesystem.ReplaceFile(s.fs, fsPath, content, info)
 }
 
 // GetFilesystem returns the underlying filesystem for advanced operations

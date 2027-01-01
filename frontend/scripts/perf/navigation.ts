@@ -26,6 +26,8 @@ export async function verifyNavigation(
 			(response) => new URL(response.url()).pathname === '/api/v1/auth/login'
 		);
 		await page.getByRole('button', { name: 'Sign in', exact: true }).click();
+		await page.waitForURL('**/welcome');
+		await page.getByRole('button', { name: 'Skip setup', exact: true }).click();
 		await page.waitForURL('**/browse');
 		const session: unknown = await (await loginResponse).json();
 		assert.ok(
@@ -83,13 +85,13 @@ export async function verifyNavigation(
 		await page.getByTitle('Settings', { exact: true }).click();
 		const sections = page.getByRole('navigation', { name: 'Settings sections' });
 		await sections.getByRole('button', { name: 'Appearance', exact: true }).click();
-		await page.getByRole('button', { name: 'Choose', exact: true }).waitFor();
+		await page.getByRole('button', { name: 'Choose wallpaper', exact: true }).waitFor();
 		await sections.getByRole('button', { name: 'Shared links', exact: true }).click();
 		await page.getByText('No shared links.', { exact: true }).waitFor();
 		await page.reload();
 		await page.getByTitle('Settings', { exact: true }).click();
 		await sections.getByRole('button', { name: 'Appearance', exact: true }).click();
-		await page.getByRole('button', { name: 'Choose', exact: true }).waitFor();
+		await page.getByRole('button', { name: 'Choose wallpaper', exact: true }).waitFor();
 		await page.getByRole('button', { name: 'Close', exact: true }).click();
 
 		const created = await context.request.post(`${url}/api/v1/shares`, {

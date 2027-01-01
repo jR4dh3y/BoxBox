@@ -1,7 +1,7 @@
 import type { FileInfo, FileList, LinkTarget } from './files';
 import { array, isRecord, nonEmptyString, record } from './parse';
 
-type DirectoryEntry = Omit<FileInfo, 'path'>;
+type DirectoryEntry = Omit<FileInfo, 'path' | 'hidden'> & { hidden?: boolean };
 
 function isLinkTarget(value: unknown): value is LinkTarget {
 	return isRecord(value) && typeof value.isDir === 'boolean';
@@ -29,7 +29,8 @@ function isDirectoryEntry(value: unknown): value is DirectoryEntry {
 		typeof value.modTime === 'string' &&
 		typeof value.permissions === 'string' &&
 		(value.mimeType === undefined || typeof value.mimeType === 'string') &&
-		(value.link === undefined || isLinkTarget(value.link))
+		(value.link === undefined || isLinkTarget(value.link)) &&
+		(value.hidden === undefined || typeof value.hidden === 'boolean')
 	);
 }
 
@@ -49,6 +50,7 @@ export function parseDirectory(value: unknown): FileList {
 			mimeType: item.mimeType
 		};
 		if (item.link) file.link = { isDir: item.link.isDir };
+		if (item.hidden) file.hidden = true;
 		return file;
 	});
 	return { path, items };

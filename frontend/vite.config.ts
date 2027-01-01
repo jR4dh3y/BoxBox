@@ -33,6 +33,8 @@ const minifyClient: Plugin = {
 const backendTarget = process.env.BOXBOX_BACKEND_URL || 'http://127.0.0.1:8080';
 
 export default defineConfig({
+	// The palette worker's first import would otherwise reload the page mid-selection.
+	optimizeDeps: { include: ['@material/material-color-utilities'] },
 	server: {
 		proxy: {
 			'/api': {

@@ -157,7 +157,7 @@
 				}}
 			/>
 			<fieldset
-				class="m-0 mt-2 max-h-72 overflow-y-auto rounded border border-border-secondary p-0"
+				class="m-0 mt-2 max-h-72 overflow-y-auto rounded-xl bg-surface-primary p-0"
 				disabled={launching}
 			>
 				<legend class="sr-only">Installed applications</legend>

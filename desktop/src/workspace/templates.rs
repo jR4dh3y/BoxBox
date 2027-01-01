@@ -20,7 +20,7 @@ impl Workspace {
                 .background_executor()
                 .spawn(async move { api.list(TEMPLATES).unwrap_or_default() })
                 .await;
-            found.retain(|item| !item.name.starts_with('.'));
+            found.retain(|item| !item.is_hidden());
             found.sort_by_key(|item| item.name.to_lowercase());
             this.update(cx, |this, cx| {
                 if this.templates.iter().map(|item| &item.path).ne(found.iter().map(|item| &item.path)) {

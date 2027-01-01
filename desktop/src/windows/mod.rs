@@ -297,6 +297,34 @@ pub(super) fn ensure_win32(result: i32) -> io::Result<()> {
     }
 }
 
+/// Sets or clears the hidden attribute and keeps the others, as Explorer's Hide
+/// selected items does. A system file keeps its system attribute, and so stays hidden.
+pub(crate) fn set_hidden_attribute(path: &Path, hidden: bool) -> io::Result<()> {
+    // The attributes SetFileAttributesW takes; it refuses the others, such as Directory.
+    const SETTABLE: u32 = FILE_ATTRIBUTE_ARCHIVE
+        | FILE_ATTRIBUTE_HIDDEN
+        | FILE_ATTRIBUTE_NOT_CONTENT_INDEXED
+        | FILE_ATTRIBUTE_OFFLINE
+        | FILE_ATTRIBUTE_READONLY
+        | FILE_ATTRIBUTE_SYSTEM
+        | FILE_ATTRIBUTE_TEMPORARY;
+    let wide = wide(path);
+    let attributes = unsafe { GetFileAttributesW(wide.as_ptr()) };
+    if attributes == INVALID_FILE_ATTRIBUTES {
+        return Err(io::Error::last_os_error());
+    }
+    let changed = if hidden { attributes | FILE_ATTRIBUTE_HIDDEN } else { attributes & !FILE_ATTRIBUTE_HIDDEN };
+    if changed == attributes {
+        return Ok(());
+    }
+    // Normal stands for no attributes, and only alone.
+    let settable = match changed & SETTABLE {
+        0 => FILE_ATTRIBUTE_NORMAL,
+        settable => settable,
+    };
+    ensure_win32(unsafe { SetFileAttributesW(wide.as_ptr(), settable) })
+}
+
 pub(super) fn file_id(path: &Path) -> Option<(u32, u64)> {
     let file = std::fs::OpenOptions::new()
         .access_mode(0)
