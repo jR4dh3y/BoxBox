@@ -216,8 +216,8 @@ impl Workspace {
         // The grid fades out at the bottom, where more icons scroll in.
         let fade = div().absolute().left_0().right_0().bottom_0().h(px(28.)).bg(gpui::linear_gradient(
             180.,
-            gpui::linear_color_stop(alpha(SURFACE_SECONDARY, 0.), 0.),
-            gpui::linear_color_stop(c(SURFACE_SECONDARY), 1.),
+            gpui::linear_color_stop(alpha(SURFACE_PRIMARY, 0.), 0.),
+            gpui::linear_color_stop(c(SURFACE_PRIMARY), 1.),
         ));
         let body = div()
             .flex()
@@ -233,7 +233,7 @@ impl Workspace {
                     .child(div().flex_none().flex().flex_col().items_end().gap(px(8.)).child(paint).child(div().flex().gap(px(4.)).children(swatches))),
             )
             .child(Input::new("").focused(focused).editor(search))
-            .child(div().relative().flex().justify_center().map(|frame| match count {
+            .child(div().relative().flex().justify_center().rounded(px(12.)).bg(c(SURFACE_PRIMARY)).map(|frame| match count {
                 0 => frame.child(div().h(px(CELL * GRID_ROWS)).flex().items_center().text_13().text_color(c(TEXT_SECONDARY)).child("No icon matches.")),
                 _ => frame.child(grid).child(fade),
             }));
@@ -247,7 +247,6 @@ impl Workspace {
                 // The buttons stay in the footer, so a short window scrolls the grid, not them.
                 Modal::new()
                     .size(ModalSize::Xl)
-                    .seamless()
                     .body(body)
                     .footer(
                         div().mr_auto().child(

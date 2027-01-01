@@ -262,11 +262,7 @@
 
 {#snippet localStatus()}
 	{#if localWallpaperUploading}
-		<div
-			class="rounded border border-border-primary bg-surface-secondary px-3 py-2"
-			role="status"
-			aria-live="polite"
-		>
+		<div class="rounded-xl bg-surface-primary px-3 py-2" role="status" aria-live="polite">
 			<div class="mb-2 flex items-center justify-between gap-3 text-xs">
 				<span class="text-text-secondary">{localWallpaperProgressLabel}</span>
 				<span class="shrink-0 font-medium text-accent">{localWallpaperProgress}%</span>
@@ -394,9 +390,7 @@
 		</div>
 	{:else if wallpaperSource === 'server'}
 		<div class="flex flex-col gap-3 motion-safe:animate-fade-in">
-			<div
-				class="min-w-0 rounded border border-border-primary bg-surface-secondary px-3 py-2 text-xs text-text-secondary"
-			>
+			<div class="min-w-0 rounded-xl bg-surface-primary px-3 py-2 text-xs text-text-secondary">
 				<button
 					type="button"
 					class="cursor-pointer border-none bg-transparent p-0 text-text-primary hover:text-accent"
@@ -431,14 +425,12 @@
 
 			{#if serverWallpaperLoad}
 				<div
-					class="rounded border border-border-primary bg-surface-secondary px-3 py-8 text-center text-sm text-text-secondary"
+					class="rounded-xl bg-surface-primary px-3 py-8 text-center text-sm text-text-secondary"
 				>
 					Loading server folders…
 				</div>
 			{:else if !serverWallpaperPath}
-				<div
-					class="max-h-72 overflow-auto rounded border border-border-primary bg-surface-secondary"
-				>
+				<div class="max-h-72 overflow-auto rounded-xl bg-surface-primary">
 					{#if serverWallpaperRoots.length === 0}
 						<div class="px-3 py-8 text-center text-sm text-text-secondary">
 							No server folders are available.
@@ -460,9 +452,7 @@
 					{/if}
 				</div>
 			{:else}
-				<div
-					class="max-h-72 overflow-auto rounded border border-border-primary bg-surface-secondary"
-				>
+				<div class="max-h-72 overflow-auto rounded-xl bg-surface-primary">
 					{#if serverWallpaperEntries.length === 0}
 						<div class="px-3 py-8 text-center text-sm text-text-secondary">
 							No image files found in this folder.

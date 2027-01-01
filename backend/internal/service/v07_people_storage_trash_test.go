@@ -125,6 +125,26 @@ func setupV07Fixture(t *testing.T, owners []string, extraUsers map[string]string
 	return fsys, rootDir, dataDir, reg, authSvc, connectSvc, peopleSvc, trashSvc
 }
 
+func TestMyAccessFollowsFileAccessBeforeAndAfterOwnerSetup(t *testing.T) {
+	_, _, _, mounts, _, _, people, _ := setupV07Fixture(t, nil, map[string]string{"alex": "configured"})
+	for _, user := range []string{"alex", "mira", "unknown", ""} {
+		entries := people.MyAccess(t.Context(), user)
+		visible := people.FilterMounts(user, mounts.EffectiveMounts())
+		if len(entries) != len(visible) {
+			t.Fatalf("%q sees %d drives but My access reports %d", user, len(visible), len(entries))
+		}
+		for i, entry := range entries {
+			if entry.Path != visible[i].Name || !entry.Capabilities.View || entry.Capabilities.CanWrite() == visible[i].ReadOnly || entry.Source != "Legacy account" {
+				t.Fatalf("unexpected access for %q on %s: %+v", user, visible[i].Name, entry)
+			}
+		}
+	}
+	_, _, _, _, _, _, configured, _ := setupV07Fixture(t, []string{"mira"}, map[string]string{"alex": "configured"})
+	if entries := configured.MyAccess(t.Context(), "alex"); len(entries) != 0 {
+		t.Fatalf("a member without grants saw %+v", entries)
+	}
+}
+
 func TestV07OwnerMigrationSingleAndAmbiguous(t *testing.T) {
 	// Single legacy owner: migration required, not ambiguous, verified owner can migrate explicitly.
 	_, _, _, _, _, _, peopleSingle, _ := setupV07Fixture(t, nil, nil)

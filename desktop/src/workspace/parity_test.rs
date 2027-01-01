@@ -1,9 +1,8 @@
-#[cfg(target_os = "linux")]
 use super::*;
-#[cfg(windows)]
-use std::fs;
+use std::path::PathBuf;
+use gpui::{TestAppContext, VisualTestContext, Modifiers};
 #[cfg(target_os = "linux")]
-use gpui::{TestAppContext, VisualTestContext, Modifiers, MouseButton};
+use gpui::MouseButton;
 
 #[cfg(target_os = "linux")]
 struct ProbeServer(std::process::Child);
@@ -31,7 +30,7 @@ impl TestConfig {
         std::env::set_var("XDG_CACHE_HOME", path.join("cache"));
         let previous_state = std::env::var_os("XDG_STATE_HOME");
         std::env::set_var("XDG_STATE_HOME", path.join("state"));
-        for store in [&crate::persist::PREFERENCES, &crate::persist::DESKTOP_SETTINGS] {
+        for store in [&crate::persist::PREFERENCES, &crate::persist::DESKTOP_SETTINGS, &crate::persist::FOLDER_VIEWS] {
             // Never a real profile's: a read before any test's fixes these paths.
             assert!(store.path().starts_with(std::env::temp_dir()), "{} is not a test's settings file", store.path().display());
             let _ = fs::remove_file(store.path());
@@ -92,7 +91,76 @@ fn fixture_api(fixture: &std::path::Path) -> (Api, Option<ProbeServer>) {
     (api, Some(server))
 }
 
-#[cfg(target_os = "linux")]
+pub(super) struct Fixture {
+    pub root: PathBuf,
+    _config: TestConfig,
+}
+
+impl Drop for Fixture {
+    fn drop(&mut self) {
+        // Read-only folders made by a test must be writable again to be removed.
+        #[cfg(target_os = "linux")]
+        let _ = std::process::Command::new("chmod").arg("-R").arg("u+rwx").arg(&self.root).status();
+        let _ = fs::remove_dir_all(&self.root);
+    }
+}
+
+/// A workspace on a fresh folder holding `files` (names ending in `/` are folders),
+/// opened at its root.
+pub(super) fn open<'a>(cx: &'a mut TestAppContext, files: &[&str]) -> (Entity<Workspace>, &'a mut VisualTestContext, Fixture) {
+    open_on(cx, files, TestConfig::new)
+}
+
+/// Open a folder with a custom settings profile.
+pub(super) fn open_on<'a>(cx: &'a mut TestAppContext, files: &[&str], profile: fn(PathBuf) -> TestConfig) -> (Entity<Workspace>, &'a mut VisualTestContext, Fixture) {
+    let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+    let root = std::env::temp_dir().join(format!("boxbox-features-{}-{stamp}", std::process::id()));
+    let config = profile(root.with_extension("config"));
+    for file in files {
+        let path = root.join(file);
+        if file.ends_with('/') {
+            fs::create_dir_all(&path).unwrap();
+        } else {
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(&path, file.as_bytes()).unwrap();
+        }
+    }
+    fs::create_dir_all(&root).unwrap();
+    let api = Api::local_with_root(root.clone()).unwrap();
+    cx.update(bind_keys);
+    cx.update(crate::components::text_field_bind_keys);
+    // These run on the real filesystem and system services, whose threads wake the app.
+    cx.executor().allow_parking();
+    let (window_root, cx) = cx.add_window_view(|window, cx| {
+        let workspace = cx.new(|cx| Workspace::new(startup::Startup::deferred(api, "home"), Fonts { sans: "sans-serif".into(), mono: "monospace".into() }, window, cx));
+        crate::root::Root::new(workspace)
+    });
+    let view = window_root.read_with(cx, |window_root, _| window_root.workspace());
+    cx.update(|_, app| {
+        view.update(app, |workspace, cx| {
+            workspace.preferences = Preferences { default_sort: crate::sort::SortField::Name, default_sort_direction: crate::sort::SortDir::Asc, ..Preferences::default() };
+            // The settings file is shared by every test in the process: what another
+            // test saved must not reach the panes.
+            workspace.apply_preferences(cx);
+            workspace.choose_sort(PaneTarget(0), Sort { field: crate::sort::SortField::Name, dir: crate::sort::SortDir::Asc }, cx);
+        })
+    });
+    // Focus events reach their listeners only in an active window.
+    cx.update(|window, _| window.activate_window());
+    cx.run_until_parked();
+    (view, cx, Fixture { root, _config: config })
+}
+
+/// Draws a frame, which is when focus changes reach their listeners, then waits.
+pub(super) fn settle(cx: &mut VisualTestContext) {
+    cx.simulate_mouse_move(gpui::point(gpui::px(1.), gpui::px(1.)), None, Modifiers::default());
+    cx.run_until_parked();
+}
+
+pub(super) fn names(view: &Entity<Workspace>, cx: &mut VisualTestContext) -> Vec<String> {
+    view.read_with(cx, |workspace, _| workspace.pane().items.iter().map(|item| item.name.clone()).collect())
+}
+
 pub(super) fn click(cx: &mut VisualTestContext, selector: &'static str) {
     let bounds = cx.debug_bounds(selector).unwrap_or_else(|| panic!("{selector} must be rendered"));
     cx.simulate_click(bounds.center(), Modifiers::default());
@@ -232,12 +300,9 @@ fn desktop_workflow(cx: &mut TestAppContext) {
             assert!(workspace.pane().share_status("home/dest/renamed.txt").is_none(), "a revoked link must leave the share columns");
         });
         cx.simulate_keystrokes("escape");
+        view.read_with(cx, |workspace, _| assert!(!workspace.settings_open, "Escape must return focus to the folder after revoking"));
     }
     cx.simulate_keystrokes("down delete");
-    // Only a server, which has no Trash, asks: it deletes for good.
-    if !local {
-        click(cx, "confirm-accept");
-    }
     cx.run_until_parked();
     assert!(!fixture.join("dest/renamed.txt").exists());
     if local {
@@ -260,8 +325,7 @@ fn desktop_workflow(cx: &mut TestAppContext) {
     view.read_with(cx, |workspace, _| assert!(workspace.has_wallpaper()));
     assert!(DesktopSettings::load().wallpaper.is_some(), "wallpaper choice must survive restart");
     // Accent: switch the source to Custom, then type a colour into the field.
-    click(cx, "accent-source");
-    click(cx, "accent-source-1");
+    click(cx, "accent-custom");
     click(cx, "accent-color-input");
     cx.simulate_keystrokes("1 2 a b c d");
     view.read_with(cx, |workspace, _| assert_eq!(workspace.accent_hex(), 0x12abcd));

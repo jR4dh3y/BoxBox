@@ -13,12 +13,13 @@ pub struct Input {
     disabled: bool,
     focused: bool,
     invalid: bool,
+    inset: bool,
     editor: Option<AnyElement>,
 }
 
 impl Input {
     pub fn new(value: impl Into<SharedString>) -> Self {
-        Self { value: value.into(), placeholder: SharedString::default(), disabled: false, focused: false, invalid: false, editor: None }
+        Self { value: value.into(), placeholder: SharedString::default(), disabled: false, focused: false, invalid: false, inset: false, editor: None }
     }
 
     pub fn placeholder(mut self, placeholder: impl Into<SharedString>) -> Self {
@@ -40,6 +41,12 @@ impl Input {
     /// `border-danger`, for a value that will not be accepted.
     pub fn invalid(mut self, invalid: bool) -> Self {
         self.invalid = invalid;
+        self
+    }
+
+    /// Keep fields distinct on a recessed settings panel.
+    pub fn inset(mut self, inset: bool) -> Self {
+        self.inset = inset;
         self
     }
 
@@ -66,7 +73,7 @@ impl RenderOnce for Input {
             .rounded(px(ROUNDED))
             .border_1()
             .border_color(c(if self.invalid { DANGER } else if self.focused { BORDER_FOCUS } else { BORDER_PRIMARY }))
-            .bg(c(SURFACE_PRIMARY))
+            .bg(c(if self.inset { SURFACE_SECONDARY } else { SURFACE_PRIMARY }))
             .px(px(12.))
             .type_13()
             .whitespace_nowrap()

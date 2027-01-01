@@ -38,6 +38,7 @@ pub(crate) mod undo;
 pub(crate) mod operations;
 pub(crate) mod location_completion;
 pub(crate) mod names;
+pub(crate) mod name_prompt;
 pub(crate) mod keyboard;
 pub(crate) mod history;
 pub(crate) mod trash;
@@ -50,6 +51,7 @@ pub(crate) mod move_to;
 pub(crate) mod run;
 pub(crate) mod startup;
 pub(crate) mod starting_point;
+pub(crate) mod command_palette;
 pub(crate) mod properties;
 use properties::PropertiesState;
 pub(crate) mod rename;
@@ -248,6 +250,7 @@ actions!(
         OpenSettings,
         CloseSettings,
         FocusSearch,
+        OpenPalette,
         CreateFolder,
         CreateFile,
         RenameSelected,
@@ -302,6 +305,7 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("escape", ClearSelection, Some("BrowseWorkspace")),
         KeyBinding::new("ctrl-,", OpenSettings, context),
         KeyBinding::new("ctrl-f", FocusSearch, context),
+        KeyBinding::new("ctrl-k", OpenPalette, context),
         KeyBinding::new("ctrl-l", FocusLocation, context),
         KeyBinding::new("ctrl-shift-n", CreateFolder, context),
         KeyBinding::new("ctrl-shift-e", CreateFile, context),
@@ -336,6 +340,7 @@ pub fn bind_keys(cx: &mut App) {
     ]);
     keyboard::bind_keys(cx);
     starting_point::bind_keys(cx);
+    command_palette::bind_keys(cx);
     crate::quick_look::bind_keys(cx);
 }
 
@@ -446,6 +451,8 @@ pub struct Workspace {
     pub(crate) shortcuts_open: bool,
     /// Add location, while it is open.
     pub(crate) starting_point: Option<starting_point::OpenCard>,
+    pub(crate) command_palette: Option<command_palette::Palette>,
+    pending_reveal: Option<command_palette::Reveal>,
     /// Quick Look over the folder, while it is open.
     pub(crate) quick_look: Option<Entity<crate::quick_look::QuickLook>>,
     /// Square crops of the thumbnails in Quick Look's strip.
@@ -500,8 +507,6 @@ pub struct Workspace {
     pub(crate) customize_scroll: gpui::UniformListScrollHandle,
     pub(crate) file_icons: file_icons::FileIcons,
     pub(crate) favorites: Favorites,
-    pub(crate) shelf: crate::shelf::Shelf,
-    pub(crate) shelf_open: bool,
     pub(crate) favorites_error: Option<String>,
     /// Whether the GTK bookmarks were read, so writing them keeps what they hold.
     pub(crate) bookmarks_read: bool,
@@ -555,16 +560,16 @@ impl Workspace {
         let settings_fields = [
             cx.new(|cx| TextField::new("", cx)),
             cx.new(|cx| TextField::new("https://files.example.com", cx)),
-            cx.new(|cx| TextField::new("Paste token; it will not be saved", cx).masked()),
+            cx.new(|cx| TextField::new("Paste pairing code", cx).masked()),
             cx.new(|cx| TextField::new("1234-abc.apps.googleusercontent.com", cx)),
             cx.new(|cx| TextField::new("Client secret", cx).masked()),
             cx.new(|cx| TextField::new("http://192.168.1.10:9000", cx)),
             cx.new(|cx| TextField::new("Account ID", cx)),
             cx.new(|cx| TextField::new("Region", cx)),
-            cx.new(|cx| TextField::new("Bucket name", cx)),
+            cx.new(|cx| TextField::new("my-bucket", cx)),
             cx.new(|cx| TextField::new("Access key ID", cx)),
             cx.new(|cx| TextField::new("Secret access key", cx).masked()),
-            cx.new(|cx| TextField::new("Optional, such as photos/2024", cx)),
+            cx.new(|cx| TextField::new("photos/2024", cx)),
         ];
         let device_fields = [
             cx.new(|cx| TextField::new("User name", cx)),
@@ -616,8 +621,6 @@ impl Workspace {
             devices: Default::default(),
             home: overview::Home::new(api.clone()),
             servers: Default::default(),
-            shelf: Default::default(),
-            shelf_open: false,
             google_drives: Default::default(),
             rclone: Default::default(),
             buckets: Default::default(),
@@ -651,7 +654,7 @@ impl Workspace {
                 cx.subscribe_in(&rename_field, window, |this, _, event, window, cx| this.on_rename_field(event, window, cx)),
                 cx.on_blur(&rename_focus, window, |this, window, cx| this.on_rename_blur(window, cx)),
                 cx.subscribe_in(&location_field, window, |this, _, event, window, cx| this.on_location_field(event, window, cx)),
-                cx.subscribe_in(&accent_field, window, |this, _, event, _, cx| this.on_accent_field(event, cx)),
+                cx.subscribe_in(&accent_field, window, |this, _, event, window, cx| this.on_accent_field(event, window, cx)),
                 // Selected text lasts until the next key, except the Ctrl+C that copies it.
                 cx.observe_keystrokes(|this, event, _, cx| {
                     let copies = |action: &Box<dyn gpui::Action>| action.as_any().is::<CopySelected>() || action.as_any().is::<CopyText>();
@@ -682,6 +685,8 @@ impl Workspace {
             last_undo: None,
             shortcuts_open: false,
             starting_point: None,
+            command_palette: None,
+            pending_reveal: None,
             quick_look: None,
             strip_tiles: Default::default(),
             details_preview,
@@ -1326,92 +1331,6 @@ impl Workspace {
 
     /// Opens a new tab at a virtual path, on the active provider; the Overview is
     /// always the window's own.
-    pub(crate) fn add_context_selection_to_shelf(&mut self, cx: &mut Context<Self>) {
-        let Some((target, items)) = self.context_selection() else { return };
-        let Some(pane) = self.pane_by_id(target.0) else { return };
-        let provider = pane.api.identity();
-        let added = self.shelf.add(provider, &items);
-        if added > 0 {
-            self.notify(
-                crate::components::ToastKind::Info,
-                format!("Added {added} {} to Shelf ({})", if added == 1 { "item" } else { "items" }, self.shelf.len()),
-                cx,
-            );
-        } else if !items.is_empty() {
-            self.notify(crate::components::ToastKind::Info, "Selected items are already on the Shelf", cx);
-        }
-        cx.notify();
-    }
-
-    pub(crate) fn toggle_shelf(&mut self, cx: &mut Context<Self>) {
-        if self.shelf.is_empty() {
-            self.shelf_open = false;
-        } else {
-            self.shelf_open = !self.shelf_open;
-        }
-        cx.notify();
-    }
-
-    pub(crate) fn remove_shelf_item(&mut self, provider: crate::api::ProviderId, path: String, cx: &mut Context<Self>) {
-        self.shelf.remove(&provider, &path);
-        if self.shelf.is_empty() {
-            self.shelf_open = false;
-        }
-        cx.notify();
-    }
-
-    pub(crate) fn clear_shelf(&mut self, cx: &mut Context<Self>) {
-        self.shelf.clear();
-        self.shelf_open = false;
-        cx.notify();
-    }
-
-    pub(crate) fn execute_shelf(&mut self, mode: crate::shelf::ShelfTransferMode, cx: &mut Context<Self>) {
-        if self.shelf.is_empty() || self.operation_status.is_busy() {
-            return;
-        }
-        let Some(pane) = self.pane_by_id(self.active_pane.0) else { return };
-        let api = pane.api.clone();
-        let dest = pane.path.clone();
-        let mut shelf_snapshot = self.shelf.clone();
-        let token = self.begin_operation(match mode {
-            crate::shelf::ShelfTransferMode::Copy => "Copying shelved items…",
-            crate::shelf::ShelfTransferMode::Move => "Moving shelved items…",
-        });
-        cx.spawn(async move |this, cx| {
-            let execution = cx
-                .background_executor()
-                .spawn(async move { shelf_snapshot.execute_on_provider(&api, mode, &dest) })
-                .await;
-            this.update(cx, |this, cx| {
-                if this.mutation_generation != token {
-                    return;
-                }
-                this.operation_status = operations::OperationStatus::Idle;
-                this.shelf.apply_execution_result(&execution);
-                if this.shelf.is_empty() {
-                    this.shelf_open = false;
-                }
-                let summary = &execution.summary;
-                if summary.succeeded > 0 && summary.failed == 0 {
-                    this.notify(
-                        crate::components::ToastKind::Success,
-                        format!("Transferred {} shelved {}", summary.succeeded, if summary.succeeded == 1 { "item" } else { "items" }),
-                        cx,
-                    );
-                } else if summary.failed > 0 {
-                    let first = summary.errors.first().cloned().unwrap_or_else(|| "Some shelved items failed".to_string());
-                    this.report(Err(format!("{} kept on Shelf for retry: {first}", summary.failed)), cx);
-                }
-                let active_api = this.active_api();
-                this.refresh_provider(active_api, cx);
-                cx.notify();
-            })
-            .ok();
-        })
-        .detach();
-    }
-
     pub(crate) fn open_tab(&mut self, path: String, cx: &mut Context<Self>) {
         let api = if path.is_empty() { self.home.api.clone() } else { self.active_api() };
         self.open_tab_with(api, path, cx);
@@ -1702,6 +1621,7 @@ impl Workspace {
             || !self.questions.is_empty()
             || self.shortcuts_open
             || self.starting_point.is_some()
+            || self.command_palette.is_some()
             || self.settings_open
             || self.properties.is_some()
             || self.operation_dialog.is_some()
@@ -1717,6 +1637,7 @@ impl Workspace {
         else if matches!(self.questions.front(), Some(transfers::Asked::AddFiles(_))) { self.decline_adding_files(cx); }
         else if self.shortcuts_open { self.shortcuts_open = false; }
         else if self.starting_point.is_some() { self.close_starting_point(window, cx); }
+        else if self.command_palette.is_some() { return self.close_palette(window, cx); }
         else if self.settings_open { self.settings_open = false; self.settings_panel.dialog = None; }
         else if self.customize.take().is_some() {}
         else if self.properties.take().is_some() || self.context_menu.take().is_some() || self.drop_menu.take().is_some() {}
@@ -1771,6 +1692,7 @@ impl Workspace {
     ) {
         self.settings_open = true;
         self.settings_section = SettingsSection::General;
+        self.settings_panel.general_group = Default::default();
         #[cfg(target_os = "linux")]
         {
             self.settings_panel.picker = crate::chooser::routing::enabled();
@@ -1837,6 +1759,11 @@ impl Render for Workspace {
         self.sync_search_fields(window, cx);
         if let Some(field) = self.pending_field_focus.take() {
             gpui::Focusable::focus_handle(self.settings_field(field), cx).focus(window, cx);
+        } else if self.settings_open && self.settings_panel.dialog.is_none()
+            && self.settings_fields.iter().any(|field| field.read(cx).is_focused(window))
+        {
+            // A submitted form can disappear asynchronously while its editor still has focus.
+            self.settings_focus.focus(window, cx);
         }
         if std::mem::take(&mut self.pending_credential_focus) {
             self.focus_credentials(window, cx);
@@ -1846,6 +1773,7 @@ impl Render for Workspace {
             gpui::Focusable::focus_handle(&self.location_field, cx).focus(window, cx);
         }
         self.start_pending_rename(window, cx);
+        self.finish_reveal(window, cx);
         self.apply_window_background(window);
         self.request_details_preview(cx);
         let primary = PaneTarget(self.tabs[self.active_tab].id);
@@ -1858,6 +1786,7 @@ impl Render for Workspace {
         div()
             .key_context(match (self.starting_point_on_top(), self.dialog_open()) {
                 (true, _) => "BrowseWorkspace Dialog StartingPoint",
+                _ if self.palette_on_top() => "BrowseWorkspace Dialog CommandPalette",
                 (false, true) => "BrowseWorkspace Dialog",
                 (false, false) => "BrowseWorkspace",
             })
@@ -1899,6 +1828,13 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::open_settings))
             .on_action(cx.listener(Self::close_settings))
             .on_action(cx.listener(Self::focus_search))
+            .on_action(cx.listener(Self::open_palette))
+            .on_action(cx.listener(|this, _: &command_palette::Next, _, cx| this.step_palette(true, cx)))
+            .on_action(cx.listener(|this, _: &command_palette::Previous, _, cx| this.step_palette(false, cx)))
+            .on_action(cx.listener(|this, _: &command_palette::NextScope, _, cx| this.step_scope(true, cx)))
+            .on_action(cx.listener(|this, _: &command_palette::PreviousScope, _, cx| this.step_scope(false, cx)))
+            .on_action(cx.listener(|this, _: &command_palette::ShowInFolder, window, cx| this.choose_palette(true, window, cx)))
+            .on_action(cx.listener(|this, _: &command_palette::Choose, window, cx| this.choose_palette(false, window, cx)))
             .on_action(cx.listener(Self::create_folder))
             .on_action(cx.listener(Self::create_file))
             .on_action(cx.listener(Self::rename_selected))
@@ -1964,12 +1900,12 @@ impl Render for Workspace {
                 root.child(self.render_settings(window, cx))
             })
             .when(self.context_menu.is_some(), |root| root.child(self.render_context_menu(cx)))
-            .when(self.shelf_open && !self.shelf.is_empty(), |root| root.child(self.render_shelf_tray(cx)))
             .when(self.history_menu.is_some(), |root| root.child(self.render_history_menu(cx)))
             .when(self.place_menu.is_some(), |root| root.child(self.render_place_menu(cx)))
             .when(self.drop_menu.is_some(), |root| root.child(self.render_drop_menu(cx)))
             .when(self.properties.is_some(), |root| root.child(self.render_properties(cx)))
             .when(self.starting_point.is_some(), |root| root.child(self.render_starting_point(cx)))
+            .when(self.command_palette.is_some(), |root| root.child(self.render_palette(window, cx)))
             .child(self.render_notices(window, cx))
             .when(cfg!(target_os = "linux"), |root| {
                 #[cfg(target_os = "linux")]
@@ -1980,7 +1916,7 @@ impl Render for Workspace {
             .when(matches!(self.questions.front(), Some(transfers::Asked::AddFiles(_))), |root| root.child(self.render_add_files(cx)))
             .when(self.customize.is_some(), |root| root.child(self.render_customize_folder(window, cx)))
             .when(self.confirm.is_some(), |root| root.child(self.render_confirm(cx)))
-            .when(self.shortcuts_open, |root| root.child(self.render_shortcuts(cx)))
+            .when(self.shortcuts_open, |root| root.child(self.render_shortcuts(window, cx)))
             .when(self.devices.prompt.is_some(), |root| root.child(self.render_credentials(window, cx)))
             .when(self.operation_dialog.is_some(), |root| {
                 root.child(self.render_operation_dialog(window, cx))

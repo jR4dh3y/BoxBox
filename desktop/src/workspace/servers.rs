@@ -220,7 +220,7 @@ impl Workspace {
                 ServerState::Ready { api, drives }
             }
             Ok(Connected::NeedsPairing(reason)) => {
-                // Immediately drop any open panes and shelved items for this revoked server
+                // Immediately drop any open panes for this revoked server
                 // while leaving local OS and independent cloud connections intact.
                 self.servers.identities.remove(&connection.id);
                 self.servers.access_counts.remove(&connection.id);
@@ -328,7 +328,7 @@ impl Workspace {
         self.open_settings_dialog(SettingsDialog::Pair { connection, reason }, &[(SettingsField::Code, String::new())], cx);
     }
 
-    /// Sends every pane on this server back to the Overview and clears its shelved items.
+    /// Sends every pane on this server back to the Overview.
     /// By address, not by `Api`: after a failed refresh or a new pairing, open panes hold an `Api`
     /// the server's state no longer has. Local OS and independent cloud credentials stay untouched.
     pub(crate) fn leave_server(&mut self, connection: &ServerConnection, cx: &mut Context<Self>) {
@@ -336,7 +336,6 @@ impl Workspace {
         if server == (ProviderId::Server { url: String::new() }) {
             return;
         }
-        self.shelf.clear_provider(&server);
         if self.trash_provider.as_ref().is_some_and(|api| api.identity() == server) {
             self.trash_open = false;
             self.trash_provider = None;

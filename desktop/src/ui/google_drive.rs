@@ -69,13 +69,12 @@ impl Workspace {
             .flex()
             .flex_col()
             .gap(px(8.))
-            .pt(px(12.))
             .child(
                 div()
                     .flex()
                     .items_center()
                     .justify_between()
-                    .child(div().text_sm_tw().text_color(c(TEXT_PRIMARY)).child("Google Drive"))
+                    .child(super::settings::provider_label("logos/google-drive.png", "Google Drive"))
                     .child(self.settings_button("google-add".into(), "Add Google Drive".into(), true, cx, |this, cx| this.open_google_sign_in(None, cx))),
             )
             .children(rows)
@@ -194,7 +193,7 @@ impl Workspace {
             .text_13()
             .text_color(c(TEXT_SECONDARY))
             .child(icon(if advanced { "chevron-down" } else { "chevron-right" }, 14., c(TEXT_SECONDARY)))
-            .child("Advanced: Use your own Google credentials")
+            .child("Use your own Google credentials")
             .on_click(cx.listener(move |this, _, _, cx| {
                 this.settings_panel.dialog = Some(SettingsDialog::GoogleDrive(GoogleSignIn::Choosing { advanced: !advanced }));
                 if !advanced {
@@ -207,36 +206,35 @@ impl Workspace {
                 .flex()
                 .flex_col()
                 .gap(px(10.))
-                .pl(px(20.))
                 .child(self.settings_text_field("settings-google-client-id", "Client ID", SettingsField::ClientId, window, cx))
                 .child(self.settings_text_field("settings-google-client-secret", "Client secret", SettingsField::ClientSecret, window, cx))
                 .child(note("From a Google Cloud OAuth client of the “Desktop app” type."))
-                .child(
-                    div().flex().child(
-                        Button::new("google-own-sign-in")
-                            .label("Sign in with these credentials")
-                            .variant(ButtonVariant::Secondary)
-                            .on_click(cx.listener(|this, _, _, cx| this.sign_in_with_own_client(cx))),
-                    ),
-                )
         });
         let body = div()
             .flex()
             .flex_col()
             .gap(px(12.))
+            .rounded(px(10.))
+            .bg(c(SURFACE_PRIMARY))
+            .p(px(12.))
             .children(self.render_rclone_remotes(cx))
             .when(built_in, |body| body.child(note(PROMISE)))
-            .child(fold)
+            .child(div().when(built_in, |row| row.border_t_1().border_color(c(BORDER_PRIMARY)).pt(px(10.))).child(fold))
             .children(own)
             .into_any_element();
         // A build without BoxBox's own client offers only Advanced.
-        let confirm = match self.google_drives.config.built_in.clone() {
-            Some(client) => Button::new("google-sign-in")
+        let confirm = match (advanced, self.google_drives.config.built_in.clone()) {
+            (true, _) => Button::new("google-own-sign-in")
+                .label("Sign in with credentials")
+                .variant(ButtonVariant::Primary)
+                .on_click(cx.listener(|this, _, _, cx| this.sign_in_with_own_client(cx)))
+                .into_any_element(),
+            (false, Some(client)) => Button::new("google-sign-in")
                 .label("Sign in with Google")
                 .variant(ButtonVariant::Primary)
                 .on_click(cx.listener(move |this, _, _, cx| this.sign_in_to_google(client.clone(), cx)))
                 .into_any_element(),
-            None => div().into_any_element(),
+            (false, None) => div().into_any_element(),
         };
         (body, confirm)
     }

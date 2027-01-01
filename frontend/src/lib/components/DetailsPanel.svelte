@@ -51,13 +51,15 @@
 </script>
 
 {#snippet details(list: [string, string][])}
-	<div class="mt-[18px] flex flex-col">
+	<div class="mt-4 flex flex-col rounded-xl bg-surface-primary px-3 py-2">
 		<h3 class="m-0 mb-1 text-[13px] font-medium text-text-primary">Details</h3>
 		{#each list as [label, value] (label)}
-			<div class="flex items-start gap-2 py-1">
+			<div class="flex items-start gap-2 border-t border-border-secondary py-2 last:pb-1">
 				<!-- Wide enough for "Modified", so every value starts on one line. -->
-				<span class="w-[72px] shrink-0 text-text-secondary">{label}</span>
-				<span class="min-w-0 flex-1 break-words text-text-primary select-text">{value}</span>
+				<span class="w-14 shrink-0 text-text-secondary">{label}</span>
+				<span class="min-w-0 flex-1 text-right break-words text-text-primary select-text">
+					{value}
+				</span>
 			</div>
 		{/each}
 	</div>
@@ -79,9 +81,9 @@
 					onerror={() => (failedThumbnail = item.path)}
 				/>
 			{:else if item.isDir}
-				<span class="text-folder"
-					><FolderGlyph size={64} strokeWidth={1.2} {...appearance(item.path)} /></span
-				>
+				<span class="text-folder">
+					<FolderGlyph size={64} strokeWidth={1.2} {...appearance(item.path)} />
+				</span>
 			{:else}
 				<Icon
 					size={64}

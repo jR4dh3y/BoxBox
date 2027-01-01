@@ -76,89 +76,90 @@
 		{error}
 	</p>
 {/if}
-<!-- The first column takes the leftover width; the others size to their content and never wrap. -->
-<table
-	class:directory={showItem}
-	class="w-full border-collapse text-[13px] leading-5 whitespace-nowrap [&_tbody_tr:last-child_td]:border-b-0"
->
-	<thead>
-		<tr>
-			<th class={thClass}>{showItem ? 'Item' : 'Created'}</th>
-			{#if showAccess}<th class={thClass}>Access</th>{/if}
-			<th class={thClass}>Expires</th>
-			<th class={thClass}><span class="sr-only">Actions</span></th>
-		</tr>
-	</thead>
-	<tbody>
-		{#each shares as share (share.id)}
-			{@const ItemIcon = getFileIcon(share.fileName, share.isFolder)}
-			<tr class={share.id === highlightId ? 'bg-selection' : 'hover:bg-surface-secondary'}>
-				<td class="{tdClass} w-full max-w-0">
-					{#if showItem}
-						<div class="flex min-w-0 items-center gap-2">
-							<span
-								class="flex w-5 shrink-0 justify-center {share.isFolder
-									? 'text-folder'
-									: 'text-text-secondary'}"
-							>
-								<ItemIcon size={16} />
-							</span>
-							<span class="truncate text-text-primary" title={share.path}>{share.path}</span>
-						</div>
-					{:else}
-						<span class="block truncate text-text-primary">
-							{formatRelativeTime(share.createdAt)}
-						</span>
-					{/if}
-				</td>
-				{#if showAccess}
-					<td
-						class="{tdClass} text-text-secondary"
-						title={share.permissions.upload
-							? `Max ${formatFileSize(share.maxUploadBytes)} per file`
-							: undefined}
-					>
-						{getShareAccessLabel(share.permissions)}
-					</td>
-				{/if}
-				<td class="{tdClass} text-text-secondary">
-					{formatExpiry(share)}
-					{#if share.deleteOnExpiry}
-						<span
-							class="ml-1.5 text-danger"
-							title="The file is deleted when this link expires, unless it changed or another active link shares it"
-						>
-							· Deletes file
-						</span>
-					{/if}
-				</td>
-				<td class="{tdClass} px-1.5">
-					<div class="flex justify-end gap-0.5">
-						<button
-							type="button"
-							class="{iconButtonClass} hover:bg-surface-elevated hover:text-text-primary"
-							title="Copy link"
-							aria-label="Copy link"
-							onclick={() => void handleCopy(share)}
-						>
-							{#if copiedId === share.id}<Check size={15} />{:else}<Copy size={15} />{/if}
-						</button>
-						<button
-							type="button"
-							class="{iconButtonClass} hover:bg-danger/15 hover:text-danger"
-							title="Revoke link"
-							aria-label="Revoke link"
-							disabled={revokingId !== null}
-							onclick={() => void handleRevoke(share)}
-						>
-							<Trash2 size={15} />
-						</button>
-					</div>
-				</td>
+<div class="@container">
+	<table
+		class:directory={showItem}
+		class="links w-full border-collapse text-[13px] leading-5 whitespace-nowrap [&_tbody_tr:last-child_td]:border-b-0"
+	>
+		<thead>
+			<tr>
+				<th class={thClass}>{showItem ? 'Item' : 'Created'}</th>
+				{#if showAccess}<th class={thClass}>Access</th>{/if}
+				<th class={thClass}>Expires</th>
+				<th class={thClass}><span class="sr-only">Actions</span></th>
 			</tr>
-		{/each}
-	</tbody>
-</table>
+		</thead>
+		<tbody>
+			{#each shares as share (share.id)}
+				{@const ItemIcon = getFileIcon(share.fileName, share.isFolder)}
+				<tr class={share.id === highlightId ? 'bg-selection' : 'hover:bg-surface-secondary'}>
+					<td class="{tdClass} w-full max-w-0">
+						{#if showItem}
+							<div class="flex min-w-0 items-center gap-2">
+								<span
+									class="flex w-5 shrink-0 justify-center {share.isFolder
+										? 'text-folder'
+										: 'text-text-secondary'}"
+								>
+									<ItemIcon size={16} />
+								</span>
+								<span class="truncate text-text-primary" title={share.path}>{share.path}</span>
+							</div>
+						{:else}
+							<span class="block truncate text-text-primary">
+								{formatRelativeTime(share.createdAt)}
+							</span>
+						{/if}
+					</td>
+					{#if showAccess}
+						<td
+							class="{tdClass} text-text-secondary"
+							title={share.permissions.upload
+								? `Max ${formatFileSize(share.maxUploadBytes)} per file`
+								: undefined}
+						>
+							{getShareAccessLabel(share.permissions)}
+						</td>
+					{/if}
+					<td class="{tdClass} text-text-secondary">
+						{formatExpiry(share)}
+						{#if share.deleteOnExpiry}
+							<span
+								class="ml-1.5 text-danger"
+								title="The file is deleted when this link expires, unless it changed or another active link shares it"
+							>
+								· Deletes file
+							</span>
+						{/if}
+					</td>
+					<td class="{tdClass} px-1.5">
+						<div class="flex justify-end gap-0.5">
+							<button
+								type="button"
+								class="{iconButtonClass} hover:bg-surface-elevated hover:text-text-primary"
+								title="Copy link"
+								aria-label="Copy link"
+								onclick={() => void handleCopy(share)}
+							>
+								{#if copiedId === share.id}<Check size={15} />{:else}<Copy size={15} />{/if}
+							</button>
+							<button
+								type="button"
+								class="{iconButtonClass} hover:bg-danger/15 hover:text-danger"
+								title="Revoke link"
+								aria-label="Revoke link"
+								disabled={revokingId !== null}
+								onclick={() => void handleRevoke(share)}
+							>
+								<Trash2 size={15} />
+							</button>
+						</div>
+					</td>
+				</tr>
+			{/each}
+		</tbody>
+	</table>
+</div>
 
 <style>
 	.directory td {
@@ -167,24 +168,25 @@
 	.directory th {
 		background: var(--color-surface-tertiary);
 	}
-	@media (max-width: 760px) {
-		.directory thead {
+	@container (max-width: 31rem) {
+		.links thead {
 			display: none;
 		}
-		.directory,
-		.directory tbody {
+		.links,
+		.links tbody {
 			display: block;
 		}
-		.directory tr {
+		.links tr {
 			display: grid;
 			grid-template-columns: minmax(0, 1fr) auto;
+			gap: 0.125rem 0.5rem;
 			align-items: center;
 			padding: 0.75rem;
 		}
-		.directory tr + tr {
+		.links tr + tr {
 			border-top: 1px solid var(--color-border-secondary);
 		}
-		.directory td {
+		.links td {
 			grid-column: 1;
 			border: 0;
 			padding: 0;
@@ -192,14 +194,14 @@
 			white-space: normal;
 			font-size: 12px;
 		}
-		.directory td:first-child {
+		.links td:first-child {
 			font-size: 14px;
 			margin-bottom: 0.25rem;
 		}
-		.directory td:nth-last-child(2)::before {
+		.links td:nth-last-child(2)::before {
 			content: 'Expires ';
 		}
-		.directory td:last-child {
+		.links td:last-child {
 			grid-column: 2;
 			grid-row: 1 / span 3;
 		}

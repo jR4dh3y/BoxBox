@@ -628,7 +628,7 @@
 						{/if}
 					</div>
 					{#if hiddenSelectedGrants.length > 0}
-						<div class="rounded-xl bg-surface-primary bg-surface-secondary p-2.5">
+						<div class="rounded-xl bg-surface-primary p-2.5">
 							<div class="mb-1.5 text-[11px] font-medium text-text-secondary">
 								Other selected folders (hidden or unavailable)
 							</div>
@@ -660,9 +660,7 @@
 					{/if}
 				{/if}
 			{:else}
-				<p
-					class="m-0 rounded-xl bg-surface-primary bg-surface-secondary p-3 text-xs text-text-secondary"
-				>
+				<p class="m-0 rounded-xl bg-surface-primary p-3 text-xs text-text-secondary">
 					Owners can manage all folders, people and server storage.
 				</p>
 			{/if}

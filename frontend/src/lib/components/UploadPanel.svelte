@@ -62,14 +62,12 @@
 
 {#if shouldShow}
 	<div
-		class="pointer-events-auto overflow-hidden rounded-lg border border-border-primary bg-surface-secondary shadow-2xl"
+		class="pointer-events-auto overflow-hidden rounded-xl border border-border-primary bg-surface-secondary shadow-2xl"
 		role="region"
 		aria-label="Upload progress"
 	>
 		<!-- Header -->
-		<div
-			class="flex h-11 cursor-pointer items-center justify-between border-b border-border-secondary bg-surface-primary pr-2 pl-4 select-none"
-		>
+		<div class="flex h-11 cursor-pointer items-center justify-between pr-2 pl-4 select-none">
 			<button
 				type="button"
 				class="flex h-full flex-1 cursor-pointer items-center text-left text-[13px] font-medium text-text-primary"
@@ -117,7 +115,10 @@
 
 		<!-- Content (collapsible) -->
 		{#if !isMinimized}
-			<div transition:slide={{ duration: 200 }}>
+			<div
+				class="mx-2 mb-2 overflow-hidden rounded-lg bg-surface-primary"
+				transition:slide={{ duration: 200 }}
+			>
 				<UploadProgress
 					uploads={uploadStore.uploads}
 					onCancel={handleCancel}

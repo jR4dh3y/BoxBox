@@ -13,7 +13,7 @@
 	--color-surface-secondary: #252525;
 	--color-surface-tertiary: #2a2a2a;
 	--color-surface-elevated: #333;
-	--color-surface-context-menu: #1e1e1e;
+	--color-surface-context-menu: #252525;
 
 	/* Border colors */
 	--color-border-primary: #333;
@@ -48,6 +48,7 @@
 
 	/* Special colors */
 	--color-folder: #e8c36a;
+	--color-search-match: #ffe196;
 	--color-selection: #2d4a6f;
 	--color-selection-hover: #345580;
 

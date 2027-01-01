@@ -613,7 +613,7 @@
 					<button
 						bind:this={introButton}
 						type="button"
-						class="welcome-next welcome-start-btn h-11! rounded-full! px-7!"
+						class="welcome-next welcome-start-btn h-11! rounded-md! px-7!"
 						disabled={morphing}
 						onclick={openFromIntro}
 					>

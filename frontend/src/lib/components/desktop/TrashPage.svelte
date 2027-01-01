@@ -1,4 +1,5 @@
 <script lang="ts">
+	import PaneMessage from '../ui/PaneMessage.svelte';
 	import { onMount, type Snippet } from 'svelte';
 	import { File, Folder, Trash2, Undo2 } from 'lucide-svelte';
 	import { Button, Spinner } from '#lib/components/ui/index.js';
@@ -89,9 +90,9 @@
 			{#if error}
 				<span class="text-danger">{error}</span>
 			{:else if controller.confirmingDelete && controller.selected}
-				<span class="text-danger"
-					>“{controller.selected.name}” will be deleted permanently. This cannot be undone.</span
-				>
+				<span class="text-danger">
+					“{controller.selected.name}” will be deleted permanently. This cannot be undone.
+				</span>
 			{/if}
 		</p>
 	{/if}
@@ -104,28 +105,30 @@
 				</div>
 			{/if}
 		{:else if items.state.kind === 'failed'}
-			<p class="m-0 flex items-center justify-center gap-3 py-10 text-danger" role="alert">
-				{items.state.message}
-				<Button variant="secondary" size="sm" onclick={() => void items.load()}>Try again</Button>
-			</p>
+			<PaneMessage error message={items.state.message}>
+				<Button variant="secondary" size="sm" onclick={() => void items.load()}>Retry</Button>
+			</PaneMessage>
 		{:else if items.state.value.length === 0}
-			<p class="m-0 py-12 text-center text-text-muted">Trash is empty</p>
+			<PaneMessage icon={Trash2} message="Trash is empty" />
 		{:else}
 			<table class="w-full table-fixed border-collapse" aria-label="Trash items">
 				<thead>
 					<tr class="text-left text-text-secondary">
 						<th
 							class="sticky top-0 h-8 w-[40%] border-b border-border-primary bg-surface-secondary px-3 font-medium"
-							>Name</th
 						>
+							Name
+						</th>
 						<th
 							class="sticky top-0 h-8 border-b border-border-primary bg-surface-secondary px-3 font-medium"
-							>Original location</th
 						>
+							Original location
+						</th>
 						<th
 							class="sticky top-0 h-8 w-44 border-b border-border-primary bg-surface-secondary px-3 font-medium"
-							>Deleted</th
 						>
+							Deleted
+						</th>
 					</tr>
 				</thead>
 				<tbody>

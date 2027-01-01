@@ -231,7 +231,20 @@ pub struct RemoteAccessEntry {
     pub granted_by: Option<String>,
     pub available: bool,
     #[serde(default)]
+    pub capabilities: RemoteCapabilities,
+    #[serde(default)]
     pub read_only_reason: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq)]
+#[serde(default)]
+pub struct RemoteCapabilities {
+    pub view: bool,
+    pub download: bool,
+    pub upload: bool,
+    pub edit: bool,
+    pub delete: bool,
+    pub manage: bool,
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
@@ -775,8 +788,8 @@ impl Api {
         }
     }
 
-    /// One entry's details. A server has no single-entry call, so its entry is
-    /// found in the parent's listing; a drive itself has no parent to list.
+    /// The parent listing describes a server entry itself, including links.
+    /// A direct file share can omit the parent, so it uses `shared_file`.
     pub fn stat(&self, path: &str) -> Result<FileInfo> {
         let _span = crate::profile::span("api.stat").with(|| path.to_string());
         match &self.provider {
@@ -850,14 +863,17 @@ impl Api {
         }
     }
 
-    /// Whether the item at `item.path` is still the one `before` was taken
-    /// of: the same file here, the same size and modification time in a
-    /// fresh listing on a server.
+    /// A move rechecks the source after copying, before removing the original.
     pub fn unchanged(&self, item: &FileInfo, before: &Fingerprint) -> Result<bool> {
         let now = match &self.provider {
             Provider::Local(local) => Fingerprint::Local(local.identity(&item.path)?),
-            Provider::Remote(_) => {
-                let fresh = self.stat(&item.path)?;
+            Provider::Remote(remote) => {
+                let fresh = match remote.entries(&[&item.path])? {
+                    Some(mut entries) if entries.len() == 1 => entries.remove(0),
+                    Some(_) => return Ok(false),
+                    None => self.stat(&item.path)?,
+                };
+                if fresh.path != item.path || fresh.is_dir != item.is_dir { return Ok(false); }
                 Fingerprint::Listed { size: fresh.size, modified: fresh.mod_time }
             }
             Provider::Bucket(_) => Fingerprint::Bucket,
@@ -923,6 +939,21 @@ impl Api {
         match &self.provider {
             Provider::Remote(remote) => remote.my_access(),
             Provider::Local(_) | Provider::Drive(_) | Provider::Bucket(_) => Ok(Vec::new()),
+        }
+    }
+
+    pub(crate) fn shared_file(&self, path: &str) -> Result<FileInfo> {
+        match &self.provider {
+            Provider::Remote(remote) => remote.file_info(path),
+            _ => self.stat(path),
+        }
+    }
+
+    /// Server entries in request order, omitting missing paths. None requires a listing.
+    pub(crate) fn server_entries(&self, paths: &[&str]) -> Result<Option<Vec<FileInfo>>> {
+        match &self.provider {
+            Provider::Remote(remote) => remote.entries(paths),
+            _ => Ok(None),
         }
     }
 

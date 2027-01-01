@@ -36,7 +36,10 @@ pub fn browse() -> Result<Vec<Server>> {
     // Fail plainly when Avahi is not running, rather than wait and show nothing.
     Proxy::new(&connection, AVAHI, "/", "org.freedesktop.Avahi.Server")?
         .call::<_, _, String>("GetVersionString", &())
-        .context("Network discovery needs the Avahi service, which is not running")?;
+        .map_err(|error| {
+            log::debug!("Avahi version query failed: {error:#}");
+            anyhow::anyhow!("Network discovery is unavailable. Check that Avahi is running.")
+        })?;
     let (found, results) = mpsc::channel();
     for (service, scheme, kind) in SERVICES {
         let (connection, found) = (connection.clone(), found.clone());

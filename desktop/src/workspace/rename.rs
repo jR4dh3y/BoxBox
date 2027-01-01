@@ -74,7 +74,7 @@ impl Workspace {
         cx.notify();
     }
 
-    fn run_rename(&mut self, target: PaneTarget, path: String, name: String, cx: &mut Context<Self>) {
+    pub(super) fn run_rename(&mut self, target: PaneTarget, path: String, name: String, cx: &mut Context<Self>) {
         let Some(api) = self.pane_by_id(target.0).map(|pane| pane.api.clone()) else { return };
         let parent = path.rsplit_once('/').map_or("", |(parent, _)| parent);
         let renamed = if parent.is_empty() { name.clone() } else { format!("{parent}/{name}") };

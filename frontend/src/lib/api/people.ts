@@ -3,6 +3,7 @@
  */
 
 import { apiRequest, setAccessToken } from './client';
+import { array, boolean, nonEmptyString, optionalString, record, string } from './parse';
 
 export type UserRole = 'owner' | 'member';
 export type ConfigSource = 'gui' | 'yaml' | 'env' | 'setup';
@@ -323,12 +324,36 @@ export async function redeemInvite(
 export async function listMyAccess(
 	signal?: AbortSignal
 ): Promise<{ username: string; role: UserRole; entries: EffectiveAccessEntry[] }> {
-	const raw = await apiRequest<{
-		username: string;
-		role: UserRole;
-		entries: EffectiveAccessEntry[];
-	}>('/people/my-access', { signal });
-	return { ...raw, entries: Array.isArray(raw.entries) ? raw.entries : [] };
+	const raw = record(await apiRequest('/people/my-access', { signal }), 'access');
+	if (raw.role !== 'owner' && raw.role !== 'member') throw new Error('Invalid account role');
+	return {
+		username: string(raw.username, 'username'),
+		role: raw.role,
+		entries: array(raw.entries, 'access entries').map((value) => {
+			const entry = record(value, 'access entry');
+			const caps = record(entry.capabilities, 'capabilities');
+			if (entry.level !== 'view' && entry.level !== 'edit') throw new Error('Invalid grant level');
+			return {
+				path: nonEmptyString(entry.path, 'grant path'),
+				name: string(entry.name, 'name'),
+				mountName: string(entry.mountName, 'mount name'),
+				level: entry.level,
+				isDir: boolean(entry.isDir, 'directory'),
+				available: boolean(entry.available, 'availability'),
+				source: string(entry.source, 'source'),
+				grantedBy: optionalString(entry.grantedBy, 'granted by'),
+				readOnlyReason: optionalString(entry.readOnlyReason, 'read-only reason'),
+				capabilities: {
+					view: boolean(caps.view, 'view'),
+					download: boolean(caps.download, 'download'),
+					upload: boolean(caps.upload, 'upload'),
+					edit: boolean(caps.edit, 'edit'),
+					delete: boolean(caps.delete, 'delete'),
+					manage: boolean(caps.manage, 'manage')
+				}
+			};
+		})
+	};
 }
 
 export async function listShareRecipients(
