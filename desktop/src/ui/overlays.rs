@@ -3,8 +3,8 @@
 use gpui::{anchored, div, prelude::*, px, AnyElement, Context, MouseButton, Window};
 
 use super::TextScale;
-use crate::components::{ContextMenu, MenuItem};
-use crate::theme::{c, BORDER_PRIMARY, BORDER_SECONDARY, DANGER, SURFACE_ELEVATED, SURFACE_PRIMARY, TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY};
+use crate::components::{Button, ButtonSize, ButtonVariant, ContextMenu, MenuItem};
+use crate::theme::{c, BORDER_PRIMARY, BORDER_SECONDARY, DANGER, SURFACE_ELEVATED, SURFACE_PRIMARY, SURFACE_SECONDARY, TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY};
 use crate::workspace::Workspace;
 
 type Action = fn(&mut Workspace, &mut Window, &mut Context<Workspace>);
@@ -296,6 +296,7 @@ impl Workspace {
 
     pub(crate) fn render_shelf_tray(&self, cx: &mut Context<Self>) -> AnyElement {
         let count = self.shelf.len();
+        let disabled = self.trash_open || self.operation_status.is_busy() || !self.takes_copies(self.active_pane);
         let dest = self.pane_by_id(self.active_pane.0).map(|pane| pane.path.clone()).unwrap_or_default();
         let items = self
             .shelf
@@ -345,17 +346,15 @@ impl Workspace {
             .collect::<Vec<_>>();
 
         div()
-            .absolute()
-            .right(px(16.))
-            .bottom(px(36.))
-            .w(px(320.))
+            .debug_selector(|| "shelf-tray".into())
+            .w_full()
             .max_h(px(340.))
             .flex()
             .flex_col()
-            .rounded(px(8.))
+            .rounded(px(12.))
             .border_1()
             .border_color(c(BORDER_PRIMARY))
-            .bg(c(SURFACE_PRIMARY))
+            .bg(c(SURFACE_SECONDARY))
             .shadow_lg()
             .child(
                 div()
@@ -375,6 +374,7 @@ impl Workspace {
                             .child(
                                 div()
                                     .id("shelf-clear")
+                                    .debug_selector(|| "shelf-clear".into())
                                     .cursor_pointer()
                                     .px(px(6.))
                                     .py(px(2.))
@@ -400,19 +400,18 @@ impl Workspace {
                             ),
                     ),
             )
-            .child(div().flex().flex_col().overflow_hidden().children(items))
+            .child(div().id("shelf-items").min_h_0().mx(px(8.)).rounded(px(8.)).bg(c(SURFACE_PRIMARY)).overflow_y_scroll().children(items))
             .child(
                 div()
                     .flex()
                     .items_center()
-                    .justify_between()
-                    .gap(px(6.))
+                    .flex_col()
+                    .gap(px(8.))
                     .px(px(10.))
                     .py(px(8.))
                     .child(
                         div()
-                            .flex_1()
-                            .min_w_0()
+                            .w_full()
                             .text_xs_tw()
                             .text_color(c(TEXT_SECONDARY))
                             .truncate()
@@ -422,41 +421,14 @@ impl Workspace {
                         div()
                             .flex()
                             .items_center()
+                            .justify_end()
                             .gap(px(6.))
-                            .child(
-                                div()
-                                    .id("shelf-copy-to")
-                                    .cursor_pointer()
-                                    .px(px(8.))
-                                    .py(px(4.))
-                                    .rounded(px(4.))
-                                    .border_1()
-                                    .border_color(c(BORDER_PRIMARY))
-                                    .text_xs_tw()
-                                    .text_color(c(TEXT_PRIMARY))
-                                    .hover(|style| style.bg(c(SURFACE_ELEVATED)))
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.execute_shelf(crate::shelf::ShelfTransferMode::Copy, cx);
-                                    }))
-                                    .child("Copy to"),
-                            )
-                            .child(
-                                div()
-                                    .id("shelf-move-to")
-                                    .cursor_pointer()
-                                    .px(px(8.))
-                                    .py(px(4.))
-                                    .rounded(px(4.))
-                                    .border_1()
-                                    .border_color(c(BORDER_PRIMARY))
-                                    .text_xs_tw()
-                                    .text_color(c(TEXT_PRIMARY))
-                                    .hover(|style| style.bg(c(SURFACE_ELEVATED)))
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.execute_shelf(crate::shelf::ShelfTransferMode::Move, cx);
-                                    }))
-                                    .child("Move to"),
-                            ),
+                            .child(Button::new("shelf-copy-to").label("Copy to").icon("copy").size(ButtonSize::Sm).variant(ButtonVariant::Secondary)
+                                .disabled(disabled)
+                                .on_click(cx.listener(|this, _, _, cx| this.execute_shelf(crate::shelf::ShelfTransferMode::Copy, cx))))
+                            .child(Button::new("shelf-move-to").label("Move to").icon("folder-input").size(ButtonSize::Sm)
+                                .disabled(disabled || self.read_only(self.active_pane))
+                                .on_click(cx.listener(|this, _, _, cx| this.execute_shelf(crate::shelf::ShelfTransferMode::Move, cx)))),
                     ),
             )
             .into_any_element()

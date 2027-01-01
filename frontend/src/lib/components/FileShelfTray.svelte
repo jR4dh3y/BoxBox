@@ -1,7 +1,8 @@
 <script lang="ts">
+	import type { FileInfo } from '#lib/api/index.js';
 	import { Copy, File as FileIcon, Folder, FolderInput, Share2, X } from 'lucide-svelte';
 	import { Button, Spinner } from '#lib/components/ui/index.js';
-	import { shelfStore, type ShelfItem } from '#lib/stores/shelf.svelte.js';
+	import { shelfStore } from '#lib/stores/shelf.svelte.js';
 	import { executeShelfTransfer } from '#lib/browse/shelfTransfer.js';
 	import { toastStore } from '#lib/stores/toast.svelte.js';
 
@@ -12,7 +13,7 @@
 	}: {
 		currentFolder: string;
 		currentReadOnly: boolean;
-		onShareItem?: (item: ShelfItem) => void;
+		onShareItem?: (item: FileInfo) => void;
 	} = $props();
 
 	async function runTransfer(mode: 'copy' | 'move') {
@@ -33,11 +34,11 @@
 
 {#if shelfStore.open && shelfStore.count > 0}
 	<div
-		class="fixed right-4 bottom-4 z-50 flex max-h-[60vh] w-[min(24rem,calc(100vw-2rem))] flex-col rounded-lg border border-border-primary bg-surface-primary shadow-lg"
+		class="pointer-events-auto flex max-h-[60dvh] w-full flex-col rounded-xl border border-border-primary bg-surface-secondary shadow-lg"
 		role="dialog"
 		aria-label="File shelf"
 	>
-		<div class="flex items-center justify-between gap-2 border-b border-border-secondary px-3 py-2">
+		<div class="flex items-center justify-between gap-2 px-3 py-2">
 			<div class="text-[13px] font-medium text-text-primary">Shelf ({shelfStore.count})</div>
 			<div class="flex items-center gap-1">
 				<button
@@ -59,7 +60,9 @@
 			</div>
 		</div>
 
-		<ul class="m-0 min-h-0 flex-1 list-none divide-y divide-border-secondary overflow-y-auto p-0">
+		<ul
+			class="mx-2 min-h-0 list-none divide-y divide-border-secondary overflow-y-auto rounded-lg bg-surface-primary p-0"
+		>
 			{#each shelfStore.items as item (item.key)}
 				<li class="flex items-start justify-between gap-2 px-3 py-2">
 					<div class="flex min-w-0 flex-1 items-start gap-2">
@@ -83,7 +86,15 @@
 								class="flex h-6 w-6 cursor-pointer items-center justify-center rounded text-text-secondary hover:bg-surface-elevated hover:text-text-primary"
 								aria-label={`Share ${item.name}`}
 								title="Share"
-								onclick={() => onShareItem(item)}
+								onclick={() =>
+									onShareItem({
+										name: item.name,
+										path: item.path,
+										size: item.size,
+										isDir: item.isDir,
+										modTime: '',
+										permissions: ''
+									})}
 							>
 								<Share2 size={13} />
 							</button>
@@ -102,9 +113,7 @@
 			{/each}
 		</ul>
 
-		<div
-			class="flex flex-wrap items-center justify-between gap-2 border-t border-border-secondary px-3 py-2"
-		>
+		<div class="flex flex-wrap items-center justify-between gap-2 px-3 py-2">
 			<span class="min-w-0 truncate text-[11px] text-text-secondary">
 				{#if currentFolder}
 					Target: {currentFolder}

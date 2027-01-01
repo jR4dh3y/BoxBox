@@ -9,8 +9,6 @@
 	import type { Place, PlaceAction } from '#lib/browse/placeMenu.js';
 	import type { BrowseSelection } from '#lib/browse/selection.svelte.js';
 	import { holdRecentWhile } from '#lib/browse/recentHold.svelte.js';
-	import { isLocalDesktop } from '#lib/api/desktop.js';
-	import { shelfStore } from '#lib/stores/shelf.svelte.js';
 	import LoadError from './LoadError.svelte';
 
 	let {
@@ -271,23 +269,5 @@
 				</Button>
 			{/snippet}
 		</Modal>
-	{/await}
-{/if}
-
-{#if focused && !isLocalDesktop() && shelfStore.open}
-	{#await import('#lib/components/FileShelfTray.svelte') then { default: FileShelfTray }}
-		<FileShelfTray
-			currentFolder={location.place.kind === 'folder' ? location.path : ''}
-			currentReadOnly={data.isReadOnly}
-			onShareItem={(item) =>
-				actions?.openShare({
-					name: item.name,
-					path: item.path,
-					size: item.size,
-					isDir: item.isDir,
-					modTime: '',
-					permissions: ''
-				})}
-		/>
 	{/await}
 {/if}

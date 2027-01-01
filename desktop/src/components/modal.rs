@@ -33,8 +33,6 @@ pub struct Modal {
     leading: Option<AnyElement>,
     size: ModalSize,
     padded: bool,
-    /// The footer sits on the body without a dividing line.
-    seamless: bool,
     body: Vec<AnyElement>,
     footer: Vec<AnyElement>,
     on_close: Option<CloseHandler>,
@@ -44,7 +42,7 @@ pub struct Modal {
 
 impl Modal {
     pub fn new() -> Self {
-        Self { title: None, leading: None, size: ModalSize::Md, padded: true, seamless: false, body: Vec::new(), footer: Vec::new(), on_close: None, close_selector: None, show_close: true }
+        Self { title: None, leading: None, size: ModalSize::Md, padded: true, body: Vec::new(), footer: Vec::new(), on_close: None, close_selector: None, show_close: true }
     }
 
     /// Text, or an element such as selectable text.
@@ -72,11 +70,6 @@ impl Modal {
     /// Content that manages its own spacing, like a two-pane layout, sets this false.
     pub fn padded(mut self, padded: bool) -> Self {
         self.padded = padded;
-        self
-    }
-
-    pub fn seamless(mut self) -> Self {
-        self.seamless = true;
         self
     }
 
@@ -158,7 +151,7 @@ impl RenderOnce for Modal {
             false => backdrop.into_any_element(),
         };
         let titled = self.title.is_some();
-        let bottom = if self.seamless && !self.footer.is_empty() { 6. } else { 16. };
+        let bottom = if self.footer.is_empty() { 16. } else { 6. };
         let panel =
                 // mx-4 max-h-[90vh] w-full max-w-* flex-col overflow-hidden rounded-lg border
                 // border-border-primary bg-surface-secondary shadow-2xl
@@ -221,7 +214,6 @@ impl RenderOnce for Modal {
                         panel.child(div().absolute().right(px(18.)).top(px(16.)).children(close))
                     })
                     .when(!self.footer.is_empty(), |el| {
-                        // flex justify-end gap-2 border-t border-border-secondary px-4 py-3
                         el.child(
                             div()
                                 .flex()
@@ -229,9 +221,8 @@ impl RenderOnce for Modal {
                                 .justify_end()
                                 .items_center()
                                 .gap(px(8.))
-                                .when(!self.seamless, |footer| footer.border_t_1().border_color(c(BORDER_SECONDARY)))
                                 .px(px(16.))
-                                .pt(px(if self.seamless { 10. } else { 12. }))
+                                .pt(px(10.))
                                 .pb(px(12.))
                                 .children(self.footer),
                         )

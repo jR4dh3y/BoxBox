@@ -1,4 +1,5 @@
 <script lang="ts">
+	import PaneMessage from './ui/PaneMessage.svelte';
 	import { onMount } from 'svelte';
 	import { File as FileIcon, Folder, RefreshCw, RotateCcw, Trash2 } from 'lucide-svelte';
 	import { Button, Modal, Spinner } from '#lib/components/ui/index.js';
@@ -92,7 +93,9 @@
 </script>
 
 <div class="flex h-full flex-col overflow-hidden bg-surface-primary">
-	<div class="flex items-center justify-between gap-2 border-b border-border-secondary px-4 py-2.5">
+	<div
+		class="flex flex-wrap items-center justify-between gap-2 border-b border-border-secondary px-4 py-2.5"
+	>
 		<div class="flex items-center gap-2">
 			<Trash2 size={16} class="text-text-secondary" />
 			<h2 class="m-0 text-sm font-medium text-text-primary">Trash</h2>
@@ -119,20 +122,18 @@
 		{#if view.kind === 'loading'}
 			<div class="flex justify-center py-10"><Spinner /></div>
 		{:else if view.kind === 'error'}
-			<p class="m-0 text-sm text-danger" role="alert">{view.message}</p>
+			<PaneMessage error message={view.message} />
 		{:else if view.items.length === 0}
-			<div class="py-12 text-center text-sm text-text-secondary">
-				Trash is empty. Retained items stay hidden from ordinary listings, search, and share links.
-			</div>
+			<PaneMessage icon={Trash2} message="Trash is empty" />
 		{:else}
 			<ul
-				class="m-0 list-none divide-y divide-border-secondary rounded border border-border-secondary p-0"
+				class="m-0 list-none divide-y divide-white/5 overflow-hidden rounded-xl bg-surface-secondary p-0"
 			>
 				{#each view.items as item (item.id)}
 					<li
 						class="flex flex-wrap items-center justify-between gap-3 px-3.5 py-2.5 hover:bg-surface-elevated"
 					>
-						<div class="flex min-w-0 flex-1 items-start gap-2.5">
+						<div class="flex min-w-0 flex-1 basis-48 items-start gap-2.5">
 							{#if item.isDir}
 								<Folder size={18} class="mt-0.5 shrink-0 text-text-secondary" />
 							{:else}
@@ -149,7 +150,7 @@
 								</div>
 							</div>
 						</div>
-						<div class="flex shrink-0 items-center gap-1.5">
+						<div class="flex max-w-full flex-wrap items-center gap-1.5">
 							<Button
 								variant="secondary"
 								size="sm"

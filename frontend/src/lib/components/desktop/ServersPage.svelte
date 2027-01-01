@@ -8,7 +8,8 @@
 	import { createDelayedFlag } from '#lib/utils/delayedFlag.svelte.js';
 	import { connectionSummary, connectionView, serverAddress } from '#lib/desktop/connectionView.js';
 	import { settingsStore } from '#lib/stores/settings.svelte.js';
-	import { Pencil, Plus, Trash2 } from 'lucide-svelte';
+	import PaneMessage from '../ui/PaneMessage.svelte';
+	import { Pencil, Plus, Server, Trash2 } from 'lucide-svelte';
 
 	let { onChanged = () => {} }: { onChanged?: () => void } = $props();
 	const controller = new ServersController(undefined, () => onChanged());
@@ -51,7 +52,7 @@
 	</label>
 {/snippet}
 
-<div class="flex h-full min-h-0 flex-col gap-3 py-2 text-[13px]">
+<div class="flex h-full min-h-0 flex-col gap-3 overflow-y-auto py-2 text-[13px]">
 	<div class="flex items-center justify-between gap-3">
 		<p class="m-0 min-w-0 text-text-secondary">Other BoxBox servers whose drives open here.</p>
 		{#if controller.editor.kind !== 'create'}
@@ -72,7 +73,7 @@
 		{@const editor = controller.editor}
 		<!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
 		<form
-			class="flex flex-col gap-3 rounded-lg border border-border-primary bg-surface-secondary p-3"
+			class="flex flex-col gap-3 rounded-xl bg-surface-primary p-3"
 			aria-label={editor.kind === 'create'
 				? 'Add server'
 				: editor.kind === 'pair'
@@ -92,11 +93,7 @@
 						{@render field('server-icon', 'Icon')}
 						<div class="flex h-8 items-center gap-2">
 							<DeploymentIcon icon={controller.draft.icon} />
-							<select
-								id="server-icon"
-								class="h-8 rounded border border-border-primary bg-surface-primary px-2"
-								bind:value={controller.draft.icon}
-							>
+							<select id="server-icon" class="h-8 text-[13px]" bind:value={controller.draft.icon}>
 								{#each deploymentIcons as icon (icon.value)}<option value={icon.value}>
 										{icon.label}
 									</option>{/each}
@@ -165,7 +162,7 @@
 		</form>
 	{/if}
 
-	<div class="min-h-0 flex-1 overflow-auto">
+	<div class="flex-1">
 		{#if servers.state.kind === 'loading'}
 			{#if showSpinner.value}
 				<div class="flex items-center justify-center gap-2 py-10 text-text-secondary" role="status">
@@ -173,18 +170,20 @@
 				</div>
 			{/if}
 		{:else if servers.state.kind === 'failed'}
-			<p class="m-0 flex items-center justify-center gap-3 py-10 text-danger" role="alert">
-				{servers.state.message}
+			<PaneMessage error message={servers.state.message}>
 				<Button variant="secondary" size="sm" onclick={() => void controller.refresh()}>
 					Try again
 				</Button>
-			</p>
+			</PaneMessage>
 		{:else if servers.state.value.length === 0}
 			{#if controller.editor.kind !== 'create'}
-				<p class="m-0 py-10 text-center text-text-muted">No servers yet.</p>
+				<PaneMessage icon={Server} message="No servers yet" />
 			{/if}
 		{:else}
-			<ul class="m-0 list-none divide-y divide-border-secondary p-0" aria-label="Saved servers">
+			<ul
+				class="m-0 list-none divide-y divide-border-secondary rounded-xl bg-surface-primary px-3"
+				aria-label="Saved servers"
+			>
 				{#each servers.state.value as server (server.id)}
 					{@const view = connectionView(
 						server,
@@ -192,13 +191,13 @@
 						settingsStore.current.dateFormat
 					)}
 					{@const confirming = controller.confirmingRemoveId === server.id}
-					<li class="flex items-center gap-3 py-2.5">
+					<li class="flex flex-wrap items-center gap-3 py-2.5">
 						<span
 							class="flex h-9 w-9 shrink-0 items-center justify-center rounded bg-surface-elevated text-text-secondary"
 						>
 							<DeploymentIcon icon={server.icon} size={18} />
 						</span>
-						<div class="min-w-0 flex-1">
+						<div class="min-w-0 flex-1 basis-32">
 							<div class="flex min-w-0 items-baseline gap-2">
 								<span class="truncate font-medium text-text-primary" title={server.name}>
 									{server.name}
@@ -230,7 +229,7 @@
 								<span class="truncate">{connectionSummary(view)}</span>
 							</p>
 						</div>
-						<div class="flex shrink-0 items-center gap-0.5">
+						<div class="ml-auto flex flex-wrap items-center gap-0.5">
 							{#if view.kind === 'needs-pairing'}
 								<Button
 									variant="secondary"

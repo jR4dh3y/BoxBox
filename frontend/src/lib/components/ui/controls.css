@@ -53,3 +53,36 @@ select[data-swatch='true'] {
 		@apply mb-0.5 h-2.5 w-1.5 rotate-45 border-r-2 border-b-2 border-white;
 	}
 }
+
+.app-menu {
+	@apply fixed max-h-[calc(100dvh-16px)] w-max max-w-[min(17.5rem,calc(100dvw-16px))] overflow-y-auto overscroll-contain rounded-xl border border-white/10 bg-surface-context-menu p-1 shadow-xl sm:min-w-45;
+}
+
+.pane-message {
+	@apply mx-auto flex min-h-full max-w-md flex-col items-center justify-center gap-3 px-4 py-10 text-center text-[13px] text-text-secondary;
+}
+.pane-message-icon {
+	@apply grid size-14 place-items-center rounded-2xl;
+}
+
+.location-bar {
+	@apply relative flex min-w-0 flex-1 cursor-text items-center gap-1.5 rounded-md border border-border-primary bg-surface-primary px-2 py-1 focus-within:border-border-focus pointer-coarse:min-h-9;
+}
+
+@layer components {
+	.sidebar-item {
+		@apply mx-2 flex w-[calc(100%-1rem)] cursor-pointer items-center gap-2.5 rounded-lg border-none px-3 py-1.5 text-left text-[13px] text-text-primary transition-colors duration-100 hover:bg-surface-secondary;
+	}
+	.sidebar-current {
+		@apply bg-surface-elevated text-white hover:bg-surface-elevated [&>svg]:text-accent-icon;
+	}
+	.sidebar-unpin {
+		@apply absolute top-1 right-3 flex h-6 w-6 items-center justify-center rounded border-none bg-transparent text-text-muted opacity-0 transition-opacity group-hover:opacity-100 hover:bg-surface-secondary hover:text-text-primary focus-visible:opacity-100 pointer-coarse:opacity-100;
+	}
+	.folder-search {
+		@apply block w-full rounded-md border border-border-primary bg-surface-primary pr-10 pl-10 text-sm text-text-primary placeholder-text-muted focus:border-border-focus focus:outline-none disabled:cursor-not-allowed disabled:opacity-50;
+	}
+	.toolbar-button {
+		@apply flex h-7 w-7 shrink-0 cursor-pointer items-center justify-center rounded border-none bg-transparent text-text-secondary transition-all duration-100 hover:enabled:bg-surface-elevated hover:enabled:text-text-primary active:enabled:opacity-60 disabled:cursor-not-allowed disabled:text-text-disabled pointer-coarse:h-9 pointer-coarse:w-9;
+	}
+}

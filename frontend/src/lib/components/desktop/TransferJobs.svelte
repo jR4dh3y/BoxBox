@@ -51,12 +51,10 @@
 
 {#if jobs.length}
 	<section
-		class="pointer-events-auto overflow-hidden rounded-lg border border-border-primary bg-surface-secondary text-xs shadow-2xl"
+		class="pointer-events-auto overflow-hidden rounded-xl border border-border-primary bg-surface-secondary text-xs shadow-2xl"
 		aria-label="File operations"
 	>
-		<div
-			class="flex h-9 items-center justify-between gap-2 border-b border-border-secondary bg-surface-primary pr-1.5 pl-3"
-		>
+		<div class="flex h-11 items-center justify-between gap-2 pr-2 pl-4">
 			<span class="min-w-0 truncate text-[13px] font-medium text-text-primary">
 				{transferSummary(jobs)}
 			</span>
@@ -70,7 +68,7 @@
 				</button>
 			{/if}
 		</div>
-		<ul class="m-0 max-h-64 list-none overflow-y-auto p-0">
+		<ul class="mx-2 mb-2 max-h-64 list-none overflow-y-auto rounded-lg bg-surface-primary p-0">
 			{#each jobs as job (job.id)}
 				{@const progress = jobProgress(job)}
 				{@const Icon = icons[job.type]}

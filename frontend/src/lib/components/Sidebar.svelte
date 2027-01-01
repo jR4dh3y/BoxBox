@@ -37,7 +37,9 @@
 		onSharedWithMe?: () => void;
 		trashActive?: boolean;
 		onTrash?: () => void;
-		devices?: Snippet<[itemClass: string, navigate: (path: string) => void]>;
+		devices?: Snippet<
+			[itemClass: string, navigate: (path: string) => void, isActive: (path: string) => boolean]
+		>;
 		roots?: MountPoint[];
 		onNavigate?: (path: string) => void;
 		/** Path of the folder under the pointer, or null once it leaves */
@@ -181,9 +183,8 @@
 	let placesCollapsed = $state(false);
 	let favoritesCollapsed = $state(false);
 
-	const navItemClass =
-		'w-full flex items-center gap-2.5 py-1.5 px-3 pl-5 bg-transparent border-none text-text-primary text-[13px] cursor-pointer text-left transition-colors duration-100 hover:bg-surface-secondary';
-	const navItemActiveClass = 'bg-selection text-white hover:bg-selection-hover';
+	const navItemClass = 'sidebar-item';
+	const navItemActiveClass = 'sidebar-current';
 
 	function handleUnpin(path: string, event: MouseEvent) {
 		event.stopPropagation();
@@ -317,7 +318,7 @@
 		</div>
 	{/if}
 
-	{@render devices?.(navItemClass, handleNavigate)}
+	{@render devices?.(navItemClass, handleNavigate, isActive)}
 
 	{#if onSharedWithMe || onTrash}
 		<div class="border-b border-border-secondary py-1.5">
@@ -392,7 +393,7 @@
 							{@render folderRow('favorite', fav, Star)}
 							<button
 								type="button"
-								class="absolute top-1 right-2 flex h-6 w-6 items-center justify-center rounded border-none bg-transparent text-text-muted opacity-0 transition-opacity group-hover:opacity-100 hover:bg-surface-secondary hover:text-text-primary"
+								class="sidebar-unpin"
 								onclick={(event) => handleUnpin(fav.path, event)}
 								title="Unpin"
 								aria-label="Unpin {fav.name}"

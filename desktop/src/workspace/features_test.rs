@@ -919,6 +919,21 @@ pub(super) fn menu_on(cx: &mut VisualTestContext, row: &'static str) {
 }
 
 #[gpui::test]
+fn the_shelf_opens_below_its_notice_and_clears_without_removing_files(cx: &mut TestAppContext) {
+    let (view, cx, _fixture) = open(cx, &["notes.txt"]);
+    menu_on(cx, "row-0-0");
+    click(cx, "context-add-to-shelf");
+    click(cx, "toolbar-shelf");
+    let tray = cx.debug_bounds("shelf-tray").unwrap();
+    let notice = cx.debug_bounds("toast-message").unwrap();
+    assert!(notice.bottom() <= tray.top());
+    click(cx, "shelf-clear");
+    assert!(cx.debug_bounds("shelf-tray").is_none());
+    view.read_with(cx, |workspace, _| assert!(workspace.shelf.is_empty()));
+    assert_eq!(names(&view, cx), ["notes.txt"]);
+}
+
+#[gpui::test]
 fn item_menus_link_compress_open_tabs_and_send(cx: &mut TestAppContext) {
     let (view, cx, fixture) = open(cx, &["Desktop/", "a/", "b/", "b/inner.txt", "x.txt", "y.txt"]);
     view.update(cx, |workspace, cx| workspace.navigate("home".into(), cx));

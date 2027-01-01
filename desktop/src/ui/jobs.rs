@@ -79,9 +79,6 @@ fn summary(jobs: &[Job]) -> String {
 
 impl Workspace {
     pub(crate) fn render_jobs(&self, cx: &mut Context<Self>) -> AnyElement {
-        if self.jobs.is_empty() {
-            return div().into_any_element();
-        }
         let finished = self.jobs.iter().any(|job| !matches!(job.state, JobState::Running));
         let rows = self
             .jobs
@@ -159,26 +156,21 @@ impl Workspace {
                     )
             })
             .collect::<Vec<_>>();
-        // rounded-lg border bg-surface-secondary text-xs shadow-2xl
         div()
             .id("transfer-jobs")
-            .rounded(px(8.))
+            .rounded(px(12.))
             .border_1()
             .border_color(c(BORDER_PRIMARY))
             .bg(c(SURFACE_SECONDARY))
             .overflow_hidden()
             .shadow_2xl()
             .child(
-                // h-9 justify-between border-b bg-surface-primary pr-1.5 pl-3
                 div()
                     .flex()
                     .h(px(36.))
                     .items_center()
                     .justify_between()
                     .gap(px(8.))
-                    .border_b_1()
-                    .border_color(c(BORDER_SECONDARY))
-                    .bg(c(SURFACE_PRIMARY))
                     .pr(px(6.))
                     .pl(px(12.))
                     .child(div().truncate().text_13().font_weight(FontWeight::MEDIUM).text_color(c(TEXT_PRIMARY)).child(summary(&self.jobs)))
@@ -199,7 +191,7 @@ impl Workspace {
                         )
                     }),
             )
-            .child(div().id("jobs-list").max_h(px(256.)).overflow_y_scroll().children(rows))
+            .child(div().id("jobs-list").mx(px(8.)).mb(px(8.)).rounded(px(8.)).bg(c(SURFACE_PRIMARY)).max_h(px(256.)).overflow_y_scroll().children(rows))
             .into_any_element()
     }
 }

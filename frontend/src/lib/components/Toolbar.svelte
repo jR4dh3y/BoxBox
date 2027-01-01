@@ -110,8 +110,7 @@
 		addMenu = { x: bounds.left, y: bounds.bottom + 4 };
 	}
 
-	const navBtnClass =
-		'w-7 h-7 pointer-coarse:w-9 pointer-coarse:h-9 shrink-0 flex items-center justify-center bg-transparent border-none rounded text-text-secondary cursor-pointer transition-all duration-100 hover:enabled:bg-surface-elevated hover:enabled:text-text-primary active:enabled:opacity-60 disabled:text-text-disabled disabled:cursor-not-allowed';
+	const navBtnClass = 'toolbar-button';
 </script>
 
 <div

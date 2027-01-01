@@ -120,7 +120,7 @@
 				{@render children()}
 			</div>
 			{#if footer}
-				<div class="flex justify-end gap-2 px-4 pb-4">
+				<div class="flex shrink-0 flex-wrap justify-end gap-2 px-4 pb-4">
 					{@render footer()}
 				</div>
 			{/if}

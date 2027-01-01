@@ -52,8 +52,7 @@ here. Thunar rows are what a mature Linux file manager does, not commitments.
 - Clipboard on GNOME: data-control is not offered there, so copy and paste
   with other apps fail.
 - Transfers: per-item progress, dismiss and clear finished jobs.
-- Folder load errors through `LoadError` with Retry; a delayed spinner (150 ms)
-  and a shared `Spinner`.
+- A delayed spinner (150 ms) and a shared `Spinner`.
 - Modals close the top dialog on Escape and on a backdrop click, and restore
   focus; context menus close on Escape or an outside click and stay inside
   the window.
@@ -98,7 +97,7 @@ Most valuable first.
 | `AddMenu.svelte` | **+** menu: new file, folder, upload | keep (upload → copy in) | ◐ context menu only | ✓ `ui/toolbar.rs` on `ContextMenu`; local folders say “Copy files here…” |
 | `Sidebar.svelte` | drives, places, devices, Trash, favorites | keep | ✓ `ui/sidebar.rs`, `devices.rs` | ✓ `components/sidebar.rs` (`SidebarSection`, `NavItem`), one Drives section: Overview, the system drive, then disks, phones and shares from UDisks2 and GVfs (`ui/devices.rs`), then each paired server's drives with the server's name, then Add location, the same in every tab; Home is a place; rows take drops, a server's drives too, and this computer's rows still do while the pane is on a server; folders dropped on Favorites are pinned |
 | `StatusBar.svelte` | counts, selection size, view switch | keep | ✓ `ui/status_bar.rs` | ✓ `ui/status_bar.rs` |
-| `LoadError.svelte` | folder load failure | keep | ◐ inline text | ◐ inline text |
+| `ui/PaneMessage.svelte` | empty folders, searches and listing errors | keep | ◐ inline text | ✓ `components/pane_message.rs` for lists, grids, drives, Trash and the chooser. Failed browser listings offer Retry in `ui/browser.rs`. |
 
 ## Files and drives
 
@@ -112,7 +111,7 @@ Most valuable first.
 | `FileContextMenu.svelte`, `ui/ContextMenu.svelte` | file and empty-space menus | keep | ✓ `context_menu.rs` | ✓ `ui/overlays.rs` on `ContextMenu`, items as in `fileContextMenu.ts`, plus Move To (`workspace/move_to.rs`): this computer's places, drives and mounted volumes and every paired server's drives, through the normal transfer; a read-only provider's items (Google Drive) get Copy To with the same places |
 | `BrowseDialogs.svelte` | create, rename, delete, properties | keep | ✓ `dialogs.rs` | ✓ `ui/operations.rs` and `workspace/name_prompt.rs` share a compact prompt for New folder, New file and Rename. Use the title or Ctrl+K to switch. Delete and Properties use `Modal` and every confirmation uses `workspace/confirm.rs` |
 | `ui/InlineRename.svelte` | rename in place | keep | ◐ dialog instead | ✓ `workspace/rename.rs`: the row's or tile's name becomes a field (`rename_box`); Enter or a click elsewhere renames, Escape cancels |
-| `KeyboardShortcutsDialog.svelte` | F1 shortcuts | keep | ✓ claimed | ✓ `ui/shortcuts.rs`, listing the keys this app binds, including the movement keys of `workspace/keyboard.rs` |
+| `KeyboardShortcutsDialog.svelte` | F1 shortcuts | keep | ✓ claimed | ✓ `ui/shortcuts.rs`, grouped by task in one or two columns, listing the keys this app binds, including the movement keys of `workspace/keyboard.rs` |
 
 ## Previews: Quick Look; files open in their apps
 
@@ -134,6 +133,7 @@ threads (`thumbnail_queue.rs`). Installed freedesktop thumbnailers are still to 
 | Svelte | Role | Native scope | PR | Local |
 |---|---|---|---|---|
 | `desktop/TrashPage.svelte` | Trash, restore, delete forever | keep | ✓ `trash.rs` | ✓ `local/trash.rs`, `ui/trash.rs`, `workspace/trash_table.rs`: the folder lists' table of name, original location, deletion date and type, sortable by each; rows select as a folder's do, and Restore and Delete Permanently act on the selection from the toolbar, the row menu and the Delete key, as in Thunar |
+| `FileShelfTray.svelte` | collect files, copy or move | keep | — | ✓ `ui/overlays.rs`, `ui/notifications.rs`: the shelf opens below notices and transfers and hides while a dialog is open |
 | `desktop/TransferJobs.svelte` | transfer progress, cancel | keep | ✓ `jobs.rs`, `sse.rs` | ◐ `ui/jobs.rs`: percent of the bytes to copy, counted for server uploads and downloads too (`progress.rs`; a file staged through this computer counts once); one bar per job, not per item |
 | `desktop/TransferConflictDialog.svelte` | Skip or Keep both | keep | ✓ `clipboard.rs` | ✓ `transfer.rs`, `workspace/transfers.rs`, `ui/transfer_question.rs`: a paste or drop runs on its own thread and asks as it goes, as Thunar does. A taken name: Skip, Rename (to `name (copy N)`, shown), Replace, or Merge for two folders, which asks again for names that meet inside; the dialog compares both sides' size and date. A failed item: Retry or Skip, and the rest go on. "Do this for the rest" remembers the answer for later items of the same kind. Before starting, too little free space asks to go on anyway. On FAT and exFAT drives, names lose `"*/:<>?\|`, control characters and trailing dots or spaces, inside folders too. A copy pasted into its own folder is named without asking. A move that has to copy (to another provider, or another filesystem on the same one) removes each item once it is copied and a folder only once it is empty, so a file added to the folder during the move stays, and the window says which folder it kept. The ✕ or Escape cancels the transfer. Transfers, imports and extractions are jobs that run beside each other and beside the window's one operation (navigation, rename, delete), which never ends or blocks them; their questions queue, one at a time, each answered to the job that asked |
 | `desktop/OpenWithDialog.svelte`, `desktop/ApplicationIcon.svelte` | Open With, set default | keep | ✓ `desktop.rs` | ✓ `open_with.rs`, `ui/open_with.rs`; icons from the desktop's icon theme and its parents (`icon_theme.rs`, theme name from the settings portal); "Use as default" beside Open |
@@ -221,7 +221,7 @@ the web app renders the same manifest at `/dev/gallery` (dev server only).
 | `Toggle` | `ui/Toggle.svelte` | ✓ (disabled knob is an exception: GPUI has no group opacity) | ✓ settings |
 | `Select` | `ui/Select.svelte` | ✓ | ✓ settings |
 | `ProgressBar` | `ui/ProgressBar.svelte` | ✓ | not yet |
-| `ContextMenu`, `MenuItem` | `ui/ContextMenu.svelte` | ✓ | ✓ file menu, **+** menu; 24 px rows with 12 px text as desktop menus have; a row shows a glyph or a picture (an app's icon); long labels end in an ellipsis; a menu taller than the window keeps 8 px from its edges and scrolls, and its submenus are drawn outside the scroll |
+| `ContextMenu`, `MenuItem` | `ui/ContextMenu.svelte` | ✓ | ✓ file menu, **+** menu; inset rows with 13 px labels; a row shows a glyph or a picture (an app's icon); long labels end in an ellipsis; a menu taller than the window keeps 8 px from its edges and scrolls, and its submenus are drawn outside the scroll |
 | `Modal` | `ui/Modal.svelte` | ✓ | ✓ dialogs, properties |
 | `Toast` | `ui/Toast.svelte` | ✓ | ✓ notices |
 | `FileListHeader`, `FileRow` | `FileList.svelte` | full-window shot | ✓ `ui/file_list.rs` |

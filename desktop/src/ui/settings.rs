@@ -1423,11 +1423,11 @@ impl Workspace {
                 Modal::new()
                     .title(title)
                     .map(|modal| match dialog {
-                        SettingsDialog::GoogleDrive(_) => modal.seamless().leading(gpui::img("logos/google-drive.png").size(px(26.))),
-                        SettingsDialog::Bucket(bucket) => modal.seamless()
+                        SettingsDialog::GoogleDrive(_) => modal.leading(gpui::img("logos/google-drive.png").size(px(26.))),
+                        SettingsDialog::Bucket(bucket) => modal
                             .when(bucket.service == crate::s3::service::Kind::Aws, |m| m.leading(gpui::img("logos/amazon-s3.png").size(px(26.))))
                             .footer(self.bucket_test_button(bucket, cx)),
-                        SettingsDialog::EditConnection { .. } | SettingsDialog::Pair { .. } => modal.seamless().leading(gpui::img("logos/boxbox.png").size(px(28.))),
+                        SettingsDialog::EditConnection { .. } | SettingsDialog::Pair { .. } => modal.leading(gpui::img("logos/boxbox.png").size(px(28.))),
                         _ => modal.without_close_button(),
                     })
                     .on_close(cx.listener(|this, _, window, cx| this.cancel_settings_dialog(window, cx)))

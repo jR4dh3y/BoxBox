@@ -90,18 +90,11 @@ impl Button {
 
 impl RenderOnce for Button {
     fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
-        // (background, hover background, text, hover text, border)
-        let (bg, hover_bg, text, hover_text, border) = match self.variant {
-            ButtonVariant::Primary => (Some(ACCENT_SOLID), Some(ACCENT_SOLID_HOVER), WHITE, WHITE, None),
-            ButtonVariant::Secondary => (
-                Some(SURFACE_SECONDARY),
-                Some(SURFACE_TERTIARY),
-                TEXT_SECONDARY,
-                TEXT_PRIMARY,
-                Some(BORDER_PRIMARY),
-            ),
-            ButtonVariant::Ghost => (None, Some(SURFACE_SECONDARY), TEXT_SECONDARY, TEXT_PRIMARY, None),
-            ButtonVariant::Danger => (Some(DANGER), Some(DANGER_HOVER), WHITE, WHITE, None),
+        let (bg, hover_bg, text, hover_text) = match self.variant {
+            ButtonVariant::Primary => (Some(ACCENT_SOLID), c(ACCENT_SOLID_HOVER), WHITE, WHITE),
+            ButtonVariant::Secondary => (Some(SURFACE_ELEVATED), alpha(WHITE, 0.15), TEXT_PRIMARY, TEXT_PRIMARY),
+            ButtonVariant::Ghost => (None, alpha(WHITE, 0.1), TEXT_SECONDARY, TEXT_PRIMARY),
+            ButtonVariant::Danger => (Some(DANGER), c(DANGER_HOVER), WHITE, WHITE),
         };
         let enabled = !self.disabled;
         let id = self.id.clone();
@@ -118,7 +111,6 @@ impl RenderOnce for Button {
             .font_weight(FontWeight::MEDIUM)
             .rounded(px(ROUNDED))
             .text_color(c(text))
-            .when_some(border, |el, border| el.border_1().border_color(c(border)))
             .when(enabled, |el| el.cursor_pointer().hover(move |style| style.text_color(c(hover_text))))
             .when(self.disabled, |el| el.opacity(0.5));
         // sm: h-7 px-2.5 text-xs gap-1 · md: h-8 px-3 text-[13px] gap-2
@@ -140,9 +132,6 @@ impl RenderOnce for Button {
             Some(bg) => feedback.base(disabled_alpha(c(bg))),
             None => feedback,
         };
-        match hover_bg {
-            Some(hover) => feedback.fill(c(hover)),
-            None => feedback,
-        }
+        feedback.fill(hover_bg)
     }
 }

@@ -1971,7 +1971,6 @@ impl Render for Workspace {
                 root.child(self.render_settings(window, cx))
             })
             .when(self.context_menu.is_some(), |root| root.child(self.render_context_menu(cx)))
-            .when(self.shelf_open && !self.shelf.is_empty(), |root| root.child(self.render_shelf_tray(cx)))
             .when(self.history_menu.is_some(), |root| root.child(self.render_history_menu(cx)))
             .when(self.place_menu.is_some(), |root| root.child(self.render_place_menu(cx)))
             .when(self.drop_menu.is_some(), |root| root.child(self.render_drop_menu(cx)))
@@ -1987,7 +1986,7 @@ impl Render for Workspace {
             .when(matches!(self.questions.front(), Some(transfers::Asked::AddFiles(_))), |root| root.child(self.render_add_files(cx)))
             .when(self.customize.is_some(), |root| root.child(self.render_customize_folder(window, cx)))
             .when(self.confirm.is_some(), |root| root.child(self.render_confirm(cx)))
-            .when(self.shortcuts_open, |root| root.child(self.render_shortcuts(cx)))
+            .when(self.shortcuts_open, |root| root.child(self.render_shortcuts(window, cx)))
             .when(self.devices.prompt.is_some(), |root| root.child(self.render_credentials(window, cx)))
             .when(self.operation_dialog.is_some(), |root| {
                 root.child(self.render_operation_dialog(window, cx))

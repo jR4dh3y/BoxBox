@@ -1,4 +1,5 @@
 <script lang="ts">
+	import ConfirmDialog from '#lib/components/ui/ConfirmDialog.svelte';
 	/**
 	 * Settings, as a window over the file browser. Every change applies as soon as it is made.
 	 */
@@ -66,13 +67,9 @@
 		connections: Cable,
 		about: Info
 	};
+	let confirmingReset = $state(false);
 	async function resetPreferences() {
-		if (
-			!window.confirm(
-				'Reset all preferences? This removes your favorites and saved local wallpaper.'
-			)
-		)
-			return;
+		confirmingReset = false;
 		const problem = await preferences.reset();
 		if (problem) toastStore.error(problem, 8000);
 	}
@@ -91,7 +88,7 @@
 					<button
 						type="button"
 						class="grid size-8 cursor-pointer place-items-center rounded-md text-text-secondary transition-colors hover:bg-surface-elevated hover:text-text-primary"
-						onclick={resetPreferences}
+						onclick={() => (confirmingReset = true)}
 						aria-label="Reset to defaults"
 						title="Reset to defaults"
 					>
@@ -141,7 +138,7 @@
 			<button
 				type="button"
 				class="mt-auto hidden cursor-pointer items-center gap-2 rounded-lg px-3 py-2 text-[13px] text-text-muted hover:bg-surface-tertiary hover:text-text-primary sm:flex"
-				onclick={resetPreferences}
+				onclick={() => (confirmingReset = true)}
 				aria-label="Reset to defaults"
 				title="Reset to defaults"
 			>
@@ -188,3 +185,13 @@
 		</div>
 	</div>
 </Modal>
+
+{#if confirmingReset}
+	<ConfirmDialog
+		question="Reset all preferences?"
+		message="This removes your favorites and saved local wallpaper."
+		action="Reset"
+		oncancel={() => (confirmingReset = false)}
+		onconfirm={resetPreferences}
+	/>
+{/if}

@@ -218,31 +218,30 @@ impl NavItem {
 
 impl RenderOnce for NavItem {
     fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
-        // `navItemActiveClass` adds bg-selection, but the built CSS lets the base
-        // bg-transparent win, so only the white text shows. Match what renders.
         let text = if self.active { WHITE } else { TEXT_PRIMARY };
         let group = SharedString::from(format!("nav-{}", self.id));
         let detail_selector = format!("{}-detail", self.id);
         let pulse_id = ElementId::Name(format!("{}-pulse", self.id).into());
         let (feedback_id, disabled) = (self.id.clone(), self.disabled);
-        // w-full flex items-center gap-2.5 py-1.5 px-3 pl-5 text-[13px] (pr-9 with an action)
         let row = div()
             .id(self.id)
             .group(group.clone())
             .relative()
-            .w_full()
+            .mx(px(8.))
+            .rounded(px(8.))
             .flex()
             .items_center()
             .gap(px(10.))
             .py(px(6.))
-            .pl(px(20.))
+            .pl(px(12.))
             .pr(px(if self.trailing.is_some() { 36. } else { 12. }))
             .type_13()
             .text_color(c(text))
             .when(self.disabled, |row| row.opacity(0.5))
             .when(!self.disabled, |row| row.cursor_pointer())
+            .when(self.active, |row| row.bg(c(SURFACE_ELEVATED)))
             .when(self.drop_target, |row| row.bg(alpha(ACCENT, 0.25)))
-            .child(icon(self.icon, 16., alpha(text, if self.muted { 0.5 } else if self.dim_icon { 0.8 } else { 1. })))
+            .child(icon(self.icon, 16., if self.active { c(ACCENT) } else { alpha(text, if self.muted { 0.5 } else if self.dim_icon { 0.8 } else { 1. }) }))
             .child(
                 div()
                     .flex_1()
@@ -300,6 +299,6 @@ impl RenderOnce for NavItem {
             })
             .when_some(self.on_click.filter(|_| !self.disabled), |row, handler| row.on_click(handler));
         // The hover fill eases in and out, and a click brightens the row (`motion`).
-        super::motion::interact(feedback_id, row).fill(super::motion::hover_fill()).disabled(disabled)
+        super::motion::interact(feedback_id, row).fill(super::motion::hover_fill()).rounded(8.).disabled(disabled)
     }
 }

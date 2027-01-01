@@ -3,10 +3,9 @@
 
 use gpui::{div, prelude::*, px, uniform_list, ClickEvent, Context, Window};
 
-use super::{icon, TextScale};
+use crate::components::pane_message;
 use crate::components::{EntryIcon, FileTile, PeekCard};
 use crate::format::{display_name, file_size};
-use crate::theme::*;
 use crate::workspace::drag_drop::{drop_zone, DropTarget};
 use crate::workspace::operations::PaneTarget;
 use crate::workspace::Workspace;
@@ -16,15 +15,7 @@ impl Workspace {
         let pane = self.pane_by_id(target.0).unwrap_or_else(|| self.pane());
         let metrics = self.grid_metrics();
         if let Some((glyph, message)) = pane.placeholder() {
-            return div()
-                .size_full()
-                .flex()
-                .flex_col()
-                .items_center()
-                .justify_center()
-                .gap(px(8.))
-                .child(icon(glyph, 32., alpha(TEXT_MUTED, 0.5)))
-                .child(div().text_13().text_color(c(TEXT_MUTED)).child(message))
+            return pane_message(glyph, message).flex_1()
                 .children(self.search_actions(target, cx))
                 .into_any_element();
         }

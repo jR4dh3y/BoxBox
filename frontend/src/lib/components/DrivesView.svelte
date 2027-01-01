@@ -1,4 +1,6 @@
 <script lang="ts">
+	import { HardDrive } from 'lucide-svelte';
+	import PaneMessage from './ui/PaneMessage.svelte';
 	import type { DriveStats } from '#lib/api/files.js';
 	import type { ViewMode } from '#lib/types/files.js';
 	import { Spinner } from '#lib/components/ui/index.js';
@@ -30,7 +32,7 @@
 		<span>Loading drives...</span>
 	</div>
 {:else if drives.length === 0}
-	<div class="p-6 text-sm text-text-secondary">No configured storage found</div>
+	<PaneMessage icon={HardDrive} message="No configured storage found" />
 {:else if viewMode === 'list'}
 	<DriveList {drives} {zoom} {onOpen} {onFolderHover} />
 {:else}

@@ -3,6 +3,7 @@
 use gpui::{div, prelude::*, px, AnyElement, Context, Window};
 
 use super::TextScale;
+use crate::components::{pane_message, Button, ButtonSize, ButtonVariant};
 use crate::pane::{Listing, ViewMode};
 use crate::theme::*;
 use crate::workspace::drag_drop::{drop_zone, DropTarget};
@@ -10,6 +11,14 @@ use crate::workspace::operations::PaneTarget;
 use crate::workspace::{Load, Workspace};
 
 impl Workspace {
+    pub(super) fn listing_error(&self, error: &str, cx: &mut Context<Self>) -> AnyElement {
+        let retry = Button::new("retry").label("Retry").variant(ButtonVariant::Secondary).size(ButtonSize::Sm)
+            .on_click(cx.listener(|this, _, window, cx| this.refresh(&crate::workspace::Refresh, window, cx)));
+        div().id("listing-error").size_full().overflow_y_scroll()
+            .child(pane_message("alert-triangle", error.to_owned()).min_h_full().py(px(20.)).child(retry))
+            .into_any_element()
+    }
+
     pub(crate) fn render_browser(
         &self,
         target: PaneTarget,
@@ -28,24 +37,14 @@ impl Workspace {
         } else {
             match (&pane.listing, pane.current_view_mode()) {
             (Listing::Root, mode) => match (&self.home.drives, self.storage()) {
-                (Load::Failed(error), _) => div()
-                    .p(px(24.))
-                    .text_sm_tw()
-                    .text_color(c(TEXT_SECONDARY))
-                    .child(error.clone())
-                    .into_any_element(),
+                (Load::Failed(error), _) => self.listing_error(error, cx),
                 (_, None) => div()
                     .p(px(24.))
                     .text_sm_tw()
                     .text_color(c(TEXT_SECONDARY))
                     .child("Loading drives...")
                     .into_any_element(),
-                (_, Some(drives)) if drives.is_empty() => div()
-                    .p(px(24.))
-                    .text_sm_tw()
-                    .text_color(c(TEXT_SECONDARY))
-                    .child("No configured storage found")
-                    .into_any_element(),
+                (_, Some(drives)) if drives.is_empty() => pane_message("hard-drive", "No configured storage found").flex_1().into_any_element(),
                 (_, Some(drives)) => match mode {
                     ViewMode::Grid => self
                         .render_drive_cards(target, &drives, window, cx)
@@ -55,31 +54,7 @@ impl Workspace {
                         .into_any_element(),
                 },
             },
-            (Listing::Failed(error), _) if pane.items.is_empty() && !pane.is_searching() => div()
-                .size_full()
-                .flex()
-                .items_center()
-                .justify_center()
-                .gap(px(12.))
-                .p(px(24.))
-                .text_sm_tw()
-                .child(error.clone())
-                .child(
-                    div()
-                        .id("retry")
-                        .rounded(px(4.))
-                        .border_1()
-                        .border_color(c(BORDER_PRIMARY))
-                        .px(px(12.))
-                        .py(px(4.))
-                        .cursor_pointer()
-                        .hover(|style| style.bg(c(SURFACE_SECONDARY))).active(crate::components::pressed)
-                        .child("Retry")
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            this.refresh(&crate::workspace::Refresh, window, cx)
-                        })),
-                )
-                .into_any_element(),
+            (Listing::Failed(error), _) if pane.items.is_empty() && !pane.is_searching() => self.listing_error(error, cx),
             (_, ViewMode::List) => self.render_file_list(target, window, cx).into_any_element(),
             (_, ViewMode::Grid) => self.render_file_grid(target, window, cx).into_any_element(),
         }

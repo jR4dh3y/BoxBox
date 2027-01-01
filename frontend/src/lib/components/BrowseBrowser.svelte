@@ -1,4 +1,5 @@
 <script lang="ts">
+	import PaneMessage from './ui/PaneMessage.svelte';
 	/**
 	 * Browse page - the file browser. The logic lives in `#lib/browse`; this page wires it to the UI.
 	 */
@@ -199,6 +200,7 @@
 		dropTarget: drop,
 		items: data.displayItems,
 		emptyMessage: data.emptyListMessage,
+		searchActive: location.isSearchActive,
 		selectedPaths: selection.paths,
 		isLoading: data.isFileListLoading,
 		cutPaths: files.cutPaths,
@@ -417,6 +419,20 @@
 		}
 		event.preventDefault();
 	}
+	const overlayOpen = $derived(
+		(actions?.previewFile && focused) ||
+			hasOpenDialog ||
+			actions?.permanentDeleteDialog.open ||
+			actions?.openWithFile ||
+			actions?.customizeFolder ||
+			actions?.shareItem ||
+			dropQuestion ||
+			placeMenu ||
+			historyMenu ||
+			shortcutsOpen ||
+			patternOpen ||
+			settingsOpen
+	);
 </script>
 
 {#snippet browserToolbar(
@@ -629,16 +645,17 @@
 						<LoadError label="drives" inline />
 					{/await}
 				{:else if data.fileListError && data.displayItems.length === 0}
-					<div role="alert" class="flex h-full items-center justify-center gap-3 p-6 text-sm">
-						<span>{data.fileListError}</span>
+					<PaneMessage error message={data.fileListError}>
 						<button
 							type="button"
-							class="rounded border border-border-primary px-3 py-1 hover:bg-surface-secondary"
+							class="app-button"
+							data-variant="secondary"
+							data-size="sm"
 							onclick={data.reload}
 						>
 							Retry
 						</button>
-					</div>
+					</PaneMessage>
 				{:else if location.viewMode === 'grid'}
 					{#await import('#lib/components/FileGrid.svelte') then { default: FileGrid }}
 						<FileGrid
@@ -710,7 +727,7 @@
 	</div>
 </div>
 
-{#if (actions?.previewFile && focused) || hasOpenDialog || actions?.permanentDeleteDialog.open || actions?.openWithFile || actions?.customizeFolder || actions?.shareItem || (focused && shelfStore.open) || dropQuestion || placeMenu || historyMenu || shortcutsOpen || patternOpen || settingsOpen || hover.cards?.shown}
+{#if overlayOpen || hover.cards?.shown}
 	{#await import('./BrowseOverlays.svelte') then { default: BrowseOverlays }}
 		<BrowseOverlays
 			{actions}
@@ -794,6 +811,17 @@
 				{#if !uploadErrorDismissed}
 					<LoadError label="upload panel" onClose={() => (uploadErrorDismissed = true)} />
 				{/if}
+			{/await}
+		{/if}
+		{#if !overlayOpen && !isLocalDesktop() && shelfStore.open}
+			{#await import('./FileShelfTray.svelte') then { default: FileShelfTray }}
+				<FileShelfTray
+					currentFolder={location.place.kind === 'folder' ? location.path : ''}
+					currentReadOnly={data.isReadOnly}
+					onShareItem={actions?.openShare}
+				/>
+			{:catch}
+				<LoadError label="file shelf" onClose={() => (shelfStore.open = false)} />
 			{/await}
 		{/if}
 	</Notifications>{/if}
