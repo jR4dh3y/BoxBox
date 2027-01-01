@@ -47,11 +47,17 @@ PDFs, video, audio and archives are read in a helper process, the same program s
 
 An archive's menu has Extract and Extract to…. They use libarchive: `libarchive13` on Linux, and on Windows the copy Explorer extracts with (`archiveint.dll`, Windows 10 1809 and later). They read ZIP, 7z, RAR, tar and its compressions, and ISO. A single item keeps its own name; several go into a folder named after the archive. Extraction stops before it would leave less than 1 GB (or a twentieth of a small drive) free.
 
+### Naming files and folders
+
+Press **Ctrl+Shift+N** for a folder or **Ctrl+Shift+E** for a file. Use the prompt title or **Ctrl+K** to switch commands. Rename appears when one item is selected. Escape returns to the draft, and a second Escape closes it. **F2** still edits a name in place.
+
 ### First run and Add location
 
-BoxBox opens straight into your files. To connect another location, choose **Add location** at the bottom of Drives in the sidebar. You can pair a BoxBox server, connect Google Drive or add an S3-compatible bucket. Tab or the arrow keys move between choices. Enter or Space opens the selected connection. Close or Escape returns to your files.
+BoxBox opens straight into your files. To connect another location, choose **Add location** at the bottom of Drives in the sidebar. You can pair a BoxBox server, connect Google Drive or add an S3-compatible bucket. Tab or the arrow keys move between choices. Enter or Space opens the selected connection. Click **×** or press Escape to return to your files.
 
-**Connect Google Drive** appears when the build includes BoxBox's Google client or rclone has an unused Google Drive remote. Opening **Add location** checks for rclone in the background. Otherwise, use **Settings → Connections → Add Google Drive → Advanced**.
+For a pairing code, open **Settings → Account → Devices → Pair a desktop** on the server.
+
+**Connect Google Drive** appears when the build includes BoxBox's Google client or rclone has an unused Google Drive remote. Opening **Add location** checks for rclone in the background. Otherwise, use **Settings → Connections → Add Google Drive → Use your own Google credentials**.
 
 ### Google Drive
 
@@ -76,12 +82,12 @@ None of this goes through a BoxBox server: listings, searches, previews, thumbna
 
 The sign-in is OAuth for desktop apps: a one-off listener on `127.0.0.1` takes Google's answer, PKCE (S256) and a single-use `state` tie it to this sign-in, and it gives up after five minutes or on Cancel. It asks for `drive.readonly`, plus `openid email` to name the account. The first copy in asks the same account (`login_hint`, `include_granted_scopes`) for `drive` too. `drive` is needed because `drive.file`, the narrower scope, reaches only files BoxBox created or the person picked in Google's web Picker, so it cannot add a file to a folder they browse to here. The refresh token and the OAuth client's secret are kept in the keyring (the Secret Service schema `app.boxbox.GoogleDrive`, or `BoxBox/GoogleDrive/<id>` in Windows Credential Manager), apart from server credentials; access tokens stay in memory.
 
-**Sign in with Google** uses BoxBox's own Google client, which release builds compile in from `BOXBOX_GOOGLE_CLIENT_ID` and `BOXBOX_GOOGLE_CLIENT_SECRET` (`cargo build` reads them; the app never reads them at run time). A build without them shows only **Advanced: Use your own Google credentials**, which takes any client:
+**Sign in with Google** uses BoxBox's own Google client, which release builds compile in from `BOXBOX_GOOGLE_CLIENT_ID` and `BOXBOX_GOOGLE_CLIENT_SECRET` (`cargo build` reads them; the app never reads them at run time). A build without them shows only **Use your own Google credentials**, which takes any client:
 
 1. In the [Google Cloud console](https://console.cloud.google.com/), create a project and enable the Google Drive API.
 2. Configure the OAuth consent screen. While the app is in Testing, add each Google account that will sign in as a test user; Google expires their refresh tokens after seven days, and BoxBox then asks to sign in again.
 3. Add the scopes `.../auth/drive.readonly`, `.../auth/drive`, `openid` and `email`. `drive` is asked for only when files are first copied into Drive. Both Drive scopes are restricted: publishing the app beyond test users needs Google's verification for each.
-4. Create an OAuth client ID of the type **Desktop app**, and paste its ID and secret under Advanced. A desktop client's secret is not confidential; it is kept in the keyring all the same.
+4. Create an OAuth client ID of the type **Desktop app**, and paste its ID and secret under **Use your own Google credentials**. A desktop client's secret is not confidential; it is kept in the keyring all the same.
 
 Drive API quota belongs to the Cloud project that owns the client.
 
@@ -135,7 +141,7 @@ pwsh -File scripts/package-windows.ps1
 
 On Windows 11 x64, extract <code>boxbox-desktop-v&lt;version&gt;-windows-amd64.zip</code> and launch <code>boxbox.exe</code>. The Windows package uses Direct3D 11. Run <code>windows-explorer.ps1</code> from the extracted folder to add **Open in BoxBox** to Explorer's folder menu, or pass <code>-Uninstall</code> to remove it.
 
-On Linux, release downloads hold a `boxbox-desktop-v<version>-linux-amd64.tar.gz` archive. Extract it and run `./install.sh` without sudo. It installs `boxbox` to `~/.local/bin` with a desktop entry and icon. Pass `--set-picker` to use it for other apps' Open and Save dialogs (the xdg-desktop-portal FileChooser; `boxbox --disable-picker` or Settings → General undoes it), `--set-default` to make it the default folder handler, or `--uninstall` to remove it; settings in `~/.config/boxbox-gpui` are kept. From a checkout, `bun run install:desktop` builds and installs the same way.
+On Linux, release downloads hold a `boxbox-desktop-v<version>-linux-amd64.tar.gz` archive. Extract it and run `./install.sh` without sudo. It installs `boxbox` to `~/.local/bin` with a desktop entry and icon. Pass `--set-picker` to use it for other apps' Open and Save dialogs (the xdg-desktop-portal FileChooser; `boxbox --disable-picker` or Settings → General → Interaction undoes it), `--set-default` to make it the default folder handler, or `--uninstall` to remove it; settings in `~/.config/boxbox-gpui` are kept. From a checkout, `bun run install:desktop` builds and installs the same way.
 
 Arch users can install `boxbox-bin` from the AUR. Each release also has x86_64 and aarch64 AppImages.
 
@@ -198,3 +204,5 @@ bun run desktop/scripts/extract-icons.ts
 ```
 
 Add the icon name to `ICONS` in the script and to the `icons!` list in `src/assets.rs`.
+
+Add location uses the shared BoxBox logo and two assets in `assets/logos/`. The [Google Drive](https://fonts.gstatic.com/s/i/productlogos/drive_2020q4/v10/192px.svg) and [Amazon S3](https://commons.wikimedia.org/wiki/File:Amazon-S3-Logo.svg) logos are 56 px PNGs rendered from the original vectors.

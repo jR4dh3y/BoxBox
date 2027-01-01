@@ -385,7 +385,16 @@ impl Default for ShareListState {
     }
 }
 
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) enum GeneralGroup {
+    #[default]
+    Display,
+    Folders,
+    Interaction,
+}
+
 pub(crate) struct SettingsPanelState {
+    pub(crate) general_group: GeneralGroup,
     pub(crate) dialog: Option<SettingsDialog>,
     pub(crate) shares: ShareListState,
     pub(crate) busy: bool,
@@ -401,6 +410,7 @@ impl Default for SettingsPanelState {
     fn default() -> Self {
         Self {
             dialog: None,
+            general_group: GeneralGroup::default(),
             shares: ShareListState::Idle,
             busy: false,
             error: None,

@@ -42,7 +42,7 @@ pub(crate) fn place_icon(name: &str) -> &'static str {
 }
 
 /// "media" owns "media/movies" but not "media2".
-fn is_active(current: &str, path: &str) -> bool {
+pub(super) fn is_active(current: &str, path: &str) -> bool {
     if path.is_empty() {
         return current.is_empty();
     }
@@ -71,7 +71,7 @@ impl Workspace {
     fn nav_item(&self, id: String, item: NavItem, current: &str, cx: &mut Context<Self>) -> impl IntoElement {
         let path = item.path;
         let home = std::sync::Arc::ptr_eq(&self.pane().api, &self.home.api);
-        let row = components::NavItem::new(SharedString::from(id.clone()), item.name.clone(), item.icon).active(home && is_active(current, &path));
+        let row = components::NavItem::new(SharedString::from(id.clone()), item.name.clone(), item.icon).active(!self.trash_open && home && is_active(current, &path));
         let row = match &item.storage {
             Some(storage) => match self.drive_hover(storage) {
                 Some(card) => row.hover_card(card),
@@ -135,7 +135,7 @@ impl Workspace {
                     Storage::BucketPending { status, reason, .. } => ((*status).to_string(), true, reason.clone().unwrap_or_else(|| BUCKET_ROUTE.to_string())),
                     Storage::Drive(_) | Storage::Volume(_) => unreachable!("filtered above"),
                 };
-                let active = entry.holds(self, &pane.api, &pane.path);
+                let active = !self.trash_open && entry.holds(self, &pane.api, &pane.path);
                 let row = components::NavItem::new(SharedString::from(format!("server-{index}")), info.name, info.glyph)
                     .detail(detail)
                     .muted(waiting)
@@ -251,6 +251,7 @@ impl Workspace {
             .filter(|(_, favorite)| home_provider.as_ref() != Some(&favorite.provider) || !roots.iter().any(|root| root.name == favorite.path))
             .map(|(index, favorite)| {
                 let row = components::NavItem::new(SharedString::from(format!("favorite-{index}")), favorite.name.clone(), "star")
+                    .active(!self.trash_open && provider.as_ref() == Some(&favorite.provider) && is_active(&current, &favorite.path))
                     .trailing("x", format!("Unpin {}", favorite.name), cx.listener(move |this, _, _, cx| this.remove_favorite(index, cx)))
                     .on_click(cx.listener(move |this, _, _, cx| this.open_favorite(index, cx)));
                 let row = match self.place_hover(SidebarFolder::Favorite(index), favorite.name.clone().into(), cx) {

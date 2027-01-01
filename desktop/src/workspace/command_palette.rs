@@ -121,7 +121,6 @@ impl Workspace {
         self.place_menu = None;
         self.history_menu = None;
         self.add_menu = None;
-        self.shelf_open = false;
         self.location_completion = None;
         self.completion_generation += 1;
         let field = cx.new(|cx| TextField::new("Search", cx));

@@ -18,7 +18,7 @@
 	<div class="flex min-w-0 items-center gap-3">
 		<button
 			type="button"
-			class="grid size-8 shrink-0 cursor-pointer place-items-center rounded-full bg-surface-primary text-text-secondary transition-colors hover:bg-surface-elevated hover:text-text-primary"
+			class="grid size-8 shrink-0 cursor-pointer place-items-center rounded-md text-text-secondary transition-colors hover:bg-surface-elevated hover:text-text-primary"
 			aria-label={'Back to ' + back}
 			onclick={onback}
 		>
@@ -35,7 +35,7 @@
 				type="button"
 				aria-label="Close"
 				onclick={onclose}
-				class="hidden size-8 shrink-0 cursor-pointer place-items-center rounded-full bg-surface-primary text-text-secondary transition-colors hover:bg-surface-elevated hover:text-text-primary sm:grid"
+				class="hidden size-8 shrink-0 cursor-pointer place-items-center rounded-md text-text-secondary transition-colors hover:bg-surface-elevated hover:text-text-primary sm:grid"
 			>
 				<X size={16} />
 			</button>

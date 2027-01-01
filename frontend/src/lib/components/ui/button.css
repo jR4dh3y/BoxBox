@@ -1,5 +1,5 @@
 .app-button {
-	@apply inline-flex shrink-0 cursor-pointer items-center justify-center rounded-full font-medium whitespace-nowrap outline-offset-2 outline-accent focus-visible:outline-2 disabled:cursor-not-allowed disabled:opacity-50 motion-safe:transition-[background-color,color,scale] motion-safe:duration-150 motion-safe:active:enabled:scale-[.96];
+	@apply inline-flex shrink-0 cursor-pointer items-center justify-center rounded-[5px] font-medium whitespace-nowrap outline-offset-2 outline-accent focus-visible:outline-2 disabled:cursor-not-allowed disabled:opacity-50 motion-safe:transition-[background-color,color,scale] motion-safe:duration-150 motion-safe:active:enabled:scale-[.96];
 }
 .app-button[data-variant='primary'] {
 	@apply bg-accent-solid text-white hover:enabled:bg-accent-solid-hover;
@@ -35,9 +35,6 @@
 @layer components {
 	.toolbar-button {
 		@apply flex size-7 shrink-0 cursor-pointer items-center justify-center rounded border-none bg-transparent text-text-secondary transition-all duration-100 hover:enabled:bg-surface-elevated hover:enabled:text-text-primary active:enabled:opacity-60 disabled:cursor-not-allowed disabled:text-text-disabled pointer-coarse:size-9;
-	}
-	.toolbar-shelf {
-		@apply flex h-7 shrink-0 cursor-pointer items-center gap-1 rounded border border-border-primary bg-surface-secondary px-2 text-xs font-medium text-text-primary hover:bg-surface-elevated;
 	}
 	.view-button {
 		@apply flex h-5.5 w-5.5 cursor-pointer items-center justify-center rounded-sm border-none bg-transparent text-text-muted transition-all duration-100 hover:text-text-secondary pointer-coarse:h-8 pointer-coarse:w-8;

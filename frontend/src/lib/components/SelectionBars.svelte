@@ -57,7 +57,7 @@
 	}
 
 	const iconButton =
-		'flex h-10 w-10 shrink-0 items-center justify-center rounded-full text-text-secondary active:bg-surface-tertiary';
+		'flex h-10 w-10 shrink-0 items-center justify-center rounded-lg text-text-secondary active:bg-surface-tertiary';
 </script>
 
 {#if placement === 'top'}

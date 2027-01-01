@@ -15,6 +15,8 @@ pub mod glass;
 mod input;
 mod marquee;
 mod modal;
+mod pane_message;
+pub use pane_message::pane_message;
 pub mod motion;
 mod progress_bar;
 mod select;

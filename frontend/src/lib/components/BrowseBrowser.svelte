@@ -1,4 +1,5 @@
 <script lang="ts">
+	import PaneMessage from './ui/PaneMessage.svelte';
 	/**
 	 * Browse page - the file browser. The logic lives in `#lib/browse`; this page wires it to the UI.
 	 */
@@ -18,7 +19,6 @@
 	import StatusBar from '#lib/components/StatusBar.svelte';
 	import LoadError from '#lib/components/LoadError.svelte';
 	import Notifications from '#lib/components/Notifications.svelte';
-	import { shelfStore } from '#lib/stores/shelf.svelte.js';
 	import { isLocalDesktop } from '#lib/api/desktop.js';
 	import { settingsStore } from '#lib/stores/settings.svelte.js';
 	import { uploadQueue } from '#lib/stores/uploadQueue.svelte.js';
@@ -176,13 +176,13 @@
 	let uploadErrorDismissed = $state(false);
 
 	function closeDialogs() {
-		actions?.closeCreate();
+		actions?.closeNameDialog();
 		actions?.closeDelete();
 		actions?.closeProperties();
 	}
 	// Overlays load on first use, so they stay out of the browse page's first download.
 	const hasOpenDialog = $derived(
-		actions?.createDialog.open || actions?.deleteDialog.open || actions?.propertiesItems != null
+		actions?.nameDialog != null || actions?.deleteDialog.open || actions?.propertiesItems != null
 	);
 	const onFolderHover = createHoverIntent(
 		data.prefetchDirectory,
@@ -199,6 +199,7 @@
 		dropTarget: drop,
 		items: data.displayItems,
 		emptyMessage: data.emptyListMessage,
+		searchActive: location.isSearchActive,
 		selectedPaths: selection.paths,
 		revealPath: location.isSearchActive || inRecent ? null : selection.revealPath,
 		onRevealed: selection.revealed,
@@ -422,9 +423,10 @@
 				if (!data.canCreate) return;
 				void files.paste.paste();
 				break;
+			case 'new-file':
 			case 'new-folder':
 				if (!data.canCreate) return;
-				void files.handleContextMenuAction('new-folder', []);
+				void files.handleContextMenuAction(shortcut, []);
 				break;
 			case 'select-all':
 				if (!inFolder) return;
@@ -457,6 +459,18 @@
 		}
 		event.preventDefault();
 	}
+	const overlayOpen = $derived(
+		(actions?.previewFile && focused) ||
+			hasOpenDialog ||
+			actions?.permanentDeleteDialog.open ||
+			actions?.openWithFile ||
+			actions?.customizeFolder ||
+			actions?.shareItem ||
+			dropQuestion ||
+			placeMenu ||
+			historyMenu ||
+			panel
+	);
 </script>
 
 {#snippet browserToolbar(
@@ -614,9 +628,7 @@
 			>
 				<!-- Drag-drop overlay -->
 				{#if drop.overPath === location.path && !data.isAtRoot}
-					<div
-						class="pointer-events-none absolute inset-0 z-20 flex items-center justify-center border-2 border-dashed border-accent bg-accent/10"
-					>
+					<div class="drop-overlay">
 						<div class="rounded-lg bg-surface-primary/90 px-6 py-4 shadow-lg backdrop-blur-sm">
 							<span class="text-lg font-medium text-accent">Drop files to upload here</span>
 						</div>
@@ -673,16 +685,17 @@
 						<LoadError label="drives" inline />
 					{/await}
 				{:else if data.fileListError && data.displayItems.length === 0}
-					<div role="alert" class="flex h-full items-center justify-center gap-3 p-6 text-sm">
-						<span>{data.fileListError}</span>
+					<PaneMessage error message={data.fileListError}>
 						<button
 							type="button"
-							class="rounded border border-border-primary px-3 py-1 hover:bg-surface-secondary"
+							class="app-button"
+							data-variant="secondary"
+							data-size="sm"
 							onclick={data.reload}
 						>
 							Retry
 						</button>
-					</div>
+					</PaneMessage>
 				{:else if location.viewMode === 'grid'}
 					{#await import('#lib/components/FileGrid.svelte') then { default: FileGrid }}
 						<FileGrid
@@ -755,10 +768,7 @@
 </div>
 
 {#if panel === 'offline'}
-	<div
-		role="alert"
-		class="fixed top-4 left-1/2 z-[110] flex -translate-x-1/2 items-center gap-3 rounded-lg bg-surface-elevated px-4 py-3 text-sm shadow-lg"
-	>
+	<div role="alert" class="palette-offline">
 		Offline. Waiting to reconnect…
 		<button
 			class="app-button"
@@ -769,7 +779,7 @@
 			Cancel
 		</button>
 	</div>
-{:else if (actions?.previewFile && focused) || hasOpenDialog || actions?.permanentDeleteDialog.open || actions?.openWithFile || actions?.customizeFolder || actions?.shareItem || (focused && shelfStore.open) || dropQuestion || placeMenu || historyMenu || panel || hover.cards?.shown}
+{:else if overlayOpen || hover.cards?.shown}
 	{#await import('./BrowseOverlays.svelte') then { default: BrowseOverlays }}
 		<BrowseOverlays
 			{actions}
@@ -827,10 +837,7 @@
 				/>{/await}{/if}
 		{#if data.fileListError && data.displayItems.length > 0}
 			<!-- The stale list stays visible, so the failure is a notice instead of a page error. -->
-			<div
-				role="alert"
-				class="pointer-events-auto flex items-center gap-3 rounded-lg border border-border-primary bg-surface-secondary py-2 pr-2 pl-4 text-[13px] shadow-lg"
-			>
+			<div role="alert" class="refresh-failure">
 				<span class="min-w-0 flex-1 text-text-primary">{data.fileListError}</span>
 				<button
 					type="button"

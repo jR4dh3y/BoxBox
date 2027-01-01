@@ -12,8 +12,6 @@
 	import type { Place, PlaceAction } from '#lib/browse/placeMenu.js';
 	import type { BrowseSelection } from '#lib/browse/selection.svelte.js';
 	import { holdRecentWhile } from '#lib/browse/recentHold.svelte.js';
-	import { isLocalDesktop } from '#lib/api/desktop.js';
-	import { shelfStore } from '#lib/stores/shelf.svelte.js';
 	import LoadError from './LoadError.svelte';
 
 	let {
@@ -109,12 +107,14 @@
 {#if actions && hasOpenDialog}
 	{#await import('#lib/components/BrowseDialogs.svelte') then { default: BrowseDialogs }}
 		<BrowseDialogs
-			createDialog={actions.createDialog}
+			nameDialog={actions.nameDialog}
+			canRename={actions.canRenameSelection}
+			onChoose={actions.openNameDialog}
 			deleteDialog={actions.deleteDialog}
-			onCreateNameChange={actions.setCreateName}
-			onCreateConfirm={() => void actions.confirmCreate()}
+			onNameChange={actions.setDialogName}
+			onNameConfirm={() => void actions.confirmName()}
 			onDeleteConfirm={() => void actions.confirmDelete()}
-			onCloseCreate={actions.closeCreate}
+			onCloseName={actions.closeNameDialog}
 			onCloseDelete={actions.closeDelete}
 		/>
 	{:catch}
@@ -291,23 +291,5 @@
 				</Button>
 			{/snippet}
 		</Modal>
-	{/await}
-{/if}
-
-{#if focused && !isLocalDesktop() && shelfStore.open}
-	{#await import('#lib/components/FileShelfTray.svelte') then { default: FileShelfTray }}
-		<FileShelfTray
-			currentFolder={location.place.kind === 'folder' ? location.path : ''}
-			currentReadOnly={data.isReadOnly}
-			onShareItem={(item) =>
-				actions?.openShare({
-					name: item.name,
-					path: item.path,
-					size: item.size,
-					isDir: item.isDir,
-					modTime: '',
-					permissions: ''
-				})}
-		/>
 	{/await}
 {/if}

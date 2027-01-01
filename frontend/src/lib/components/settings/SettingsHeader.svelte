@@ -17,7 +17,7 @@
 			type="button"
 			aria-label="Close"
 			onclick={onclose}
-			class="grid size-8 shrink-0 cursor-pointer place-items-center rounded-full bg-surface-primary text-text-secondary transition-colors hover:bg-surface-elevated hover:text-text-primary"
+			class="grid size-8 shrink-0 cursor-pointer place-items-center rounded-md text-text-secondary transition-colors hover:bg-surface-elevated hover:text-text-primary"
 		>
 			<X size={16} />
 		</button>

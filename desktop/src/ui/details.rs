@@ -30,7 +30,7 @@ const PREVIEW_HEIGHT: f32 = 128.;
 const ICON_SIZE: f32 = 64.;
 
 /// Wide enough for "Modified", so every value starts on one line.
-const LABEL_WIDTH: f32 = 72.;
+const LABEL_WIDTH: f32 = 56.;
 
 /// The label in its column, the value beside it, wrapping under itself.
 fn row(label: &'static str, value: impl IntoElement) -> gpui::Div {
@@ -38,15 +38,15 @@ fn row(label: &'static str, value: impl IntoElement) -> gpui::Div {
         .flex()
         .items_start()
         .gap(px(8.))
-        .py(px(4.))
+        .py(px(8.)).border_t_1().border_color(c(BORDER_SECONDARY))
         .child(div().w(px(LABEL_WIDTH)).flex_none().text_color(c(TEXT_SECONDARY)).child(label))
-        .child(div().flex_1().min_w_0().text_color(c(TEXT_PRIMARY)).child(value))
+        .child(div().flex_1().min_w_0().text_right().text_color(c(TEXT_PRIMARY)).child(value))
 }
 
 /// "Details" over its rows.
 fn rows(children: Vec<gpui::Div>) -> gpui::Div {
     div()
-        .mt(px(18.))
+        .mt(px(16.)).rounded(px(12.)).bg(c(SURFACE_PRIMARY)).px(px(12.)).py(px(8.))
         .flex()
         .flex_col()
         .child(div().mb(px(4.)).text_13().font_weight(gpui::FontWeight::MEDIUM).text_color(c(TEXT_PRIMARY)).child("Details"))

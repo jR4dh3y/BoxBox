@@ -11,9 +11,11 @@
 	role="alert"
 	class="{inline
 		? 'm-4'
-		: 'fixed top-4 left-1/2 z-[110] -translate-x-1/2'} flex items-center gap-3 rounded-lg border border-border-primary bg-surface-elevated px-4 py-3 text-sm shadow-lg"
+		: 'fixed top-4 left-1/2 z-[110] w-max max-w-[calc(100%-2rem)] -translate-x-1/2'} pointer-events-auto flex flex-wrap items-center gap-3 rounded-xl border border-border-primary bg-surface-secondary px-4 py-3 text-sm shadow-lg"
 >
-	<span>Could not load the {label}. Check your connection, then reload.</span>
+	<span class="min-w-0 grow basis-48">
+		Could not load the {label}. Check your connection, then reload.
+	</span>
 	<button
 		type="button"
 		class="app-button"

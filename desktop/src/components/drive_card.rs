@@ -107,12 +107,13 @@ pub struct DriveCard {
     drive: DriveInfo,
     accent: Rgba,
     mono: SharedString,
+    zoom: u8,
     on_click: Option<ClickHandler>,
 }
 
 impl DriveCard {
-    pub fn new(id: impl Into<ElementId>, drive: DriveInfo, accent: Rgba, mono: SharedString) -> Self {
-        Self { id: id.into(), drive, accent, mono, on_click: None }
+    pub fn new(id: impl Into<ElementId>, drive: DriveInfo, accent: Rgba, mono: SharedString, zoom: u8) -> Self {
+        Self { id: id.into(), drive, accent, mono, zoom, on_click: None }
     }
 
     pub fn on_click(mut self, handler: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static) -> Self {
@@ -145,7 +146,7 @@ impl RenderOnce for DriveCard {
             .when(clickable, |card| card.cursor_pointer().hover(move |style| style.border_color(accent)))
             .child(
                 div()
-                    .size(px(88.))
+                    .size(px(64. + f32::from(self.zoom) * 16.))
                     .flex_none()
                     .flex()
                     .items_center()
@@ -156,7 +157,7 @@ impl RenderOnce for DriveCard {
                     })
                     .rounded(px(4.))
                     .bg(c(SURFACE_ELEVATED))
-                    .child(icon(drive.glyph, 22., c(if usage.is_some() { TEXT_SECONDARY } else { TEXT_MUTED }))),
+                    .child(icon(drive.glyph, 22. + f32::from(self.zoom) * 3., c(if usage.is_some() { TEXT_SECONDARY } else { TEXT_MUTED }))),
             )
             .child(
                 div()

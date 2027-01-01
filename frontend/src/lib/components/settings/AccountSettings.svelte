@@ -1,4 +1,5 @@
 <script lang="ts">
+	import ConfirmDialog from '#lib/components/ui/ConfirmDialog.svelte';
 	import { onMount } from 'svelte';
 	import { goto } from '$app/navigation';
 	import { resolve } from '$app/paths';
@@ -155,10 +156,15 @@
 		}
 	}
 
+	let confirmingDiscard = $state(false);
+
 	function goBackToRoot() {
-		if (hasUnsavedGrants && !window.confirm('Discard unsaved folder access changes?')) {
-			return;
-		}
+		if (hasUnsavedGrants) confirmingDiscard = true;
+		else leavePane();
+	}
+
+	function leavePane() {
+		confirmingDiscard = false;
 		hasUnsavedGrants = false;
 		pane = { kind: 'root' };
 	}
@@ -166,6 +172,7 @@
 	function handleKeydown(event: KeyboardEvent) {
 		if (
 			event.key !== 'Escape' ||
+			(event.target instanceof Element && event.target.closest('dialog[open]')) ||
 			pane.kind === 'root' ||
 			event.defaultPrevented ||
 			event.target instanceof HTMLOptionElement
@@ -205,6 +212,14 @@
 </script>
 
 <svelte:window onkeydowncapture={handleKeydown} />
+{#if confirmingDiscard}
+	<ConfirmDialog
+		question="Discard unsaved folder access changes?"
+		action="Discard"
+		oncancel={() => (confirmingDiscard = false)}
+		onconfirm={leavePane}
+	/>
+{/if}
 
 {#key pane.kind}
 	{#if pane.kind === 'root'}
@@ -455,7 +470,7 @@
 				>
 					<button
 						type="button"
-						class="inline-flex h-10 cursor-pointer items-center gap-2 rounded-full bg-red-400/10 px-5 text-sm font-medium text-red-300 transition-colors hover:bg-red-400/20 disabled:opacity-60"
+						class="inline-flex h-10 cursor-pointer items-center gap-2 rounded-md bg-red-400/10 px-5 text-sm font-medium text-red-300 transition-colors hover:bg-red-400/20 disabled:opacity-60"
 						disabled={signingOut}
 						onclick={signOut}
 					>

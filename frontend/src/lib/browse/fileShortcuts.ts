@@ -7,6 +7,7 @@ export type FileShortcut =
 	| 'search'
 	| 'palette'
 	| 'new-folder'
+	| 'new-file'
 	| 'paste'
 	| 'focus-location'
 	| 'zoom-in'
@@ -37,7 +38,7 @@ export function getFileShortcut(
 		// Plus is Shift+= on most layouts, so zoom ignores Shift.
 		if (key === '+' || key === '=') return 'zoom-in';
 		if (key === '-' || key === '_') return 'zoom-out';
-		if (event.shiftKey) return key === 'n' ? 'new-folder' : null;
+		if (event.shiftKey) return key === 'n' ? 'new-folder' : key === 'e' ? 'new-file' : null;
 		switch (key) {
 			case 'a':
 				return 'select-all';
