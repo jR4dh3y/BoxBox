@@ -1,11 +1,14 @@
 <script lang="ts">
+	import type { PaletteProps } from '#lib/browse/palette/palette.svelte.js';
+	export type BrowsePanel =
+		'palette' | 'offline' | 'pattern' | 'shortcuts' | 'general' | 'connections' | null;
 	import type { BrowseActions } from '#lib/browse/actions.svelte.js';
 	import type { BrowseData } from '#lib/browse/data.svelte.js';
 	import type { useFileActions } from '#lib/browse/fileActions.svelte.js';
 	import type { DropQuestion } from '#lib/browse/fileDrop.js';
 	import { specialEmblem, type FolderAppearance } from '#lib/browse/folderLooks.js';
 	import type { HoverCards } from '#lib/browse/hoverCards.svelte.js';
-	import type { BrowseLocation, HistoryPlace } from '#lib/browse/location.svelte.js';
+	import type { HistoryPlace } from '#lib/browse/location.svelte.js';
 	import type { Place, PlaceAction } from '#lib/browse/placeMenu.js';
 	import type { BrowseSelection } from '#lib/browse/selection.svelte.js';
 	import { holdRecentWhile } from '#lib/browse/recentHold.svelte.js';
@@ -33,15 +36,12 @@
 		onCloseDrop,
 		onClosePlace,
 		onCloseHistory,
-		shortcutsOpen,
-		onCloseShortcuts,
-		patternOpen,
+		panel = $bindable(),
+		initialQuery,
+		selectedItems,
+		catalog,
 		lastPattern,
-		rememberPattern,
-		onClosePattern,
-		settingsOpen,
-		settingsSection,
-		onCloseSettings
+		rememberPattern
 	}: {
 		actions: BrowseActions | null;
 		files: ReturnType<typeof useFileActions>;
@@ -51,7 +51,10 @@
 		hasOpenDialog: boolean;
 		closeDialogs: () => void;
 		hover: HoverCards;
-		location: BrowseLocation;
+		location: PaletteProps['location'];
+		initialQuery: string;
+		selectedItems: PaletteProps['selectedItems'];
+		catalog?: PaletteProps['catalog'];
 		locationLabel: (path: string) => string;
 		places: ReadonlySet<string>;
 		selection: BrowseSelection;
@@ -64,20 +67,18 @@
 		onCloseDrop: () => void;
 		onClosePlace: () => void;
 		onCloseHistory: () => void;
-		shortcutsOpen: boolean;
-		onCloseShortcuts: () => void;
-		patternOpen: boolean;
+		panel: BrowsePanel;
 		lastPattern: string;
 		rememberPattern: (pattern: string) => void;
-		onClosePattern: () => void;
-		settingsOpen: boolean;
-		settingsSection: 'general' | 'connections';
-		onCloseSettings: () => void;
 	} = $props();
 
 	holdRecentWhile(
 		() => actions?.previewFile != null && focused && location.place.kind === 'recent'
 	);
+
+	function closePanel() {
+		panel = null;
+	}
 
 	function closeMenus() {
 		onCloseDrop();
@@ -90,7 +91,9 @@
 	{#await import('#lib/components/quick-look/QuickLook.svelte') then { default: QuickLook }}
 		<QuickLook
 			file={actions.previewFile}
-			items={data.displayItems}
+			items={data.displayItems.some((item) => item.path === actions?.previewFile?.path)
+				? data.displayItems
+				: [actions.previewFile]}
 			onselect={actions.quickLookSelect}
 			onopenfolder={actions.quickLookOpenFolder}
 			onfilesaved={actions.fileSaved}
@@ -104,12 +107,14 @@
 {#if actions && hasOpenDialog}
 	{#await import('#lib/components/BrowseDialogs.svelte') then { default: BrowseDialogs }}
 		<BrowseDialogs
-			createDialog={actions.createDialog}
+			nameDialog={actions.nameDialog}
+			canRename={actions.canRenameSelection}
+			onChoose={actions.openNameDialog}
 			deleteDialog={actions.deleteDialog}
-			onCreateNameChange={actions.setCreateName}
-			onCreateConfirm={() => void actions.confirmCreate()}
+			onNameChange={actions.setDialogName}
+			onNameConfirm={() => void actions.confirmName()}
 			onDeleteConfirm={() => void actions.confirmDelete()}
-			onCloseCreate={actions.closeCreate}
+			onCloseName={actions.closeNameDialog}
 			onCloseDelete={actions.closeDelete}
 		/>
 	{:catch}
@@ -157,15 +162,33 @@
 	{/await}
 {/if}
 
-{#if shortcutsOpen}
-	{#await import('#lib/components/KeyboardShortcutsDialog.svelte') then { default: KeyboardShortcutsDialog }}
-		<KeyboardShortcutsDialog onclose={onCloseShortcuts} />
+{#if panel === 'palette' && focused}
+	{#await import('./CommandPalette.svelte') then { default: CommandPalette }}
+		<CommandPalette
+			{initialQuery}
+			{data}
+			{location}
+			{files}
+			{selectedItems}
+			{catalog}
+			onSettings={() => (panel = 'general')}
+			onShortcuts={() => (panel = 'shortcuts')}
+			onClose={closePanel}
+		/>
 	{:catch}
-		<LoadError label="keyboard shortcuts" onClose={onCloseShortcuts} />
+		<LoadError label="command palette" onClose={closePanel} />
 	{/await}
 {/if}
 
-{#if patternOpen}
+{#if panel === 'shortcuts'}
+	{#await import('#lib/components/KeyboardShortcutsDialog.svelte') then { default: KeyboardShortcutsDialog }}
+		<KeyboardShortcutsDialog onclose={closePanel} />
+	{:catch}
+		<LoadError label="keyboard shortcuts" onClose={closePanel} />
+	{/await}
+{/if}
+
+{#if panel === 'pattern'}
 	{#await Promise.all( [import('#lib/components/SelectPatternDialog.svelte'), import('#lib/browse/selectPattern.js')] ) then [{ default: SelectPatternDialog }, { pathsMatching }]}
 		<SelectPatternDialog
 			initial={lastPattern}
@@ -177,10 +200,10 @@
 				}
 				return matched.size;
 			}}
-			onclose={onClosePattern}
+			onclose={closePanel}
 		/>
 	{:catch}
-		<LoadError label="Select by Pattern" onClose={onClosePattern} />
+		<LoadError label="Select by Pattern" onClose={closePanel} />
 	{/await}
 {/if}
 
@@ -218,11 +241,16 @@
 	{/await}
 {/if}
 
-{#if settingsOpen}
+{#if panel === 'general' || panel === 'connections'}
+	{@const settingsSection = panel}
 	{#await import('#lib/components/settings/SettingsModal.svelte') then { default: SettingsModal }}
-		<SettingsModal initialSection={settingsSection} onclose={onCloseSettings} />
+		<SettingsModal
+			initialSection={settingsSection}
+			onclose={closePanel}
+			onopenpath={(path) => location.navigate(path)}
+		/>
 	{:catch}
-		<LoadError label="settings" onClose={onCloseSettings} />
+		<LoadError label="settings" onClose={closePanel} />
 	{/await}
 {/if}
 
@@ -236,5 +264,32 @@
 		/>
 	{:catch}
 		<LoadError label="share window" onClose={actions.closeShare} />
+	{/await}
+{/if}
+
+{#if actions?.permanentDeleteDialog.open}
+	{#await import('#lib/components/ui/index.js') then { Button, Modal }}
+		<Modal open title="Delete permanently?" onclose={actions.closePermanentDelete}>
+			<div class="flex flex-col gap-2 text-sm text-text-primary">
+				<p class="m-0">
+					Recovery in Trash is unavailable for {actions.permanentDeleteDialog.items.length} item{actions
+						.permanentDeleteDialog.items.length === 1
+						? ''
+						: 's'}:
+				</p>
+				<ul class="m-0 list-disc space-y-1 pl-5 text-xs text-text-secondary">
+					{#each actions.permanentDeleteDialog.reasons as reason, idx (`${idx}:${reason}`)}
+						<li>{reason}</li>
+					{/each}
+				</ul>
+				<p class="m-0 text-xs text-text-muted">Permanent deletion cannot be undone.</p>
+			</div>
+			{#snippet footer()}
+				<Button variant="secondary" size="sm" onclick={actions.closePermanentDelete}>Cancel</Button>
+				<Button variant="danger" size="sm" onclick={() => void actions.confirmPermanentDelete()}>
+					Delete permanently ({actions.permanentDeleteDialog.items.length})
+				</Button>
+			{/snippet}
+		</Modal>
 	{/await}
 {/if}

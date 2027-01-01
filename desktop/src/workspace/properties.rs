@@ -12,11 +12,19 @@ use gpui::Context;
 
 use super::operations::PaneTarget;
 use super::{Load, Workspace};
-use crate::api::{Api, FileInfo};
+use crate::api::{Api, FileInfo, ProviderId};
 
 pub(crate) struct PropertiesState {
     pub items: Vec<FileInfo>,
-    pub provider_label: String,
+    /// Who holds the items, so a disconnected provider's dialog closes.
+    pub provider: ProviderId,
+    /// Where the items are kept, when it is not this computer: a server's
+    /// address, a Google account.
+    pub origin: Option<(&'static str, String)>,
+    /// The folder that holds every item, as a person reads it; none when they are in several.
+    pub location: Option<String>,
+    /// The provider's own facts about a single item.
+    pub facts: Vec<(&'static str, String)>,
     /// Owner and permissions of a single local item.
     pub ownership: Option<Load<Ownership>>,
     /// Everything inside the folders, plus the selected files.
@@ -99,8 +107,16 @@ impl Workspace {
         }
         let needs_walk = items.len() > 1 || items[0].is_dir;
         let cancel = Arc::new(AtomicBool::new(false));
+        let parent = |path: &str| path.rsplit_once('/').map_or_else(|| "/".to_string(), |(parent, _)| api.display_path(parent));
+        let location = parent(&items[0].path);
         self.properties = Some(PropertiesState {
-            provider_label: api.server_url().unwrap_or("Local storage").to_string(),
+            provider: api.identity(),
+            origin: api.origin(),
+            location: items.iter().all(|item| parent(&item.path) == location).then_some(location),
+            facts: match items.as_slice() {
+                [item] => api.facts(&item.path),
+                _ => Vec::new(),
+            },
             ownership: (items.len() == 1 && api.is_local()).then_some(Load::Loading),
             totals: if needs_walk { Load::Loading } else { Load::Loaded(Totals { files: 1, folders: 0, bytes: items[0].size }) },
             items: items.clone(),

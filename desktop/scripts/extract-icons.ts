@@ -5,11 +5,12 @@ import { mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 
 const ICONS = [
+	'ArrowUp', 'ArrowDown', 'CornerDownLeft', 'History', 'Inbox', 'Keyboard', 'LoaderCircle', 'SearchX',
 	'ArrowUpFromLine', 'ChevronDown', 'ChevronLeft', 'ChevronRight', 'ChevronUp', 'Columns2',
 	'Download', 'File', 'FileArchive', 'FileAudio', 'FileCode', 'FileImage', 'FileJson',
 	'FileSpreadsheet', 'FileText', 'FileVideo', 'Folder', 'FolderOpen', 'Globe', 'HardDrive',
 	'Home', 'Image', 'LayoutGrid', 'List', 'Monitor', 'Music', 'Palette', 'PanelLeft', 'Plus',
-	'RefreshCw', 'Search', 'Server', 'Settings', 'Star', 'Trash2', 'Video', 'X',
+	'SlidersHorizontal', 'ImagePlus', 'RefreshCw', 'Search', 'Server', 'Settings', 'Star', 'Trash2', 'Video', 'X',
 	'AlertTriangle', 'AppWindow', 'CheckCircle', 'ClipboardPaste', 'Copy', 'ExternalLink', 'Info',
 	'Check', 'Pencil', 'Scissors', 'XCircle', 'FilePlus', 'FolderPlus', 'Pin', 'PinOff', 'Share2', 'FolderInput',
 	'Smartphone', 'Lock', 'PencilOff', 'Trash', 'Link', 'Send', 'Archive', 'Clock', 'Network', 'LayoutTemplate',
@@ -17,7 +18,7 @@ const ICONS = [
 	'FileTerminal', 'FileCog', 'FileMusic', 'FilePlay', 'FileType', 'FileKey', 'FileLock', 'FileBox',
 	'Presentation', 'Disc3', 'Database', 'FileDiff', 'FolderDown', 'FolderSymlink', 'Heart',
 	'Eye', 'EyeOff', 'Pause', 'Volume1', 'Volume2', 'VolumeX', 'Minus', 'RotateCw', 'AArrowDown', 'AArrowUp',
-	'FolderOutput', 'PackageOpen', 'RotateCcw', 'WrapText'
+	'FolderOutput', 'PackageOpen', 'RotateCcw', 'WrapText', 'Cloud'
 ];
 
 const root = join(import.meta.dir, '../../frontend/node_modules/lucide-svelte/dist');

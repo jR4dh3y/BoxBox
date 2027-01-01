@@ -14,6 +14,7 @@ import (
 
 	"github.com/golang-jwt/jwt/v5"
 	"github.com/jR4dh3y/BoxBox/backend/internal/config"
+	"github.com/jR4dh3y/BoxBox/backend/internal/model"
 	"github.com/jR4dh3y/BoxBox/backend/internal/pkg/filesystem"
 	"github.com/rs/zerolog/log"
 	"golang.org/x/crypto/bcrypt"
@@ -64,6 +65,7 @@ type PasswordVerifier interface {
 type AuthService interface {
 	PasswordVerifier
 	Login(ctx context.Context, username, password string) (*TokenPair, error)
+	LoginWithDevice(ctx context.Context, username, password, deviceLabel string) (*TokenPair, error)
 	Refresh(ctx context.Context, refreshToken string) (*TokenPair, error)
 	ValidateToken(tokenString string) (*Claims, error)
 	ValidateAccessToken(tokenString string) (*Claims, error)
@@ -72,8 +74,16 @@ type AuthService interface {
 	// LoginSSO issues a session for a username the identity provider already authenticated.
 	LoginSSO(ctx context.Context, username string) (*TokenPair, error)
 	// AdoptPasswordUser records a bcrypt hash as a new account.
-	// First-run setup calls it once, after the hash is stored.
+	// First-run setup and People creation call it after the hash is stored.
 	AdoptPasswordUser(username, passwordHash string) error
+	// RemoveUser removes a GUI account and immediately revokes all its active sessions.
+	RemoveUser(username string) error
+	// HasAccounts reports whether at least one signable account (declarative, SSO, or GUI) is loaded.
+	HasAccounts() bool
+	// ListSessions returns active sessions belonging to username.
+	ListSessions(username, currentSessionID string) []model.SessionInfo
+	// RevokeSession immediately terminates one session belonging to username.
+	RevokeSession(username, sessionID string) error
 	StartCleanup(ctx context.Context)
 	StopCleanup()
 }
@@ -160,6 +170,11 @@ func NewAuthService(fsys filesystem.FS, cfg AuthServiceConfig) (AuthService, err
 
 // Login authenticates a user and persists a new session before returning tokens.
 func (s *authService) Login(ctx context.Context, username, password string) (*TokenPair, error) {
+	return s.LoginWithDevice(ctx, username, password, "Web browser")
+}
+
+// LoginWithDevice authenticates a user and records a short device label on the session.
+func (s *authService) LoginWithDevice(ctx context.Context, username, password, deviceLabel string) (*TokenPair, error) {
 	if s.passwordLoginOff {
 		return nil, ErrPasswordLoginDisabled
 	}
@@ -169,7 +184,7 @@ func (s *authService) Login(ctx context.Context, username, password string) (*To
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	return s.loginLocked(username)
+	return s.loginLocked(username, deviceLabel, "password")
 }
 
 // VerifyPassword rechecks an account without issuing a session, sharing login lockout.
@@ -218,7 +233,7 @@ func (s *authService) LoginSSO(ctx context.Context, username string) (*TokenPair
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	return s.loginLocked(username)
+	return s.loginLocked(username, "Web browser", "sso")
 }
 
 // AdoptPasswordUser installs a password account.
@@ -242,6 +257,84 @@ func (s *authService) AdoptPasswordUser(username, passwordHash string) error {
 	s.users = users
 	s.accounts = accounts
 	return nil
+}
+
+// HasAccounts reports whether at least one signable account is currently loaded.
+func (s *authService) HasAccounts() bool {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return len(s.accounts) > 0
+}
+
+// RemoveUser removes a GUI user and revokes all their active sessions.
+func (s *authService) RemoveUser(username string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	users := maps.Clone(s.users)
+	delete(users, username)
+	accounts := maps.Clone(s.accounts)
+	delete(accounts, username)
+	s.users = users
+	s.accounts = accounts
+	delete(s.loginFailures, username)
+	maps.DeleteFunc(s.sessions, func(_ string, rec sessionRecord) bool {
+		return rec.Username == username
+	})
+	_, err := s.persistSessionsLocked()
+	return err
+}
+
+// ListSessions lists active sessions for username, marking currentSessionID as current.
+func (s *authService) ListSessions(username, currentSessionID string) []model.SessionInfo {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	now := time.Now()
+	out := make([]model.SessionInfo, 0)
+	for id, rec := range s.sessions {
+		if rec.Username != username || !rec.ExpiresAt.After(now) {
+			continue
+		}
+		label := strings.TrimSpace(rec.DeviceLabel)
+		if label == "" {
+			label = "Web browser"
+		}
+		method := rec.AuthMethod
+		if method == "" {
+			method = "password"
+		}
+		created := rec.CreatedAt
+		last := rec.LastActivityAt
+		if last.IsZero() {
+			last = created
+		}
+		out = append(out, model.SessionInfo{
+			SessionID:      id,
+			DeviceLabel:    label,
+			AuthMethod:     method,
+			CreatedAt:      created,
+			LastActivityAt: last,
+			ExpiresAt:      rec.ExpiresAt,
+			IsCurrent:      id == currentSessionID,
+		})
+	}
+	return out
+}
+
+// RevokeSession immediately removes one session belonging to username.
+func (s *authService) RevokeSession(username, sessionID string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	rec, ok := s.sessions[sessionID]
+	if !ok || rec.Username != username {
+		return ErrTokenRevoked
+	}
+	delete(s.sessions, sessionID)
+	result, err := s.persistSessionsLocked()
+	if err != nil && !result.published {
+		s.sessions[sessionID] = rec
+		return err
+	}
+	return err
 }
 
 func (s *authService) passwordHash(username string) (string, bool) {
@@ -268,7 +361,7 @@ func accountSet(users map[string]string, ssoUsers []string) map[string]struct{} 
 	return accounts
 }
 
-func (s *authService) loginLocked(username string) (*TokenPair, error) {
+func (s *authService) loginLocked(username, deviceLabel, authMethod string) (*TokenPair, error) {
 	sessionID := uuid.New().String()
 	for {
 		if _, exists := s.sessions[sessionID]; !exists {
@@ -280,10 +373,18 @@ func (s *authService) loginLocked(username string) (*TokenPair, error) {
 	if err != nil {
 		return nil, err
 	}
+	now := time.Now().UTC()
+	if strings.TrimSpace(deviceLabel) == "" {
+		deviceLabel = "Web browser"
+	}
 	record := sessionRecord{
-		Username:    username,
-		RefreshHash: sessionRefreshHash(pair.RefreshToken),
-		ExpiresAt:   later(pair.ExpiresAt, pair.RefreshExpiresAt),
+		Username:       username,
+		RefreshHash:    sessionRefreshHash(pair.RefreshToken),
+		ExpiresAt:      later(pair.ExpiresAt, pair.RefreshExpiresAt),
+		DeviceLabel:    deviceLabel,
+		AuthMethod:     authMethod,
+		CreatedAt:      now,
+		LastActivityAt: now,
 	}
 	s.sessions[sessionID] = record
 	result, persistErr := s.persistSessionsLocked()
@@ -323,9 +424,13 @@ func (s *authService) Refresh(ctx context.Context, refreshToken string) (*TokenP
 		return nil, err
 	}
 	record := sessionRecord{
-		Username:    previous.Username,
-		RefreshHash: sessionRefreshHash(pair.RefreshToken),
-		ExpiresAt:   later(previous.ExpiresAt, later(pair.ExpiresAt, pair.RefreshExpiresAt)),
+		Username:       previous.Username,
+		RefreshHash:    sessionRefreshHash(pair.RefreshToken),
+		ExpiresAt:      later(previous.ExpiresAt, later(pair.ExpiresAt, pair.RefreshExpiresAt)),
+		DeviceLabel:    previous.DeviceLabel,
+		AuthMethod:     previous.AuthMethod,
+		CreatedAt:      previous.CreatedAt,
+		LastActivityAt: time.Now().UTC(),
 	}
 	s.sessions[claims.SessionID] = record
 	result, persistErr := s.persistSessionsLocked()

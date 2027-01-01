@@ -6,6 +6,12 @@ on:
       tag:
         required: true
         type: string
+    # BoxBox's Google client, compiled into the desktop app; without it there is no built-in sign-in.
+    secrets:
+      BOXBOX_GOOGLE_CLIENT_ID:
+        required: false
+      BOXBOX_GOOGLE_CLIENT_SECRET:
+        required: false
   workflow_dispatch:
     inputs:
       tag:
@@ -78,6 +84,9 @@ jobs:
           TOOL_SHA256: ${{ matrix.tool_sha256 }}
           RUNTIME_SHA256: ${{ matrix.runtime_sha256 }}
       - name: Build native desktop
+        env:
+          BOXBOX_GOOGLE_CLIENT_ID: ${{ secrets.BOXBOX_GOOGLE_CLIENT_ID }}
+          BOXBOX_GOOGLE_CLIENT_SECRET: ${{ secrets.BOXBOX_GOOGLE_CLIENT_SECRET }}
         run: bun run build:desktop
       - name: Package AppImage
         run: bun tooling/scripts/package-appimage.ts
@@ -159,6 +168,13 @@ jobs:
         run: |
           shopt -s nullglob
           sha256sum --check ./*.sha256
-          gh release view "$RELEASE_TAG"
-          # Do not overwrite existing published assets on a retry.
-          gh release upload "$RELEASE_TAG" ./*.AppImage ./*.deb ./*.rpm ./*.sha256
+          # Version-free copy: releases/latest/download/<name> always gets the newest x86_64 AppImage.
+          latest=boxbox-desktop-x86_64.AppImage
+          cp "boxbox-desktop-${RELEASE_TAG}-x86_64.AppImage" "$latest"
+          sha256sum "$latest" > "$latest.sha256"
+          # A tag release attaches these to its draft, which a rerun may replace.
+          # Files of a published release are never overwritten.
+          draft=$(gh release view "$RELEASE_TAG" --json isDraft --jq .isDraft)
+          clobber=()
+          if [[ "$draft" == true ]]; then clobber=(--clobber); fi
+          gh release upload "$RELEASE_TAG" ./*.AppImage ./*.deb ./*.rpm ./*.sha256 "${clobber[@]}"

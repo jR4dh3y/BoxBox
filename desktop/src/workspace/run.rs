@@ -15,6 +15,11 @@ use crate::launch::Runnable;
 impl Workspace {
     pub(crate) fn open_item(&mut self, target: PaneTarget, item: FileInfo, cx: &mut Context<Self>) {
         let Some(api) = self.pane_by_id(target.0).map(|pane| pane.api.clone()) else { return };
+        // A file BoxBox cannot fetch opens where it lives.
+        if !api.capabilities().download || api.representation(&item, crate::api::Purpose::Copy).unavailable().is_some() {
+            self.open_on_web(&api, &item, cx);
+            return;
+        }
         if !api.is_local() {
             self.open_document(target, item, cx);
             return;
@@ -36,6 +41,19 @@ impl Workspace {
             .ok();
         })
         .detach();
+    }
+
+    /// Opens an item on its provider's website, as Open in Google Drive does.
+    /// A provider that gives no web address, such as rclone, says why the
+    /// item does not open here instead.
+    pub(crate) fn open_on_web(&mut self, api: &crate::api::Api, item: &FileInfo, cx: &mut Context<Self>) {
+        match api.web_link(&item.path) {
+            Some(link) => cx.open_url(&link),
+            None => {
+                let reason = api.representation(item, crate::api::Purpose::Copy).unavailable().map_or_else(|| "it has no web address to open".to_string(), |reason| reason.to_string());
+                self.report(Err(format!("“{}”: {reason}", item.name)), cx);
+            }
+        }
     }
 
     fn ask_to_run(&mut self, target: PaneTarget, item: FileInfo, real: PathBuf, script: bool, cx: &mut Context<Self>) {

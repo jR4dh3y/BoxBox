@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { listMetrics } from '#lib/browse/zoom.js';
 	import type { DriveStats } from '#lib/api/files.js';
 	import { HardDrive } from 'lucide-svelte';
 	import DeploymentIcon from './desktop/DeploymentIcon.svelte';
@@ -12,18 +13,19 @@
 		drive: DriveStats;
 		/** The column template, shared with the list header. */
 		columns: string;
-		compact?: boolean;
+		zoom: number;
 		onOpen?: () => void;
 		onFolderHover?: (path: string | null) => void;
 	}
 
-	let { drive, columns, compact = false, onOpen, onFolderHover }: Props = $props();
+	let { drive, columns, zoom, onOpen, onFolderHover }: Props = $props();
 
 	const name = useDriveName(() => drive);
 	const serverDetails = $derived([drive.serverName, drive.fsType].filter(Boolean).join(' · '));
 	const usageLevel = $derived(driveUsageLevel(drive.usedPct));
+	const metrics = $derived(listMetrics(zoom));
 	const rowClass = $derived(
-		`grid w-full ${columns} ${compact ? 'h-7' : 'h-8'} items-center border-b border-border-secondary text-left text-[13px]`
+		`grid w-full ${columns} items-center border-b border-border-secondary text-left text-[13px]`
 	);
 
 	function handleClickOutside(event: MouseEvent): void {
@@ -53,9 +55,9 @@
 		{formatFileSize(drive.freeBytes)}
 	</span>
 	<span class="flex items-center gap-3 px-3">
-		<span class="flex-1"
-			><ProgressBar value={drive.usedPct} size="sm" variant={DRIVE_USAGE_BAR[usageLevel]} /></span
-		>
+		<span class="flex-1">
+			<ProgressBar value={drive.usedPct} size="sm" variant={DRIVE_USAGE_BAR[usageLevel]} />
+		</span>
 		<span class="w-11 shrink-0 text-right text-[11px] font-medium {DRIVE_USAGE_TEXT[usageLevel]}">
 			{drive.usedPct.toFixed(1)}%
 		</span>
@@ -64,11 +66,11 @@
 
 {#if name.renaming}
 	<!-- A rename field cannot sit inside the row's button. -->
-	<div class={rowClass}>
+	<div style:height={metrics.rowHeight + 'px'} class={rowClass}>
 		<span class="flex min-w-0 items-center gap-2 px-3">
-			{#if drive.serverIcon}<span class="flex shrink-0 text-text-secondary"
-					><DeploymentIcon icon={drive.serverIcon} /></span
-				>{:else}<HardDrive size={16} class="shrink-0 text-text-secondary" />{/if}
+			{#if drive.serverIcon}<span class="flex shrink-0 text-text-secondary">
+					<DeploymentIcon size={metrics.icon} icon={drive.serverIcon} />
+				</span>{:else}<HardDrive size={metrics.icon} class="shrink-0 text-text-secondary" />{/if}
 			{#await import('./ui/InlineRename.svelte') then { default: InlineRename }}
 				<InlineRename value={name.displayName} onSave={name.save} onCancel={name.cancel} />
 			{:catch}
@@ -80,6 +82,7 @@
 {:else}
 	<button
 		type="button"
+		style:height={metrics.rowHeight + 'px'}
 		class="{rowClass} cursor-default transition-colors duration-50 hover:bg-surface-secondary"
 		onclick={onOpen}
 		onpointerenter={() => onFolderHover?.(drive.name)}
@@ -87,9 +90,9 @@
 		oncontextmenu={name.openMenu}
 	>
 		<span class="flex min-w-0 items-center gap-2 px-3">
-			{#if drive.serverIcon}<span class="flex shrink-0 text-text-secondary"
-					><DeploymentIcon icon={drive.serverIcon} /></span
-				>{:else}<HardDrive size={16} class="shrink-0 text-text-secondary" />{/if}
+			{#if drive.serverIcon}<span class="flex shrink-0 text-text-secondary">
+					<DeploymentIcon size={metrics.icon} icon={drive.serverIcon} />
+				</span>{:else}<HardDrive size={metrics.icon} class="shrink-0 text-text-secondary" />{/if}
 			<span class="min-w-0 truncate text-text-primary" title={name.displayName}>
 				{name.displayName}
 			</span>
@@ -97,8 +100,10 @@
 				<!-- The device column carries the server when it has room. -->
 				<span
 					class="min-w-0 flex-1 basis-0 truncate text-xs text-text-muted @3xl:hidden"
-					title={serverDetails}>{serverDetails}</span
+					title={serverDetails}
 				>
+					{serverDetails}
+				</span>
 			{/if}
 			{#if drive.readOnly}
 				<span class="shrink-0 text-xs text-warning">Read-only</span>

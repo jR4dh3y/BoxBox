@@ -10,12 +10,13 @@
 
 	interface Props {
 		drive: DriveStats;
+		zoom: number;
 		onClick?: () => void;
 		/** Path of the folder under the pointer, or null once it leaves */
 		onFolderHover?: (path: string | null) => void;
 	}
 
-	let { drive, onClick, onFolderHover }: Props = $props();
+	let { drive, zoom, onClick, onFolderHover }: Props = $props();
 
 	const name = useDriveName(() => drive);
 
@@ -24,9 +25,12 @@
 	const freeFormatted = $derived(formatFileSize(drive.freeBytes));
 
 	const cardClass =
-		'relative flex w-full cursor-pointer flex-wrap items-stretch gap-3 rounded-lg border border-border-primary bg-surface-secondary p-4 text-left transition-colors duration-150 hover:border-border-focus hover:bg-surface-tertiary';
+		'relative flex w-full cursor-pointer flex-wrap items-stretch gap-4 rounded-lg border border-border-primary bg-surface-secondary p-4 text-left transition-colors duration-150 hover:border-border-focus hover:bg-surface-tertiary';
+	const distinctFsType = $derived(
+		drive.fsType && drive.fsType !== drive.device ? drive.fsType : ''
+	);
 	const details = $derived(
-		[drive.device || drive.serverName, drive.fsType].filter(Boolean).join(' · ')
+		[drive.device || drive.serverName, distinctFsType].filter(Boolean).join(' · ')
 	);
 	const usageLevel = $derived(driveUsageLevel(drive.usedPct));
 	// A drive that cannot say its size keeps every row, as the desktop app's cards do.
@@ -41,14 +45,16 @@
 
 {#snippet contents()}
 	<div
-		class="flex size-22 shrink-0 items-center justify-center self-center rounded bg-surface-elevated text-text-secondary"
+		style:width={`min(24%, ${64 + zoom * 16}px)`}
+		class="flex aspect-square shrink-0 items-center justify-center self-center rounded-md bg-surface-elevated text-text-secondary"
 	>
-		{#if drive.serverName}<DeploymentIcon icon={drive.serverIcon} size={22} />{:else}<HardDrive
-				size={22}
-			/>{/if}
+		{#if drive.serverName}<DeploymentIcon
+				icon={drive.serverIcon}
+				size={22 + zoom * 3}
+			/>{:else}<HardDrive size={22 + zoom * 3} />{/if}
 	</div>
 
-	<div class="flex min-w-0 flex-1 basis-40 flex-col gap-1.5">
+	<div class="flex min-w-0 flex-1 basis-36 flex-col gap-1.5">
 		{#if name.renaming}
 			<!-- Renaming is rare, so its field loads on first use. -->
 			{#await import('./ui/InlineRename.svelte') then { default: InlineRename }}
@@ -59,7 +65,7 @@
 		{:else}
 			<div class="flex min-w-0 flex-wrap items-start gap-x-2 gap-y-1">
 				<span
-					class="min-w-0 flex-1 basis-36 text-sm font-medium break-words text-text-primary"
+					class="min-w-0 flex-1 basis-24 text-sm font-medium break-words text-text-primary"
 					title={name.displayName}
 				>
 					{name.displayName}
@@ -79,10 +85,11 @@
 		</div>
 		{#if drive.device || drive.serverName}
 			<div class="truncate text-[11px] text-text-muted" title={details}>
-				{#if drive.device}<span class="font-mono">{drive.device}</span
-					>{:else}{drive.serverName}{/if}
-				{#if drive.fsType}
-					<span class="text-text-secondary"> · {drive.fsType}</span>
+				{#if drive.device}<span class="font-mono">
+						{drive.device}
+					</span>{:else}{drive.serverName}{/if}
+				{#if distinctFsType}
+					<span class="text-text-secondary"> · {distinctFsType}</span>
 				{/if}
 			</div>
 		{/if}

@@ -20,7 +20,7 @@ docker compose pull
 docker compose up -d
 ```
 
-Open `http://localhost:8080` and sign in as `admin` with the plaintext password used to generate `BOXBOX_USERS_admin`.
+Open `http://localhost:8080`. If you configured `BOXBOX_USERS_admin`, sign in as `admin` with the password used to generate the hash. Otherwise choose **Get started** and create the owner account.
 
 For a single-container `docker run` command or local source build, use the separate alternatives in [Docker deployment](docker.md).
 
@@ -45,3 +45,11 @@ For the quick install above, open:
 ```text
 http://localhost:8080
 ```
+
+After you create an owner account, BoxBox opens **Server storage**. Check your drives, choose **Rescan** to refresh them, or expand **Missing a drive?** for permissions and Docker bind checks.
+
+In **Invite people**, choose **Invite** beside a mapped NAS username or enter a new user ID and role. The recipient chooses a display name, avatar and password. Copy each link before leaving setup. Members see their granted folders when they sign in.
+
+**Download BoxBox** offers the Windows and Linux apps. Choose **Finish** to open Drives. The browser remembers completion for each account. To change storage or access later, open **Settings → Account**.
+
+BoxBox Desktop opens directly into files. Use **Add location** in its sidebar to pair a server, connect Google Drive or add an S3-compatible bucket.

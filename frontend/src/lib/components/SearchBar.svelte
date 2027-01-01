@@ -93,9 +93,7 @@
 			oninput={handleInput}
 			onkeydown={handleKeydown}
 			{disabled}
-			class="block w-full rounded border border-border-primary bg-surface-secondary pr-10 pl-10 text-sm text-text-primary placeholder-text-muted focus:border-border-focus focus:outline-none disabled:cursor-not-allowed disabled:opacity-50 {compact
-				? 'h-7 py-1'
-				: 'py-2'}"
+			class="folder-search {compact ? 'h-7 py-1' : 'py-2'}"
 			aria-label="Search"
 		/>
 

@@ -6,7 +6,7 @@ use std::rc::Rc;
 use chrono::{Datelike as _, Local, NaiveDate};
 use gpui::{div, prelude::*, px, uniform_list, ClickEvent, Context, SharedString};
 
-use super::{icon, TextScale};
+use crate::components::pane_message;
 use crate::components::{sideways, table_frame, Column, ColumnLayout, ColumnSpec, EntryIcon, FileListHeader, FileRow, Selection, Table};
 use crate::api::FileInfo;
 use crate::format::{display_name, file_date_at, file_size, type_description};
@@ -42,16 +42,7 @@ impl Workspace {
         );
         let table = table
             .when_some(placeholder, |list, (glyph, message)| {
-                list.child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .items_center()
-                        .gap(px(8.))
-                        .py(px(48.))
-                        .child(icon(glyph, 32., alpha(TEXT_MUTED, 0.5)))
-                        .child(div().text_13().text_color(c(TEXT_MUTED)).child(message)),
-                )
+                list.child(pane_message(glyph, message).py(px(40.)).children(self.search_actions(target, cx)))
             })
             .when(!empty, |list| {
                 list.child(
@@ -59,6 +50,7 @@ impl Workspace {
                         "file-list",
                         count,
                         cx.processor(move |this, range: std::ops::Range<usize>, _window, cx| {
+                            this.request_more_results(target, range.end, cx);
                             let specs = specs.clone();
                             let _span = crate::profile::span("list rows").with(|| format!("{} rows", range.len()));
                             let size = crate::components::ListMetrics::new(this.preferences.list_zoom).icon + 4.;
@@ -138,7 +130,7 @@ impl Workspace {
             .icon(style.glyph)
             .tint(style.tint, style.emblem)
             .image(image)
-            .location(if pane.shows_locations() { crate::search::location(&pane.path, &item.path).to_string() } else { String::new() })
+            .location(pane.item_note(item).unwrap_or_default())
             .value(Column::Type, kind)
             .value(Column::Size, if is_dir { SharedString::from("—") } else { SharedString::from(file_size(item.size)) })
             .value(Column::Modified, file_date_at(item.mod_time, today, year))

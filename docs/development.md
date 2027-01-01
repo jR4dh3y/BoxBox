@@ -57,6 +57,12 @@ This starts:
 
 Run `bun run local:test` (or `bun run dev:test`) to start the web app and backend with password authentication enabled and a temporary config mounting the filesystem root read-only, the repository read-write, and your configured home folders and drives. Sign in with the values you set in `BOXBOX_LOCAL_USER` and `BOXBOX_LOCAL_PASSWORD` (each defaults to `admin` for loopback testing).
 
+### Test first-run setup
+
+Run `bun run dev:test --setup` from the root. Open the printed frontend URL and use the `setup_token` from the server log. This starts Vite with hot reload and an authenticated Go server on loopback. The first account you create is the owner.
+
+Each run uses temporary account data and a temporary home with Documents and Photos folders. The runner ignores existing server credentials, mounts and `BOXBOX_LOCAL_DATA_DIR` in this mode. Stopping the runner removes the test data. Restart it to repeat setup in the same browser.
+
 ## Run Pieces Separately
 
 Backend (uses `air` when installed, otherwise builds and runs the server with `--dev -config config.dev.yaml`):

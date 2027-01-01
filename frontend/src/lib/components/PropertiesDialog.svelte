@@ -4,6 +4,7 @@
 	 * folders walked, and the owner, group and dates the server keeps. Values can be selected.
 	 * One item's permissions can be changed where the server offers it.
 	 */
+	import { File, Folder, Files } from 'lucide-svelte';
 	import { onMount } from 'svelte';
 	import type { FileInfo } from '#lib/api/files.js';
 	import { getProperties, type SelectionProperties } from '#lib/api/properties.js';
@@ -67,7 +68,6 @@
 	const rows = $derived.by(() => {
 		const list: [string, string][] = [];
 		if (only) {
-			list.push(['Name', only.name]);
 			list.push(['Type', only.isDir ? 'Folder' : getFileTypeDescription(only.name)]);
 		} else {
 			const folders = items.filter((item) => item.isDir).length;
@@ -76,8 +76,7 @@
 				`${counted(items.length - folders, 'file')}, ${counted(folders, 'folder')}`
 			]);
 		}
-		const [parent] = parents;
-		if (parents.size === 1 && parent !== undefined) list.push(['Location', locationLabel(parent)]);
+
 		if (totals.kind === 'loading') {
 			list.push([only?.isDir || !only ? 'Contains' : 'Size', 'Counting…']);
 		} else if (totals.kind === 'failed') {
@@ -87,13 +86,15 @@
 			const atLeast = complete ? '' : 'at least ';
 			// The selected folders themselves are not inside the selection.
 			const inside = folders - items.filter((item) => item.isDir).length;
+			list.push(['Size', `${atLeast}${formatFileSize(bytes)}`]);
 			if (!only || only.isDir)
 				list.push([
 					'Contains',
 					`${atLeast}${counted(files, 'file')}, ${counted(inside, 'folder')}`
 				]);
-			list.push(['Size', `${atLeast}${formatFileSize(bytes)}`]);
 		}
+		const [parent] = parents;
+		if (parents.size === 1 && parent !== undefined) list.push(['Location', locationLabel(parent)]);
 		if (only) {
 			const format = settingsStore.current.dateFormat;
 			list.push(['Modified', fullDate(only.modTime, format)]);
@@ -115,12 +116,31 @@
 	});
 </script>
 
-<Modal open title={only ? 'Properties' : `Properties of ${items.length} items`} {onclose}>
-	<dl class="m-0 grid grid-cols-[5.5rem_minmax(0,1fr)] gap-x-4 gap-y-2.5 text-[13px]">
+<Modal
+	open
+	title={only?.name ?? `Properties of ${items.length} items`}
+	label={only ? `Properties of ${only.name}` : undefined}
+	{onclose}
+>
+	{#snippet heading()}
+		{@const Icon = only ? (only.isDir ? Folder : File) : Files}
+		<h2 class="flex min-w-0 items-center gap-2 text-sm font-medium text-text-primary">
+			<Icon size={17} class="shrink-0 text-text-secondary" /><span
+				class="truncate select-text"
+				title={only?.name}
+			>
+				{only?.name ?? `Properties of ${items.length} items`}
+			</span>
+		</h2>
+	{/snippet}
+	<dl class="m-0 grid grid-cols-[auto_minmax(0,1fr)] gap-x-2 gap-y-2.5 text-[13px] sm:gap-x-4">
 		{#each rows as [label, value] (label)}
+			{#if label === 'Modified' || label === 'Owner' || (label === 'Permissions' && !rows.some(([k]) => k === 'Owner'))}<div
+					class="col-span-2 border-t border-border-secondary"
+				></div>{/if}
 			<dt class="text-text-secondary">{label}</dt>
 			<dd
-				class="m-0 break-all text-text-primary select-text {label === 'Permissions'
+				class="m-0 text-right break-all text-text-primary select-text {label === 'Permissions'
 					? 'font-mono'
 					: ''}"
 			>
@@ -128,6 +148,7 @@
 			</dd>
 		{/each}
 		{#if only && described && permissions}
+			<div class="col-span-2 border-t border-border-secondary"></div>
 			<PermissionRows
 				path={only.path}
 				isDir={only.isDir}

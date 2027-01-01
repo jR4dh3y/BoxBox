@@ -1,4 +1,5 @@
 <script lang="ts">
+	import PaneMessage from './ui/PaneMessage.svelte';
 	/**
 	 * FileList component with sortable columns - FilePilot style
 	 */
@@ -20,12 +21,12 @@
 	import { untrack } from 'svelte';
 	import Spinner from '#lib/components/ui/Spinner.svelte';
 	import LoadError from '#lib/components/LoadError.svelte';
-	import { Ellipsis, FolderOpen } from 'lucide-svelte';
+	import { Ellipsis, FolderOpen, Search } from 'lucide-svelte';
 	import { CONFIG } from '#lib/config.js';
 	import { createDelayedFlag } from '#lib/utils/delayedFlag.svelte.js';
 	import { createFixedRowWindow } from '#lib/utils/fixedRowWindow.svelte.js';
 	import { ViewCursor } from '#lib/browse/viewCursor.svelte.js';
-	import { RubberBand } from '#lib/browse/rubberBand.svelte.js';
+	import { LazyRubberBand } from '#lib/browse/lazyRubberBand.svelte.js';
 	import { isMiddleButton, openInNewTab } from '#lib/browse/newTab.js';
 	import { opensAsFolder } from '#lib/browse/links.js';
 	// A hidden item's contents are greyed, not its row, so its selection shows as strongly.
@@ -51,7 +52,10 @@
 		sortBy = DEFAULT_SORT_BY,
 		sortDir = DEFAULT_SORT_DIR,
 		emptyMessage = 'This folder is empty',
+		searchActive = false,
 		selectedPaths = new SvelteSet<string>(),
+		revealPath = null,
+		onRevealed,
 		isLoading = false,
 		zoom = DEFAULT_ZOOM,
 		cutPaths = new SvelteSet<string>(),
@@ -84,7 +88,10 @@
 		sortBy?: SortField | null;
 		sortDir?: SortDir;
 		emptyMessage?: string;
+		searchActive?: boolean;
 		selectedPaths?: Set<string>;
+		revealPath?: string | null;
+		onRevealed?: () => void;
 		isLoading?: boolean;
 		/** The list's zoom step. */
 		zoom?: number;
@@ -139,7 +146,7 @@
 	}));
 	const activeItemIndex = $derived(cursor.activeIndex);
 	$effect(() => cursor.follow(selectedPaths));
-	const band = new RubberBand(() => ({
+	const band = new LazyRubberBand(() => ({
 		itemsTop: LIST_HEADER_HEIGHT,
 		layout: () => ({ kind: 'list', rowHeight: metrics.rowHeight }),
 		items: () => items,
@@ -156,7 +163,12 @@
 		rowHeight: () => metrics.rowHeight,
 		itemOffset: () => LIST_HEADER_HEIGHT,
 		viewportOffset: () => LIST_HEADER_HEIGHT,
-		revealKey: () => renameEditor?.path ?? null
+		revealKey: () => renameEditor?.path ?? revealPath,
+		onReveal: () => {
+			if (renameEditor) return;
+			focusTable();
+			onRevealed?.();
+		}
 	});
 	const attachRowWindow = rowWindow.attach;
 	type ShareStatusModule = typeof import('#lib/stores/shareStatus.svelte.js');
@@ -498,6 +510,7 @@
 
 	<table
 		bind:this={tableElement}
+		class:h-full={items.length === 0 && !isLoading}
 		class="w-full table-fixed border-collapse text-[13px] leading-5 outline-none"
 		style:min-width="{columns.minWidth}px"
 		role="grid"
@@ -527,11 +540,8 @@
 		<tbody>
 			{#if items.length === 0 && !isLoading}
 				<tr aria-rowindex="2">
-					<td colspan={columns.specs.length} class="px-3 py-12">
-						<div class="flex flex-col items-center gap-2 text-text-muted">
-							<FolderOpen size={32} class="opacity-50" />
-							<span class="text-[13px]">{emptyMessage}</span>
-						</div>
+					<td colspan={columns.specs.length} class="p-0">
+						<PaneMessage icon={searchActive ? Search : FolderOpen} message={emptyMessage} />
 					</td>
 				</tr>
 			{:else}
@@ -701,7 +711,7 @@
 												tabindex="-1"
 												aria-label={`More actions for ${item.name}`}
 												aria-haspopup="menu"
-												class="-my-1 hidden h-8 w-8 shrink-0 items-center justify-center rounded text-text-secondary active:bg-surface-tertiary pointer-coarse:flex"
+												class="file-more"
 												onclick={(event) => handleMoreClick(item, event)}
 												ondblclick={(event) => event.stopPropagation()}
 											>

@@ -16,8 +16,8 @@ export interface HistoryPlace {
 	place: BrowsePlace;
 }
 
-/** Recent is always there; a folder may be gone. */
-const placeExists = (place: BrowsePlace) => place.kind === 'recent' || folderExists(place.path);
+/** Special pages are always there; a folder may be gone. */
+const placeExists = (place: BrowsePlace) => place.kind !== 'folder' || folderExists(place.path);
 
 function parseSortField(value: string | null): SortField | null {
 	if (value === 'name' || value === 'size' || value === 'modTime' || value === 'type') return value;
@@ -179,7 +179,10 @@ export function useBrowseLocation(options: {
 	}
 
 	/** The new place opens in its own view and sort, so the old place's are dropped. */
-	function open(params: { path: string | null; page: 'recent' | null }) {
+	function open(params: {
+		path: string | null;
+		page: 'recent' | 'shared-with-me' | 'trash' | null;
+	}) {
 		// Remembered before the change clears it; Back brings it back.
 		if (options.selection) trail.leave(historyIndex, options.selection());
 		options.onLocationChange();
@@ -226,6 +229,8 @@ export function useBrowseLocation(options: {
 		},
 		navigate: (newPath: string) => open({ path: newPath || null, page: null }),
 		openRecent: () => open({ path: null, page: 'recent' }),
+		openSharedWithMe: () => open({ path: null, page: 'shared-with-me' }),
+		openTrash: () => open({ path: null, page: 'trash' }),
 		back(): void {
 			void travel(true);
 		},
@@ -255,5 +260,8 @@ export function useBrowseLocation(options: {
 	};
 }
 
-/** What every browser view's location offers; the desktop app's panes have no Recent. */
-export type BrowseLocation = Omit<ReturnType<typeof useBrowseLocation>, 'openRecent'>;
+/** What every browser view's location offers; desktop panes have their own page navigation. */
+export type BrowseLocation = Omit<
+	ReturnType<typeof useBrowseLocation>,
+	'openRecent' | 'openSharedWithMe' | 'openTrash'
+>;

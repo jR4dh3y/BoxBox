@@ -9,7 +9,7 @@ use gpui::{
 };
 
 use super::{icon, TextScale};
-use crate::pane::Search;
+use crate::api::Api;
 use crate::theme::*;
 use crate::workspace::operations::PaneTarget;
 use crate::components::{ContextMenu, MenuItem};
@@ -65,16 +65,18 @@ fn under(path: &str, root: &str) -> bool {
     path == root || path.strip_prefix(root).is_some_and(|rest| rest.starts_with('/'))
 }
 
-/// `root`, then a crumb for each folder of `rest` below it.
-fn trail(root: Crumb, rest: &str) -> Vec<Crumb> {
+/// `root`, then a crumb for each folder of `rest` below it, named as `api` names it.
+fn trail(api: &Api, root: Crumb, rest: &str) -> Vec<Crumb> {
     let prefix = root.path.clone();
-    trail_segments(vec![root], prefix, rest)
+    trail_segments(api, vec![root], prefix, rest)
 }
 
-fn trail_segments(mut crumbs: Vec<Crumb>, mut prefix: String, rest: &str) -> Vec<Crumb> {
+fn trail_segments(api: &Api, mut crumbs: Vec<Crumb>, mut prefix: String, rest: &str) -> Vec<Crumb> {
     for segment in rest.split('/').filter(|segment| !segment.is_empty()) {
         prefix = if prefix.is_empty() { segment.to_string() } else { format!("{prefix}/{segment}") };
-        crumbs.push(Crumb { label: segment.to_string(), path: prefix.clone() });
+        // A Drive folder's segment is its ID; until a listing names it, the ID shows.
+        let label = api.label(&prefix).unwrap_or_else(|| segment.to_string());
+        crumbs.push(Crumb { label, path: prefix.clone() });
     }
     crumbs
 }
@@ -93,18 +95,19 @@ impl Workspace {
             .filter_map(|volume| Some((self.volume_name(volume).to_string(), pane.api.virtual_path(volume.mount_point()?)?)))
             .filter(|(_, root)| under(path, root))
             .max_by_key(|(_, root)| root.len());
+        let api = &pane.api;
         if let Some((label, root)) = volume {
-            return trail(Crumb { label, path: root.clone() }, &path[root.len()..]);
+            return trail(api, Crumb { label, path: root.clone() }, &path[root.len()..]);
         }
         let Some((label, root)) = self.provider_root(target, path) else {
-            return trail_segments(Vec::new(), String::new(), path);
+            return trail_segments(api, Vec::new(), String::new(), path);
         };
         let above = pane.api.place_parent(&root).and_then(|parent| {
             let (label, holder) = self.provider_root(target, &parent)?;
-            Some(trail(Crumb { label, path: holder.clone() }, &parent[holder.len()..]))
+            Some(trail(api, Crumb { label, path: holder.clone() }, &parent[holder.len()..]))
         });
         let mut crumbs = above.unwrap_or_default();
-        crumbs.extend(trail(Crumb { label, path: root.clone() }, &path[root.len()..]));
+        crumbs.extend(trail(api, Crumb { label, path: root.clone() }, &path[root.len()..]));
         crumbs
     }
 
@@ -161,10 +164,10 @@ impl Workspace {
                 .flex_1()
                 .min_w_0()
                 .items_center()
-                .rounded(px(4.))
+                .rounded(px(6.))
                 .border_1()
                 .border_color(c(BORDER_FOCUS))
-                .bg(self.chrome_background())
+                .bg(self.shell_background())
                 .h(px(28.))
                 .px(px(8.))
                 .text_13()
@@ -195,10 +198,10 @@ impl Workspace {
             .min_w_0()
             .items_center()
             .gap(px(6.))
-            .rounded(px(4.))
+            .rounded(px(6.))
             .border_1()
             .border_color(c(BORDER_PRIMARY))
-            .bg(self.chrome_background())
+            .bg(self.shell_background())
             .h(px(28.))
             .pl(px(8.))
             .pr(px(4.))
@@ -259,7 +262,7 @@ impl Workspace {
             .overflow_y_scroll()
             .track_scroll(&self.location_scroll)
             .p(px(4.))
-            .rounded(px(6.))
+            .rounded(px(12.))
             .border_1()
             .border_color(c(BORDER_PRIMARY))
             .bg(c(SURFACE_SECONDARY))
@@ -405,17 +408,18 @@ impl Workspace {
     /// `SearchBar.svelte` (compact): the pane's text field with a search icon, or a
     /// spinner while a search runs, and a clear button.
     fn render_search(&self, target: PaneTarget, toolbar_width: f32, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
-        // `w-28 @lg:w-48 @3xl:w-64 @5xl:w-96` against the toolbar's container width.
+        // At narrow widths leave the path bar room for its overflow menu.
         let width = match toolbar_width {
             w if w >= 1024. => 384.,
             w if w >= 768. => 256.,
             w if w >= 512. => 192.,
-            _ => 112.,
+            w if w >= 464. => 112.,
+            _ => 80.,
         };
         let pane = self.pane_by_id(target.0).unwrap_or_else(|| self.pane());
         let field = self.search_field(target.0).cloned();
         let focused = field.as_ref().is_some_and(|field| field.read(cx).is_focused(window));
-        let loading = matches!(pane.search, Search::Loading);
+        let loading = pane.search_spinner(std::time::Instant::now());
         let glyph: AnyElement = if loading {
             icon("refresh-cw", 16., c(self.accent_hex()))
                 .with_animation(
@@ -431,18 +435,18 @@ impl Workspace {
             .id("search")
             .w(px(width))
             .flex_shrink(1.)
-            .min_w(px(112.))
+            .min_w(px(width.min(112.)))
             .h(px(28.))
             .flex()
             .items_center()
             // The icon sits at left-3 of the outer box and the text at pl-10 inside the border.
-            .gap(px(13.))
-            .pl(px(11.))
-            .pr(px(12.))
-            .rounded(px(4.))
+            .gap(px(if width < 112. { 5. } else { 13. }))
+            .pl(px(if width < 112. { 6. } else { 11. }))
+            .pr(px(if width < 112. { 6. } else { 12. }))
+            .rounded(px(6.))
             .border_1()
             .border_color(c(if focused { BORDER_FOCUS } else { BORDER_PRIMARY }))
-            .bg(self.chrome_background())
+            .bg(self.shell_background())
             .text_sm_tw()
             .text_color(c(TEXT_PRIMARY))
             .overflow_hidden()
@@ -559,7 +563,7 @@ impl Workspace {
         let toolbar_width = self.browser_width(window);
         // Trash keeps the toolbar; what does not apply there is greyed out.
         let trash = self.trash_open;
-        let can_add = !pane.is_at_root() && !trash;
+        let can_add = !pane.is_at_root() && !trash && pane.api.capabilities().writable;
         div()
             .flex_none()
             .flex()
@@ -605,7 +609,7 @@ impl Workspace {
                     )),
             )
             .child(self.render_path_bar(target, window, cx))
-            .children((!pane.is_at_root() && !self.trash_open).then(|| self.render_search(target, toolbar_width, window, cx)))
+            .children((!pane.is_at_root() && !self.trash_open && pane.api.capabilities().search).then(|| self.render_search(target, toolbar_width, window, cx)))
             .child(
                 div()
                     .flex()
@@ -637,6 +641,16 @@ impl Workspace {
                             .when(self.preferences.details_panel, |button| button.bg(c(SURFACE_ELEVATED)))
                             .tooltip(crate::components::Tooltip::text("Details (F11)"))
                             .on_click(cx.listener(|this, _, window, cx| this.toggle_details(&ToggleDetails, window, cx))),
+                    ))
+                    .child(pressable(
+                        "command-palette",
+                        true,
+                        self.nav_button("command-palette", "square-terminal", 16., true)
+                            .tooltip(crate::components::Tooltip::text("Command palette (Ctrl+K)"))
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.active_pane = target;
+                                this.open_palette(&crate::workspace::OpenPalette, window, cx);
+                            })),
                     ))
                     .child(pressable(
                         "settings",

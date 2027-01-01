@@ -1,4 +1,5 @@
 <script lang="ts">
+	import PaneMessage from './ui/PaneMessage.svelte';
 	/**
 	 * FileGrid component - icon/thumbnail grid for browsing folders
 	 */
@@ -26,12 +27,12 @@
 	import TileLabel from './TileLabel.svelte';
 	import { Spinner } from '#lib/components/ui/index.js';
 	import LoadError from '#lib/components/LoadError.svelte';
-	import { Ellipsis, FolderOpen } from 'lucide-svelte';
+	import { Ellipsis, FolderOpen, Search } from 'lucide-svelte';
 	import { CONFIG } from '#lib/config.js';
 	import { createDelayedFlag } from '#lib/utils/delayedFlag.svelte.js';
 	import { createFixedRowWindow } from '#lib/utils/fixedRowWindow.svelte.js';
 	import { ViewCursor } from '#lib/browse/viewCursor.svelte.js';
-	import { RubberBand } from '#lib/browse/rubberBand.svelte.js';
+	import { LazyRubberBand } from '#lib/browse/lazyRubberBand.svelte.js';
 	import { isMiddleButton, openInNewTab } from '#lib/browse/newTab.js';
 	import { opensAsFolder } from '#lib/browse/links.js';
 	// A hidden item's picture and name are greyed, not its tile, so its selection shows as strongly.
@@ -54,7 +55,10 @@
 		items = [],
 		viewKey,
 		emptyMessage = 'This folder is empty',
+		searchActive = false,
 		selectedPaths = new SvelteSet<string>(),
+		revealPath = null,
+		onRevealed,
 		isLoading = false,
 		zoom = DEFAULT_ZOOM,
 		cutPaths = new SvelteSet<string>(),
@@ -80,7 +84,10 @@
 		items?: FileInfo[];
 		viewKey: string;
 		emptyMessage?: string;
+		searchActive?: boolean;
 		selectedPaths?: Set<string>;
+		revealPath?: string | null;
+		onRevealed?: () => void;
 		isLoading?: boolean;
 		/** The grid's zoom step. */
 		zoom?: number;
@@ -134,7 +141,7 @@
 	}));
 	const activeItemIndex = $derived(cursor.activeIndex);
 	$effect(() => cursor.follow(selectedPaths));
-	const band = new RubberBand(() => ({
+	const band = new LazyRubberBand(() => ({
 		itemsTop: 0,
 		layout: () => ({ kind: 'grid', metrics, columns: rowWindow.columnCount }),
 		items: () => items,
@@ -156,7 +163,12 @@
 				1,
 				Math.floor((width - metrics.padding * 2 + metrics.gap) / (metrics.tileWidth + metrics.gap))
 			),
-		revealKey: () => renameEditor?.path ?? null
+		revealKey: () => renameEditor?.path ?? revealPath,
+		onReveal: () => {
+			if (renameEditor) return;
+			gridElement?.focus({ preventScroll: true });
+			onRevealed?.();
+		}
 	});
 	const attachRowWindow = rowWindow.attach;
 	// Labels are laid out in the page's own font, once it has loaded.
@@ -422,10 +434,7 @@
 	{/if}
 
 	{#if items.length === 0 && !isLoading}
-		<div class="flex h-full flex-col items-center justify-center gap-2 text-text-muted">
-			<FolderOpen size={32} class="opacity-50" />
-			<span class="text-[13px]">{emptyMessage}</span>
-		</div>
+		<PaneMessage icon={searchActive ? Search : FolderOpen} message={emptyMessage} />
 	{:else}
 		<div
 			bind:this={gridElement}

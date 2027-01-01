@@ -1,5 +1,6 @@
 @import 'tailwindcss';
 @import '../lib/components/ui/button.css';
+@import '../lib/components/ui/controls.css';
 
 /* Tailwind v4 plugins are configured via vite.config.ts */
 /* The @tailwindcss/forms and @tailwindcss/typography plugins 
@@ -12,7 +13,7 @@
 	--color-surface-secondary: #252525;
 	--color-surface-tertiary: #2a2a2a;
 	--color-surface-elevated: #333;
-	--color-surface-context-menu: #1e1e1e;
+	--color-surface-context-menu: #252525;
 
 	/* Border colors */
 	--color-border-primary: #333;
@@ -47,6 +48,7 @@
 
 	/* Special colors */
 	--color-folder: #e8c36a;
+	--color-search-match: #ffe196;
 	--color-selection: #2d4a6f;
 	--color-selection-hover: #345580;
 
@@ -65,6 +67,27 @@
 	@keyframes fade-in {
 		from {
 			opacity: 0;
+		}
+	}
+
+	@keyframes browse-route-open {
+		from {
+			opacity: 0;
+			transform: scale(0.988);
+		}
+	}
+
+	@keyframes browse-chrome-settle {
+		from {
+			opacity: 0;
+			transform: translate3d(0, -6px, 0);
+		}
+	}
+
+	@keyframes browse-surface-rise {
+		from {
+			opacity: 0;
+			transform: translate3d(0, 12px, 0);
 		}
 	}
 
@@ -112,6 +135,43 @@
 		72% {
 			opacity: 0.2;
 		}
+	}
+}
+
+@keyframes unfold-browser {
+	from {
+		opacity: 0;
+		clip-path: var(--welcome-clip);
+	}
+	32% {
+		opacity: 1;
+	}
+	to {
+		clip-path: inset(0 round 0);
+	}
+}
+
+.welcome-unfold::view-transition-old(root) {
+	animation: none;
+}
+.welcome-unfold::view-transition-new(root) {
+	mix-blend-mode: normal;
+	animation: unfold-browser 300ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+	.browse-route-open {
+		animation: browse-route-open 340ms cubic-bezier(0.22, 1, 0.36, 1) backwards;
+	}
+	.browse-route-open .browse-chrome {
+		animation: browse-chrome-settle 320ms cubic-bezier(0.22, 1, 0.36, 1) 30ms backwards;
+	}
+	.browse-route-open .file-surface {
+		animation: browse-surface-rise 360ms cubic-bezier(0.22, 1, 0.36, 1) 50ms backwards;
+	}
+	.welcome-unfold :is(.browse-route-open, .browse-chrome, .file-surface) {
+		animation-delay: 0ms;
+		animation-duration: 0s;
 	}
 }
 

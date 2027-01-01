@@ -13,7 +13,7 @@ use super::parity_test::click;
 use super::servers::ServerState;
 use super::Workspace;
 use crate::api::Api;
-use crate::settings_state::SavedConnection;
+use crate::settings_state::ServerConnection;
 use crate::transfer::server_moves_test::{Behaviour, FakeServer};
 
 /// Pairs the window with `server`, whose one drive is `media`.
@@ -21,7 +21,7 @@ fn pair(view: &Entity<Workspace>, cx: &mut VisualTestContext, server: &FakeServe
     let api = server.api();
     let drive = crate::api::DriveStats { name: "media".into(), label: None, device: None, fs_type: None, total_bytes: 100, free_bytes: 60, used_bytes: 40, used_pct: 40., read_only: false };
     view.update(cx, |workspace, cx| {
-        workspace.desktop_settings.connections.push(SavedConnection { id: "nas".into(), name: "nas".into(), url: server.url.clone() });
+        workspace.desktop_settings.connections.push(ServerConnection { id: "nas".into(), name: "nas".into(), url: server.url.clone() });
         workspace.servers.set("nas", ServerState::Ready { api: api.clone(), drives: vec![drive] });
         cx.notify();
     });
@@ -91,13 +91,13 @@ fn move_to_keeps_the_original_when_the_server_refuses_it(cx: &mut TestAppContext
     move_to(&view, cx, "a.txt", "media on nas");
     for _ in 0..300 {
         cx.run_until_parked();
-        if view.read_with(cx, |workspace, _| workspace.transfer_question.is_some()) {
+        if view.read_with(cx, |workspace, _| !workspace.questions.is_empty()) {
             break;
         }
         std::thread::sleep(std::time::Duration::from_millis(10));
     }
     view.read_with(cx, |workspace, _| {
-        let pending = workspace.transfer_question.as_ref().expect("the failure is asked about");
+        let pending = workspace.transfer_question().expect("the failure is asked about");
         assert!(matches!(&pending.question, crate::transfer::Question::Failed { error, .. } if error.contains("the disk is full")));
     });
     settle(cx);

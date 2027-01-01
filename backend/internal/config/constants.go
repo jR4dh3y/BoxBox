@@ -120,6 +120,9 @@ const (
 	// are checked, so a file is deleted at most this long after its link expires.
 	ShareExpiryCleanupInterval = 1 * time.Minute
 
+	// TrashCleanupInterval is how often expired Trash items are purged.
+	TrashCleanupInterval = 5 * time.Minute
+
 	// LoginLockoutThreshold is the number of consecutive failures allowed
 	// before per-account exponential backoff begins.
 	LoginLockoutThreshold = 5
@@ -168,6 +171,15 @@ const (
 
 	// RecentFilesLimit caps the files kept per account, as the desktop app's Recent does.
 	RecentFilesLimit = 200
+
+	// PeopleStoreFileName stores GUI accounts, roles, grants, invites, and direct shares.
+	PeopleStoreFileName = "people/store.json"
+
+	// StorageMountsFileName stores GUI-managed mount roots and per-mount Trash policies.
+	StorageMountsFileName = "storage/mounts.json"
+
+	// TrashIndexFileName stores bounded server Trash metadata.
+	TrashIndexFileName = "trash/index.json"
 )
 
 // ============================================================================

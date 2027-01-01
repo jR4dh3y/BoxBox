@@ -4,6 +4,8 @@ import (
 	"encoding/gob"
 	"fmt"
 	"io"
+
+	"github.com/jR4dh3y/BoxBox/backend/internal/model"
 )
 
 // Encode writes the loaded configuration for a child process. In NAS mode the
@@ -24,7 +26,20 @@ func Decode(r io.Reader) (*LoadResult, error) {
 	if result.Config == nil {
 		return nil, fmt.Errorf("read configuration from the NAS supervisor: no configuration")
 	}
-	if err := result.Config.Validate(); err != nil {
+	// Only the unprivileged API can read the setup account in its data directory.
+	cfg := result.Config
+	if cfg.NAS.Enabled() && cfg.NeedsSetup() {
+		account, found, err := readAdminAccount(cfg.DataDir)
+		if err != nil {
+			return nil, err
+		}
+		if found {
+			cfg.Users = map[string]string{account.Username: account.PasswordHash}
+			result.SavedAdmin = account.Username
+			result.UserSources = map[string]model.ConfigSource{account.Username: model.ConfigSourceSetup}
+		}
+	}
+	if err := cfg.Validate(); err != nil {
 		return nil, err
 	}
 	return &result, nil

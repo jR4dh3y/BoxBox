@@ -65,6 +65,8 @@ mount_points:
 | --- | --- | --- |
 | `port` | `8080` | HTTP port inside the container or process. |
 | `host` | `0.0.0.0` | Bind address. |
+| `server_name` | `"Home server"` | Human-readable server label shown in Account and single-use invitation screens (`BOXBOX_SERVER_NAME`). |
+| `owners` | `[]` | Explicit list of owner usernames (`BOXBOX_OWNERS=alice,bob`). Required to resolve ambiguous multi-user legacy upgrades; declarative owners cannot be demoted from the GUI. |
 | `jwt_secret` | Required | JWT signing secret of at least 32 bytes. |
 | `data_dir` | `/data` | Dedicated directory for persisted settings, shares, and the active authentication-session registry. Relative paths resolve from the process working directory, not the YAML directory. Use one server process per directory. |
 | `rate_limit_rps` | `2` | Auth endpoint requests per second per client IP. |
@@ -107,7 +109,7 @@ The setup page also asks for a setup token, so reaching the port is not enough t
 
 First-run setup needs `v0.4.1` or later (including `latest`). Published images through `v0.4.0` still refuse to start without a configured account.
 
-A hash in `users` or `BOXBOX_USERS_<name>` skips setup. That list is the account list: the saved file is not merged with it. To keep the setup account and add another, put every hash in the config. A damaged `admin-account.json` stops startup instead of opening setup again. `oidc.disable_password_login` with no usable account still stops startup, because there is no password to choose. NAS mode ignores the saved account. Each NAS identity account needs a password hash in `users`, or an entry in `oidc.users`.
+A hash in `users` or `BOXBOX_USERS_<name>` skips setup. That list is the account list: the saved file is not merged with it. To keep the setup account and add another, put every hash in the config. A damaged `admin-account.json` stops startup instead of opening setup again. `oidc.disable_password_login` with no usable account still stops startup, because there is no password to choose. In [NAS mode](nas.md), the unprivileged API reads the saved owner after the supervisor hands off the configuration if no sign-in is configured. You can invite mapped usernames that do not have logins yet.
 
 YAML lowercases `users:` keys, so a setup username `Admin` written as `Admin:` becomes `admin` and no longer matches the saved account. Set that name with `BOXBOX_USERS_Admin`. Names from `BOXBOX_USERS_<name>` and `oidc.users` keep their case.
 

@@ -273,6 +273,12 @@ func (s *shareService) planExpiredFile(record shareRecord, reaches []shareReach,
 		plan.kept = err
 		return plan
 	}
+	if s.authz != nil {
+		if err := s.authz.CheckPath(context.Background(), record.CreatedBy, shareVirtualPath(record), entry, ActionDelete); err != nil {
+			plan.kept = ErrPermissionDenied
+			return plan
+		}
+	}
 	root, err := s.expiry.fs.EvalSymlinks(mount.Path)
 	if err != nil {
 		plan.kept = err
@@ -374,8 +380,12 @@ type hostMount struct {
 	path   string
 	// device and root name what the mount shows: a folder (or file) of the
 	// filesystem on device. Two mounts of one folder share both.
-	device string
-	root   string
+	device    string
+	root      string
+	subvolume string
+	source    string
+	fstype    string
+	readOnly  bool
 }
 
 // mountedFolder names a folder or file by the filesystem that holds it and its

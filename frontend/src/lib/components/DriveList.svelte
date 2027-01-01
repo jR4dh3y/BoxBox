@@ -4,12 +4,12 @@
 
 	interface Props {
 		drives: DriveStats[];
-		compact?: boolean;
+		zoom: number;
 		onOpen?: (drive: DriveStats) => void;
 		onFolderHover?: (path: string | null) => void;
 	}
 
-	let { drives, compact = false, onOpen, onFolderHover }: Props = $props();
+	let { drives, zoom, onOpen, onFolderHover }: Props = $props();
 
 	// Name and device share the spare width; the usage bar gets the most, since it is what the list is for.
 	// A narrow pane drops device and filesystem rather than scrolling sideways.
@@ -26,7 +26,7 @@
 </script>
 
 <!-- The drives page's list view; it has the file list's header and row sizes. -->
-<div class="file-surface @container h-full w-full overflow-auto bg-surface-primary">
+<div class="file-surface @container w-full bg-surface-primary">
 	<div class="min-w-0">
 		<div
 			data-file-header="true"
@@ -38,12 +38,14 @@
 						? 'hidden @3xl:block'
 						: header.visibility === 'medium'
 							? 'hidden @sm:block'
-							: ''}">{header.label}</span
+							: ''}"
 				>
+					{header.label}
+				</span>
 			{/each}
 		</div>
 		{#each drives as drive (drive.name)}
-			<DriveRow {drive} {columns} {compact} onOpen={() => onOpen?.(drive)} {onFolderHover} />
+			<DriveRow {drive} {columns} {zoom} onOpen={() => onOpen?.(drive)} {onFolderHover} />
 		{/each}
 	</div>
 </div>

@@ -469,11 +469,7 @@
 	}
 </script>
 
-<div
-	class="relative flex min-w-0 flex-1 cursor-text items-center gap-1.5 rounded border border-border-primary bg-surface-secondary px-2 py-1 focus-within:border-border-focus"
-	role="group"
-	aria-label="Location editor"
->
+<div class="location-bar" role="group" aria-label="Location editor">
 	<button
 		type="button"
 		class="flex h-4.5 w-4.5 shrink-0 cursor-pointer items-center justify-center border-none bg-transparent text-text-secondary hover:text-text-primary"
@@ -548,7 +544,7 @@
 				bind:this={suggestionListEl}
 				role="listbox"
 				aria-label="Location suggestions"
-				class="absolute top-full right-0 left-0 z-[200] mt-1 max-h-64 overflow-auto rounded border border-border-primary bg-[#202020] py-1 shadow-2xl ring-1 ring-black/40"
+				class="absolute top-full right-0 left-0 z-[200] mt-1 max-h-64 overflow-auto rounded-xl border border-border-primary bg-surface-secondary p-1 shadow-2xl ring-1 ring-black/40"
 			>
 				{#if isLoadingSuggestions && suggestions.length === 0}
 					<div class="flex items-center gap-2 px-3 py-2 text-xs text-text-secondary">
@@ -564,10 +560,10 @@
 						data-suggestion-index={index}
 						role="option"
 						aria-selected={index === activeSuggestionIndex}
-						class="flex w-full items-center gap-2 border-none px-3 py-1.5 text-left text-[13px] {index ===
+						class="flex w-full items-center gap-2 rounded-lg border-none px-3 py-1.5 text-left text-[13px] {index ===
 						activeSuggestionIndex
 							? 'bg-accent-muted text-white'
-							: 'bg-transparent text-text-primary hover:bg-[#2b2b2b]'}"
+							: 'bg-transparent text-text-primary hover:bg-surface-elevated'}"
 						onpointerdown={(event) => handleSuggestionPointerDown(event, suggestion)}
 						onmouseenter={() => {
 							activeSuggestionIndex = index;

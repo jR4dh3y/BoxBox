@@ -64,7 +64,7 @@ type Setup struct {
 	fs        filesystem.FS
 	path      string
 	auth      AuthService
-	onAccount func(string)
+	onAccount func(username, avatar string)
 	token     string
 	done      atomic.Bool
 	mu        sync.Mutex
@@ -72,7 +72,7 @@ type Setup struct {
 
 // NewSetup prepares first-run account creation. dataDir is the server's data
 // directory. Every request must carry token.
-func NewSetup(fsys filesystem.FS, dataDir string, auth AuthService, token string, onAccount func(string)) *Setup {
+func NewSetup(fsys filesystem.FS, dataDir string, auth AuthService, token string, onAccount func(username, avatar string)) *Setup {
 	if dataDir == "" {
 		dataDir = config.DefaultDataDir
 	}
@@ -97,12 +97,15 @@ func (s *Setup) TokenRequired() bool {
 
 // Complete hashes the password, stores the account once, and signs that user in.
 // A second call, including one that races the first, returns ErrSetupComplete.
-func (s *Setup) Complete(ctx context.Context, username, password, confirm, token string) (*TokenPair, error) {
+func (s *Setup) Complete(ctx context.Context, username, password, confirm, token, avatar string) (*TokenPair, error) {
 	if s == nil || !s.Required() {
 		return nil, ErrSetupComplete
 	}
 	if err := validateSetupAccount(username, password, confirm); err != nil {
 		return nil, err
+	}
+	if !ValidAvatarPreset(avatar) {
+		return nil, ErrInvalidProfile
 	}
 	if err := s.checkToken(token); err != nil {
 		return nil, err
@@ -147,7 +150,7 @@ func (s *Setup) Complete(ctx context.Context, username, password, confirm, token
 	// Register the account before signing in, so a failed session write still
 	// leaves pairing and password login working.
 	if s.onAccount != nil {
-		s.onAccount(username)
+		s.onAccount(username, avatar)
 	}
 	pair, err := s.auth.LoginSSO(ctx, username)
 	if err != nil {

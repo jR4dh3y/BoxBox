@@ -1,6 +1,4 @@
 <script lang="ts">
-	import { ChevronDown } from 'lucide-svelte';
-
 	interface Option {
 		value: string;
 		label: string;
@@ -49,18 +47,11 @@
 		{name}
 		aria-label={label}
 		onchange={handleChange}
-		class="h-8 w-full cursor-pointer appearance-none rounded border border-border-primary bg-surface-primary pr-8 {swatch
-			? 'pl-8'
-			: 'pl-3'} text-[13px] leading-none text-text-primary transition-colors duration-150 focus:border-border-focus focus:outline-none disabled:cursor-not-allowed disabled:opacity-50"
+		data-swatch={!!swatch}
+		class="h-9 w-full text-[13px]"
 	>
 		{#each options as option (option.value)}
 			<option value={option.value}>{option.label}</option>
 		{/each}
 	</select>
-	<ChevronDown
-		size={14}
-		class="pointer-events-none absolute top-1/2 right-2 -translate-y-1/2 text-text-muted {disabled
-			? 'opacity-50'
-			: ''}"
-	/>
 </div>

@@ -25,7 +25,7 @@ struct NavItem {
     storage: Option<Storage>,
 }
 
-fn place_icon(name: &str) -> &'static str {
+pub(crate) fn place_icon(name: &str) -> &'static str {
     match name.to_lowercase().as_str() {
         "home" => "home",
         "desktop" => "monitor",
@@ -42,7 +42,7 @@ fn place_icon(name: &str) -> &'static str {
 }
 
 /// "media" owns "media/movies" but not "media2".
-fn is_active(current: &str, path: &str) -> bool {
+pub(super) fn is_active(current: &str, path: &str) -> bool {
     if path.is_empty() {
         return current.is_empty();
     }
@@ -71,7 +71,7 @@ impl Workspace {
     fn nav_item(&self, id: String, item: NavItem, current: &str, cx: &mut Context<Self>) -> impl IntoElement {
         let path = item.path;
         let home = std::sync::Arc::ptr_eq(&self.pane().api, &self.home.api);
-        let row = components::NavItem::new(SharedString::from(id.clone()), item.name.clone(), item.icon).active(home && is_active(current, &path));
+        let row = components::NavItem::new(SharedString::from(id.clone()), item.name.clone(), item.icon).active(!self.trash_open && home && is_active(current, &path));
         let row = match &item.storage {
             Some(storage) => match self.drive_hover(storage) {
                 Some(card) => row.hover_card(card),
@@ -106,24 +106,37 @@ impl Workspace {
         self.sidebar_row(row, folder, menu, cx).debug_selector(selector)
     }
 
-    /// Each paired server's drives, or one row for a server that has none to show yet.
+    /// Each paired server's drives, or one row for a server that has none to
+    /// show yet, then each Google Drive signed in on this computer, then each
+    /// rclone remote used as a location, then each bucket.
     fn server_rows(&self, cx: &mut Context<Self>) -> Vec<gpui::AnyElement> {
+        use crate::workspace::buckets::ROUTE as BUCKET_ROUTE;
+        use crate::workspace::google_drive::DIRECT_ROUTE;
         let pane = self.pane();
         let storage = self.storage().unwrap_or_default();
         storage
             .into_iter()
-            .filter(|entry| matches!(entry, Storage::ServerDrive { .. } | Storage::Server { .. } | Storage::Remembered { .. }))
+            .filter(|entry| !matches!(entry, Storage::Drive(_) | Storage::Volume(_)))
             .enumerate()
             .map(|(index, entry)| {
                 let info = self.drive_info(&entry);
                 let (detail, waiting, tooltip) = match &entry {
-                    Storage::ServerDrive { server, .. } => (server.name.clone(), false, server.url.clone()),
+                    Storage::ServerDrive { server, .. } => (server.name.clone(), false, entry.route().unwrap_or_else(|| server.url.clone())),
                     Storage::Server { server, status, reason } => ((*status).to_string(), true, reason.clone().unwrap_or_else(|| server.url.clone())),
-                    Storage::Remembered { server, status, reason, .. } => (server.name.clone(), true, reason.clone().unwrap_or_else(|| (*status).to_string())),
-                    _ => unreachable!("filtered above"),
+                    Storage::Remembered { server, status, reason, .. } => {
+                        (server.name.clone(), true, reason.clone().or_else(|| entry.route()).unwrap_or_else(|| (*status).to_string()))
+                    }
+                    Storage::GoogleDrive { account, .. } => (account.account_email.clone(), false, DIRECT_ROUTE.to_string()),
+                    Storage::GoogleAccount { status, reason, .. } | Storage::RcloneLocation { status, reason, .. } => {
+                        ((*status).to_string(), true, reason.clone().unwrap_or_else(|| DIRECT_ROUTE.to_string()))
+                    }
+                    Storage::RcloneDrive { .. } => (crate::workspace::rclone_drives::THROUGH.to_string(), false, DIRECT_ROUTE.to_string()),
+                    Storage::Bucket { bucket, reason, .. } => (bucket.service.kind().name().to_string(), false, reason.clone().unwrap_or_else(|| BUCKET_ROUTE.to_string())),
+                    Storage::BucketPending { status, reason, .. } => ((*status).to_string(), true, reason.clone().unwrap_or_else(|| BUCKET_ROUTE.to_string())),
+                    Storage::Drive(_) | Storage::Volume(_) => unreachable!("filtered above"),
                 };
-                let active = entry.holds(self, &pane.api, &pane.path);
-                let row = components::NavItem::new(SharedString::from(format!("server-{index}")), info.name, "server")
+                let active = !self.trash_open && entry.holds(self, &pane.api, &pane.path);
+                let row = components::NavItem::new(SharedString::from(format!("server-{index}")), info.name, info.glyph)
                     .detail(detail)
                     .muted(waiting)
                     .active(active);
@@ -142,6 +155,10 @@ impl Workspace {
                     Storage::ServerDrive { api, drive, .. } if !drive.read_only => {
                         Some(DropTarget::Place { provider: Provider(api.clone()), path: drive.name.clone() })
                     }
+                    Storage::GoogleDrive { api, .. } if api.capabilities().takes_copies() => {
+                        Some(DropTarget::Place { provider: Provider(api.clone()), path: crate::api::drive::MY_DRIVE.into() })
+                    }
+                    Storage::Bucket { api, reason: None, .. } => Some(DropTarget::Place { provider: Provider(api.clone()), path: crate::api::bucket::ROOT.to_string() }),
                     _ => None,
                 };
                 let row = row.on_click(cx.listener(move |this, _, window, cx| this.open_storage(entry.clone(), window, cx)));
@@ -204,6 +221,13 @@ impl Workspace {
             drives.extend(self.device_rows(cx).into_iter().map(IntoElement::into_any_element));
         }
         drives.extend(self.server_rows(cx));
+        // Last, where Nautilus has Other Locations and Thunar Browse Network.
+        drives.push(
+            div()
+                .debug_selector(|| "sidebar-add-location".into())
+                .child(components::NavItem::new("add-location", "Add location", "plus").on_click(cx.listener(|this, _, window, cx| this.open_add_location(window, cx))))
+                .into_any_element(),
+        );
         let places = roots
             .iter()
             .filter(|root| root.kind == RootKind::Place)
@@ -224,9 +248,10 @@ impl Workspace {
             .enumerate()
             // A bookmark of a drive or place, such as GTK's default Documents or Music, is
             // already in the sidebar; it stays in the file for other apps.
-            .filter(|(_, favorite)| favorite.provider != home_provider || !roots.iter().any(|root| root.name == favorite.path))
+            .filter(|(_, favorite)| home_provider.as_ref() != Some(&favorite.provider) || !roots.iter().any(|root| root.name == favorite.path))
             .map(|(index, favorite)| {
                 let row = components::NavItem::new(SharedString::from(format!("favorite-{index}")), favorite.name.clone(), "star")
+                    .active(!self.trash_open && provider.as_ref() == Some(&favorite.provider) && is_active(&current, &favorite.path))
                     .trailing("x", format!("Unpin {}", favorite.name), cx.listener(move |this, _, _, cx| this.remove_favorite(index, cx)))
                     .on_click(cx.listener(move |this, _, _, cx| this.open_favorite(index, cx)));
                 let row = match self.place_hover(SidebarFolder::Favorite(index), favorite.name.clone().into(), cx) {
@@ -234,7 +259,7 @@ impl Workspace {
                     None => row,
                 };
                 // A favorite on another provider is not a folder this pane can write to.
-                let folder = (favorite.provider == provider).then(|| DropTarget::Place { provider: Provider(pane.api.clone()), path: favorite.path.clone() });
+                let folder = (provider.as_ref() == Some(&favorite.provider)).then(|| DropTarget::Place { provider: Provider(pane.api.clone()), path: favorite.path.clone() });
                 let row = self.sidebar_row(row, folder, Place::Favorite(index), cx);
                 // Dragged onto another favorite, it takes that one's place.
                 let name: SharedString = favorite.name.clone().into();
@@ -264,7 +289,7 @@ impl Workspace {
             .bg(self.shell_background())
             .child(self.section("Drives", cx).children(drives))
             .when(!places.is_empty(), |sidebar| sidebar.child(self.section("Places", cx).children(places)))
-            .when(pane.api.is_local(), |sidebar| {
+            .when(pane.api.capabilities().trash, |sidebar| {
                 // trash-2 has the lines of a full bin; trash is the empty one.
                 let row = components::NavItem::new("trash", "Trash", if self.trash_full { "trash-2" } else { "trash" })
                     .dim_icon(false)

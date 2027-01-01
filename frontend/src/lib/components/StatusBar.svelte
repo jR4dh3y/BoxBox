@@ -31,21 +31,15 @@
 
 		return `${itemCount} item${itemCount !== 1 ? 's' : ''}`;
 	});
-
-	const viewButtonClass =
-		'flex h-5.5 w-5.5 pointer-coarse:h-8 pointer-coarse:w-8 cursor-pointer items-center justify-center rounded-sm border-none bg-transparent text-text-muted transition-all duration-100 hover:text-text-secondary';
-	const activeViewButtonClass = 'bg-surface-elevated text-text-primary';
 </script>
 
-<footer
-	class="browse-chrome flex items-center justify-between border-t border-border-secondary bg-surface-primary px-3 py-1 text-xs text-text-secondary"
->
+<footer class="browse-chrome browse-status">
 	<span role="status" aria-live="polite" aria-atomic="true">{statusText}</span>
 	<div class="flex items-center gap-3">
 		<div class="flex gap-0.5 rounded bg-surface-secondary p-0.5">
 			<button
 				type="button"
-				class="{viewButtonClass} {viewMode === 'list' ? activeViewButtonClass : ''}"
+				class="view-button"
 				onclick={() => onViewModeChange?.('list')}
 				title="List view"
 				aria-label="List view"
@@ -55,7 +49,7 @@
 			</button>
 			<button
 				type="button"
-				class="{viewButtonClass} {viewMode === 'grid' ? activeViewButtonClass : ''}"
+				class="view-button"
 				onclick={() => onViewModeChange?.('grid')}
 				title="Grid view"
 				aria-label="Grid view"

@@ -20,11 +20,10 @@ use crate::components::{
 };
 use crate::format::{display_name, file_date, file_size, type_description, Kind as FileKind};
 use crate::pane::ViewMode;
-use crate::settings_state::{DesktopSettings, SavedConnection};
+use crate::settings_state::{DesktopSettings, ServerConnection};
 use crate::sort::{sort_files, Sort};
 use crate::theme::*;
-use crate::ui::{icon, TextScale};
-use crate::workspace::favorites::FavoriteProvider;
+use crate::ui::TextScale;
 use crate::workspace::thumbnails::{decode_thumbnail, has_inline_thumbnail, ThumbnailCache, ThumbnailKey};
 use crate::workspace::zoom::{wheel_steps, Zoom};
 use crate::workspace::{IconStyle, Preferences};
@@ -108,7 +107,7 @@ pub struct Chooser {
     places: Vec<Place>,
     drives: Vec<Place>,
     bookmarks: Vec<Place>,
-    servers: Vec<SavedConnection>,
+    servers: Vec<ServerConnection>,
     server_states: HashMap<String, ServerState>,
     location: Location,
     items: Vec<FileInfo>,
@@ -675,7 +674,7 @@ impl Chooser {
         }
     }
 
-    fn connect_server(&mut self, connection: SavedConnection, cx: &mut Context<Self>) {
+    fn connect_server(&mut self, connection: ServerConnection, cx: &mut Context<Self>) {
         if let Some(ServerState::Ready(api)) = self.server_states.get(&connection.id) {
             let location = Location::Server { id: connection.id.clone(), name: connection.name.clone(), api: api.clone(), path: String::new() };
             return self.open(location, cx);
@@ -852,8 +851,8 @@ impl Chooser {
 
     fn thumbnail_key(&self, item: &FileInfo) -> ThumbnailKey {
         let provider = match &self.location {
-            Location::Local(_) => FavoriteProvider::Local,
-            Location::Server { api, .. } => FavoriteProvider::for_api(api),
+            Location::Local(_) => crate::api::ProviderId::Local,
+            Location::Server { api, .. } => api.identity(),
         };
         ThumbnailKey { provider, path: item.path.clone(), mod_time: item.mod_time, size: item.size, edge: GridMetrics::new(self.grid_zoom).thumbnail }
     }
@@ -960,18 +959,6 @@ impl Chooser {
             None => self.choices.push((id.to_string(), value.to_string())),
         }
     }
-}
-
-fn placeholder(glyph: &'static str, text: String) -> impl IntoElement {
-    div()
-        .flex()
-        .flex_col()
-        .items_center()
-        .gap(px(8.))
-        .py(px(48.))
-        .px(px(24.))
-        .child(icon(glyph, 32., alpha(TEXT_MUTED, 0.5)))
-        .child(div().text_13().text_color(c(TEXT_MUTED)).child(text))
 }
 
 /// Home, the user folders, then the drives, from the same mounts the main window lists.
@@ -1242,7 +1229,7 @@ impl Chooser {
         let tile_width = metrics.filling(f32::from(window.viewport_size().width) - SIDEBAR).tile_width;
         let rows = self.visible.len().div_ceil(columns);
         div().flex_1().min_h_0().map(|grid| match self.message() {
-            Some((glyph, text)) => grid.child(placeholder(glyph, text)),
+            Some((glyph, text)) => grid.child(crate::components::pane_message(glyph, text).py(px(40.))),
             None => grid.child(
                 uniform_list(
                     "chooser-grid",
@@ -1301,7 +1288,7 @@ impl Chooser {
             });
         let list = crate::components::table_frame(&self.columns, table)
             .child(header)
-            .when_some(message, |list, (glyph, text)| list.child(placeholder(glyph, text)))
+            .when_some(message, |list, (glyph, text)| list.child(crate::components::pane_message(glyph, text).py(px(40.))))
             .when(count > 0, |list| {
                 list.child(
                     uniform_list("chooser-list", count, cx.processor(|this, range: Range<usize>, _window, cx| range.filter_map(|row| this.render_row(row, cx)).collect::<Vec<_>>()))

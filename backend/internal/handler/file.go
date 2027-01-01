@@ -103,7 +103,8 @@ func (h *FileHandler) peekPath(w http.ResponseWriter, r *http.Request, path stri
 
 // PropertiesRequest names the items Properties describes.
 type PropertiesRequest struct {
-	Paths []string `json:"paths"`
+	Paths       []string `json:"paths"`
+	EntriesOnly bool     `json:"entriesOnly"`
 }
 
 // Properties returns owners, dates and totals for a selection.
@@ -118,12 +119,36 @@ func (h *FileHandler) Properties(w http.ResponseWriter, r *http.Request) {
 		writeError(w, "Choose between 1 and 1000 items", model.ErrCodeValidationError, http.StatusBadRequest)
 		return
 	}
+	if request.EntriesOnly {
+		h.entries(w, r, request.Paths)
+		return
+	}
 	properties, err := h.fileService.Properties(r.Context(), request.Paths)
 	if err != nil {
 		HandleServiceError(w, err)
 		return
 	}
 	writeJSON(w, properties, http.StatusOK)
+}
+
+// Return the surviving entries in request order without listing or walking folders.
+func (h *FileHandler) entries(w http.ResponseWriter, r *http.Request, paths []string) {
+	items := make([]model.FileInfo, 0, len(paths))
+	for _, path := range paths {
+		if r.Context().Err() != nil {
+			return
+		}
+		item, err := h.fileService.EntryInfo(r.Context(), path)
+		if errors.Is(err, service.ErrPathNotFound) {
+			continue
+		}
+		if err != nil {
+			HandleServiceError(w, err)
+			return
+		}
+		items = append(items, *item)
+	}
+	writeJSON(w, map[string][]model.FileInfo{"items": items}, http.StatusOK)
 }
 
 // MountPointResponse represents a mount point in API responses
@@ -193,10 +218,10 @@ type ModeResponse struct {
 	Mode uint32 `json:"mode"`
 }
 
-// ListRoots returns all configured mount points
+// ListRoots returns all configured mount points (filtered by per-user grants for non-owners)
 // GET /api/v1/files
 func (h *FileHandler) ListRoots(w http.ResponseWriter, r *http.Request) {
-	mounts := h.fileService.ListMountPoints()
+	mounts := h.fileService.ListMountPointsForUser(r.Context())
 
 	roots := make([]MountPointResponse, len(mounts))
 	for i, mount := range mounts {

@@ -1,0 +1,345 @@
+/* Shared by setup, invitations and the signed-in wizard. */
+.welcome {
+	color-scheme: dark;
+	--color-surface-primary: #101113;
+	--color-surface-secondary: #1c1d20;
+	--color-surface-tertiary: #292c32;
+	--color-surface-elevated: #36383d;
+	--color-border-primary: #383c45;
+	--color-border-secondary: #31343b;
+	--color-text-primary: #f4f4f5;
+	--color-text-secondary: #c1c3c9;
+	--color-text-muted: #a2a5ad;
+	--color-accent: #75afff;
+	--color-accent-solid: #2668ec;
+	--color-accent-solid-hover: #175bdb;
+	--color-danger: #ff8585;
+	box-sizing: border-box;
+	margin: 0;
+	min-height: 100dvh;
+	--welcome-top: clamp(16px, calc(50dvh - 248px), 18dvh);
+	--welcome-bottom: 16px;
+	padding: var(--welcome-top) 16px var(--welcome-bottom);
+	background: var(--color-surface-primary);
+	color: var(--color-text-primary);
+	font:
+		14px/1.5 'Inter',
+		-apple-system,
+		BlinkMacSystemFont,
+		'Segoe UI',
+		Arial,
+		sans-serif;
+}
+@media (prefers-color-scheme: light) {
+	.welcome {
+		color-scheme: light;
+		--color-surface-primary: #f4f5f7;
+		--color-surface-secondary: #fff;
+		--color-surface-tertiary: #eff1f4;
+		--color-surface-elevated: #e6e9ef;
+		--color-border-primary: #d5d9e0;
+		--color-border-secondary: #e6e8ec;
+		--color-text-primary: #191c21;
+		--color-text-secondary: #484f5d;
+		--color-text-muted: #616a79;
+		--color-accent: #235fda;
+		--color-accent-solid: #235fda;
+		--color-accent-solid-hover: #184fc1;
+		--color-danger: #ba2424;
+	}
+}
+.welcome-card {
+	box-sizing: border-box;
+	width: min(100%, 484px);
+	margin: 0 auto;
+	padding: 26px 28px 22px;
+	border: 1px solid var(--color-border-primary);
+	border-radius: 22px;
+	background: var(--color-surface-secondary);
+	box-shadow:
+		inset 0 1px rgb(255 255 255 / 5%),
+		0 20px 60px rgb(0 0 0 / 12%);
+}
+@media (max-width: 540px) {
+	.welcome-card {
+		padding: 20px 20px 18px;
+	}
+}
+main.welcome-card {
+	display: flex;
+	flex-direction: column;
+	max-height: max(360px, calc(100dvh - var(--welcome-top) - var(--welcome-bottom)));
+}
+.welcome-stage {
+	display: grid;
+	grid-template-columns: minmax(0, 1fr);
+	align-items: center;
+	justify-items: center;
+	padding: 16px;
+}
+.welcome-stage > .welcome-layer {
+	grid-area: 1 / 1;
+	width: 100%;
+	display: flex;
+	justify-content: center;
+}
+.welcome-layer.welcome-intro {
+	text-align: center;
+}
+.welcome-layer.welcome-intro .welcome-start-btn {
+	transition:
+		background-color 150ms,
+		color 150ms,
+		opacity 60ms ease-out;
+}
+.welcome-layer.welcome-intro[data-active='false'] {
+	pointer-events: none;
+}
+.welcome-layer.welcome-intro[data-active='false'] .welcome-start-btn {
+	opacity: 0;
+}
+.welcome-layer.welcome-card-layer[data-active='false'] {
+	opacity: 0;
+	pointer-events: none;
+}
+.welcome-layer[data-active='true'] {
+	opacity: 1;
+	transform: none;
+	pointer-events: auto;
+}
+/* Keep the multi-step wizard height steady across steps with no scrolling on default views. */
+main.welcome-wizard-card {
+	position: relative;
+	overflow: hidden;
+	height: min(496px, max(360px, calc(100dvh - 32px)));
+}
+.welcome-card-body {
+	display: flex;
+	flex: 1;
+	flex-direction: column;
+	min-height: 0;
+}
+.welcome-morph-tint {
+	position: absolute;
+	inset: 0;
+	z-index: 10;
+	border-radius: inherit;
+	background: var(--color-accent-solid);
+	opacity: 0;
+	pointer-events: none;
+}
+.welcome-viewport {
+	flex: 1;
+	min-height: 0;
+	overflow: hidden;
+	margin-inline: -10px;
+}
+.welcome-track {
+	display: flex;
+	height: 100%;
+	transform: translate3d(calc(var(--step, 0) * -100%), 0, 0);
+	transition: transform 320ms cubic-bezier(0.22, 1, 0.36, 1);
+	will-change: transform;
+}
+.welcome-slide {
+	flex: 0 0 100%;
+	width: 100%;
+	min-width: 0;
+	height: 100%;
+	box-sizing: border-box;
+	overflow-y: auto;
+	padding-inline: 10px;
+}
+main.welcome-card > section {
+	flex: 1;
+	min-height: 0;
+	overflow-y: auto;
+	margin-inline: -3px;
+	padding-inline: 3px;
+}
+.welcome-progress {
+	display: flex;
+	align-items: center;
+	justify-content: center;
+	gap: 8px;
+	margin: 0 auto 20px;
+}
+.welcome-progress span {
+	display: block;
+	width: 7px;
+	height: 7px;
+	border-radius: 9999px;
+	background: var(--color-border-primary);
+	transition:
+		width 180ms ease,
+		background-color 180ms ease;
+}
+.welcome-progress span.complete {
+	background: var(--color-accent);
+}
+.welcome-progress span.current {
+	width: 24px;
+	background: var(--color-accent);
+}
+.welcome-card h1 {
+	margin: 0 0 18px;
+	letter-spacing: -0.035em;
+	font:
+		650 26px/32px 'Inter',
+		-apple-system,
+		BlinkMacSystemFont,
+		'Segoe UI',
+		Arial,
+		sans-serif;
+	overflow-wrap: anywhere;
+	outline: none;
+}
+.welcome-card section > h1:last-child {
+	margin-bottom: 0;
+}
+.welcome-card footer {
+	display: flex;
+	justify-content: space-between;
+	align-items: center;
+	gap: 10px;
+	margin-top: 18px;
+	padding-top: 4px;
+}
+.welcome-back,
+.welcome-next {
+	display: inline-flex;
+	justify-content: center;
+	align-items: center;
+	gap: 8px;
+	height: 40px;
+	padding: 0 20px;
+	border: 0;
+	border-radius: 6px;
+	font:
+		500 14px/1 'Inter',
+		-apple-system,
+		BlinkMacSystemFont,
+		'Segoe UI',
+		Arial,
+		sans-serif;
+	cursor: pointer;
+	transition:
+		background-color 150ms,
+		color 150ms;
+}
+.welcome-back {
+	background: transparent;
+	padding: 0 14px;
+	color: var(--color-text-secondary);
+}
+.welcome-back:enabled:hover {
+	color: var(--color-text-primary);
+	background: var(--color-surface-tertiary);
+}
+.welcome-next {
+	min-width: 108px;
+	background: var(--color-accent-solid);
+	color: #fff;
+}
+.welcome-next:enabled:hover {
+	background: var(--color-accent-solid-hover);
+}
+.welcome-card .welcome-title {
+	margin: 0;
+}
+.welcome :focus-visible {
+	outline: 2px solid var(--color-accent);
+	outline-offset: 2px;
+}
+.welcome h1:focus {
+	outline: none;
+}
+.welcome-input {
+	box-sizing: border-box;
+	width: 100%;
+	height: 40px;
+	padding: 0 12px;
+	border: 1px solid var(--color-border-primary);
+	border-radius: 10px;
+	background: var(--color-surface-primary);
+	color: var(--color-text-primary);
+	font-size: 14px;
+	transition:
+		border-color 150ms,
+		box-shadow 150ms;
+}
+.welcome .welcome-input:focus {
+	outline: none;
+	border-color: var(--color-accent);
+	box-shadow: 0 0 0 3px rgb(60 140 255 / 15%);
+}
+.welcome .welcome-input[aria-invalid='true'] {
+	border-color: var(--color-danger);
+}
+.welcome .welcome-input[aria-invalid='true']:focus {
+	border-color: var(--color-danger);
+	box-shadow: 0 0 0 3px rgb(255 133 133 / 20%);
+}
+.welcome-next:disabled,
+.welcome-back:disabled {
+	opacity: 0.55;
+	cursor: default;
+}
+.welcome-exit {
+	animation: welcome-exit 180ms cubic-bezier(0.2, 0.8, 0.2, 1) forwards;
+}
+@keyframes welcome-exit {
+	to {
+		opacity: 0;
+		transform: translateY(-8px) scale(0.985);
+	}
+}
+@media (max-height: 680px) {
+	.welcome {
+		--welcome-top: 12px;
+		--welcome-bottom: 12px;
+	}
+	.welcome-stage {
+		padding: 12px;
+	}
+	main.welcome-wizard-card {
+		height: min(496px, max(360px, calc(100dvh - 24px)));
+	}
+	.welcome-card {
+		padding: 16px;
+	}
+	.welcome-progress,
+	.welcome-card h1 {
+		margin-bottom: 12px;
+	}
+	.welcome-card footer {
+		margin-top: 12px;
+		padding-top: 4px;
+	}
+}
+@media (max-width: 360px) {
+	.welcome {
+		padding-inline: 8px;
+	}
+	.welcome-card {
+		padding-inline: 12px;
+	}
+	.welcome-card h1 {
+		font-size: 20px;
+	}
+	.welcome-wizard-card .laptop {
+		height: 92px;
+		margin-bottom: 16px;
+	}
+	.welcome-wizard-card .download-option {
+		height: 44px;
+	}
+}
+@media (prefers-reduced-motion: reduce) {
+	.welcome *,
+	.welcome *::after,
+	.welcome *::before {
+		animation: none !important;
+		transition: none !important;
+	}
+}

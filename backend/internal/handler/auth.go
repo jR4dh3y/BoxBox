@@ -48,6 +48,7 @@ type SetupRequest struct {
 	Password string `json:"password"`
 	Confirm  string `json:"confirm"`
 	Token    string `json:"token"`
+	Avatar   string `json:"avatar,omitempty"`
 }
 
 // Setup handles first-run account creation.
@@ -66,7 +67,7 @@ func (h *AuthHandler) Setup(w http.ResponseWriter, r *http.Request) {
 		writeError(w, "Invalid request body", "VALIDATION_ERROR", http.StatusBadRequest)
 		return
 	}
-	tokenPair, err := h.setup.Complete(r.Context(), req.Username, req.Password, req.Confirm, req.Token)
+	tokenPair, err := h.setup.Complete(r.Context(), req.Username, req.Password, req.Confirm, req.Token, req.Avatar)
 	if err != nil {
 		HandleServiceError(w, err)
 		return
@@ -112,7 +113,7 @@ func (h *AuthHandler) Login(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Attempt login
-	tokenPair, err := h.authService.Login(r.Context(), req.Username, req.Password)
+	tokenPair, err := h.authService.LoginWithDevice(r.Context(), req.Username, req.Password, deviceLabelFromRequest(r))
 	if err != nil {
 		HandleServiceError(w, err)
 		return
@@ -237,4 +238,39 @@ func sameOriginRequest(r *http.Request) bool {
 	}
 	parsed, err := url.Parse(origin)
 	return err == nil && parsed.Host != "" && strings.EqualFold(parsed.Host, r.Host)
+}
+
+func deviceLabelFromRequest(r *http.Request) string {
+	ua := r.UserAgent()
+	if ua == "" {
+		return "Web browser"
+	}
+	browser := "Web browser"
+	switch {
+	case strings.Contains(ua, "Firefox/"):
+		browser = "Firefox"
+	case strings.Contains(ua, "Edg/"):
+		browser = "Edge"
+	case strings.Contains(ua, "Chrome/"):
+		browser = "Chrome"
+	case strings.Contains(ua, "Safari/"):
+		browser = "Safari"
+	}
+	osName := ""
+	switch {
+	case strings.Contains(ua, "iPhone"), strings.Contains(ua, "iPad"):
+		osName = "iOS"
+	case strings.Contains(ua, "Android"):
+		osName = "Android"
+	case strings.Contains(ua, "Windows"):
+		osName = "Windows"
+	case strings.Contains(ua, "Macintosh"), strings.Contains(ua, "Mac OS"):
+		osName = "macOS"
+	case strings.Contains(ua, "Linux"):
+		osName = "Linux"
+	}
+	if osName != "" {
+		return browser + " on " + osName
+	}
+	return browser
 }

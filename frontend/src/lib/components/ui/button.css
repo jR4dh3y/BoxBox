@@ -1,27 +1,46 @@
 .app-button {
-	@apply inline-flex cursor-pointer items-center justify-center rounded font-medium transition-all duration-150 disabled:cursor-not-allowed disabled:opacity-50;
+	@apply inline-flex shrink-0 cursor-pointer items-center justify-center rounded-[5px] font-medium whitespace-nowrap outline-offset-2 outline-accent focus-visible:outline-2 disabled:cursor-not-allowed disabled:opacity-50 motion-safe:transition-[background-color,color,scale] motion-safe:duration-150 motion-safe:active:enabled:scale-[.96];
 }
 .app-button[data-variant='primary'] {
 	@apply bg-accent-solid text-white hover:enabled:bg-accent-solid-hover;
 }
 .app-button[data-variant='secondary'] {
-	@apply border border-border-primary bg-surface-secondary text-text-secondary hover:enabled:bg-surface-tertiary hover:enabled:text-text-primary;
+	@apply bg-surface-elevated text-text-primary hover:enabled:bg-white/15;
+}
+.app-button[data-variant='tonal'] {
+	@apply bg-accent/15 text-text-primary hover:enabled:bg-accent/25;
+}
+.app-button[data-variant='tonal'] svg {
+	@apply text-accent-icon;
 }
 .app-button[data-variant='ghost'] {
-	@apply bg-transparent text-text-secondary hover:enabled:bg-surface-secondary hover:enabled:text-text-primary;
+	@apply bg-transparent text-text-secondary hover:enabled:bg-white/10 hover:enabled:text-text-primary;
 }
 .app-button[data-variant='danger'] {
 	@apply bg-danger text-white hover:enabled:bg-danger-hover;
 }
 .app-button[data-size='sm'] {
-	@apply h-7 gap-1 px-2.5 text-xs;
+	@apply h-8 gap-1.5 px-3 text-xs;
 }
 .app-button[data-size='md'] {
-	@apply h-8 gap-2 px-3 text-[13px];
+	@apply h-9 gap-2 px-4 text-[13px];
 }
 .app-button[data-size='lg'] {
-	@apply h-9 gap-2 px-5 text-sm;
+	@apply h-10 gap-2 px-5 text-sm;
 }
 .app-button[data-size='icon'] {
-	@apply h-7 w-7 p-0;
+	@apply size-9 p-0;
+}
+
+@layer components {
+	.toolbar-button {
+		@apply flex size-7 shrink-0 cursor-pointer items-center justify-center rounded border-none bg-transparent text-text-secondary transition-all duration-100 hover:enabled:bg-surface-elevated hover:enabled:text-text-primary active:enabled:opacity-60 disabled:cursor-not-allowed disabled:text-text-disabled pointer-coarse:size-9;
+	}
+	.view-button {
+		@apply flex h-5.5 w-5.5 cursor-pointer items-center justify-center rounded-sm border-none bg-transparent text-text-muted transition-all duration-100 hover:text-text-secondary pointer-coarse:h-8 pointer-coarse:w-8;
+	}
+	.toolbar-button,
+	.view-button {
+		@apply aria-pressed:bg-surface-elevated aria-pressed:text-text-primary;
+	}
 }

@@ -80,6 +80,7 @@ type jobService struct {
 	wg     sync.WaitGroup
 	stopCh chan struct{}
 	mounts *mounts
+	authz  Authorizer
 	walker Walker
 	// identity is whom the kernel checks file access against; nil where unknown.
 	identity *Identity
@@ -93,6 +94,10 @@ type jobService struct {
 type JobServiceConfig struct {
 	Workers     int
 	MountPoints []model.MountPoint
+	// Mounts supplies a dynamic mount list; when non-nil it takes precedence over MountPoints.
+	Mounts func() []model.MountPoint
+	// Authorizer enforces per-user grants on job creation and re-checks during execution.
+	Authorizer Authorizer
 	// Identity is the NAS worker's, which files are reached as; nil means this process's.
 	Identity *Identity
 	// ArchiveTemps is where compress jobs record their unfinished archives; nil gives the service its own.
@@ -109,6 +114,10 @@ func NewJobService(fsys filesystem.FS, hub *websocket.Hub, cfg JobServiceConfig)
 	if archiveTemps == nil {
 		archiveTemps = NewArchiveTemps()
 	}
+	mountList := cfg.Mounts
+	if mountList == nil {
+		mountList = fixedMounts(cfg.MountPoints)
+	}
 
 	return &jobService{
 		fs:        fsys,
@@ -116,7 +125,8 @@ func NewJobService(fsys filesystem.FS, hub *websocket.Hub, cfg JobServiceConfig)
 		workQueue: make(chan *model.Job, config.JobQueueSize),
 		slots:     make(chan struct{}, workers),
 		stopCh:    make(chan struct{}),
-		mounts:    newMounts(fsys, fixedMounts(cfg.MountPoints)),
+		mounts:    newMounts(fsys, mountList),
+		authz:     cfg.Authorizer,
 		walker:    NewWalker(fsys),
 		identity:  actingIdentity(cfg.Identity),
 
@@ -271,6 +281,9 @@ func (s *jobService) Create(ctx context.Context, params model.JobParams) (*model
 	if err != nil {
 		return nil, err
 	}
+	if err := s.checkJobPathAuth(ctx, authcontext.Username(ctx), params.SourcePath, sourceFsPath, jobSourceAction(params.Type)); err != nil {
+		return nil, err
+	}
 
 	destFsPath := ""
 	destRoot := ""
@@ -279,6 +292,9 @@ func (s *jobService) Create(ctx context.Context, params model.JobParams) (*model
 		var resolvedDestPath string
 		destMount, resolvedDestPath, err = s.resolveJobPath(params.DestPath, jobDestAccess(params.Ask))
 		if err != nil {
+			return nil, err
+		}
+		if err := s.checkJobPathAuth(ctx, authcontext.Username(ctx), params.DestPath, resolvedDestPath, ActionEdit); err != nil {
 			return nil, err
 		}
 		if err := s.mounts.requireWritablePath(resolvedDestPath, true); err != nil {
@@ -389,6 +405,24 @@ func jobDestAccess(ask bool) pathAccess {
 		return writeMaybeMissingEntry
 	}
 	return writeMaybeMissing
+}
+
+func jobSourceAction(jobType model.JobType) AccessAction {
+	switch jobType {
+	case model.JobTypeCopy, model.JobTypeCompress:
+		return ActionDownload
+	case model.JobTypeDelete:
+		return ActionDelete
+	default:
+		return ActionEdit
+	}
+}
+
+func (s *jobService) checkJobPathAuth(ctx context.Context, username, virtualPath, realPath string, action AccessAction) error {
+	if s.authz == nil {
+		return nil
+	}
+	return s.authz.CheckPath(ctx, username, virtualPath, realPath, action)
 }
 
 func (s *jobService) resolveJobPath(path string, access pathAccess) (*model.MountPoint, string, error) {
@@ -550,6 +584,10 @@ func (s *jobService) execute(ctx context.Context, job *model.Job) {
 
 func (s *jobService) revalidateJobPaths(job *model.Job) error {
 	s.jobMu.RLock()
+	owner := job.Owner
+	sourceVirtual := job.SourcePath
+	destVirtual := job.DestPath
+	sourceVirtuals := append([]string(nil), job.SourcePaths...)
 	sourceRoot := job.ResolvedSourceRoot
 	sourcePath := job.ResolvedSourcePath
 	destinationRoot := job.ResolvedDestRoot
@@ -559,6 +597,9 @@ func (s *jobService) revalidateJobPaths(job *model.Job) error {
 	sourceMount := &model.MountPoint{Path: sourceRoot}
 	source, err := resolveExistingPathWithinMount(s.fs, sourceMount, sourcePath)
 	if err != nil {
+		return err
+	}
+	if err := s.checkJobPathAuth(context.Background(), owner, sourceVirtual, source, jobSourceAction(job.Type)); err != nil {
 		return err
 	}
 	if jobSourceAccess(job.Type) == writeEntry {
@@ -582,6 +623,9 @@ func (s *jobService) revalidateJobPaths(job *model.Job) error {
 		if err != nil {
 			return err
 		}
+		if err := s.checkJobPathAuth(context.Background(), owner, destVirtual, destination, ActionEdit); err != nil {
+			return err
+		}
 		if err := s.mounts.requireWritablePath(destination, jobDestReplacesTree(job.Type)); err != nil {
 			return err
 		}
@@ -590,6 +634,15 @@ func (s *jobService) revalidateJobPaths(job *model.Job) error {
 	sources, err := s.revalidateCompressSources(job)
 	if err != nil {
 		return err
+	}
+	for i, sv := range sourceVirtuals {
+		realSrc := ""
+		if i < len(sources) {
+			realSrc = sources[i].Path
+		}
+		if err := s.checkJobPathAuth(context.Background(), owner, sv, realSrc, ActionDownload); err != nil {
+			return err
+		}
 	}
 
 	s.jobMu.Lock()

@@ -123,6 +123,9 @@ func (h *Hub) SubscribeToJob(client *Client, jobID string) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 
+	if !h.clients[client] {
+		return
+	}
 	if h.jobSubscriptions[jobID] == nil {
 		h.jobSubscriptions[jobID] = make(map[*Client]bool)
 	}
@@ -212,6 +215,22 @@ func (h *Hub) SendJobUpdateToSubscribers(job *model.Job) {
 	}
 }
 
+// sendToClient delivers data only while client is still registered, preventing sends on a closed channel.
+func (h *Hub) sendToClient(client *Client, data []byte) bool {
+	h.mu.RLock()
+	defer h.mu.RUnlock()
+
+	if !h.clients[client] {
+		return false
+	}
+	select {
+	case client.send <- data:
+		return true
+	default:
+		return false
+	}
+}
+
 // SendError sends an error message to a specific client
 func (h *Hub) SendError(client *Client, message string) {
 	msg := ServerMessage{
@@ -226,11 +245,7 @@ func (h *Hub) SendError(client *Client, message string) {
 		return
 	}
 
-	select {
-	case client.send <- data:
-	default:
-		// Client buffer full
-	}
+	h.sendToClient(client, data)
 }
 
 // SendPong sends a pong response to a client
@@ -245,11 +260,7 @@ func (h *Hub) SendPong(client *Client) {
 		return
 	}
 
-	select {
-	case client.send <- data:
-	default:
-		// Client buffer full
-	}
+	h.sendToClient(client, data)
 }
 
 // ClientCount returns the number of connected clients
@@ -257,4 +268,107 @@ func (h *Hub) ClientCount() int {
 	h.mu.RLock()
 	defer h.mu.RUnlock()
 	return len(h.clients)
+}
+
+// BroadcastStorageChanged notifies all connected clients that the authorized mount snapshot changed.
+func (h *Hub) BroadcastStorageChanged(version uint64) {
+	msg := ServerMessage{
+		Type: MessageTypeStorageChanged,
+		Payload: map[string]any{
+			"version": version,
+		},
+	}
+	data, err := json.Marshal(msg)
+	if err != nil {
+		return
+	}
+	h.mu.RLock()
+	defer h.mu.RUnlock()
+	for client := range h.clients {
+		select {
+		case client.send <- data:
+		default:
+		}
+	}
+}
+
+// NotifyAccessChanged tells a user's active clients that their grants or direct shares changed.
+func (h *Hub) NotifyAccessChanged(username string) {
+	msg := ServerMessage{
+		Type: MessageTypeAccessChanged,
+		Payload: map[string]string{
+			"username": username,
+		},
+	}
+	data, err := json.Marshal(msg)
+	if err != nil {
+		return
+	}
+	h.mu.RLock()
+	defer h.mu.RUnlock()
+	for client := range h.clients {
+		if client.Username() != username {
+			continue
+		}
+		select {
+		case client.send <- data:
+		default:
+		}
+	}
+}
+
+// DisconnectSession closes all WebSocket connections belonging to a revoked session.
+func (h *Hub) DisconnectSession(sessionID string) {
+	if sessionID == "" {
+		return
+	}
+	data, _ := json.Marshal(ServerMessage{
+		Type:    MessageTypeSessionRevoked,
+		Payload: map[string]string{"reason": "Session revoked"},
+	})
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	for client := range h.clients {
+		if client.SessionID() != sessionID {
+			continue
+		}
+		select {
+		case client.send <- data:
+		default:
+		}
+		delete(h.clients, client)
+		maps.DeleteFunc(h.jobSubscriptions, func(_ string, subscribers map[*Client]bool) bool {
+			delete(subscribers, client)
+			return len(subscribers) == 0
+		})
+		close(client.send)
+	}
+}
+
+// DisconnectUser closes all WebSocket connections belonging to a deleted or revoked account.
+func (h *Hub) DisconnectUser(username string) {
+	if username == "" {
+		return
+	}
+	data, _ := json.Marshal(ServerMessage{
+		Type:    MessageTypeSessionRevoked,
+		Payload: map[string]string{"reason": "Account access revoked"},
+	})
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	for client := range h.clients {
+		if client.Username() != username {
+			continue
+		}
+		select {
+		case client.send <- data:
+		default:
+		}
+		delete(h.clients, client)
+		maps.DeleteFunc(h.jobSubscriptions, func(_ string, subscribers map[*Client]bool) bool {
+			delete(subscribers, client)
+			return len(subscribers) == 0
+		})
+		close(client.send)
+	}
 }

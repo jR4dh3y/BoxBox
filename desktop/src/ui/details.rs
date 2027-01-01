@@ -30,7 +30,7 @@ const PREVIEW_HEIGHT: f32 = 128.;
 const ICON_SIZE: f32 = 64.;
 
 /// Wide enough for "Modified", so every value starts on one line.
-const LABEL_WIDTH: f32 = 72.;
+const LABEL_WIDTH: f32 = 56.;
 
 /// The label in its column, the value beside it, wrapping under itself.
 fn row(label: &'static str, value: impl IntoElement) -> gpui::Div {
@@ -38,15 +38,15 @@ fn row(label: &'static str, value: impl IntoElement) -> gpui::Div {
         .flex()
         .items_start()
         .gap(px(8.))
-        .py(px(4.))
+        .py(px(8.)).border_t_1().border_color(c(BORDER_SECONDARY))
         .child(div().w(px(LABEL_WIDTH)).flex_none().text_color(c(TEXT_SECONDARY)).child(label))
-        .child(div().flex_1().min_w_0().text_color(c(TEXT_PRIMARY)).child(value))
+        .child(div().flex_1().min_w_0().text_right().text_color(c(TEXT_PRIMARY)).child(value))
 }
 
 /// "Details" over its rows.
 fn rows(children: Vec<gpui::Div>) -> gpui::Div {
     div()
-        .mt(px(18.))
+        .mt(px(16.)).rounded(px(12.)).bg(c(SURFACE_PRIMARY)).px(px(12.)).py(px(8.))
         .flex()
         .flex_col()
         .child(div().mb(px(4.)).text_13().font_weight(gpui::FontWeight::MEDIUM).text_color(c(TEXT_PRIMARY)).child("Details"))
@@ -212,13 +212,35 @@ impl Workspace {
     }
 
     fn single_details(&self, item: &FileInfo, width: f32, window: &Window, cx: &mut Context<Self>) -> gpui::Div {
-        let kind = if item.is_dir { "Folder".to_string() } else { type_description(&item.name).into_owned() };
+        let api = self.pane().api.clone();
+        let mut facts = api.facts(&item.path);
+        let google_kind = facts.iter().position(|(label, _)| *label == "Kind").map(|index| facts.remove(index).1);
+        let kind = google_kind.unwrap_or_else(|| if item.is_dir { "Folder".to_string() } else { type_description(&item.name).into_owned() });
+        let representation = api.representation(item, crate::api::Purpose::Copy);
         let mut details = vec![row("Type", self.selectable("details-type", kind, cx))];
-        if !item.is_dir {
+        // A Google Doc has no size until it is converted.
+        if !item.is_dir && representation.form != crate::api::Form::Export {
             details.push(row("Size", self.selectable("details-size", file_size(item.size), cx)));
         }
         details.push(row("Location", self.selectable("details-location", self.location_label(&parent(&item.path)), cx)));
         details.push(row("Modified", self.selectable("details-modified", full_date(item.mod_time), cx)));
+        details.extend(facts.into_iter().map(|(label, value)| row(label, value)));
+        // One that gives no bytes says why, as Quick Look does, and opens on its provider's website.
+        let web = representation.unavailable().filter(|_| !item.is_dir && api.web_link(&item.path).is_some()).map(|reason| {
+            let (api, item) = (api.clone(), item.clone());
+            div()
+                .mt(px(12.))
+                .flex()
+                .flex_col()
+                .items_start()
+                .gap(px(8.))
+                .child(div().text_color(c(TEXT_SECONDARY)).child(self.selectable("details-web-reason", reason.to_string(), cx)))
+                .child(
+                    crate::components::Button::new("details-open-web")
+                        .label("Open in Google Drive")
+                        .on_click(cx.listener(move |this, _, _, cx| this.open_on_web(&api, &item, cx))),
+                )
+        });
         let name = self.selectable("details-name", item.name.clone(), cx);
         let preview = if item.is_dir {
             self.preview(item)
@@ -226,13 +248,12 @@ impl Workspace {
             // Hidden behind Quick Look, which loads the file itself; closing it renders this again.
             self.preview(item)
         } else {
-            let api = self.pane().api.clone();
             let panel = crate::quick_look::panel::Panel { width, scale_factor: window.scale_factor(), accent: self.accent_hex() };
             let thumbnail = self.thumbnail(&api, item);
             self.details_preview.update(cx, |preview, cx| preview.show(&api, item, thumbnail, panel, cx));
             if self.details_preview.read(cx).claims() { div().child(self.details_preview.clone()) } else { self.preview(item) }
         };
-        div().flex().flex_col().child(preview).child(div().mt(px(12.)).child(title(name, ""))).child(rows(details))
+        div().flex().flex_col().child(preview).child(div().mt(px(12.)).child(title(name, ""))).children(web).child(rows(details))
     }
 
     fn folder_details(&self, cx: &mut Context<Self>) -> gpui::Div {
@@ -281,7 +302,12 @@ impl Workspace {
     fn location_label(&self, path: &str) -> String {
         let crumbs = self.breadcrumbs(self.active_pane);
         match crumbs.first() {
-            Some(root) if path == root.path || path.starts_with(&format!("{}/", root.path)) => format!("{}{}", root.label, &path[root.path.len()..]),
+            Some(root) if path == root.path || path.starts_with(&format!("{}/", root.path)) => {
+                let below = self.pane().api.display_path(path);
+                let skipped = root.path.split('/').count();
+                let rest: String = below.split('/').skip(skipped).map(|segment| format!("/{segment}")).collect();
+                format!("{}{rest}", root.label)
+            }
             _ => path.to_string(),
         }
     }
