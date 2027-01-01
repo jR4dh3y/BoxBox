@@ -21,6 +21,7 @@ import {
 	Trash2,
 	Download,
 	Info,
+	Inbox,
 	Pin,
 	PinOff,
 	Share2,
@@ -44,6 +45,7 @@ export type FileContextAction =
 	| 'copy'
 	| 'cut'
 	| 'paste'
+	| 'add-to-shelf'
 	| 'pin'
 	| 'unpin'
 	| 'rename'
@@ -178,6 +180,9 @@ export function getFileContextMenuItems(options: FileContextMenuOptions): Contex
 			: []),
 		{ id: 'copy', label: 'Copy', icon: Copy, shortcut: 'Ctrl+C' },
 		{ id: 'cut', label: 'Cut', icon: Scissors, shortcut: 'Ctrl+X', disabled: readOnly },
+		...(supportsServerTransfer(items)
+			? [{ id: 'add-to-shelf', label: 'Add to shelf', icon: Inbox }]
+			: []),
 		{
 			id: 'paste',
 			label: 'Paste',

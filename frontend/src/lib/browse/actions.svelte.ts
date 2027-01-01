@@ -24,6 +24,10 @@ import { jobsStore } from '#lib/stores/jobs.svelte.js';
 import { clipboardStore } from '#lib/stores/clipboard.svelte.js';
 import { settingsStore } from '#lib/stores/settings.svelte.js';
 import { toastStore } from '#lib/stores/toast.svelte.js';
+import { shelfStore } from '#lib/stores/shelf.svelte.js';
+import * as FileShelf from '#lib/components/FileShelf.svelte';
+import { shelfUI } from '#lib/stores/shelfUI.svelte.js';
+import { accountStore } from '#lib/stores/account.svelte.js';
 import { canPreview, getFileTypeDescription } from '#lib/utils/fileTypes.js';
 import type { BrowseData } from './data.svelte';
 import type { BrowseLocation } from './location.svelte';
@@ -58,6 +62,19 @@ export type NameDialog = ({ type: 'file' | 'directory' } | { type: 'rename'; fil
 	/** Why the typed name cannot be used, or null. */
 	problem: string | null;
 };
+
+function enableShelf() {
+	if (shelfUI.current) return;
+	shelfUI.current = FileShelf;
+	browseRequests.sessionSignal.addEventListener(
+		'abort',
+		() => {
+			shelfStore.resetForIdentitySwitch();
+			shelfUI.current = null;
+		},
+		{ once: true }
+	);
+}
 
 function parentOf(path: string): string {
 	return path.substring(0, path.lastIndexOf('/'));
@@ -412,6 +429,9 @@ export function useBrowseActions(
 			permanentDeleteDialog = { open: false, items: [], reasons: [] };
 		},
 		confirmPermanentDelete,
+		openShare(file: FileInfo) {
+			shareItem = file;
+		},
 		get propertiesItems() {
 			return propertiesItems;
 		},
@@ -570,6 +590,18 @@ export function useBrowseActions(
 				case 'cut':
 					await publishClipboard(items, 'cut');
 					break;
+				case 'add-to-shelf': {
+					const added = shelfStore.add(items, accountStore.me?.username || 'current');
+					if (added > 0) {
+						enableShelf();
+						toastStore.info(
+							`Added ${added} item${added === 1 ? '' : 's'} to Shelf (${shelfStore.count}).`
+						);
+					} else if (items.length > 0) {
+						toastStore.info('Selected items are already on the Shelf.');
+					}
+					break;
+				}
 				case 'paste':
 					await pasteController.paste();
 					break;

@@ -109,8 +109,8 @@
 					{activeTransfers} active {activeTransfers === 1 ? 'transfer is' : 'transfers are'} running.
 				</p>
 				<p class="m-0 mt-0.5 text-text-secondary">
-					Switching accounts clears uploads, selection, and previews before opening the next
-					profile.
+					Switching accounts clears uploads, selection, previews, and the file shelf before opening
+					the next profile.
 				</p>
 				<label class="mt-2 flex items-center gap-2 text-text-primary">
 					<input type="checkbox" class="accent-accent" bind:checked={confirmActiveTransfers} />

@@ -21,7 +21,7 @@ Account
                                           Sign out
 ~~~
 
-Switch account lists remembered identities by server and username with the current one checked, plus Sign in to another account and Forget. Reauthenticate as needed. Keep this separate from creating a user. Warn about active transfers before leaving. Tear down old requests and subscriptions, clear previews, history, selection, caches and private navigation before rendering another identity. Ignore late responses. On failure show sign-in without any previous files.
+Switch account lists remembered identities by server and username with the current one checked, plus Sign in to another account and Forget. Reauthenticate as needed. Keep this separate from creating a user. Warn about active transfers before leaving. Tear down old requests and subscriptions, clear previews, history, shelf, selection, caches and private navigation before rendering another identity. Ignore late responses. On failure show sign-in without any previous files.
 
 My access lists effective folder rights and their source. Sessions shows this device, last activity and Revoke per other session or paired device. Handle revoked clients immediately. Keep local desktop Connections intact. Scope remote identities to each server.
 
@@ -56,6 +56,7 @@ Label locked rows Managed by YAML or Managed by environment and explain where to
 ## Files and recovery
 
 - Place Shared with me near Favorites. Show sender and rights. Open with normal file actions. In Share, offer People and Link separately. Pick a person, choose rights and confirm. Show current recipients with Change access and Remove access. Revocation removes stale entries and explains lost access on open files.
+- Add to shelf from selection toolbar, context menu and touch overflow. Show Shelf (3) only when occupied. Open a compact tray with source folders, Remove, Clear, Copy to, Move to and Share. Deduplicate by identity and source. Recheck each item at execution, retain failures for retry and explain unsupported combinations.
 - Show Trash per server with original location, deletion date and expiry. Restore to the original path with conflict choices, never silently overwrite. Confirm Delete permanently with count and reason when recovery is unavailable. Server storage → mount → Trash sets byte limit and retention with a preview of affected items. Keep retained content outside ordinary listings, search, indexing and links.
 
 ## Release coverage
@@ -65,6 +66,6 @@ Label locked rows Managed by YAML or Managed by environment and explain where to
 | Web, narrow touch layouts and keyboard | Create, invite, edit, switch, revoke, sign out and return. Check empty, loading, offline, denied and retry states in both themes. |
 | API, persistence and config | Restart with a limited user. Test migration, concurrent invite redemption, configuration conflicts, inherited grants and NAS denial. |
 | Browse, search, links, jobs and paired clients | Test overlapping parent mounts, revocation during queued work, rescan and stale caches. Distinguish missing binds from denied paths. |
-| Remote GPUI on Windows and Linux | Exercise paired account isolation, direct and relay access, transfer and restore. Local OS and independent cloud credentials remain outside server grants. |
+| Remote GPUI on Windows and Linux | Exercise paired account isolation, direct and relay access, transfer, shelf and restore. Local OS and independent cloud credentials remain outside server grants. |
 | Recovery and sharing | Verify expiry, budget, collision, partial failures and inaccessible retained files through every read path. |
 | Operator and user docs | Document configuration, migration, diagnostics, API contracts and recovery limits. |

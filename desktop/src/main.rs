@@ -57,6 +57,7 @@ mod root;
 mod s3;
 mod search;
 mod share_status;
+mod shelf;
 #[cfg_attr(windows, path = "windows/secrets.rs")]
 mod secrets;
 #[cfg(windows)]
