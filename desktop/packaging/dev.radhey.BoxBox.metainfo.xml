@@ -28,6 +28,9 @@
     </screenshot>
   </screenshots>
   <releases>
+    <release version="0.5.0" date="2026-12-20">
+      <url type="details">https://github.com/jR4dh3y/BoxBox/releases/tag/v0.5.0</url>
+    </release>
     <release version="0.4.2" date="2026-12-12">
       <description>
         <p>Move files between your computer and a paired BoxBox server. Folder previews show file icons and subfolders. Linux downloads now include Debian and RPM packages.</p>
