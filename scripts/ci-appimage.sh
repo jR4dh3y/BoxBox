@@ -44,6 +44,10 @@ entries=(*.desktop)
 }
 desktop-file-validate "$id.desktop"
 cmp "$id.desktop" "usr/share/applications/$id.desktop"
+if grep -Fx 'Version=1.5' "$id.desktop"; then
+  echo "Desktop Entry 1.5 is incompatible with AppImageHub" >&2
+  exit 1
+fi
 grep -Fx 'Name=BoxBox' "$id.desktop"
 grep -E '^Categories=.+' "$id.desktop"
 grep -Fx "X-AppImage-Version=$version" "$id.desktop"

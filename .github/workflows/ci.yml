@@ -317,6 +317,16 @@ jobs:
           tar -xzf "dist/release/$package.tar.gz" "$package/boxbox"
           install -Dm755 "$package/boxbox" desktop/target/release/boxbox-gpui
           bash scripts/ci-appimage.sh
+      - name: Rebuild with the v0.5.0 desktop entry
+        run: |
+          fixture=$(mktemp -d)
+          mkdir -p "$fixture/desktop/target/release"
+          cp VERSION "$fixture/"
+          cp -R desktop/packaging "$fixture/desktop/"
+          cp desktop/target/release/boxbox-gpui "$fixture/desktop/target/release/"
+          cp desktop/packaging/fixtures/v0.5.0.desktop.in "$fixture/desktop/packaging/dev.radhey.BoxBox.desktop"
+          cd "$fixture"
+          bash "$GITHUB_WORKSPACE/scripts/ci-appimage.sh"
 
   desktop-windows:
     name: Windows desktop package validation
