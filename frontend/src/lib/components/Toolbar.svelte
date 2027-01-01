@@ -231,7 +231,9 @@
 			<button
 				type="button"
 				class="flex h-7 shrink-0 cursor-pointer items-center gap-1 rounded border border-border-primary bg-surface-secondary px-2 text-xs font-medium text-text-primary hover:bg-surface-elevated"
-				aria-label={`Open file shelf with ${shelfStore.count} items`}
+				aria-label="File shelf"
+				aria-expanded={shelfStore.open}
+				title={shelfStore.open ? 'Hide shelf' : 'Show shelf'}
 				onclick={() => shelfStore.toggle()}
 			>
 				<span>Shelf ({shelfStore.count})</span>

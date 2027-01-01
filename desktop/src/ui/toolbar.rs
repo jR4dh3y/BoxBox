@@ -647,6 +647,7 @@ impl Workspace {
                             div()
                                 .id("toolbar-shelf")
                                 .debug_selector(|| "toolbar-shelf".into())
+                                .tooltip(crate::components::Tooltip::text(if self.shelf_open { "Hide shelf" } else { "Show shelf" }))
                                 .h(px(28.))
                                 .px(px(8.))
                                 .flex()

@@ -10,6 +10,8 @@ use super::{motion, Type};
 use crate::theme::*;
 use crate::ui::icon;
 
+const COMPACT: bool = cfg!(target_os = "linux");
+
 type SelectHandler = Box<dyn Fn(&ClickEvent, &mut Window, &mut App) + 'static>;
 /// Told which submenu the pointer opened, or `None` when it rests on a plain row.
 type SubmenuHandler = Rc<dyn Fn(Option<SharedString>, &mut Window, &mut App) + 'static>;
@@ -115,23 +117,29 @@ impl MenuItem {
                 .flex()
                 .flex_none()
                 .items_center()
-                .gap(px(10.))
-                .rounded(px(7.))
                 .px(px(10.))
-                .py(px(5.))
-                .type_13()
+                .map(|row| if COMPACT {
+                    row.gap(px(8.)).py(px(4.)).type_xs()
+                } else {
+                    row.gap(px(10.)).rounded(px(7.)).py(px(5.)).type_13()
+                })
                 .whitespace_nowrap()
                 .text_color(c(if disabled { TEXT_DISABLED } else { TEXT_PRIMARY }))
                 .when(!disabled, |el| el.cursor_pointer())
         };
         // The hover fill eases in and out (`motion`), behind an open submenu's own background.
         let feedback = |id: ElementId, row: gpui::Stateful<gpui::Div>, disabled: bool| {
-            motion::interact(id, row).fill(c(SURFACE_ELEVATED)).rounded(7.).disabled(disabled).into_any_element()
+            let feedback = motion::interact(id, row).disabled(disabled);
+            if COMPACT {
+                feedback.fill(motion::hover_fill()).into_any_element()
+            } else {
+                feedback.fill(c(SURFACE_ELEVATED)).rounded(7.).into_any_element()
+            }
         };
         // A long name (an app, a template) ends in an ellipsis inside the panel's max width.
         let label = |text: SharedString| div().flex_1().min_w_0().truncate().child(text);
         match self {
-            Self::Separator => div().flex_none().mx(px(8.)).my(px(4.)).h(px(1.)).bg(alpha(WHITE, 0.1)).into_any_element(),
+            Self::Separator => div().flex_none().mx(px(8.)).my(px(4.)).h(px(1.)).bg(if COMPACT { c(BORDER_SECONDARY) } else { alpha(WHITE, 0.1) }).into_any_element(),
             Self::Action { id, label: text, icon: name, shortcut, submenu_link, disabled, on_select } => feedback(id.clone(), row(id, disabled)
                 .child(glyph(name, disabled))
                 .child(label(text))
@@ -151,7 +159,7 @@ impl MenuItem {
                 let element_id = ElementId::Name(id.clone());
                 feedback(element_id.clone(), row(element_id, false)
                     .relative()
-                    .when(open, |el| el.bg(c(SURFACE_ELEVATED)))
+                    .when(open, |el| el.bg(c(if COMPACT { SURFACE_SECONDARY } else { SURFACE_ELEVATED })))
                     .child(glyph(name, false))
                     .child(label(text))
                     .child(icon("chevron-right", 14., c(TEXT_MUTED)))
@@ -225,11 +233,12 @@ impl RenderOnce for ContextMenu {
             .max_w(px(280.))
             .max_h(max_height)
             .overflow_y_scroll()
-            .rounded(px(12.))
             .border_1()
-            .border_color(alpha(WHITE, 0.1))
-            .bg(c(SURFACE_CONTEXT_MENU))
-            .p(px(4.))
+            .map(|panel| if COMPACT {
+                panel.rounded(px(super::ROUNDED_LG)).border_color(c(BORDER_PRIMARY)).bg(c(SURFACE_PRIMARY)).py(px(4.))
+            } else {
+                panel.rounded(px(12.)).border_color(alpha(WHITE, 0.1)).bg(c(SURFACE_CONTEXT_MENU)).p(px(4.))
+            })
             .shadow_xl()
             .children(self.items.into_iter().map(|item| item.render(&on_submenu)));
         // Fades in as it drops a few pixels into place; a menu is rebuilt every

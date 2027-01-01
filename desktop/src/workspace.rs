@@ -1721,6 +1721,7 @@ impl Workspace {
         else if self.settings_open { self.settings_open = false; self.settings_panel.dialog = None; }
         else if self.customize.take().is_some() {}
         else if self.properties.take().is_some() || self.context_menu.take().is_some() || self.drop_menu.take().is_some() {}
+        else if self.shelf_open { self.shelf_open = false; }
         // With nothing selected, Escape leaves the search, as it does in the field.
         else if self.trash_open { self.trash_table.selected.clear(); }
         else if self.pane().selected.is_empty() && self.pane().is_searching() { self.pane_mut().clear_search(); }
