@@ -18,6 +18,7 @@ pub enum ModalSize {
     Lg,
     /// `max-w-2xl`
     Xl,
+    Settings,
 }
 
 enum Title {
@@ -113,13 +114,14 @@ impl RenderOnce for Modal {
             ModalSize::Sm => 340.,
             ModalSize::Md => 448.,
             ModalSize::Xl => 672.,
+            ModalSize::Settings => 960.,
             ModalSize::Lg => 768.,
         };
         let width = max_width.min(f32::from(window.viewport_size().width) - 32.).max(0.);
         // max-h-[90vh] with the mx-4 margin: a short window scrolls the body, so the
         // title bar and the footer's buttons stay in it.
         let max_height = (f32::from(window.viewport_size().height) - 32.).max(0.);
-        let settings = matches!(self.title, Some(Title::Settings(_)));
+        let settings = matches!(self.title, Some(Title::Settings(_))) || matches!(self.size, ModalSize::Settings);
         let close_radius = if settings { ROUNDED_LG } else { ROUNDED };
         let close = div()
             .id("modal-close")
@@ -135,7 +137,7 @@ impl RenderOnce for Modal {
             .child(icon("x", 16., c(TEXT_SECONDARY)))
             .when_some(self.close_selector, |el, selector| el.debug_selector(move || selector.to_string()))
             .when_some(self.on_close, |el, handler| el.on_click(handler));
-        let close = motion::interact("modal-close-feedback", close).fill(c(SURFACE_ELEVATED)).rounded(close_radius);
+        let mut close = self.show_close.then(|| motion::interact("modal-close-feedback", close).fill(c(SURFACE_ELEVATED)).rounded(close_radius));
         // fixed inset-0 flex items-center justify-center bg-black/55
         let backdrop = div()
             .absolute()
@@ -202,7 +204,7 @@ impl RenderOnce for Modal {
                                         .children(self.leading)
                                         .child(title),
                                 )
-                                .when(self.show_close, |header| header.child(close)),
+                                .children(close.take()),
                         )
                     })
                     .child(
@@ -215,6 +217,9 @@ impl RenderOnce for Modal {
                             .when(self.padded, |el| if settings { el.px(px(20.)).pb(px(20.)) } else { el.px(px(16.)).pb(px(bottom)).pt(px(if titled { 8. } else { 16. })) })
                             .children(self.body),
                     )
+                    .when(matches!(self.size, ModalSize::Settings), |panel| {
+                        panel.child(div().absolute().right(px(18.)).top(px(16.)).children(close))
+                    })
                     .when(!self.footer.is_empty(), |el| {
                         // flex justify-end gap-2 border-t border-border-secondary px-4 py-3
                         el.child(

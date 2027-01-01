@@ -62,6 +62,7 @@ impl Workspace {
             .child(div().text_size(px(22.)).font_weight(gpui::FontWeight::SEMIBOLD).text_color(c(TEXT_PRIMARY)).child("BoxBox"))
             .child(div().text_13().text_color(c(TEXT_SECONDARY)).child(format!("Desktop {}", version_label(env!("BOXBOX_VERSION")))));
         let facts = div()
+            .flex_none()
             .w_full()
             .rounded(px(8.))
             .border_1()
@@ -89,6 +90,7 @@ impl Workspace {
         // The project's links sit at the foot of the page.
         div()
             .size_full()
+            .min_h(px(398.))
             .flex()
             .justify_center()
             .py(px(12.))

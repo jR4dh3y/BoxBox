@@ -652,7 +652,7 @@ impl Workspace {
                 cx.subscribe_in(&rename_field, window, |this, _, event, window, cx| this.on_rename_field(event, window, cx)),
                 cx.on_blur(&rename_focus, window, |this, window, cx| this.on_rename_blur(window, cx)),
                 cx.subscribe_in(&location_field, window, |this, _, event, window, cx| this.on_location_field(event, window, cx)),
-                cx.subscribe_in(&accent_field, window, |this, _, event, _, cx| this.on_accent_field(event, cx)),
+                cx.subscribe_in(&accent_field, window, |this, _, event, window, cx| this.on_accent_field(event, window, cx)),
                 // Selected text lasts until the next key, except the Ctrl+C that copies it.
                 cx.observe_keystrokes(|this, event, _, cx| {
                     let copies = |action: &Box<dyn gpui::Action>| action.as_any().is::<CopySelected>() || action.as_any().is::<CopyText>();
@@ -1772,6 +1772,7 @@ impl Workspace {
     ) {
         self.settings_open = true;
         self.settings_section = SettingsSection::General;
+        self.settings_panel.general_group = Default::default();
         #[cfg(target_os = "linux")]
         {
             self.settings_panel.picker = crate::chooser::routing::enabled();
@@ -1838,6 +1839,11 @@ impl Render for Workspace {
         self.sync_search_fields(window, cx);
         if let Some(field) = self.pending_field_focus.take() {
             gpui::Focusable::focus_handle(self.settings_field(field), cx).focus(window, cx);
+        } else if self.settings_open && self.settings_panel.dialog.is_none()
+            && self.settings_fields.iter().any(|field| field.read(cx).is_focused(window))
+        {
+            // A submitted form can disappear asynchronously while its editor still has focus.
+            self.settings_focus.focus(window, cx);
         }
         if std::mem::take(&mut self.pending_credential_focus) {
             self.focus_credentials(window, cx);

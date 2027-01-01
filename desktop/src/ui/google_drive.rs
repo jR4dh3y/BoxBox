@@ -69,7 +69,6 @@ impl Workspace {
             .flex()
             .flex_col()
             .gap(px(8.))
-            .pt(px(12.))
             .child(
                 div()
                     .flex()

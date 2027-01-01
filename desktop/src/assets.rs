@@ -41,6 +41,7 @@ pub struct Assets;
 impl AssetSource for Assets {
     fn load(&self, path: &str) -> Result<Option<Cow<'static, [u8]>>> {
         let embedded: Option<&[u8]> = match path {
+            "share-plane.png" => Some(include_bytes!("../assets/share-plane.png")),
             "about-cover.png" => Some(include_bytes!("../assets/about-cover.png")),
             "logos/boxbox.png" => Some(include_bytes!("../packaging/icons/64.png")),
             "logos/google-drive.png" => Some(include_bytes!("../assets/logos/google-drive.png")),

@@ -1164,6 +1164,40 @@ fn a_folder_keeps_the_sort_picked_in_it(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn settings_previews_groups_and_accent_follow_saved_preferences(cx: &mut TestAppContext) {
+    let (view, cx, _fixture) = open(cx, &["note.txt"]);
+    cx.simulate_keystrokes("ctrl-,");
+    click(cx, "setting-view-grid");
+    settle(cx);
+    assert_eq!(Preferences::load().default_view, ViewMode::Grid);
+    click(cx, "setting-view-list");
+    click(cx, "general-interaction");
+    let before = view.read_with(cx, |workspace, _| workspace.preferences.hover_details);
+    click(cx, "setting-hover-details");
+    settle(cx);
+    assert_eq!(Preferences::load().hover_details, !before);
+    click(cx, "setting-hover-details");
+    click(cx, "settings-links");
+    assert!(cx.debug_bounds("shares-create").is_none(), "local folders cannot host links");
+    click(cx, "settings-appearance");
+    click(cx, "accent-Mint");
+    click(cx, "accent-color-input");
+    cx.simulate_keystrokes("ctrl-a 1 2 escape");
+    view.read_with(cx, |workspace, _| assert!(!workspace.settings_open));
+    settle(cx);
+    assert_eq!(DesktopSettings::load().custom_accent, Some(0x44cc99));
+    assert_eq!(Preferences::load().default_view, ViewMode::List);
+    cx.simulate_keystrokes("ctrl-,");
+    assert!(cx.debug_bounds("setting-extensions").is_some());
+    click(cx, "settings-appearance");
+    view.read_with(cx, |workspace, cx| assert_eq!(workspace.accent_field.read(cx).text(), "#44cc99"));
+    click(cx, "accent-default");
+    settle(cx);
+    assert_eq!(DesktopSettings::load().custom_accent, None);
+    view.read_with(cx, |workspace, cx| assert!(workspace.accent_field.read(cx).text().is_empty()));
+}
+
+#[gpui::test]
 fn grid_sort_follows_the_per_folder_toggle(cx: &mut TestAppContext) {
     let (view, cx, fixture) = open(cx, &["a.txt", "b.pdf", "c.txt", "d.pdf", "docs/e.txt", "docs/f.pdf"]);
     click(cx, "view-grid");
@@ -1177,6 +1211,7 @@ fn grid_sort_follows_the_per_folder_toggle(cx: &mut TestAppContext) {
     assert_eq!(names(&view, cx), ["docs", "a.txt", "c.txt", "b.pdf", "d.pdf"]);
 
     cx.simulate_keystrokes("ctrl-,");
+    click(cx, "general-folders");
     click(cx, "setting-sort-per-folder");
     click(cx, "close-settings");
     settle(cx);
@@ -1195,6 +1230,7 @@ fn grid_sort_follows_the_per_folder_toggle(cx: &mut TestAppContext) {
     settle(cx);
     assert_eq!(names(&view, cx), ["docs", "b.pdf", "d.pdf", "a.txt", "c.txt"]);
     cx.simulate_keystrokes("ctrl-,");
+    click(cx, "general-folders");
     click(cx, "setting-sort-per-folder");
     click(cx, "close-settings");
     settle(cx);

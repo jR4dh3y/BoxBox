@@ -232,12 +232,9 @@ fn desktop_workflow(cx: &mut TestAppContext) {
             assert!(workspace.pane().share_status("home/dest/renamed.txt").is_none(), "a revoked link must leave the share columns");
         });
         cx.simulate_keystrokes("escape");
+        view.read_with(cx, |workspace, _| assert!(!workspace.settings_open, "Escape must return focus to the folder after revoking"));
     }
     cx.simulate_keystrokes("down delete");
-    // Only a server, which has no Trash, asks: it deletes for good.
-    if !local {
-        click(cx, "confirm-accept");
-    }
     cx.run_until_parked();
     assert!(!fixture.join("dest/renamed.txt").exists());
     if local {
@@ -260,8 +257,7 @@ fn desktop_workflow(cx: &mut TestAppContext) {
     view.read_with(cx, |workspace, _| assert!(workspace.has_wallpaper()));
     assert!(DesktopSettings::load().wallpaper.is_some(), "wallpaper choice must survive restart");
     // Accent: switch the source to Custom, then type a colour into the field.
-    click(cx, "accent-source");
-    click(cx, "accent-source-1");
+    click(cx, "accent-custom");
     click(cx, "accent-color-input");
     cx.simulate_keystrokes("1 2 a b c d");
     view.read_with(cx, |workspace, _| assert_eq!(workspace.accent_hex(), 0x12abcd));
