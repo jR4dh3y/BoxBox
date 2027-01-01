@@ -1,10 +1,8 @@
 //! `FileContextMenu.svelte` (items from `utils/fileContextMenu.ts`).
 
-use gpui::{anchored, div, prelude::*, px, AnyElement, Context, MouseButton, Window};
+use gpui::{anchored, div, prelude::*, AnyElement, Context, MouseButton, Window};
 
-use super::{icon, TextScale};
-use crate::components::{Button, ButtonSize, ButtonVariant, ContextMenu, MenuItem, Tooltip};
-use crate::theme::{c, BORDER_PRIMARY, BORDER_SECONDARY, DANGER, SURFACE_ELEVATED, SURFACE_PRIMARY, SURFACE_SECONDARY, TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY};
+use crate::components::{ContextMenu, MenuItem};
 use crate::workspace::Workspace;
 
 type Action = fn(&mut Workspace, &mut Window, &mut Context<Workspace>);
@@ -151,15 +149,6 @@ impl Workspace {
                     self.menu_item("context-cut", "Cut", "scissors", |this, _, cx| this.context_cut(cx), cx).shortcut("Ctrl+X").disabled(read_only),
                 );
             }
-            if can.download || can.writable {
-                entries.push(self.menu_item(
-                    "context-add-to-shelf",
-                    "Add to shelf",
-                    "package",
-                    |this, _, cx| this.add_context_selection_to_shelf(cx),
-                    cx,
-                ));
-            }
             entries.extend(paste);
             if can.writable || can.download {
                 entries.extend(self.move_to_menu(crate::workspace::operations::PaneTarget(pane.id), items, read_only, cx));
@@ -290,115 +279,6 @@ impl Workspace {
                         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                         .child(panel),
                 ),
-            )
-            .into_any_element()
-    }
-
-    pub(crate) fn render_shelf_tray(&self, cx: &mut Context<Self>) -> AnyElement {
-        let count = self.shelf.len();
-        let disabled = self.trash_open || self.operation_status.is_busy() || !self.takes_copies(self.active_pane);
-        let dest = if self.trash_open { "" } else { &self.pane().path };
-        let items = self.shelf.items().iter().enumerate().map(|(idx, item)| {
-            let provider = item.provider.clone();
-            let path = item.path.clone();
-            let glyph = if item.is_dir { "folder" } else { "file" };
-            div()
-                .flex()
-                .items_center()
-                .gap(px(8.))
-                .px(px(10.))
-                .py(px(6.))
-                .when(idx > 0, |row| row.border_t_1().border_color(c(BORDER_SECONDARY)))
-                .child(icon(glyph, 15., c(TEXT_SECONDARY)))
-                .child(
-                    div()
-                        .id(("shelf-path", idx))
-                        .flex_1()
-                        .min_w_0()
-                        .tooltip(Tooltip::text(path.clone()))
-                        .child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .gap(px(6.))
-                                .text_xs_tw()
-                                .text_color(c(TEXT_MUTED))
-                                .when(item.source_folder != item.path, |row| {
-                                    row.child(div().flex_none().max_w(gpui::relative(0.4)).truncate().child(item.source_folder.clone()))
-                                        .child("/")
-                                })
-                                .child(div().flex_1().min_w_0().truncate().text_color(c(TEXT_PRIMARY)).child(item.name.clone())),
-                        )
-                        .when_some(item.error.clone(), |col, msg| col.child(div().text_xs_tw().text_color(c(DANGER)).child(msg))),
-                )
-                .when(count > 1, |row| {
-                    row.child(
-                        div()
-                            .id(("shelf-remove", idx))
-                            .debug_selector(move || format!("shelf-remove-{idx}"))
-                            .cursor_pointer()
-                            .p(px(4.))
-                            .rounded(px(4.))
-                            .tooltip(Tooltip::text("Remove from shelf"))
-                            .hover(|style| style.bg(c(SURFACE_ELEVATED)))
-                            .on_click(cx.listener(move |this, _, _, cx| this.remove_shelf_item(provider.clone(), path.clone(), cx)))
-                            .child(icon("x", 13., c(TEXT_SECONDARY))),
-                    )
-                })
-        });
-        div()
-            .debug_selector(|| "shelf-tray".into())
-            .w_full()
-            .max_h(px(340.))
-            .flex()
-            .flex_col()
-            .rounded(px(12.))
-            .border_1()
-            .border_color(c(BORDER_PRIMARY))
-            .bg(c(SURFACE_SECONDARY))
-            .shadow_lg()
-            .child(
-                div()
-                    .flex()
-                    .flex_none()
-                    .items_center()
-                    .justify_between()
-                    .px(px(12.))
-                    .py(px(6.))
-                    .child(div().text_13().text_color(c(TEXT_PRIMARY)).child(format!("Shelf ({count})")))
-                    .child(
-                        Button::new("shelf-clear").label(if count > 1 { "Clear all" } else { "Clear" })
-                            .variant(ButtonVariant::Ghost).size(ButtonSize::Sm)
-                            .on_click(cx.listener(|this, _, _, cx| this.clear_shelf(cx))),
-                    ),
-            )
-            .child(div().id("shelf-items").min_h_0().mx(px(8.)).rounded(px(8.)).bg(c(SURFACE_PRIMARY)).overflow_y_scroll().children(items))
-            .child(
-                div()
-                    .flex()
-                    .flex_none()
-                    .items_center()
-                    .gap(px(6.))
-                    .px(px(12.))
-                    .py(px(8.))
-                    .child(
-                        div()
-                            .id("shelf-target")
-                            .debug_selector(|| "shelf-target".into())
-                            .flex_1()
-                            .min_w_0()
-                            .text_xs_tw()
-                            .text_color(c(TEXT_SECONDARY))
-                            .truncate()
-                            .when(!dest.is_empty(), |el| el.tooltip(Tooltip::text(dest.to_owned())))
-                            .child(if dest.is_empty() { "Open a folder".to_string() } else { format!("To {}", dest.rsplit('/').next().unwrap_or(dest)) }),
-                    )
-                    .child(Button::new("shelf-copy-to").label("Copy").icon("copy").size(ButtonSize::Sm).variant(ButtonVariant::Secondary)
-                        .disabled(disabled)
-                        .on_click(cx.listener(|this, _, _, cx| this.execute_shelf(crate::shelf::ShelfTransferMode::Copy, cx))))
-                    .child(Button::new("shelf-move-to").label("Move").icon("folder-input").size(ButtonSize::Sm)
-                        .disabled(disabled || self.read_only(self.active_pane))
-                        .on_click(cx.listener(|this, _, _, cx| this.execute_shelf(crate::shelf::ShelfTransferMode::Move, cx)))),
             )
             .into_any_element()
     }

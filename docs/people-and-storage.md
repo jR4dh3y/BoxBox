@@ -1,6 +1,6 @@
 # People, Folder Grants, Server Storage & Bounded Recovery
 
-BoxBox v0.7 adds per-person folder access, single-use invitations, profile switching, server storage inspection with missing-drive diagnostics, direct sharing (`Shared with me`), a cross-folder File shelf, and bounded per-mount Trash.
+BoxBox v0.7 adds per-person folder access, single-use invitations, profile switching, server storage inspection with missing-drive diagnostics, direct sharing (`Shared with me`), and bounded per-mount Trash.
 
 ## Roles and Owner Migration
 
@@ -57,7 +57,7 @@ BoxBox crops and resizes photos in the browser and stores them with your account
 ## Multi-Account Switching & Sessions
 
 - **Switch account** lists non-secret remembered identities per server, lets you sign in as another account, or **Forget** a remembered entry.
-- If uploads or jobs are running, BoxBox warns before switching. Switching tears down WebSockets, clears browse caches, selection, previews, clipboard, and File shelf, and ignores late responses from the previous identity.
+- If uploads or jobs are running, BoxBox warns before switching. Switching tears down WebSockets, clears browse caches, selection, previews, and clipboard, and ignores late responses from the previous identity.
 - **Devices** lets you pair a desktop and lists active browser sessions (highlighting **This device** with last activity) and paired desktop clients. Revoking another session or paired device takes effect immediately and disconnects its live socket.
 
 ## Server Storage, Atomic Rescan & Missing a Drive?
@@ -83,12 +83,6 @@ Owners open **Settings → Account → Server storage**:
 
 - In the **Share** modal, **People** and **Link** are separated. Use **People** to share a file or folder directly with another BoxBox user, choose **View only** or **Can edit**, and later **Change access** or **Remove access**.
 - Recipients see directly shared items under **Shared with me** in the sidebar with sender and access level. Revoking access immediately blocks subsequent reads/writes and removes stale entries.
-
-## File Shelf
-
-- Add items from the selection toolbar, context menu, or mobile overflow menu (**Add to shelf**).
-- **Shelf (N)** appears in the toolbar only when occupied. Open the tray to inspect source folders, **Remove**, **Clear**, **Copy to**, **Move to**, or **Share**.
-- Items are deduplicated by identity and source path, rechecked at execution time, and failed items stay in the shelf with their error reason for retry. Switching accounts or signing out clears the shelf.
 
 ## Bounded Server Trash & Recovery Limits
 

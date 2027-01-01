@@ -45,6 +45,5 @@ impl Workspace {
             }))
             // Notifications.svelte renders the transfer panel after its toasts.
             .when(!self.jobs.is_empty(), |stack| stack.child(self.render_jobs(cx)))
-            .when(self.shelf_open && !self.shelf.is_empty() && !self.dialog_open(), |stack| stack.child(self.render_shelf_tray(cx)))
     }
 }

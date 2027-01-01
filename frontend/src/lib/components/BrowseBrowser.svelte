@@ -18,7 +18,6 @@
 	import StatusBar from '#lib/components/StatusBar.svelte';
 	import LoadError from '#lib/components/LoadError.svelte';
 	import Notifications from '#lib/components/Notifications.svelte';
-	import { shelfStore } from '#lib/stores/shelf.svelte.js';
 	import { isLocalDesktop } from '#lib/api/desktop.js';
 	import { settingsStore } from '#lib/stores/settings.svelte.js';
 	import { uploadQueue } from '#lib/stores/uploadQueue.svelte.js';
@@ -811,17 +810,6 @@
 				{#if !uploadErrorDismissed}
 					<LoadError label="upload panel" onClose={() => (uploadErrorDismissed = true)} />
 				{/if}
-			{/await}
-		{/if}
-		{#if !overlayOpen && !isLocalDesktop() && shelfStore.open}
-			{#await import('./FileShelfTray.svelte') then { default: FileShelfTray }}
-				<FileShelfTray
-					currentFolder={location.place.kind === 'folder' ? location.path : ''}
-					currentReadOnly={data.isReadOnly}
-					onShareItem={actions?.openShare}
-				/>
-			{:catch}
-				<LoadError label="file shelf" onClose={() => (shelfStore.open = false)} />
 			{/await}
 		{/if}
 	</Notifications>{/if}

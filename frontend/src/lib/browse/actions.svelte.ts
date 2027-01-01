@@ -24,8 +24,6 @@ import { jobsStore } from '#lib/stores/jobs.svelte.js';
 import { clipboardStore } from '#lib/stores/clipboard.svelte.js';
 import { settingsStore } from '#lib/stores/settings.svelte.js';
 import { toastStore } from '#lib/stores/toast.svelte.js';
-import { shelfStore } from '#lib/stores/shelf.svelte.js';
-import { accountStore } from '#lib/stores/account.svelte.js';
 import { canPreview, getFileTypeDescription } from '#lib/utils/fileTypes.js';
 import type { BrowseData } from './data.svelte';
 import type { BrowseLocation } from './location.svelte';
@@ -414,9 +412,6 @@ export function useBrowseActions(
 			permanentDeleteDialog = { open: false, items: [], reasons: [] };
 		},
 		confirmPermanentDelete,
-		openShare(file: FileInfo) {
-			shareItem = file;
-		},
 		get propertiesItems() {
 			return propertiesItems;
 		},
@@ -575,17 +570,6 @@ export function useBrowseActions(
 				case 'cut':
 					await publishClipboard(items, 'cut');
 					break;
-				case 'add-to-shelf': {
-					const added = shelfStore.add(items, accountStore.me?.username || 'current');
-					if (added > 0) {
-						toastStore.info(
-							`Added ${added} item${added === 1 ? '' : 's'} to Shelf (${shelfStore.count}).`
-						);
-					} else if (items.length > 0) {
-						toastStore.info('Selected items are already on the Shelf.');
-					}
-					break;
-				}
 				case 'paste':
 					await pasteController.paste();
 					break;

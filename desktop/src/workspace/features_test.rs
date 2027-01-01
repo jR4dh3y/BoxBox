@@ -919,51 +919,6 @@ pub(super) fn menu_on(cx: &mut VisualTestContext, row: &'static str) {
 }
 
 #[gpui::test]
-fn the_shelf_opens_below_its_notice_and_clears_without_removing_files(cx: &mut TestAppContext) {
-    let (view, cx, _fixture) = open(cx, &["notes.txt"]);
-    menu_on(cx, "row-0-0");
-    assert_eq!(cx.debug_bounds("context-add-to-shelf").unwrap().size.height, gpui::px(24.));
-    click(cx, "context-add-to-shelf");
-    click(cx, "toolbar-shelf");
-    let tray = cx.debug_bounds("shelf-tray").unwrap();
-    let notice = cx.debug_bounds("toast-message").unwrap();
-    assert!(notice.bottom() <= tray.top());
-    let target = cx.debug_bounds("shelf-target").unwrap();
-    for action in ["shelf-copy-to", "shelf-move-to"] {
-        let button = cx.debug_bounds(action).unwrap();
-        assert!(button.top() <= target.center().y && target.center().y <= button.bottom());
-        assert!(button.right() <= tray.right());
-    }
-    assert!(cx.debug_bounds("shelf-remove-0").is_none());
-    cx.simulate_keystrokes("escape");
-    assert!(cx.debug_bounds("shelf-tray").is_none());
-    view.read_with(cx, |workspace, _| assert_eq!(workspace.shelf.len(), 1));
-    click(cx, "toolbar-shelf");
-    click(cx, "shelf-clear");
-    assert!(cx.debug_bounds("shelf-tray").is_none());
-    view.read_with(cx, |workspace, _| assert!(workspace.shelf.is_empty()));
-    assert_eq!(names(&view, cx), ["notes.txt"]);
-}
-
-#[gpui::test]
-fn removing_one_shelf_item_keeps_the_other_available(cx: &mut TestAppContext) {
-    let (view, cx, _fixture) = open(cx, &["a.txt", "b.txt"]);
-    click(cx, "row-0-0");
-    cx.simulate_keystrokes("shift-down");
-    menu_on(cx, "row-0-1");
-    click(cx, "context-add-to-shelf");
-    click(cx, "toolbar-shelf");
-    click(cx, "shelf-remove-0");
-    assert!(cx.debug_bounds("shelf-remove-0").is_none());
-    view.read_with(cx, |workspace, _| assert_eq!(workspace.shelf.len(), 1));
-    click(cx, "toolbar-shelf");
-    assert!(cx.debug_bounds("shelf-tray").is_none());
-    click(cx, "toolbar-shelf");
-    click(cx, "shelf-clear");
-    assert_eq!(names(&view, cx), ["a.txt", "b.txt"]);
-}
-
-#[gpui::test]
 fn item_menus_link_compress_open_tabs_and_send(cx: &mut TestAppContext) {
     let (view, cx, fixture) = open(cx, &["Desktop/", "a/", "b/", "b/inner.txt", "x.txt", "y.txt"]);
     view.update(cx, |workspace, cx| workspace.navigate("home".into(), cx));
@@ -975,6 +930,7 @@ fn item_menus_link_compress_open_tabs_and_send(cx: &mut TestAppContext) {
     click(cx, "row-0-0");
     cx.simulate_keystrokes("shift-down");
     menu_on(cx, "row-0-1");
+    assert_eq!(cx.debug_bounds("context-new-tab").unwrap().size.height, gpui::px(24.));
     click(cx, "context-new-tab");
     view.read_with(cx, |workspace, _| {
         assert_eq!(workspace.tabs.len(), 3);
