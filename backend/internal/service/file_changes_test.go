@@ -11,6 +11,7 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/jR4dh3y/BoxBox/backend/internal/catalog"
 	"github.com/jR4dh3y/BoxBox/backend/internal/config"
 	"github.com/jR4dh3y/BoxBox/backend/internal/model"
 	"github.com/jR4dh3y/BoxBox/backend/internal/pkg/authcontext"
@@ -28,7 +29,12 @@ func (h *heardChanges) Changed(paths ...string) {
 	h.changed = append(h.changed, paths...)
 }
 func (h *heardChanges) Moved(from, to string) { h.Changed(from, to) }
-func (h *heardChanges) Listed(string)         {}
+func (h *heardChanges) MovedBatch(moves []catalog.PathMove) {
+	for _, m := range moves {
+		h.Changed(m.From, m.To)
+	}
+}
+func (h *heardChanges) Listed(string) {}
 
 func (h *heardChanges) heard(p string) bool {
 	h.mu.Lock()

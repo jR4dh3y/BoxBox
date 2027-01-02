@@ -3,7 +3,7 @@
 
 use gpui::{div, prelude::*, px, rgb, App, ElementId, MouseButton, MouseDownEvent, SharedString, Window};
 
-use super::{Type, ROUNDED};
+use super::{Type, ROUNDED_LG};
 use crate::theme::*;
 use crate::ui::icon;
 
@@ -43,19 +43,15 @@ impl Select {
 
 impl RenderOnce for Select {
     fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
-        // h-8 w-full rounded border bg-surface-primary pr-8 pl-3 (pl-8 with a swatch)
-        // text-[13px] leading-none; chevron 14px at right-2; swatch h-3 w-3 at left-3
         div()
             .id(self.id)
             .relative()
-            .h(px(32.))
+            .h(px(36.))
             .w_full()
             .flex()
             .items_center()
-            .rounded(px(ROUNDED))
-            .border_1()
-            .border_color(c(BORDER_PRIMARY))
-            .bg(c(SURFACE_PRIMARY))
+            .rounded(px(ROUNDED_LG))
+            .bg(c(SURFACE_ELEVATED))
             .pl(px(if self.swatch.is_some() { 32. } else { 12. }))
             .pr(px(32.))
             .type_13()
@@ -68,7 +64,7 @@ impl RenderOnce for Select {
                 el.child(div().absolute().left(px(11.)).size(px(12.)).rounded_full().bg(rgb(swatch)))
             })
             .child(self.label)
-            .child(div().absolute().right(px(7.)).flex().items_center().h_full().child(icon("chevron-down", 14., c(TEXT_MUTED))))
+            .child(div().absolute().right(px(7.)).flex().items_center().h_full().child(icon("chevron-down", 16., c(TEXT_SECONDARY))))
             .when_some(self.on_press.filter(|_| !self.disabled), |el, handler| el.on_mouse_down(MouseButton::Left, handler))
     }
 }

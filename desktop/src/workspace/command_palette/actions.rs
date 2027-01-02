@@ -10,7 +10,7 @@ use crate::api::ProviderId;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Command {
-    QuickLook, Reveal, Copy, Cut, Rename, Shelf, Compress, Download, Share, Properties, Delete,
+    QuickLook, Reveal, Copy, Cut, Rename, Compress, Download, Share, Properties, Delete,
     Paste, NewFolder, NewFile, Pin, Gallery, Library, Trash, Settings, Connections, AddLocation, Shortcuts, Split, List, Grid,
 }
 
@@ -22,7 +22,6 @@ const COMMANDS: &[(Command, &str, &str, &str)] = &[
     (Copy, "Copy", "copy", "Ctrl+C"),
     (Cut, "Cut", "scissors", "Ctrl+X"),
     (Rename, "Rename", "pencil", "F2"),
-    (Shelf, "Add to shelf", "inbox", ""),
     (Compress, "Compress to ZIP", "file-archive", ""),
     (Download, "Download", "download", "Ctrl+D"),
     (Share, "Share", "share-2", ""),
@@ -123,7 +122,7 @@ impl Command {
                 items.iter().any(|item| item.path.rsplit_once('/').map(|(folder, _)| folder) != Some(parent))
                     .then(|| format!("In {}", workspace.palette_path(parent)))
             }
-            Copy | Cut | Shelf | Download => None,
+            Copy | Cut | Download => None,
             _ => return None,
         };
         let moving = self == Paste && palette.clipboard.as_ref().is_some_and(|files| files.mode == ClipboardMode::Cut);
@@ -217,7 +216,6 @@ impl Workspace {
             Copy => self.copy_selected(&CopySelected, window, cx),
             Cut => self.cut_selected(&CutSelected, window, cx),
             Rename => self.rename_selected(&RenameSelected, window, cx),
-            Shelf => self.add_selection_to_shelf(target, &self.pane().selected_items(), cx),
             Compress => self.compress(target, self.pane().selected_items(), cx),
             Download => self.download_selected(&DownloadSelected, window, cx),
             Share => if let Some(item) = self.pane().selected_items().first() {

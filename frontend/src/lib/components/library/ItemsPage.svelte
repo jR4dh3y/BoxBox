@@ -43,7 +43,8 @@
 		selection,
 		files,
 		location,
-		renameEditor
+		renameEditor,
+		onVisibleItems
 	}: {
 		source: ItemsSource;
 		data: BrowseData;
@@ -51,6 +52,7 @@
 		files: ReturnType<typeof useFileActions>;
 		location: BrowseLocation;
 		renameEditor: RenameEditor | null;
+		onVisibleItems?: (items: readonly CatalogItem[] | null) => void;
 	} = $props();
 
 	// A collection or smart folder loads its own items; a search's come with the folder's data.
@@ -121,6 +123,19 @@
 	});
 
 	const ordered = $derived(tabItems(tab, items));
+	$effect(() => {
+		const visible = ordered;
+		onVisibleItems?.(visible);
+		return () => onVisibleItems?.(null);
+	});
+	// Drop selections from other tabs so actions and the command palette only target visible items.
+	$effect(() => {
+		void tab;
+		const visible = ordered;
+		untrack(() => {
+			if (selection.paths.size > 0) selection.retain(visible);
+		});
+	});
 	const media = $derived(ordered.filter((item) => isMedia(item.kind)));
 	const rest = $derived(ordered.filter((item) => !isMedia(item.kind)));
 	/** Photos and Videos are all tiles; elsewhere tiles come first, then lines. */
@@ -256,11 +271,12 @@
 
 {#snippet tile(item: CatalogItem, size: number)}
 	{@const selected = selection.paths.has(item.path)}
+	{@const renaming = renameEditor?.path === item.path}
 	<!-- svelte-ignore a11y_click_events_have_key_events -->
 	<div
-		class="relative shrink-0 cursor-default overflow-hidden rounded-[2px] bg-surface-secondary select-none pointer-coarse:[-webkit-touch-callout:none] {strip
-			? ''
-			: 'aspect-square'}"
+		class="relative shrink-0 cursor-default rounded-[2px] bg-surface-secondary select-none pointer-coarse:[-webkit-touch-callout:none] {renaming
+			? 'z-10 overflow-visible'
+			: 'overflow-hidden'} {strip ? '' : 'aspect-square'}"
 		style:width={strip ? `${size}px` : undefined}
 		style:height={strip ? `${size}px` : undefined}
 		role="option"
@@ -277,6 +293,32 @@
 		oncontextmenu={(event) => openMenu(item, event)}
 	>
 		<MediaTile {item} {selected} active={shownActive === item.path} {size} />
+		{#if renaming && renameEditor}
+			<!-- svelte-ignore a11y_no_static_element_interactions -->
+			<div
+				class="absolute inset-x-0.5 bottom-0.5 z-10 rounded bg-surface-primary/95 p-0.5 shadow"
+				onclick={(event) => event.stopPropagation()}
+				ondblclick={(event) => event.stopPropagation()}
+			>
+				{#await import('../InlineNameEditor.svelte') then { default: InlineNameEditor }}
+					<InlineNameEditor
+						value={renameEditor.name}
+						isDir={renameEditor.isDir}
+						problem={renameEditor.problem}
+						align="center"
+						oninput={renameEditor.oninput}
+						oncommit={() => {
+							renameEditor.oncommit();
+							view?.focus({ preventScroll: true });
+						}}
+						oncancel={() => {
+							renameEditor.oncancel();
+							view?.focus({ preventScroll: true });
+						}}
+					/>
+				{/await}
+			</div>
+		{/if}
 	</div>
 {/snippet}
 

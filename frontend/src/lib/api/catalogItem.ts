@@ -5,6 +5,7 @@
 import { parseFile, type FileInfo } from './files';
 import { optionalString, record, string } from './parse';
 import type { PathReference } from './remotePaths';
+import { getExtension, getPreviewType } from '#lib/utils/fileTypes.js';
 
 export const ITEM_KINDS = [
 	'folder',
@@ -57,16 +58,33 @@ export function strings(value: unknown, label: string): string[] {
 	return value.map((entry) => string(entry, label));
 }
 
-export function parseCatalogItem(
-	value: unknown,
-	source: PathReference = LOCAL_SOURCE
-): CatalogItem {
-	const item = record(value, 'item');
-	const parsed: CatalogItem = {
-		...parseFile(item, source),
-		kind: oneOf(ITEM_KINDS, item.kind, 'item kind'),
-		date: string(item.date, 'item date')
-	};
+const ARCHIVE_EXTENSIONS = new Set(['zip', 'rar', '7z', 'tar', 'gz', 'bz2', 'xz', 'tgz', 'zst']);
+
+function guessKind(name: string, isDir: boolean): ItemKind {
+	if (isDir) return 'folder';
+	const ext = getExtension(name);
+	if (ARCHIVE_EXTENSIONS.has(ext)) return 'archive';
+	switch (getPreviewType(name)) {
+		case 'image':
+			return 'image';
+		case 'video':
+			return 'video';
+		case 'audio':
+			return 'audio';
+		case 'pdf':
+			return 'pdf';
+		case 'office':
+			return 'document';
+		case 'code':
+		case 'text':
+		case 'notebook':
+			return 'text';
+		default:
+			return 'other';
+	}
+}
+
+function parseCatalogFields(item: Record<string, unknown>, parsed: CatalogItem): CatalogItem {
 	const takenAt = optionalString(item.takenAt, 'capture time');
 	const width = optionalWhole(item.width, 'width');
 	const height = optionalWhole(item.height, 'height');
@@ -78,6 +96,37 @@ export function parseCatalogItem(
 	if (durationMs) parsed.durationMs = durationMs;
 	if (camera) parsed.camera = camera;
 	return parsed;
+}
+
+export function parseCatalogItem(
+	value: unknown,
+	source: PathReference = LOCAL_SOURCE
+): CatalogItem {
+	const item = record(value, 'item');
+	return parseCatalogFields(item, {
+		...parseFile(item, source),
+		kind: oneOf(ITEM_KINDS, item.kind, 'item kind'),
+		date: string(item.date, 'item date')
+	});
+}
+
+/**
+ * Parses a search result, accepting older servers that return plain `FileInfo`
+ * without catalog fields and filling in name-based defaults.
+ */
+export function parseSearchCatalogItem(
+	value: unknown,
+	source: PathReference = LOCAL_SOURCE
+): CatalogItem {
+	const item = record(value, 'item');
+	const file = parseFile(item, source);
+	const kind =
+		item.kind === undefined || item.kind === null
+			? guessKind(file.name, file.isDir)
+			: oneOf(ITEM_KINDS, item.kind, 'item kind');
+	const date =
+		item.date === undefined || item.date === null ? file.modTime : string(item.date, 'item date');
+	return parseCatalogFields(item, { ...file, kind, date });
 }
 
 /** Whether a listed item carries what the catalog read, as search and library items do. */

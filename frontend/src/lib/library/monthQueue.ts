@@ -49,6 +49,21 @@ export class MonthQueue {
 		else this.failed.set(month, now);
 	}
 
+	/** Milliseconds until the earliest failed visible month is ready to retry, or null. */
+	nextRetryIn(have: (month: string) => MonthHave | undefined, now: number): number | null {
+		let soonest: number | null = null;
+		for (const [month, count] of this.wanted) {
+			if (this.reading.has(month)) continue;
+			const held = have(month);
+			if (held && (held.complete || held.items.length >= count)) continue;
+			const failedAt = this.failed.get(month);
+			if (failedAt === undefined) continue;
+			const wait = Math.max(0, failedAt + this.retryMs - now);
+			if (soonest === null || wait < soonest) soonest = wait;
+		}
+		return soonest;
+	}
+
 	/** Reads in flight belong to what came before; they no longer count. */
 	reset(): void {
 		this.reading.clear();

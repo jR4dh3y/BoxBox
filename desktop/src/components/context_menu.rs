@@ -6,9 +6,11 @@ use std::{rc::Rc, sync::Arc};
 
 use gpui::{anchored, deferred, div, img, point, prelude::*, px, AnchoredPositionMode, AnyElement, App, ClickEvent, ElementId, RenderImage, SharedString, Window};
 
-use super::{motion, Type, ROUNDED_LG};
+use super::{motion, Type};
 use crate::theme::*;
 use crate::ui::icon;
+
+const COMPACT: bool = cfg!(target_os = "linux");
 
 type SelectHandler = Box<dyn Fn(&ClickEvent, &mut Window, &mut App) + 'static>;
 /// Told which submenu the pointer opened, or `None` when it rests on a plain row.
@@ -103,10 +105,8 @@ impl MenuItem {
                 MenuIcon::Image(image) => el.child(img(image).size(px(16.)).when(disabled, |image| image.opacity(0.5))),
             })
         };
-        // 24px rows with 12px text, the density of desktop menus. No w-full: a
-        // percentage of the content-sized panel resolves to the row's own width, so
-        // rows stretch in the column instead and shortcuts line up. `flex_none` keeps
-        // rows whole when the panel scrolls.
+        // Stretch rows to align shortcuts. An explicit percentage resolves against
+        // the row itself in a content-sized panel.
         let row = |id: ElementId, disabled: bool| {
             div()
                 .debug_selector({
@@ -117,23 +117,29 @@ impl MenuItem {
                 .flex()
                 .flex_none()
                 .items_center()
-                .gap(px(8.))
                 .px(px(10.))
-                .py(px(4.))
-                .type_xs()
+                .map(|row| if COMPACT {
+                    row.gap(px(8.)).py(px(4.)).type_xs()
+                } else {
+                    row.gap(px(10.)).rounded(px(7.)).py(px(5.)).type_13()
+                })
                 .whitespace_nowrap()
                 .text_color(c(if disabled { TEXT_DISABLED } else { TEXT_PRIMARY }))
                 .when(!disabled, |el| el.cursor_pointer())
         };
         // The hover fill eases in and out (`motion`), behind an open submenu's own background.
         let feedback = |id: ElementId, row: gpui::Stateful<gpui::Div>, disabled: bool| {
-            motion::interact(id, row).fill(motion::hover_fill()).disabled(disabled).into_any_element()
+            let feedback = motion::interact(id, row).disabled(disabled);
+            if COMPACT {
+                feedback.fill(motion::hover_fill()).into_any_element()
+            } else {
+                feedback.fill(c(SURFACE_ELEVATED)).rounded(7.).into_any_element()
+            }
         };
         // A long name (an app, a template) ends in an ellipsis inside the panel's max width.
         let label = |text: SharedString| div().flex_1().min_w_0().truncate().child(text);
         match self {
-            // mx-2 my-1 h-px bg-border-secondary
-            Self::Separator => div().flex_none().mx(px(8.)).my(px(4.)).h(px(1.)).bg(c(BORDER_SECONDARY)).into_any_element(),
+            Self::Separator => div().flex_none().mx(px(8.)).my(px(4.)).h(px(1.)).bg(if COMPACT { c(BORDER_SECONDARY) } else { alpha(WHITE, 0.1) }).into_any_element(),
             Self::Action { id, label: text, icon: name, shortcut, submenu_link, disabled, on_select } => feedback(id.clone(), row(id, disabled)
                 .child(glyph(name, disabled))
                 .child(label(text))
@@ -153,7 +159,7 @@ impl MenuItem {
                 let element_id = ElementId::Name(id.clone());
                 feedback(element_id.clone(), row(element_id, false)
                     .relative()
-                    .when(open, |el| el.bg(c(SURFACE_SECONDARY)))
+                    .when(open, |el| el.bg(c(if COMPACT { SURFACE_SECONDARY } else { SURFACE_ELEVATED })))
                     .child(glyph(name, false))
                     .child(label(text))
                     .child(icon("chevron-right", 14., c(TEXT_MUTED)))
@@ -219,7 +225,6 @@ impl RenderOnce for ContextMenu {
         // `snap_to_window` moves a menu inside the window but never shrinks it, so a
         // menu taller than the window scrolls instead of losing its last rows.
         let max_height = (window.viewport_size().height - MENU_MARGIN * 2.).max(px(1.));
-        // max-w-70 min-w-45 rounded-lg border border-border-primary bg-surface-context-menu py-1 shadow-xl
         let panel = div()
             .id("menu-panel")
             .flex()
@@ -228,11 +233,12 @@ impl RenderOnce for ContextMenu {
             .max_w(px(280.))
             .max_h(max_height)
             .overflow_y_scroll()
-            .rounded(px(ROUNDED_LG))
             .border_1()
-            .border_color(c(BORDER_PRIMARY))
-            .bg(c(SURFACE_CONTEXT_MENU))
-            .py(px(4.))
+            .map(|panel| if COMPACT {
+                panel.rounded(px(super::ROUNDED_LG)).border_color(c(BORDER_PRIMARY)).bg(c(SURFACE_PRIMARY)).py(px(4.))
+            } else {
+                panel.rounded(px(12.)).border_color(alpha(WHITE, 0.1)).bg(c(SURFACE_CONTEXT_MENU)).p(px(4.))
+            })
             .shadow_xl()
             .children(self.items.into_iter().map(|item| item.render(&on_submenu)));
         // Fades in as it drops a few pixels into place; a menu is rebuilt every

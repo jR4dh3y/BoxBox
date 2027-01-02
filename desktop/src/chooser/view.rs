@@ -23,7 +23,7 @@ use crate::pane::ViewMode;
 use crate::settings_state::{DesktopSettings, ServerConnection};
 use crate::sort::{sort_files, Sort};
 use crate::theme::*;
-use crate::ui::{icon, TextScale};
+use crate::ui::TextScale;
 use crate::workspace::thumbnails::{decode_thumbnail, has_inline_thumbnail, ThumbnailCache, ThumbnailKey};
 use crate::workspace::zoom::{wheel_steps, Zoom};
 use crate::workspace::{IconStyle, Preferences};
@@ -961,18 +961,6 @@ impl Chooser {
     }
 }
 
-fn placeholder(glyph: &'static str, text: String) -> impl IntoElement {
-    div()
-        .flex()
-        .flex_col()
-        .items_center()
-        .gap(px(8.))
-        .py(px(48.))
-        .px(px(24.))
-        .child(icon(glyph, 32., alpha(TEXT_MUTED, 0.5)))
-        .child(div().text_13().text_color(c(TEXT_MUTED)).child(text))
-}
-
 /// Home, the user folders, then the drives, from the same mounts the main window lists.
 fn local_places() -> (Vec<Place>, Vec<Place>) {
     let Ok(api) = Api::local() else { return (vec![Place { label: "Home".into(), icon: "home", path: home() }], Vec::new()) };
@@ -1241,7 +1229,7 @@ impl Chooser {
         let tile_width = metrics.filling(f32::from(window.viewport_size().width) - SIDEBAR).tile_width;
         let rows = self.visible.len().div_ceil(columns);
         div().flex_1().min_h_0().map(|grid| match self.message() {
-            Some((glyph, text)) => grid.child(placeholder(glyph, text)),
+            Some((glyph, text)) => grid.child(crate::components::pane_message(glyph, text).py(px(40.))),
             None => grid.child(
                 uniform_list(
                     "chooser-grid",
@@ -1300,7 +1288,7 @@ impl Chooser {
             });
         let list = crate::components::table_frame(&self.columns, table)
             .child(header)
-            .when_some(message, |list, (glyph, text)| list.child(placeholder(glyph, text)))
+            .when_some(message, |list, (glyph, text)| list.child(crate::components::pane_message(glyph, text).py(px(40.))))
             .when(count > 0, |list| {
                 list.child(
                     uniform_list("chooser-list", count, cx.processor(|this, range: Range<usize>, _window, cx| range.filter_map(|row| this.render_row(row, cx)).collect::<Vec<_>>()))

@@ -192,9 +192,9 @@ impl Query {
         Self { kinds: kinds.to_vec(), scope, ..Self::default() }
     }
 
-    /// Whether `item` answers this query by what is known of it here,
-    /// for this computer's walk.
-    pub fn holds(&self, item: &Item, today: NaiveDate) -> bool {
+    /// Whether `item` answers this query's non-text filters (scope, kinds,
+    /// hidden, extensions and dates), used when search already matched `text`.
+    pub fn holds_filters(&self, item: &Item, today: NaiveDate) -> bool {
         let file = &item.file;
         let below = |scope: &String| file.path.strip_prefix(scope.as_str()).is_some_and(|rest| rest.starts_with('/'));
         (self.scope.is_empty() || self.scope.iter().any(below))
@@ -203,7 +203,13 @@ impl Query {
             && (self.extensions.is_empty() || self.extensions.iter().any(|extension| crate::local::sniff::extension(&file.name) == extension.to_lowercase()))
             && self.date.as_ref().is_none_or(|range| item.date.is_some_and(|date| range.holds(date, today)))
             && self.modified.as_ref().is_none_or(|range| file.mod_time.and_then(local_clock).is_some_and(|date| range.holds(date, today)))
-            && (self.text.trim().is_empty() || crate::search::Query::parse(&self.text).rank(&file.name).is_some())
+    }
+
+    /// Whether `item` answers this query by what is known of it here,
+    /// for this computer's walk.
+    pub fn holds(&self, item: &Item, today: NaiveDate) -> bool {
+        self.holds_filters(item, today)
+            && (self.text.trim().is_empty() || crate::search::Query::parse(&self.text).rank(&item.file.name).is_some())
     }
 }
 

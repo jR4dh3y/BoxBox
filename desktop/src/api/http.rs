@@ -279,7 +279,7 @@ impl RemoteApi {
         let found = searched.found;
         let (by_contents, by_name): (Vec<FileInfo>, Vec<FileInfo>) = searched.items.into_iter().partition(|item| found.by_contents(&item.path));
         let mut items = crate::search::rank_listed(by_name, request);
-        items.extend(by_contents.into_iter().filter(|item| crate::search::visible(item, request)));
+        items.extend(by_contents.into_iter().filter(|item| crate::search::visible(item, request) && request.query.matches_globs(&item.name)));
         Ok((items, found))
     }
 

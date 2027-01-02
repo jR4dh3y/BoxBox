@@ -2,8 +2,9 @@
 
 use gpui::{div, prelude::*, px, AnyElement, App, ClickEvent, ElementId, Rgba, SharedString, Window};
 
-use super::{Type, ROUNDED};
+use super::{Type, ROUNDED_LG};
 use crate::theme::*;
+use crate::ui::icon;
 
 /// A label and its control. Rows in a group take `last` so the final one has no rule.
 #[derive(IntoElement)]
@@ -32,13 +33,13 @@ impl SettingsRow {
 
 impl RenderOnce for SettingsRow {
     fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
-        // flex min-h-10 items-center justify-between gap-x-4 border-b py-1.5 text-[13px]
         div()
             .flex()
-            .min_h(px(40.))
+            .min_h(px(48.))
             .items_center()
             .justify_between()
-            .gap(px(16.))
+            .gap(px(12.))
+            .px(px(6.))
             .when(!self.last, |row| row.border_b_1().border_color(c(BORDER_SECONDARY)))
             .py(px(6.))
             .type_13()
@@ -61,14 +62,15 @@ pub struct SettingsTab {
     id: ElementId,
     label: SharedString,
     active: bool,
-    selection: Rgba,
+    glyph: &'static str,
+    accent: Rgba,
     quiet: bool,
     on_click: Option<ClickHandler>,
 }
 
 impl SettingsTab {
-    pub fn new(id: impl Into<ElementId>, label: impl Into<SharedString>, selection: Rgba) -> Self {
-        Self { id: id.into(), label: label.into(), active: false, selection, quiet: false, on_click: None }
+    pub fn new(id: impl Into<ElementId>, label: impl Into<SharedString>, glyph: &'static str, accent: Rgba) -> Self {
+        Self { id: id.into(), label: label.into(), active: false, glyph, accent, quiet: false, on_click: None }
     }
 
     pub fn active(mut self, active: bool) -> Self {
@@ -92,28 +94,27 @@ impl RenderOnce for SettingsTab {
     fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
         let selector = self.id.to_string();
         let (feedback_id, active) = (self.id.clone(), self.active);
-        // h-8 rounded px-2.5 text-left text-[13px]; active bg-selection text-white
         let tab = div()
             .id(self.id)
             .debug_selector(move || selector)
             .flex()
             .flex_none()
             .items_center()
-            .h(px(32.))
-            .rounded(px(ROUNDED))
+            .h(px(42.))
+            .gap(px(10.))
+            .rounded(px(ROUNDED_LG))
             .px(px(10.))
             .whitespace_nowrap()
             .cursor_pointer()
             .map(|tab| if self.quiet { tab.type_xs() } else { tab.type_13() })
             .map(|tab| match self.active {
-                true => tab.bg(self.selection).text_color(c(WHITE)),
-                false => tab
-                    .text_color(c(TEXT_SECONDARY))
-                    .hover(|style| style.text_color(c(TEXT_PRIMARY))),
+                true => tab.bg(c(SURFACE_ELEVATED)).text_color(c(TEXT_PRIMARY)),
+                false => tab.text_color(c(TEXT_SECONDARY)).hover(|style| style.text_color(c(TEXT_PRIMARY))),
             })
+            .child(icon(self.glyph, 16., if active { self.accent } else { c(TEXT_SECONDARY) }))
             .child(self.label)
             .when_some(self.on_click, |tab, handler| tab.on_click(handler));
-        let feedback = super::motion::interact(feedback_id, tab).rounded(ROUNDED);
+        let feedback = super::motion::interact(feedback_id, tab).rounded(ROUNDED_LG);
         match active {
             true => feedback,
             false => feedback.fill(c(SURFACE_ELEVATED)),

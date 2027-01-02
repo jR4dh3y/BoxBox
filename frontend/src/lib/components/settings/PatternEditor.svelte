@@ -29,7 +29,7 @@
 		aria-label="Shuffle pattern"
 		title="Shuffle pattern"
 		onclick={() => draft.shuffle()}
-		class="grid size-10 shrink-0 cursor-pointer place-items-center rounded-full bg-accent/15 text-accent-icon hover:bg-accent/25 disabled:pointer-events-none disabled:opacity-50 motion-safe:transition-transform motion-safe:active:rotate-45"
+		class="grid size-10 shrink-0 cursor-pointer place-items-center rounded-md bg-accent/15 text-accent-icon hover:bg-accent/25 disabled:pointer-events-none disabled:opacity-50 motion-safe:transition-transform motion-safe:active:rotate-45"
 	>
 		<Dices size={19} />
 	</button>
@@ -57,7 +57,7 @@
 				<span class="text-xs text-text-secondary tabular-nums">{chosen.length} / 6</span>
 				<button
 					type="button"
-					class="grid size-7 cursor-pointer place-items-center rounded-full text-text-secondary hover:bg-white/10 hover:text-text-primary disabled:opacity-30"
+					class="grid size-7 cursor-pointer place-items-center rounded-md text-text-secondary hover:bg-white/10 hover:text-text-primary disabled:opacity-30"
 					aria-label="Clear"
 					title="Clear"
 					disabled={busy || !draft.text}
@@ -102,7 +102,7 @@
 			</div>
 			<div class="mt-3 flex items-center gap-3 text-text-secondary">
 				<button
-					class="grid size-8 cursor-pointer place-items-center rounded-full bg-surface-elevated disabled:opacity-30"
+					class="grid size-8 cursor-pointer place-items-center rounded-md bg-surface-elevated disabled:opacity-30"
 					type="button"
 					aria-label="Smaller emoji"
 					disabled={busy || draft.pattern.size === 1}
@@ -123,7 +123,7 @@
 					class="h-8 min-w-0 flex-1 cursor-pointer appearance-none rounded-full outline-accent focus-visible:outline-2 disabled:pointer-events-none disabled:opacity-50"
 				/>
 				<button
-					class="grid size-8 cursor-pointer place-items-center rounded-full bg-surface-elevated disabled:opacity-30"
+					class="grid size-8 cursor-pointer place-items-center rounded-md bg-surface-elevated disabled:opacity-30"
 					type="button"
 					aria-label="Larger emoji"
 					disabled={busy || draft.pattern.size === 9}
@@ -140,7 +140,7 @@
 				{#each patternColors as color (color)}
 					{@const item = palette[color]}
 					<button
-						class="swatch grid aspect-square w-full max-w-12 cursor-pointer place-items-center rounded-full text-black/80 outline-offset-3 outline-accent disabled:pointer-events-none disabled:opacity-50 aria-pressed:outline-2 motion-safe:transition-transform motion-safe:hover:scale-105"
+						class="swatch grid aspect-square w-full max-w-12 cursor-pointer place-items-center rounded-md text-black/80 outline-offset-3 outline-accent disabled:pointer-events-none disabled:opacity-50 aria-pressed:outline-2 motion-safe:transition-transform motion-safe:hover:scale-105"
 						type="button"
 						disabled={busy}
 						title={item.name}

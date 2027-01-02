@@ -1,6 +1,6 @@
 <script lang="ts">
 	import { rootLabel } from '#lib/browse/rootLabel.js';
-	import { ArrowUpFromLine, Columns2, HardDrive, Plus, Trash2, X } from 'lucide-svelte';
+	import { ArrowUpFromLine, Columns2, HardDrive, Plus, X } from 'lucide-svelte';
 	import BrowseBrowser from '../BrowseBrowser.svelte';
 	import Sidebar from '../Sidebar.svelte';
 	import RemoteCatalog from './RemoteCatalog.svelte';
@@ -28,10 +28,16 @@
 		currentPath={active?.location.path ?? ''}
 		roots={runtime?.data.roots ?? []}
 		onNavigate={(path) => active?.location.navigate(path)}
+		place={active?.location.page === 'trash'
+			? { kind: 'trash' }
+			: { kind: 'folder', path: active?.location.path ?? '' }}
+		onPlace={(page) => {
+			if (page.kind === 'trash') active?.location.openPage('trash');
+		}}
 		open={workspace.sidebarOpen}
 		onClose={workspace.closeSidebar}
 	>
-		{#snippet devices(navItemClass, handleNavigate)}
+		{#snippet devices(navItemClass, handleNavigate, isActive)}
 			{@const drives = volumes.snapshot.value?.volumes ?? []}
 			{#if drives.length > 0}
 				<div class="border-b border-border-secondary py-2">
@@ -41,6 +47,7 @@
 							<button
 								type="button"
 								class={navItemClass}
+								class:sidebar-current={volume.browsePath && isActive(volume.browsePath)}
 								disabled={volumes.busy || (!volume.browsePath && !volume.canMount)}
 								onclick={() =>
 									volume.mounted && volume.browsePath
@@ -62,9 +69,6 @@
 					{/each}
 				</div>
 			{/if}
-			<button type="button" class={navItemClass} onclick={() => active?.location.openPage('trash')}>
-				<Trash2 size={16} />Trash
-			</button>
 		{/snippet}
 	</Sidebar>
 	<div class="flex min-h-0 min-w-0 flex-1 flex-col">
@@ -99,7 +103,7 @@
 					</button>
 					{#if tabs.tabs.length > 1}<button
 							type="button"
-							class="p-1"
+							class="cursor-pointer rounded p-1 text-text-secondary hover:bg-white/10 hover:text-text-primary"
 							aria-label="Close tab"
 							onclick={() => tabs.closeTab(tab.id)}
 						>
@@ -109,7 +113,7 @@
 			{/each}
 			<button
 				type="button"
-				class="p-1 text-text-secondary"
+				class="cursor-pointer rounded p-1 text-text-secondary hover:bg-white/10 hover:text-text-primary aria-pressed:bg-surface-elevated"
 				aria-label="New tab"
 				title="New tab (Ctrl+T)"
 				onclick={() => tabs.newTab()}
@@ -118,7 +122,7 @@
 			</button>
 			<button
 				type="button"
-				class="ml-auto p-1 text-text-secondary"
+				class="ml-auto cursor-pointer rounded p-1 text-text-secondary hover:bg-white/10 hover:text-text-primary aria-pressed:bg-surface-elevated"
 				aria-label="Split pane"
 				aria-pressed={tabs.hasSplit}
 				title="Split pane (F3)"

@@ -77,7 +77,7 @@
 
 <form onsubmit={handleSubmit} class="relative w-full max-w-md">
 	<div class="relative">
-		<div class="pointer-events-none absolute inset-y-0 left-0 flex items-center pl-3">
+		<div class="folder-search-icon">
 			{#if isLoading}
 				<Spinner size="sm" />
 			{:else}
@@ -93,9 +93,7 @@
 			oninput={handleInput}
 			onkeydown={handleKeydown}
 			{disabled}
-			class="block w-full rounded border border-border-primary bg-surface-secondary pr-10 pl-10 text-sm text-text-primary placeholder-text-muted focus:border-border-focus focus:outline-none disabled:cursor-not-allowed disabled:opacity-50 {compact
-				? 'h-7 py-1'
-				: 'py-2'}"
+			class="folder-search {compact ? 'h-7 py-1' : 'py-2'}"
 			aria-label="Search"
 		/>
 
@@ -103,7 +101,7 @@
 			<button
 				type="button"
 				onclick={handleClear}
-				class="absolute inset-y-0 right-0 flex items-center pr-3 text-text-muted hover:text-text-secondary"
+				class="folder-search-clear"
 				aria-label="Clear search"
 			>
 				<X size={16} />

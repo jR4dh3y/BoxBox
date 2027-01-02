@@ -10,6 +10,7 @@
 		/** Content that manages its own spacing and scrolling, like a two-pane layout, sets this false. */
 		padded?: boolean;
 		children: Snippet;
+		heading?: Snippet;
 		headerActions?: Snippet;
 		footer?: Snippet;
 		/** A dialog whose close does something lasting, such as cancel work, sets this false. */
@@ -24,6 +25,7 @@
 		size = 'md',
 		padded = true,
 		children,
+		heading,
 		headerActions,
 		footer,
 		closeOnBackdrop = true,
@@ -89,18 +91,21 @@
 			class="mx-4 flex max-h-[90vh] w-full {widthClass} flex-col overflow-hidden {size ===
 			'settings'
 				? ''
-				: 'rounded-[18px]'} border border-border-primary bg-surface-secondary shadow-2xl motion-safe:animate-pop-in"
+				: 'rounded-xl'} border border-border-primary bg-surface-secondary shadow-2xl motion-safe:animate-pop-in"
 		>
 			{#if title}
-				<div
-					class="flex h-11 shrink-0 items-center justify-between gap-3 border-b border-border-secondary pr-2 pl-4"
-				>
-					<h2 class="min-w-0 truncate text-sm font-medium text-text-primary" {title}>{title}</h2>
+				<div class="flex shrink-0 items-center justify-between gap-3 px-4 pt-3">
+					{#if heading}{@render heading()}{:else}<h2
+							class="min-w-0 truncate text-sm font-medium text-text-primary"
+							{title}
+						>
+							{title}
+						</h2>{/if}
 					<div class="flex shrink-0 items-center gap-2">
 						{@render headerActions?.()}
 						<button
 							type="button"
-							class="grid size-8 cursor-pointer place-items-center rounded-full bg-surface-primary text-text-secondary transition-colors hover:bg-surface-elevated hover:text-text-primary"
+							class="grid size-8 cursor-pointer place-items-center rounded-md text-text-secondary transition-colors hover:bg-surface-elevated hover:text-text-primary"
 							onclick={onclose}
 							aria-label="Close"
 						>
@@ -109,11 +114,17 @@
 					</div>
 				</div>
 			{/if}
-			<div class="min-h-0 flex-1 {padded ? 'overflow-y-auto p-4' : 'overflow-hidden'}">
+			<div
+				class="min-h-0 flex-1 {padded
+					? title
+						? 'overflow-y-auto px-4 pt-2 pb-4'
+						: 'overflow-y-auto p-4'
+					: 'overflow-hidden'}"
+			>
 				{@render children()}
 			</div>
 			{#if footer}
-				<div class="flex justify-end gap-2 border-t border-border-secondary px-4 py-3">
+				<div class="flex shrink-0 flex-wrap justify-end gap-2 px-4 pb-4">
 					{@render footer()}
 				</div>
 			{/if}

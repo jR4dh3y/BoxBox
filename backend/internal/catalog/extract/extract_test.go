@@ -227,3 +227,63 @@ func TestMismatchedExtensions(t *testing.T) {
 		}
 	}
 }
+
+func TestPDFSinglePageGlyphsAndSlidesRespectTextBudget(t *testing.T) {
+	// A single PDF page with far more characters than maxPageGlyphs stops
+	// inside pageText instead of unboundedly growing glyphs.
+	var content strings.Builder
+	content.WriteString("BT /F1 12 Tf 10 10 Td ")
+	chunk := "(" + strings.Repeat("A", 1000) + ") Tj "
+	for range 300 {
+		content.WriteString(chunk)
+	}
+	content.WriteString("ET")
+	objects := []string{
+		"<< /Type /Catalog /Pages 2 0 R >>",
+		"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+		"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 200] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>",
+		fmt.Sprintf("<< /Length %d >>\nstream\n%s\nendstream", content.Len(), content.String()),
+		"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
+	}
+	var pdfBuf bytes.Buffer
+	pdfBuf.WriteString("%PDF-1.4\n")
+	offsets := make([]int, len(objects))
+	for i, o := range objects {
+		offsets[i] = pdfBuf.Len()
+		fmt.Fprintf(&pdfBuf, "%d 0 obj\n%s\nendobj\n", i+1, o)
+	}
+	xref := pdfBuf.Len()
+	fmt.Fprintf(&pdfBuf, "xref\n0 %d\n0000000000 65535 f \n", len(objects)+1)
+	for _, off := range offsets {
+		fmt.Fprintf(&pdfBuf, "%010d 00000 n \n", off)
+	}
+	fmt.Fprintf(&pdfBuf, "trailer\n<< /Size %d /Root 1 0 R >>\nstartxref\n%d\n%%%%EOF\n", len(objects)+1, xref)
+	doc := read(t, "huge.pdf", pdfBuf.Bytes())
+	totalPDF := 0
+	for _, p := range doc.Parts {
+		totalPDF += len(p.Body)
+	}
+	if totalPDF == 0 || totalPDF > maxPageGlyphs {
+		t.Fatalf("PDF extracted %d bytes, want in (0, %d]", totalPDF, maxPageGlyphs)
+	}
+
+	// PowerPoint slides share one cumulative maxFileText budget.
+	var pptxBuf bytes.Buffer
+	zw := zip.NewWriter(&pptxBuf)
+	slideBody := "<p:sld xmlns:p=\"p\" xmlns:a=\"a\"><a:p><a:t>" + strings.Repeat("slideword ", 60_000) + "</a:t></a:p></p:sld>"
+	for i := 1; i <= 6; i++ {
+		w, _ := zw.Create(fmt.Sprintf("ppt/slides/slide%d.xml", i))
+		_, _ = w.Write([]byte(slideBody))
+	}
+	if err := zw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	slides := read(t, "deck.pptx", pptxBuf.Bytes())
+	totalSlides := 0
+	for _, p := range slides.Parts {
+		totalSlides += len(p.Body)
+	}
+	if totalSlides == 0 || totalSlides > maxFileText {
+		t.Fatalf("PPTX extracted %d bytes across slides, want in (0, %d]", totalSlides, maxFileText)
+	}
+}

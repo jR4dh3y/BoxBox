@@ -374,6 +374,7 @@ func (c *CatalogService) AddFolder(ctx context.Context, actor, virtualPath strin
 	indexed := newIndexedFolder(folder)
 	// Settings shows how the folder follows changes before it connects.
 	indexed.watchMode = expectedWatch(fsys, root)
+	c.proc.folderAdded(folder.ID)
 	c.mu.Lock()
 	c.folders[folder.ID] = indexed
 	c.mu.Unlock()
@@ -404,12 +405,21 @@ func (c *CatalogService) UpdateFolder(ctx context.Context, actor string, id int6
 		return ErrCatalogFolderNotFound
 	}
 	if patch.ReadContents != nil {
+		if !*patch.ReadContents {
+			c.proc.invalidate(id)
+		}
 		if err := c.store.SetReadContents(ctx, id, *patch.ReadContents); err != nil {
 			return err
 		}
 		f.setReadContents(*patch.ReadContents)
-		// Contents are read again either way: to fill them in, or to drop them.
+		if err := c.store.ResetFolderDetails(ctx, id, *patch.ReadContents); err != nil {
+			return err
+		}
+		if *patch.ReadContents {
+			c.wakeDetails()
+		}
 		f.requestScan()
+		c.changed()
 	}
 	if patch.Consent != nil {
 		for _, kind := range *patch.Consent {
@@ -421,6 +431,7 @@ func (c *CatalogService) UpdateFolder(ctx context.Context, actor string, id int6
 		if key == "" {
 			return fmt.Errorf("%w: choose who processes data first", ErrCatalogInvalid)
 		}
+		c.proc.invalidate(id)
 		if err := c.store.SetConsent(ctx, id, key, *patch.Consent, actor); err != nil {
 			return err
 		}
@@ -443,6 +454,7 @@ func (c *CatalogService) RemoveFolder(ctx context.Context, actor string, id int6
 		return ErrCatalogFolderNotFound
 	}
 	f.stop()
+	c.proc.folderRemoved(id)
 	if err := c.store.RemoveFolder(ctx, id); err != nil && !errors.Is(err, catalog.ErrNotFound) {
 		return err
 	}
@@ -604,18 +616,27 @@ func (c *CatalogService) ForgetProcessed(ctx context.Context, actor string, id i
 			return ErrCatalogFolderNotFound
 		}
 	}
-	if err := c.store.ForgetProcessed(ctx, id); err != nil {
-		return err
-	}
-	key := c.proc.key()
-	for _, f := range c.folderList() {
-		if (id == 0 || f.ID == id) && key != "" {
-			if err := c.store.SetConsent(ctx, f.ID, key, nil, actor); err != nil {
-				return err
+	// Cancel any active model call immediately, then hold writeMu while
+	// clearing derived data and consent so a late response cannot write back.
+	c.proc.invalidate(id)
+	c.proc.writeMu.Lock()
+	c.proc.invalidate(id)
+	err := c.store.ForgetProcessed(ctx, id)
+	if err == nil {
+		key := c.proc.key()
+		for _, f := range c.folderList() {
+			if (id == 0 || f.ID == id) && key != "" {
+				if err = c.store.SetConsent(ctx, f.ID, key, nil, actor); err != nil {
+					break
+				}
 			}
 		}
 	}
-	if err := c.proc.load(ctx); err != nil {
+	if err == nil {
+		err = c.proc.load(ctx)
+	}
+	c.proc.writeMu.Unlock()
+	if err != nil {
 		return err
 	}
 	c.changed()
@@ -628,6 +649,7 @@ func (c *CatalogService) ForgetProcessed(ctx context.Context, actor string, id i
 type FileChanges interface {
 	Changed(virtualPaths ...string)
 	Moved(from, to string)
+	MovedBatch(moves []catalog.PathMove)
 	// Listed says someone opened a folder, which is read again if it is
 	// checked on a timer.
 	Listed(virtualDir string)
@@ -659,10 +681,36 @@ func (c *CatalogService) Changed(virtualPaths ...string) {
 
 // Moved records a rename or move BoxBox made, so collections follow it.
 func (c *CatalogService) Moved(from, to string) {
-	if err := c.store.MovePaths(context.Background(), from, to); err != nil {
+	c.MovedBatch([]catalog.PathMove{{From: from, To: to}})
+}
+
+// MovedBatch records one or more renames or moves simultaneously against the
+// original collection paths, and suppresses duplicate watcher replays.
+func (c *CatalogService) MovedBatch(moves []catalog.PathMove) {
+	if len(moves) == 0 {
+		return
+	}
+	batch := len(moves) > 1
+	folders := c.folderList()
+	perFolder := map[*indexedFolder][]catalogMove{}
+	changed := make([]string, 0, len(moves)*2)
+	for _, m := range moves {
+		changed = append(changed, m.From, m.To)
+		for _, f := range folders {
+			relFrom, okFrom := f.relOf(m.From)
+			relTo, okTo := f.relOf(m.To)
+			if okFrom && okTo {
+				perFolder[f] = append(perFolder[f], catalogMove{from: relFrom, to: relTo})
+			}
+		}
+	}
+	for f, fmoves := range perFolder {
+		f.suppressMoves(fmoves, batch)
+	}
+	if err := c.store.MovePathsBatch(context.Background(), moves); err != nil {
 		log.Warn().Err(err).Msg("Could not update collections after a move")
 	}
-	c.Changed(from, to)
+	c.Changed(changed...)
 }
 
 func (c *CatalogService) wakeDetails() {

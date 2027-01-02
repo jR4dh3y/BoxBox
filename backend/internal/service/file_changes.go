@@ -4,6 +4,7 @@ import (
 	"context"
 	"path"
 
+	"github.com/jR4dh3y/BoxBox/backend/internal/catalog"
 	"github.com/jR4dh3y/BoxBox/backend/internal/model"
 )
 
@@ -99,10 +100,14 @@ func (n notifyingFiles) SetHidden(ctx context.Context, p string, hidden bool) (*
 
 func (n notifyingFiles) RenameBatch(ctx context.Context, items []BatchRename, apply bool) ([]BatchRenameResult, error) {
 	results, err := n.FileService.RenameBatch(ctx, items, apply)
+	var moves []catalog.PathMove
 	for _, r := range results {
-		if r.Status == RenameDone {
-			n.changes.Moved(r.Path, r.NewPath)
+		if r.Status == RenameDone || (r.Status == RenameFailed && r.NewPath != "" && r.NewPath != r.Path) {
+			moves = append(moves, catalog.PathMove{From: r.Path, To: r.NewPath})
 		}
+	}
+	if len(moves) > 0 {
+		n.changes.MovedBatch(moves)
 	}
 	return results, err
 }

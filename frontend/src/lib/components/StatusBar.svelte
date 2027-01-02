@@ -42,9 +42,7 @@
 	});
 </script>
 
-<footer
-	class="browse-chrome flex items-center justify-between border-t border-border-secondary bg-surface-primary px-3 py-1 text-xs text-text-secondary"
->
+<footer class="browse-chrome browse-status">
 	<span role="status" aria-live="polite" aria-atomic="true">{statusText}</span>
 	<!-- The bar keeps its height where a page has no view to switch. -->
 	<div class="flex h-[26px] items-center pointer-coarse:h-9">

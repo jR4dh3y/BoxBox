@@ -69,7 +69,7 @@ impl LocalFiles {
         let mut found = Answer { coverage: if covered { Coverage::Catalog } else { Coverage::Names }, ..Answer::default() };
         let named: std::collections::HashSet<String> = items.iter().map(|item| item.path.clone()).collect();
         for (item, matched) in self.indexed_words(&mount, &start, request, &words) {
-            if request.cancel.load(Ordering::Relaxed) || named.contains(&item.path) {
+            if request.cancel.load(Ordering::Relaxed) || named.contains(&item.path) || !request.query.matches_globs(&item.name) {
                 continue;
             }
             if !covered {

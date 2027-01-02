@@ -214,7 +214,7 @@ main.welcome-card > section {
 	height: 40px;
 	padding: 0 20px;
 	border: 0;
-	border-radius: 9999px;
+	border-radius: 6px;
 	font:
 		500 14px/1 'Inter',
 		-apple-system,

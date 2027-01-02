@@ -24,7 +24,8 @@
 				['Enter', 'Open selected item'],
 				['Alt + Enter', 'Properties of the selection'],
 				['Ctrl/Cmd + C · X · V', 'Copy · Cut · Paste'],
-				['Ctrl/Cmd + Shift + N', 'New folder'],
+				['Ctrl/Cmd + Shift + N · E', 'New folder · New file'],
+				['Ctrl/Cmd + K in a name prompt', 'Switch file command'],
 				['F2', 'Rename in place'],
 				['Delete', 'Trash locally; delete on a web server'],
 				['Ctrl/Cmd + S', 'Select by pattern, such as *.jpg'],
@@ -58,7 +59,7 @@
 						shortcuts: [
 							['Ctrl/Cmd + Z', 'Undo the last rename or move to Trash'],
 							['Drag · Ctrl + Drag', 'Move · Copy to a folder or pane'],
-							['Ctrl/Cmd + Shift + O', 'Servers']
+							['Ctrl/Cmd + Shift + O', 'Connections']
 						]
 					}
 				]
@@ -67,23 +68,29 @@
 </script>
 
 <Modal open title="Keyboard shortcuts" size="lg" {onclose}>
-	<div class="grid gap-6 text-xs sm:grid-cols-2">
+	<div class="grid items-start gap-3 text-xs md:grid-cols-2">
 		{#each groups as group (group.title)}
-			<table class="w-full border-collapse self-start">
-				<caption class="pb-1.5 text-left text-[13px] font-medium text-text-primary">
-					{group.title}
-				</caption>
-				<tbody>
-					{#each group.shortcuts as [keys, description] (keys)}
-						<tr class="border-t border-border-secondary">
-							<th scope="row" class="py-1.5 pr-3 text-left font-normal whitespace-nowrap">
-								<kbd class="font-sans text-text-primary">{keys}</kbd>
-							</th>
-							<td class="py-1.5 text-text-secondary">{description}</td>
-						</tr>
-					{/each}
-				</tbody>
-			</table>
+			<div class="min-w-0 rounded-xl bg-surface-primary px-3 py-2.5">
+				<table class="w-full border-collapse">
+					<caption class="pb-1.5 text-left text-[13px] font-medium text-text-primary">
+						{group.title}
+					</caption>
+					<tbody>
+						{#each group.shortcuts as [keys, description] (keys)}
+							<tr class="border-t border-border-secondary">
+								<th scope="row" class="w-[46%] py-2 pr-3 text-left font-normal">
+									<kbd
+										class="rounded bg-surface-elevated box-decoration-clone px-1.5 py-0.5 font-sans leading-5 text-text-primary"
+									>
+										{keys}
+									</kbd>
+								</th>
+								<td class="py-1.5 text-text-secondary">{description}</td>
+							</tr>
+						{/each}
+					</tbody>
+				</table>
+			</div>
 		{/each}
 	</div>
 </Modal>

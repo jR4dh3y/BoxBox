@@ -7,9 +7,7 @@
 	let { children }: { children?: Snippet } = $props();
 </script>
 
-<div
-	class="pointer-events-none fixed right-4 bottom-11 z-[100] flex w-[380px] max-w-[calc(100vw-2rem)] flex-col gap-2"
->
+<div class="notice-stack">
 	{#if toastStore.toasts.length > 0}
 		{#await import('./ui/Toast.svelte') then { default: Toast }}
 			<Toast />

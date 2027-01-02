@@ -570,8 +570,12 @@ func (s *jobService) execute(ctx context.Context, job *model.Job) {
 	}
 
 	if s.changes != nil {
-		// A partial copy or move changed files too, so even failed jobs report.
-		s.changes.Changed(append([]string{job.SourcePath, job.DestPath}, job.SourcePaths...)...)
+		if !started.Ask && started.Type == model.JobTypeMove && err == nil {
+			s.changes.Moved(job.SourcePath, job.DestPath)
+		} else {
+			// A partial copy or move changed files too, so even failed jobs report.
+			s.changes.Changed(append([]string{job.SourcePath, job.DestPath}, job.SourcePaths...)...)
+		}
 	}
 	s.updateAndBroadcast(job, func(job *model.Job) bool {
 		// Cancelled, or failed by an unanswered question.

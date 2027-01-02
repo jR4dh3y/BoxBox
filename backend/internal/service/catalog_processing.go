@@ -6,13 +6,13 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"path/filepath"
 	"regexp"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/rs/zerolog/log"
+	"golang.org/x/time/rate"
 
 	"github.com/jR4dh3y/BoxBox/backend/internal/catalog"
 	"github.com/jR4dh3y/BoxBox/backend/internal/catalog/extract"
@@ -28,6 +28,7 @@ type processing struct {
 	c *CatalogService
 
 	mu      sync.Mutex
+	writeMu sync.Mutex
 	loaded  bool
 	cfg     models.Config
 	limit   model.ProcessingLimit
@@ -37,6 +38,16 @@ type processing struct {
 	state   model.ProcessingState
 	consent map[int64][]catalog.DataKind
 	queries map[string]cachedQuery
+	// queryLimits caps how often any one user can trigger outbound query
+	// embeddings, preventing a member from draining a paid model API.
+	queryLimits map[string]*queryRate
+	// globalGen and folderGen advance whenever derived data is forgotten,
+	// consent is revoked or a folder is removed so in-flight responses cannot
+	// write back deleted data.
+	globalGen    uint64
+	folderGen    map[int64]uint64
+	activeFolder int64
+	activeCancel context.CancelFunc
 	// documents and photos are the search model's vectors for a few phrases,
 	// used to tell scans and screenshots from photos without reading every image.
 	documents, photos [][]float32
@@ -50,8 +61,107 @@ type cachedQuery struct {
 	at     time.Time
 }
 
+type queryRate struct {
+	limiter *rate.Limiter
+	last    time.Time
+}
+
 func newProcessing(c *CatalogService) *processing {
-	return &processing{c: c, wakeup: make(chan struct{}, 1), sample: newMediaSampler(), queries: map[string]cachedQuery{}}
+	return &processing{
+		c:           c,
+		wakeup:      make(chan struct{}, 1),
+		sample:      newMediaSampler(),
+		queries:     map[string]cachedQuery{},
+		queryLimits: map[string]*queryRate{},
+		folderGen:   map[int64]uint64{},
+	}
+}
+
+// invalidate cancels any in-flight work for folder (or all folders when 0) and
+// advances its generation so late model responses cannot write back data.
+func (p *processing) invalidate(folder int64) {
+	p.mu.Lock()
+	var cancel context.CancelFunc
+	if folder == 0 {
+		p.globalGen++
+		cancel = p.activeCancel
+	} else {
+		p.folderGen[folder]++
+		if p.activeFolder == folder {
+			cancel = p.activeCancel
+		}
+	}
+	p.mu.Unlock()
+	if cancel != nil {
+		cancel()
+	}
+}
+
+// folderRemoved drops cached consent and invalidates any work for a removed
+// folder so a later folder reusing its SQLite ID never inherits its consent.
+func (p *processing) folderRemoved(id int64) {
+	p.invalidate(id)
+	p.writeMu.Lock()
+	defer p.writeMu.Unlock()
+	p.mu.Lock()
+	delete(p.consent, id)
+	p.folderGen[id]++
+	cancel := context.CancelFunc(nil)
+	if p.activeFolder == id {
+		cancel = p.activeCancel
+	}
+	p.mu.Unlock()
+	if cancel != nil {
+		cancel()
+	}
+}
+
+// folderAdded ensures a newly created folder starts with no cached consent.
+func (p *processing) folderAdded(id int64) {
+	p.mu.Lock()
+	delete(p.consent, id)
+	p.folderGen[id]++
+	p.mu.Unlock()
+}
+
+func (p *processing) generation(folder int64) (uint64, uint64) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.globalGen, p.folderGen[folder]
+}
+
+// stillValid reports whether work started at (gGen, fGen) for folder still has
+// consent for every required kind and was not invalidated by a deletion.
+func (p *processing) stillValid(folder int64, gGen, fGen uint64, required ...catalog.DataKind) bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.client == nil || p.globalGen != gGen || p.folderGen[folder] != fGen {
+		return false
+	}
+	kinds := p.consent[folder]
+	if len(kinds) == 0 {
+		return false
+	}
+	for _, k := range required {
+		if !has(kinds, k) {
+			return false
+		}
+	}
+	return true
+}
+
+func (p *processing) setActive(folder int64, cancel context.CancelFunc) {
+	p.mu.Lock()
+	p.activeFolder = folder
+	p.activeCancel = cancel
+	p.mu.Unlock()
+}
+
+func (p *processing) clearActive() {
+	p.mu.Lock()
+	p.activeFolder = 0
+	p.activeCancel = nil
+	p.mu.Unlock()
 }
 
 // load reads the effective settings: the configuration file and environment
@@ -305,6 +415,9 @@ func (p *processing) run() {
 		waiting, _ := p.c.store.Waiting(ctx)
 		p.setState(model.ProcessingState{Kind: model.ProcessingWorking, Waiting: waiting})
 		if err := p.perform(ctx, client, task, ids[0]); err != nil {
+			if errors.Is(err, errStaleWork) || errors.Is(err, context.Canceled) {
+				continue
+			}
 			if errors.Is(err, models.ErrUnreachable) {
 				p.setState(model.ProcessingState{Kind: model.ProcessingUnreachable, Reason: err.Error()})
 				p.idle(ctx, time.Minute)
@@ -330,13 +443,18 @@ func (p *processing) idle(ctx context.Context, d time.Duration) {
 // source opens a queued file as the account that indexes its folder, and
 // checks that consent still covers it.
 type queuedFile struct {
-	row   catalog.Row
-	kinds []catalog.DataKind
-	file  *os.File
-	info  os.FileInfo
+	row       catalog.Row
+	kinds     []catalog.DataKind
+	file      *os.File
+	info      os.FileInfo
+	globalGen uint64
+	folderGen uint64
 }
 
-var errNoConsent = errors.New("this folder no longer sends this file")
+var (
+	errNoConsent = errors.New("this folder no longer sends this file")
+	errStaleWork = errors.New("processing was cancelled or forgotten while in flight")
+)
 
 func (p *processing) open(ctx context.Context, id int64) (*queuedFile, error) {
 	rows, err := p.c.store.Rows(ctx, []int64{id})
@@ -344,19 +462,17 @@ func (p *processing) open(ctx context.Context, id int64) (*queuedFile, error) {
 		return nil, errNoConsent
 	}
 	row := rows[0]
+	gGen, fGen := p.generation(row.Folder)
 	kinds := p.kinds(row.Folder)
 	f, ok := p.c.folder(row.Folder)
 	if len(kinds) == 0 || !ok || row.Hidden || row.InsideHidden {
 		return nil, errNoConsent
 	}
-	f.mu.Lock()
-	fsys, root := f.fs, f.root
-	f.mu.Unlock()
-	if fsys == nil {
-		return nil, filesystemUnavailable
-	}
-	opened, err := fsys.Open(filepath.Join(root, filepath.FromSlash(row.Rel)))
+	opened, info, err := f.openRow(row)
 	if err != nil {
+		if errors.Is(err, errStaleRow) {
+			return nil, errStaleWork
+		}
 		return nil, err
 	}
 	file, ok := opened.(*os.File)
@@ -364,18 +480,15 @@ func (p *processing) open(ctx context.Context, id int64) (*queuedFile, error) {
 		_ = opened.Close()
 		return nil, ErrThumbnailUnsupported
 	}
-	info, err := file.Stat()
-	if err != nil {
-		_ = file.Close()
-		return nil, err
-	}
-	return &queuedFile{row: row, kinds: kinds, file: file, info: info}, nil
+	return &queuedFile{row: row, kinds: kinds, file: file, info: info, globalGen: gGen, folderGen: fGen}, nil
 }
 
 var filesystemUnavailable = errors.New("the folder is unavailable")
 
 func (p *processing) perform(ctx context.Context, client models.Client, task catalog.Task, id int64) error {
-	q, err := p.open(ctx, id)
+	workCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	q, err := p.open(workCtx, id)
 	if err != nil {
 		if errors.Is(err, errNoConsent) {
 			return nil
@@ -383,10 +496,15 @@ func (p *processing) perform(ctx context.Context, client models.Client, task cat
 		return err
 	}
 	defer q.file.Close()
-	if task == catalog.TaskRead {
-		return p.read(ctx, client, q)
+	p.setActive(q.row.Folder, cancel)
+	defer p.clearActive()
+	if !p.stillValid(q.row.Folder, q.globalGen, q.folderGen) {
+		return errStaleWork
 	}
-	return p.embed(ctx, client, q)
+	if task == catalog.TaskRead {
+		return p.read(workCtx, client, q)
+	}
+	return p.embed(workCtx, client, q)
 }
 
 const (
@@ -507,15 +625,26 @@ func (p *processing) embed(ctx context.Context, client models.Client, q *queuedF
 			kept = append(kept, v)
 		}
 	}
-	if err := p.c.store.SetVectors(ctx, q.row.ID, model, sources, kept); err != nil {
+	p.writeMu.Lock()
+	if ctx.Err() != nil || !p.stillValid(q.row.Folder, q.globalGen, q.folderGen) {
+		p.writeMu.Unlock()
+		return errStaleWork
+	}
+	err := p.c.store.SetVectors(ctx, q.row.ID, model, sources, kept)
+	p.writeMu.Unlock()
+	if err != nil {
 		return err
 	}
 	// A photo that looks like a page gets read for its words.
 	if q.row.Kind == catalog.KindImage && has(q.kinds, catalog.SendScans) {
 		for _, v := range kept {
 			if v.Source == catalog.SourceMedia && p.looksLikeText(ctx, client, v.Values) {
-				_ = p.c.store.Queue(ctx, catalog.TaskRead, []int64{q.row.ID}, p.doneFor(catalog.TaskRead))
-				p.wake()
+				p.writeMu.Lock()
+				if ctx.Err() == nil && p.stillValid(q.row.Folder, q.globalGen, q.folderGen, catalog.SendScans) {
+					_ = p.c.store.Queue(ctx, catalog.TaskRead, []int64{q.row.ID}, p.doneFor(catalog.TaskRead))
+					p.wake()
+				}
+				p.writeMu.Unlock()
 			}
 		}
 	}
@@ -580,11 +709,13 @@ func cosine(a, b []float32) float32 {
 func (p *processing) read(ctx context.Context, client models.Client, q *queuedFile) error {
 	var parts []catalog.Part
 	var source catalog.Source
+	var required catalog.DataKind
 	switch q.row.Kind {
 	case catalog.KindImage:
 		if !has(q.kinds, catalog.SendScans) {
 			return nil
 		}
+		required = catalog.SendScans
 		source = catalog.SourceOCR
 		media, err := p.image(ctx, q, readImageSize)
 		if err != nil {
@@ -602,6 +733,7 @@ func (p *processing) read(ctx context.Context, client models.Client, q *queuedFi
 		if !has(q.kinds, catalog.SendScans) || q.info.Size() > 20<<20 {
 			return nil
 		}
+		required = catalog.SendScans
 		source = catalog.SourceOCR
 		data, err := io.ReadAll(io.NewSectionReader(q.file, 0, q.info.Size()))
 		if err != nil {
@@ -623,6 +755,7 @@ func (p *processing) read(ctx context.Context, client models.Client, q *queuedFi
 		if !has(q.kinds, kind) {
 			return nil
 		}
+		required = kind
 		source = catalog.SourceSpeech
 		demuxer := mediaDemuxer(q.row.Name)
 		length := min(q.row.Duration, maxTranscript)
@@ -652,18 +785,43 @@ func (p *processing) read(ctx context.Context, client models.Client, q *queuedFi
 	default:
 		return nil
 	}
-	if err := p.c.store.AddParts(ctx, q.row.ID, []catalog.Source{source}, parts); err != nil {
-		return err
+	p.writeMu.Lock()
+	if ctx.Err() != nil || !p.stillValid(q.row.Folder, q.globalGen, q.folderGen, required) {
+		p.writeMu.Unlock()
+		return errStaleWork
 	}
-	if len(parts) > 0 {
+	err := p.c.store.AddParts(ctx, q.row.ID, []catalog.Source{source}, parts)
+	if err == nil && len(parts) > 0 {
 		_ = p.c.store.Queue(ctx, catalog.TaskEmbed, []int64{q.row.ID}, "")
 		p.wake()
 	}
-	return nil
+	p.writeMu.Unlock()
+	return err
 }
 
-// embedQuery turns a search into a vector, caching recent searches.
-func (p *processing) embedQuery(ctx context.Context, text string) ([]float32, model.MeaningState) {
+func (p *processing) allowQuery(username string) bool {
+	now := time.Now()
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if len(p.queryLimits) > 256 {
+		for user, entry := range p.queryLimits {
+			if now.Sub(entry.last) > 10*time.Minute {
+				delete(p.queryLimits, user)
+			}
+		}
+	}
+	entry, ok := p.queryLimits[username]
+	if !ok {
+		entry = &queryRate{limiter: rate.NewLimiter(rate.Every(3*time.Second), 5)}
+		p.queryLimits[username] = entry
+	}
+	entry.last = now
+	return entry.limiter.Allow()
+}
+
+// embedQuery turns a search into a vector, caching recent searches and rate
+// limiting uncached outbound embedding requests per user.
+func (p *processing) embedQuery(ctx context.Context, username, text string) ([]float32, model.MeaningState) {
 	p.ensureLoaded()
 	p.mu.Lock()
 	client, paused := p.client, p.paused
@@ -677,6 +835,9 @@ func (p *processing) embedQuery(ctx context.Context, text string) ([]float32, mo
 	}
 	if paused {
 		return nil, model.MeaningOff
+	}
+	if !p.allowQuery(username) {
+		return nil, model.MeaningLimit
 	}
 	if ok, err := p.budget(ctx); err != nil || !ok {
 		return nil, model.MeaningLimit

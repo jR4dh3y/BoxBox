@@ -182,6 +182,24 @@ func (s *Store) VectorCount(ctx context.Context, model string) (forModel, all in
 	return forModel, all, err
 }
 
+// HasVectors reports whether at least one vector of model exists inside areas.
+func (s *Store) HasVectors(ctx context.Context, areas []Area, model string) (bool, error) {
+	if len(areas) == 0 || model == "" {
+		return false, nil
+	}
+	where, args := areaFilter(areas)
+	args = append(args, model)
+	var found int
+	err := s.read(func(db *sql.DB) error {
+		err := db.QueryRowContext(ctx, `SELECT 1 FROM catalog.vectors v JOIN catalog.files f ON f.id = v.file_id WHERE `+where+` AND v.model = ? LIMIT 1`, args...).Scan(&found)
+		if err == sql.ErrNoRows {
+			return nil
+		}
+		return err
+	})
+	return found == 1, err
+}
+
 // Task is queued work for a processor.
 type Task string
 

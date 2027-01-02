@@ -224,7 +224,8 @@ impl Workspace {
             Some(image) => tile.child(img(image).size_full().object_fit(ObjectFit::Cover)),
             None => tile.child(icon(self.glyph_style(&pane.api, &file).glyph, 28., c(TEXT_MUTED))),
         };
-        if pane.found.kind(&file) == Kind::Video {
+        let renaming = self.renaming(target, &file.path);
+        if !renaming && pane.found.kind(&file) == Kind::Video {
             let duration = match &pane.page_data {
                 PageData::Gallery(data) => data.durations.get(&file.path).copied(),
                 _ => pane.found.durations.get(&file.path).copied(),
@@ -244,6 +245,20 @@ impl Workspace {
                     .text_xs_tw()
                     .child(icon("video", 14., gpui::rgb(0xffffff)))
                     .when_some(duration, |tag, ms| tag.child(format!("{}:{:02}", ms / 60000, ms / 1000 % 60))),
+            );
+        }
+        if renaming {
+            tile = tile.child(
+                div()
+                    .absolute()
+                    .left(px(2.))
+                    .right(px(2.))
+                    .bottom(px(2.))
+                    .rounded(px(4.))
+                    .bg(c(SURFACE_PRIMARY))
+                    .p(px(2.))
+                    .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .child(crate::components::rename_box(self.rename_field.clone())),
             );
         }
         let path = file.path;

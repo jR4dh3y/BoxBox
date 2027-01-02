@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"io/fs"
+	"path"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -11,6 +12,7 @@ import (
 	"time"
 
 	"github.com/rs/zerolog/log"
+	"github.com/spf13/afero"
 
 	"github.com/jR4dh3y/BoxBox/backend/internal/catalog"
 	"github.com/jR4dh3y/BoxBox/backend/internal/catalog/extract"
@@ -38,6 +40,10 @@ type indexedFolder struct {
 	moves     []catalogMove
 	movedFrom map[uint32]string
 	full      bool
+	// handledMoves records moves BoxBox already applied to saved collections
+	// so late kernel watcher events do not replay them (especially swaps).
+	handledMoves map[catalogMove]time.Time
+	handledPaths map[string]time.Time
 
 	inotify *watch.Inotify
 	watches map[int]string
@@ -386,11 +392,16 @@ func (f *indexedFolder) apply(ctx context.Context) error {
 		return nil
 	}
 	for _, m := range moves {
+		f.moveWatches(m.from, m.to)
+		dirty = remapPathSet(dirty, m.from, m.to)
+		trees = remapPathSet(trees, m.from, m.to)
 		if err := f.c.store.Move(ctx, f.ID, m.from, m.to); err != nil {
 			return err
 		}
-		if err := f.c.store.MovePaths(ctx, f.virtualOf(m.from), f.virtualOf(m.to)); err != nil {
-			return err
+		if !isTempRenameRel(m.from) && !isTempRenameRel(m.to) && !f.consumeHandledMove(m) {
+			if err := f.c.store.MovePaths(ctx, f.virtualOf(m.from), f.virtualOf(m.to)); err != nil {
+				return err
+			}
 		}
 	}
 	dirs := make([]string, 0, len(dirty))
@@ -557,6 +568,173 @@ func (f *indexedFolder) watch(rel string) {
 	f.mu.Unlock()
 }
 
+// moveWatches updates inotify watch paths for a renamed directory and any
+// watched descendants so future events scan the new subtree.
+func (f *indexedFolder) moveWatches(from, to string) {
+	if from == "" || to == "" || from == to {
+		return
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if len(f.watches) == 0 {
+		return
+	}
+	prefix := from + "/"
+	type remap struct {
+		wd          int
+		oldRel, rel string
+	}
+	var updates []remap
+	for wd, rel := range f.watches {
+		switch {
+		case rel == from:
+			updates = append(updates, remap{wd: wd, oldRel: rel, rel: to})
+		case strings.HasPrefix(rel, prefix):
+			updates = append(updates, remap{wd: wd, oldRel: rel, rel: to + rel[len(from):]})
+		}
+	}
+	for _, u := range updates {
+		if f.watched[u.oldRel] == u.wd {
+			delete(f.watched, u.oldRel)
+		}
+	}
+	for _, u := range updates {
+		f.watches[u.wd] = u.rel
+		f.watched[u.rel] = u.wd
+	}
+}
+
+func remapPathSet(paths map[string]bool, from, to string) map[string]bool {
+	if len(paths) == 0 || from == "" || to == "" || from == to {
+		return paths
+	}
+	prefix := from + "/"
+	out := make(map[string]bool, len(paths))
+	for p := range paths {
+		switch {
+		case p == from:
+			out[to] = true
+		case strings.HasPrefix(p, prefix):
+			out[to+p[len(from):]] = true
+		default:
+			out[p] = true
+		}
+	}
+	return out
+}
+
+func isTempRenameRel(rel string) bool {
+	base := path.Base(rel)
+	return strings.HasPrefix(base, ".boxbox-rename-") ||
+		strings.HasPrefix(base, ".boxbox-incoming-") ||
+		strings.HasPrefix(base, ".boxbox-replacing-")
+}
+
+const handledMoveTTL = 15 * time.Second
+
+func (f *indexedFolder) suppressMoves(moves []catalogMove, batch bool) {
+	now := time.Now()
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.handledMoves == nil {
+		f.handledMoves = map[catalogMove]time.Time{}
+	}
+	for k, at := range f.handledMoves {
+		if now.Sub(at) > handledMoveTTL {
+			delete(f.handledMoves, k)
+		}
+	}
+	for k, at := range f.handledPaths {
+		if now.Sub(at) > handledMoveTTL {
+			delete(f.handledPaths, k)
+		}
+	}
+	for _, m := range moves {
+		f.handledMoves[m] = now
+		if batch {
+			if f.handledPaths == nil {
+				f.handledPaths = map[string]time.Time{}
+			}
+			f.handledPaths[m.from] = now
+			f.handledPaths[m.to] = now
+		}
+	}
+}
+
+func (f *indexedFolder) consumeHandledMove(m catalogMove) bool {
+	now := time.Now()
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if at, ok := f.handledMoves[m]; ok {
+		delete(f.handledMoves, m)
+		if now.Sub(at) <= handledMoveTTL {
+			return true
+		}
+	}
+	if atFrom, ok := f.handledPaths[m.from]; ok && now.Sub(atFrom) <= handledMoveTTL {
+		if atTo, ok := f.handledPaths[m.to]; ok && now.Sub(atTo) <= handledMoveTTL {
+			return true
+		}
+	}
+	return false
+}
+
+var errStaleRow = errors.New("catalog row no longer matches the file on disk")
+
+// openRow resolves and opens a cataloged file with the same mount and folder
+// confinement checks used for file requests, and verifies the opened file
+// still matches the queued row.
+func (f *indexedFolder) openRow(row catalog.Row) (afero.File, fs.FileInfo, error) {
+	f.mu.Lock()
+	fsys, root := f.fs, f.root
+	f.mu.Unlock()
+	if fsys == nil || root == "" {
+		return nil, nil, filesystemUnavailable
+	}
+	resolvedRoot, err := fsys.EvalSymlinks(root)
+	if err != nil {
+		return nil, nil, err
+	}
+	_, resolved, err := newMounts(fsys, f.c.cfg.Mounts).resolve(f.virtualOf(row.Rel), readExisting)
+	if err != nil {
+		return nil, nil, err
+	}
+	expected := filepath.Join(resolvedRoot, filepath.FromSlash(row.Rel))
+	if resolved != expected || !pathWithinRoot(resolvedRoot, resolved) {
+		return nil, nil, ErrPermissionDenied
+	}
+	linfo, err := fsys.Lstat(expected)
+	if err != nil {
+		return nil, nil, err
+	}
+	if linfo.Mode()&fs.ModeSymlink != 0 || !linfo.Mode().IsRegular() {
+		return nil, nil, ErrPermissionDenied
+	}
+	file, err := fsys.Open(resolved)
+	if err != nil {
+		return nil, nil, err
+	}
+	if err := verifyOpenFileWithinRoot(fsys, resolvedRoot, file); err != nil {
+		_ = file.Close()
+		return nil, nil, err
+	}
+	if actual, deleted, ok := openFilePath(file); ok && (deleted || actual != resolved) {
+		_ = file.Close()
+		return nil, nil, ErrPermissionDenied
+	}
+	info, err := file.Stat()
+	if err != nil {
+		_ = file.Close()
+		return nil, nil, err
+	}
+	if !info.Mode().IsRegular() || !sameRowFile(row, info) {
+		_ = file.Close()
+		f.markDirty(catalog.Parent(row.Rel))
+		return nil, nil, errStaleRow
+	}
+	return file, info, nil
+}
+
 // events turns kernel events into folders to read again.
 func (f *indexedFolder) events(events []watch.Event) {
 	f.mu.Lock()
@@ -712,17 +890,16 @@ func (c *CatalogService) readOne(row catalog.Row) {
 	if !ok {
 		return
 	}
-	f.mu.Lock()
-	fsys, root := f.fs, f.root
-	f.mu.Unlock()
 	skip := catalog.Details{State: catalog.DetailsSkipped}
 	if !f.readsContents() || row.Hidden || row.InsideHidden {
 		_, _ = c.store.SetDetails(c.ctx, row.ID, row.Entry, skip, nil)
 		return
 	}
-	file, err := fsys.Open(filepath.Join(root, filepath.FromSlash(row.Rel)))
+	file, _, err := f.openRow(row)
 	if err != nil {
-		_, _ = c.store.SetDetails(c.ctx, row.ID, row.Entry, catalog.Details{State: catalog.DetailsFailed}, nil)
+		if !errors.Is(err, errStaleRow) {
+			_, _ = c.store.SetDetails(c.ctx, row.ID, row.Entry, catalog.Details{State: catalog.DetailsFailed}, nil)
+		}
 		return
 	}
 	defer file.Close()
@@ -731,6 +908,9 @@ func (c *CatalogService) readOne(row catalog.Row) {
 	result, err := extract.Read(ctx, file, row.Size, row.Name)
 	if err != nil {
 		log.Debug().Err(err).Str("file", row.Name).Msg("Could not read a file for the catalog")
+	}
+	if !f.readsContents() {
+		return
 	}
 	stored, err := c.store.SetDetails(c.ctx, row.ID, row.Entry, result.Details, result.Parts)
 	if err != nil || !stored {
@@ -777,10 +957,7 @@ func (c *CatalogService) makeThumbnails() {
 		if !ok {
 			continue
 		}
-		f.mu.Lock()
-		fsys, root := f.fs, f.root
-		f.mu.Unlock()
-		file, err := fsys.Open(filepath.Join(root, filepath.FromSlash(row.Rel)))
+		file, _, err := f.openRow(row)
 		if err != nil {
 			continue
 		}

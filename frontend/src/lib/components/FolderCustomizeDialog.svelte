@@ -193,7 +193,7 @@
 		/>
 
 		<div
-			class="h-[248px] overflow-y-auto rounded border border-border-secondary py-1"
+			class="h-[248px] overflow-y-auto rounded-xl bg-surface-primary py-1"
 			role="listbox"
 			aria-label="Folder icon"
 		>

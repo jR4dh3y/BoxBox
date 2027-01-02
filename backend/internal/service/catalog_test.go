@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"hash/fnv"
 	"image"
 	"image/jpeg"
@@ -437,4 +438,291 @@ func TestProcessingSendsOnlyWhatEachFolderAllowsWithinTheBudget(t *testing.T) {
 	if len(status.Sends) != 0 {
 		t.Fatalf("consent stayed after deleting: %+v", status.Sends)
 	}
+}
+
+func TestCatalogSecurityLifecycleAndMoves(t *testing.T) {
+	ctx := context.Background()
+
+	t.Run("replaced file never returns old private text", func(t *testing.T) {
+		f := newCatalogFixture(t, nil)
+		if _, err := f.catalog.AddFolder(ctx, "mira", "home/Documents", new(true)); err != nil {
+			t.Fatal(err)
+		}
+		f.ready()
+		eventually(t, "initial text indexed", func() bool {
+			return find(f.search("mira", "home/Documents", "kiosk"), "home/Documents/notes.md") != nil
+		})
+		// Pause catalog so the replacement is not rescanned before the search runs.
+		if err := f.catalog.SetPaused(ctx, "mira", true); err != nil {
+			t.Fatal(err)
+		}
+		p := filepath.Join(f.home, "Documents", "notes.md")
+		if err := os.WriteFile(p, []byte("completely different replacement"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		future := time.Now().Add(2 * time.Minute)
+		_ = os.Chtimes(p, future, future)
+		if hit := find(f.search("mira", "home/Documents", "kiosk"), "home/Documents/notes.md"); hit != nil {
+			t.Fatalf("old private text returned after file replacement: %+v", hit)
+		}
+	})
+
+	t.Run("read contents toggle reads skipped files and drops extracted text", func(t *testing.T) {
+		f := newCatalogFixture(t, nil)
+		folder, err := f.catalog.AddFolder(ctx, "mira", "home/Documents", new(false))
+		if err != nil {
+			t.Fatal(err)
+		}
+		f.ready()
+		if find(f.search("mira", "home/Documents", "kiosk"), "home/Documents/notes.md") != nil {
+			t.Fatal("contents were read while ReadContents was off")
+		}
+		if err := f.catalog.UpdateFolder(ctx, "mira", folder.ID, CatalogFolderPatch{ReadContents: new(true)}); err != nil {
+			t.Fatal(err)
+		}
+		eventually(t, "turning ReadContents on indexes skipped files", func() bool {
+			return find(f.search("mira", "home/Documents", "kiosk"), "home/Documents/notes.md") != nil
+		})
+		if err := f.catalog.UpdateFolder(ctx, "mira", folder.ID, CatalogFolderPatch{ReadContents: new(false)}); err != nil {
+			t.Fatal(err)
+		}
+		if find(f.search("mira", "home/Documents", "kiosk"), "home/Documents/notes.md") != nil {
+			t.Fatal("extracted text stayed searchable after turning ReadContents off")
+		}
+	})
+
+	t.Run("removed folder consent is not inherited and symlink reads are confined", func(t *testing.T) {
+		server := &fakeOllama{}
+		ollama := httptest.NewServer(server)
+		defer ollama.Close()
+		f := newCatalogFixture(t, nil)
+		if err := f.catalog.SetProcessing(ctx, "mira", ProcessingInput{Provider: catalog.ProviderOllama, Endpoint: ollama.URL}); err != nil {
+			t.Fatal(err)
+		}
+		docs, err := f.catalog.AddFolder(ctx, "mira", "home/Documents", new(true))
+		if err != nil {
+			t.Fatal(err)
+		}
+		f.ready()
+		text := []catalog.DataKind{catalog.SendText}
+		if err := f.catalog.UpdateFolder(ctx, "mira", docs.ID, CatalogFolderPatch{Consent: &text}); err != nil {
+			t.Fatal(err)
+		}
+		if err := f.catalog.RemoveFolder(ctx, "mira", docs.ID); err != nil {
+			t.Fatal(err)
+		}
+		pics, err := f.catalog.AddFolder(ctx, "mira", "pictures", new(true))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := f.catalog.proc.kinds(pics.ID); len(got) != 0 {
+			t.Fatalf("new folder %d inherited stale consent: %v", pics.ID, got)
+		}
+		f.ready()
+		// Swapping a cataloged file for an outside symlink must fail openRow.
+		outside := filepath.Join(t.TempDir(), "secret.txt")
+		if err := os.WriteFile(outside, []byte("top secret"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		target := filepath.Join(f.home, "Pictures", "Lisbon", "IMG_2041.jpg")
+		folder, _ := f.catalog.folder(pics.ID)
+		row, err := f.catalog.store.Lookup(ctx, pics.ID, "Lisbon/IMG_2041.jpg")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Remove(target); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(outside, target); err != nil {
+			t.Fatal(err)
+		}
+		if file, _, err := folder.openRow(row); err == nil {
+			_ = file.Close()
+			t.Fatal("openRow followed a symlink outside the indexed folder")
+		}
+	})
+
+	t.Run("collections follow batch swap without replaying and watches follow renamed folders", func(t *testing.T) {
+		f := newCatalogFixture(t, nil)
+		for _, name := range []string{"a.txt", "b.txt"} {
+			if err := os.WriteFile(filepath.Join(f.home, "Documents", name), []byte(name), 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}
+		docs, err := f.catalog.AddFolder(ctx, "mira", "home/Documents", new(true))
+		if err != nil {
+			t.Fatal(err)
+		}
+		f.ready()
+		col, err := f.catalog.CreateCollection(ctx, f.fs, "mira", "Swap", []string{"home/Documents/a.txt"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		files := WithFileChanges(NewFileService(f.fs, FileServiceConfig{
+			MountPoints: []model.MountPoint{{Name: "home", Path: f.home}},
+		}), f.catalog)
+		if _, err := files.RenameBatch(ctx, []BatchRename{
+			{Path: "home/Documents/a.txt", Name: "b.txt"},
+			{Path: "home/Documents/b.txt", Name: "a.txt"},
+		}, true); err != nil {
+			t.Fatal(err)
+		}
+		// Let any inotify watcher events flush too, verifying no replay swaps it back.
+		time.Sleep(450 * time.Millisecond)
+		paths, err := f.catalog.store.CollectionPaths(ctx, "mira", col.ID)
+		if err != nil || len(paths) != 1 || paths[0] != "home/Documents/b.txt" {
+			t.Fatalf("collection after swap: %v %v, want [home/Documents/b.txt]", paths, err)
+		}
+
+		// Watch paths update for a renamed directory and its descendants.
+		folder, _ := f.catalog.folder(docs.ID)
+		folder.mu.Lock()
+		folder.watches = map[int]string{10: "sub", 11: "sub/deep", 12: "other"}
+		folder.watched = map[string]int{"sub": 10, "sub/deep": 11, "other": 12}
+		folder.mu.Unlock()
+		folder.moveWatches("sub", "renamed")
+		folder.mu.Lock()
+		gotWatches := map[int]string{10: folder.watches[10], 11: folder.watches[11], 12: folder.watches[12]}
+		gotWatched := map[string]int{"renamed": folder.watched["renamed"], "renamed/deep": folder.watched["renamed/deep"], "other": folder.watched["other"]}
+		_, oldExists := folder.watched["sub"]
+		folder.mu.Unlock()
+		if oldExists || gotWatches[10] != "renamed" || gotWatches[11] != "renamed/deep" || gotWatches[12] != "other" || gotWatched["renamed"] != 10 || gotWatched["renamed/deep"] != 11 {
+			t.Fatalf("watches after dir rename: %v %v old=%v", gotWatches, gotWatched, oldExists)
+		}
+	})
+
+	t.Run("page respects limit when unreadable rows are skipped and per-user query rate limit applies", func(t *testing.T) {
+		server := &fakeOllama{}
+		ollama := httptest.NewServer(server)
+		defer ollama.Close()
+		f := newCatalogFixture(t, nil)
+		for _, name := range []string{"01.txt", "02.txt", "03.txt", "04.txt"} {
+			if err := os.WriteFile(filepath.Join(f.home, "Documents", name), []byte("hello "+name), 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}
+		docs, err := f.catalog.AddFolder(ctx, "mira", "home/Documents", new(true))
+		if err != nil {
+			t.Fatal(err)
+		}
+		f.ready()
+		if os.Geteuid() != 0 {
+			_ = os.Chmod(filepath.Join(f.home, "Documents", "01.txt"), 0)
+			defer os.Chmod(filepath.Join(f.home, "Documents", "01.txt"), 0o644)
+			page, err := f.catalog.Query(ctx, f.fs, "mira", catalog.Query{Scope: []string{"home/Documents"}}, "", 2)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(page.Items) > 2 {
+				t.Fatalf("page returned %d items, exceeds limit 2", len(page.Items))
+			}
+		}
+		if err := f.catalog.SetProcessing(ctx, "mira", ProcessingInput{Provider: catalog.ProviderOllama, Endpoint: ollama.URL}); err != nil {
+			t.Fatal(err)
+		}
+		text := []catalog.DataKind{catalog.SendText}
+		if err := f.catalog.UpdateFolder(ctx, "mira", docs.ID, CatalogFolderPatch{Consent: &text}); err != nil {
+			t.Fatal(err)
+		}
+		eventually(t, "vectors exist", func() bool {
+			n, _, _ := f.catalog.store.VectorCount(ctx, f.catalog.proc.vectorModel())
+			return n > 0
+		})
+		hitLimit := false
+		for i := range 10 {
+			res := f.search("mira", "home/Documents", fmt.Sprintf("distinct query %d", i))
+			if res.Meaning == model.MeaningLimit {
+				hitLimit = true
+				break
+			}
+		}
+		if !hitLimit {
+			t.Fatal("per-user query embedding rate limit did not trigger")
+		}
+	})
+
+	t.Run("move job updates collection paths and forget blocks late processor writes", func(t *testing.T) {
+		f := newCatalogFixture(t, nil)
+		if err := os.WriteFile(filepath.Join(f.home, "Documents", "move-me.txt"), []byte("payload"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.MkdirAll(filepath.Join(f.home, "Archive"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		col, err := f.catalog.CreateCollection(ctx, f.fs, "mira", "Moved", []string{"home/Documents/move-me.txt"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		jobs := NewJobService(f.fs, nil, JobServiceConfig{
+			MountPoints: []model.MountPoint{{Name: "home", Path: f.home}},
+			Changes:     f.catalog,
+		})
+		jobs.Start(ctx)
+		defer jobs.Stop()
+		miraCtx := authcontext.WithUsername(ctx, "mira")
+		job, err := jobs.Create(miraCtx, model.JobParams{
+			Type:       model.JobTypeMove,
+			SourcePath: "home/Documents/move-me.txt",
+			DestPath:   "home/Archive/move-me.txt",
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		eventually(t, "move job finishes", func() bool {
+			current, err := jobs.Get(miraCtx, job.ID)
+			return err == nil && current.State == model.JobStateCompleted
+		})
+		paths, err := f.catalog.store.CollectionPaths(ctx, "mira", col.ID)
+		if err != nil || len(paths) != 1 || paths[0] != "home/Archive/move-me.txt" {
+			t.Fatalf("collection after move job: %v %v, want [home/Archive/move-me.txt]", paths, err)
+		}
+
+		// ForgetProcessed during an in-flight embedding call must cancel it and
+		// prevent late vectors from being written back.
+		entered := make(chan struct{}, 1)
+		release := make(chan struct{})
+		var releaseOnce sync.Once
+		unlock := func() { releaseOnce.Do(func() { close(release) }) }
+		slow := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path == "/api/embed" {
+				select {
+				case entered <- struct{}{}:
+				default:
+				}
+				<-release
+				_ = json.NewEncoder(w).Encode(map[string]any{"embeddings": [][]float32{bagOfWords("kiosk")}, "prompt_eval_count": 5})
+				return
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{"models": []map[string]string{{"name": "embeddinggemma-2:latest"}}})
+		}))
+		defer func() {
+			unlock()
+			slow.Close()
+		}()
+		docs, err := f.catalog.AddFolder(ctx, "mira", "home/Documents", new(true))
+		if err != nil {
+			t.Fatal(err)
+		}
+		f.ready()
+		if err := f.catalog.SetProcessing(ctx, "mira", ProcessingInput{Provider: catalog.ProviderOllama, Endpoint: slow.URL}); err != nil {
+			t.Fatal(err)
+		}
+		text := []catalog.DataKind{catalog.SendText}
+		if err := f.catalog.UpdateFolder(ctx, "mira", docs.ID, CatalogFolderPatch{Consent: &text}); err != nil {
+			t.Fatal(err)
+		}
+		select {
+		case <-entered:
+		case <-time.After(10 * time.Second):
+			t.Fatal("processor never started embedding")
+		}
+		if err := f.catalog.ForgetProcessed(ctx, "mira", docs.ID); err != nil {
+			t.Fatal(err)
+		}
+		unlock()
+		time.Sleep(200 * time.Millisecond)
+		if n, _, _ := f.catalog.store.VectorCount(ctx, f.catalog.proc.vectorModel()); n != 0 {
+			t.Fatalf("late embedding wrote %d vectors after ForgetProcessed", n)
+		}
+	})
 }

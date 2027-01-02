@@ -494,7 +494,7 @@ const (
 	SourceMedia Source = "media"
 )
 
-// SetDetails records what reading the file found, if the file is still the
+	// SetDetails records what reading the file found, if the file is still the
 // version that was read. It replaces the file's parts from sources.
 func (s *Store) SetDetails(ctx context.Context, id int64, read Entry, d Details, parts []Part) (bool, error) {
 	stored := false
@@ -504,8 +504,12 @@ func (s *Store) SetDetails(ctx context.Context, id int64, read Entry, d Details,
 			taken = d.Taken.UnixMilli()
 		}
 		when := whenMillis(read, d)
-		result, err := tx.ExecContext(ctx, `UPDATE catalog.files SET details = ?, mime = ?, taken = ?, width = ?, height = ?, duration_ms = ?, camera = ?, when_ms = ?, month = ?,
-			details_mtime = mtime, details_size = size WHERE id = ? AND mtime = ? AND size = ?`,
+		query := `UPDATE catalog.files SET details = ?, mime = ?, taken = ?, width = ?, height = ?, duration_ms = ?, camera = ?, when_ms = ?, month = ?,
+			details_mtime = mtime, details_size = size WHERE id = ? AND mtime = ? AND size = ?`
+		if d.State != DetailsSkipped {
+			query += ` AND EXISTS (SELECT 1 FROM main.indexed_folders idx WHERE idx.id = folder_id AND idx.read_contents = 1)`
+		}
+		result, err := tx.ExecContext(ctx, query,
 			d.State, d.Mime, taken, d.Width, d.Height, d.Duration.Milliseconds(), d.Camera, when, monthOf(when), id, read.ModTime.UnixNano(), read.Size)
 		if err != nil {
 			return err
@@ -517,6 +521,59 @@ func (s *Store) SetDetails(ctx context.Context, id int64, read Entry, d Details,
 		return replaceParts(ctx, tx, id, []Source{SourceText, SourcePDF, SourceTags}, parts)
 	})
 	return stored, err
+}
+
+// ResetFolderDetails updates existing rows when a folder's ReadContents setting
+// flips: turning it on queues previously skipped or failed files for reading;
+// turning it off drops extracted text, derived data and metadata at once.
+func (s *Store) ResetFolderDetails(ctx context.Context, folder int64, read bool) error {
+	return s.write(ctx, func(tx *sql.Tx) error {
+		if read {
+			_, err := tx.ExecContext(ctx, `UPDATE catalog.files SET details = ? WHERE folder_id = ? AND is_dir = 0 AND details != ?`,
+				DetailsPending, folder, DetailsDone)
+			return err
+		}
+		for _, table := range []string{"catalog.parts", "catalog.vectors", "catalog.tasks"} {
+			if _, err := tx.ExecContext(ctx, `DELETE FROM `+table+` WHERE file_id IN (SELECT id FROM catalog.files WHERE folder_id = ?)`, folder); err != nil {
+				return err
+			}
+		}
+		rows, err := tx.QueryContext(ctx, `SELECT id, mtime FROM catalog.files WHERE folder_id = ? AND is_dir = 0 AND taken IS NOT NULL`, folder)
+		if err != nil {
+			return err
+		}
+		type resetWhen struct {
+			id    int64
+			when  int64
+			month int
+		}
+		var resets []resetWhen
+		for rows.Next() {
+			var id, mtime int64
+			if err := rows.Scan(&id, &mtime); err != nil {
+				_ = rows.Close()
+				return err
+			}
+			when := Floating(time.Unix(0, mtime)).UnixMilli()
+			resets = append(resets, resetWhen{id: id, when: when, month: monthOf(when)})
+		}
+		if err := rows.Close(); err != nil {
+			return err
+		}
+		if err := rows.Err(); err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, `UPDATE catalog.files SET details = ?, mime = '', taken = NULL, width = 0, height = 0, duration_ms = 0, camera = '' WHERE folder_id = ? AND is_dir = 0`,
+			DetailsSkipped, folder); err != nil {
+			return err
+		}
+		for _, r := range resets {
+			if _, err := tx.ExecContext(ctx, `UPDATE catalog.files SET when_ms = ?, month = ? WHERE id = ?`, r.when, r.month, r.id); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
 }
 
 // AddParts replaces the file's parts from the given sources, as reading a

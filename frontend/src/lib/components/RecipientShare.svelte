@@ -1,4 +1,6 @@
 <script lang="ts">
+	import PaneMessage from './ui/PaneMessage.svelte';
+	import ConfirmDialog from '#lib/components/ui/ConfirmDialog.svelte';
 	/** Public recipient page for file and folder share links: path bar on top, file list and preview below. */
 	import { onDestroy, onMount } from 'svelte';
 	import { afterNavigate, beforeNavigate } from '$app/navigation';
@@ -8,6 +10,7 @@
 		ChevronLeft,
 		ChevronRight,
 		Download,
+		FolderOpen,
 		FolderUp,
 		Trash2,
 		Upload
@@ -69,6 +72,7 @@
 	let folderError = $state<string | null>(null);
 	let folderRequestId = 0;
 	let shareRequestId = 0;
+	let pendingDelete = $state<ShareItem | null>(null);
 	let selected = $state<SelectedFile | null>(null);
 	let uploadInput: HTMLInputElement;
 	let folderUploadInput: HTMLInputElement;
@@ -99,12 +103,11 @@
 		return parts.join(' · ');
 	});
 
-	const panelClass =
-		'flex min-h-0 flex-col overflow-hidden rounded-lg border border-border-primary bg-surface-secondary';
+	const panelClass = 'flex min-h-0 flex-col overflow-hidden rounded-xl bg-surface-secondary';
 	const crumbClass =
 		'min-w-0 shrink cursor-pointer truncate border-none bg-transparent p-0 text-[13px] text-text-secondary hover:text-text-primary';
 	const iconButtonClass =
-		'flex h-7 w-7 shrink-0 cursor-pointer items-center justify-center rounded border-none bg-transparent text-text-secondary transition-colors duration-100 hover:bg-surface-elevated hover:text-text-primary disabled:cursor-not-allowed disabled:opacity-50';
+		'flex size-8 shrink-0 cursor-pointer items-center justify-center rounded-md border-none bg-transparent text-text-secondary transition-colors duration-100 hover:bg-surface-elevated hover:text-text-primary disabled:cursor-not-allowed disabled:opacity-50';
 
 	onMount(() => void loadShare(initialInfo));
 	afterNavigate(({ from, to, shallow, type }) => {
@@ -117,6 +120,7 @@
 		if (shallow && type === 'goto') return;
 
 		if (to?.params?.token !== token) {
+			pendingDelete = null;
 			uploadController?.abort();
 			uploadController = undefined;
 			uploadingName = null;
@@ -206,6 +210,7 @@
 	}
 
 	function handleKeydown(event: KeyboardEvent) {
+		if (pendingDelete) return;
 		if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return;
 		const target = event.target;
 		if (
@@ -228,7 +233,7 @@
 	}
 
 	async function handleDeleteItem(item: ShareItem) {
-		if (!window.confirm(`Delete ${item.name} from this shared folder?`)) return;
+		pendingDelete = null;
 		try {
 			await deleteShareItem(token, item.path);
 			if (selected?.path === item.path) selected = null;
@@ -342,6 +347,16 @@
 	onchange={handleUploadChange}
 />
 
+{#if pendingDelete}
+	{@const item = pendingDelete}
+	<ConfirmDialog
+		question={`Delete “${item.name}” from this shared folder?`}
+		action="Delete"
+		oncancel={() => (pendingDelete = null)}
+		onconfirm={() => void handleDeleteItem(item)}
+	/>
+{/if}
+
 <!-- Without an owner wallpaper the page is plain; with one, it shows between the panels. -->
 <div
 	class="flex h-dvh flex-col gap-3 p-3 text-text-primary {shareWallpaperStore.current
@@ -349,11 +364,11 @@
 		: 'bg-surface-primary'}"
 >
 	<header
-		class="flex shrink-0 items-center gap-2 rounded-lg border border-border-primary bg-surface-primary px-3 py-1.5"
+		class="flex shrink-0 flex-wrap items-center gap-2 rounded-xl bg-surface-secondary px-3 py-2"
 	>
 		<img src="/logo-boxbox-3d.svg" alt="BoxBox" class="mr-1 h-8 w-auto shrink-0" />
 		<nav
-			class="flex min-w-0 flex-1 items-center gap-1.5 rounded border border-border-primary bg-surface-secondary px-2 py-1 text-[13px] whitespace-nowrap"
+			class="flex min-w-0 flex-1 items-center gap-1.5 rounded-md bg-surface-primary px-2 py-1 text-[13px] whitespace-nowrap max-sm:basis-[calc(100%-5rem)]"
 			aria-label="Path"
 		>
 			{#if info}
@@ -474,16 +489,15 @@
 				>
 					<div class="min-h-0 flex-1 overflow-auto py-1">
 						{#if folderError}
-							<div class="flex flex-col items-center gap-2 px-3 py-8 text-center">
-								<p class="m-0 text-[13px] text-danger">{folderError}</p>
+							<PaneMessage error message={folderError}>
 								<Button variant="secondary" size="sm" onclick={() => void loadFolder(folderPath)}>
 									Retry
 								</Button>
-							</div>
+							</PaneMessage>
 						{:else if folderLoading && folderItems.length === 0}
 							<div class="flex justify-center py-8"><Spinner /></div>
 						{:else if folderItems.length === 0}
-							<p class="m-0 px-3 py-8 text-center text-[13px] text-text-muted">Empty folder</p>
+							<PaneMessage icon={FolderOpen} message="This folder is empty" />
 						{:else}
 							{#each folderItems as item (item.path)}
 								{@const ItemIcon = getFileIcon(item.name, item.isDir)}
@@ -523,10 +537,10 @@
 									{#if info.permissions.delete}
 										<button
 											type="button"
-											class="mr-1 hidden h-7 w-7 shrink-0 cursor-pointer items-center justify-center rounded border-none bg-transparent text-text-secondary group-hover:flex hover:bg-danger/15 hover:text-danger"
+											class="mr-1 flex size-8 shrink-0 cursor-pointer items-center justify-center rounded border-none bg-transparent text-text-secondary opacity-0 group-hover:opacity-100 hover:bg-danger/15 hover:text-danger focus-visible:opacity-100 pointer-coarse:opacity-100"
 											title="Delete {item.name}"
 											aria-label="Delete {item.name}"
-											onclick={() => void handleDeleteItem(item)}
+											onclick={() => (pendingDelete = item)}
 										>
 											<Trash2 size={15} />
 										</button>

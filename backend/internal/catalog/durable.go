@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 )
 
@@ -586,18 +587,103 @@ func (s *Store) CollectionPaths(ctx context.Context, owner, id string) ([]string
 	return paths, err
 }
 
+// PathMove is one virtual path rename or move to apply to saved collections.
+type PathMove struct {
+	From string
+	To   string
+}
+
 // MovePaths updates collection items after a rename or move from one virtual
 // path to another, for the item itself and anything below it.
 func (s *Store) MovePaths(ctx context.Context, from, to string) error {
-	return s.write(ctx, func(tx *sql.Tx) error {
-		if _, err := tx.ExecContext(ctx, `UPDATE OR IGNORE main.collection_items SET path = ? WHERE path = ?`, to, from); err != nil {
-			return err
+	return s.MovePathsBatch(ctx, []PathMove{{From: from, To: to}})
+}
+
+// MovePathsBatch applies a set of virtual path moves simultaneously against the
+// original collection paths, so swaps and shifted names follow each file once.
+func (s *Store) MovePathsBatch(ctx context.Context, moves []PathMove) error {
+	cleaned := make([]PathMove, 0, len(moves))
+	for _, m := range moves {
+		if m.From != "" && m.To != "" && m.From != m.To {
+			cleaned = append(cleaned, m)
 		}
-		prefix := from + "/"
-		// substr and length count characters, so the prefix is measured in SQL too.
-		_, err := tx.ExecContext(ctx, `UPDATE OR IGNORE main.collection_items SET path = ?1 || substr(path, length(?2) + 1) WHERE substr(path, 1, length(?2)) = ?2`,
-			to+"/", prefix)
-		return err
+	}
+	if len(cleaned) == 0 {
+		return nil
+	}
+	return s.write(ctx, func(tx *sql.Tx) error {
+		type itemRow struct {
+			collectionID string
+			path         string
+			addedAt      int64
+		}
+		seen := map[struct{ c, p string }]bool{}
+		var matched []itemRow
+		for _, m := range cleaned {
+			prefix := m.From + "/"
+			rows, err := tx.QueryContext(ctx, `SELECT collection_id, path, added_at FROM main.collection_items WHERE path = ?1 OR substr(path, 1, length(?2)) = ?2`, m.From, prefix)
+			if err != nil {
+				return err
+			}
+			for rows.Next() {
+				var r itemRow
+				if err := rows.Scan(&r.collectionID, &r.path, &r.addedAt); err != nil {
+					_ = rows.Close()
+					return err
+				}
+				key := struct{ c, p string }{r.collectionID, r.path}
+				if !seen[key] {
+					seen[key] = true
+					matched = append(matched, r)
+				}
+			}
+			if err := rows.Close(); err != nil {
+				return err
+			}
+			if err := rows.Err(); err != nil {
+				return err
+			}
+		}
+		if len(matched) == 0 {
+			return nil
+		}
+		remap := func(oldPath string) (string, bool) {
+			bestLen := -1
+			var out string
+			for _, m := range cleaned {
+				if oldPath == m.From {
+					return m.To, true
+				}
+				if strings.HasPrefix(oldPath, m.From+"/") && len(m.From) > bestLen {
+					bestLen = len(m.From)
+					out = m.To + oldPath[len(m.From):]
+				}
+			}
+			return out, bestLen >= 0
+		}
+		type updatedRow struct {
+			collectionID string
+			oldPath      string
+			newPath      string
+			addedAt      int64
+		}
+		updates := make([]updatedRow, 0, len(matched))
+		for _, r := range matched {
+			if next, ok := remap(r.path); ok && next != r.path {
+				updates = append(updates, updatedRow{collectionID: r.collectionID, oldPath: r.path, newPath: next, addedAt: r.addedAt})
+			}
+		}
+		for _, u := range updates {
+			if _, err := tx.ExecContext(ctx, `DELETE FROM main.collection_items WHERE collection_id = ? AND path = ?`, u.collectionID, u.oldPath); err != nil {
+				return err
+			}
+		}
+		for _, u := range updates {
+			if _, err := tx.ExecContext(ctx, `INSERT OR IGNORE INTO main.collection_items (collection_id, path, added_at) VALUES (?, ?, ?)`, u.collectionID, u.newPath, u.addedAt); err != nil {
+				return err
+			}
+		}
+		return nil
 	})
 }
 

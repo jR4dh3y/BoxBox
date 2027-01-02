@@ -1,4 +1,5 @@
 <script lang="ts">
+	import PaneMessage from './ui/PaneMessage.svelte';
 	/**
 	 * Browse page - the file browser. The logic lives in `#lib/browse`; this page wires it to the UI.
 	 */
@@ -18,7 +19,6 @@
 	import StatusBar from '#lib/components/StatusBar.svelte';
 	import LoadError from '#lib/components/LoadError.svelte';
 	import Notifications from '#lib/components/Notifications.svelte';
-	import { shelfStore } from '#lib/stores/shelf.svelte.js';
 	import { isLocalDesktop } from '#lib/api/desktop.js';
 	import { settingsStore } from '#lib/stores/settings.svelte.js';
 	import { uploadQueue } from '#lib/stores/uploadQueue.svelte.js';
@@ -40,7 +40,8 @@
 	import { WheelZoom } from '#lib/browse/zoom.js';
 	import { touchScreen } from '#lib/browse/touch.svelte.js';
 	import type { BrowsePlace } from '#lib/browse/browsePlace.js';
-	import type { ItemsSource } from '#lib/library/listPage.svelte.js';
+	import type { FileInfo } from '#lib/api/files.js';
+	import type { PlaceTarget } from './PlacePage.svelte';
 
 	let {
 		pane,
@@ -101,22 +102,24 @@
 	);
 	const settings = $derived(settingsStore.current);
 	const inRecent = $derived(location.place.kind === 'recent');
-	/** A page that is no listing: the gallery, the library, Shared with me or this server's Trash. */
-	const page = $derived(
-		location.place.kind === 'gallery' ||
-			location.place.kind === 'library' ||
-			location.place.kind === 'shared-with-me' ||
-			location.place.kind === 'trash'
-			? location.place.kind
-			: null
+	const inSearch = $derived(
+		location.isSearchActive && !paneState && location.place.kind === 'folder'
 	);
-	/** Items from many folders, each with where it is: a search, a collection or a smart folder. */
-	const items: ItemsSource | null = $derived(
-		location.place.kind === 'collection' || location.place.kind === 'smart-folder'
-			? location.place
-			: location.isSearchActive && !paneState && location.place.kind === 'folder'
+	/** Any view that is not a folder listing: gallery, library, Shared with me, Trash, search or saved view. */
+	const specialView: PlaceTarget | null = $derived(
+		location.place.kind === 'folder'
+			? inSearch
 				? { kind: 'search' }
 				: null
+			: location.place.kind === 'recent'
+				? null
+				: location.place
+	);
+	const isItemsView = $derived(
+		specialView !== null &&
+			(specialView.kind === 'search' ||
+				specialView.kind === 'collection' ||
+				specialView.kind === 'smart-folder')
 	);
 	function openPlace(to: Exclude<BrowsePlace, { kind: 'folder' }>) {
 		if ('openPlace' in location) location.openPlace(to);
@@ -185,7 +188,9 @@
 			: null
 	);
 
-	const selectedBytes = $derived(selectedFileBytes(data.displayItems, selection.paths));
+	let tabItems = $state.raw<readonly FileInfo[] | null>(null);
+	const activeItems = $derived(isItemsView && tabItems ? tabItems : data.displayItems);
+	const selectedBytes = $derived(selectedFileBytes(activeItems, selection.paths));
 	$effect(() => {
 		const path = location.path;
 		if (!paneState || !path || !isNativePath(path)) return;
@@ -200,13 +205,13 @@
 		};
 	});
 	function closeDialogs() {
-		actions?.closeCreate();
+		actions?.closeNameDialog();
 		actions?.closeDelete();
 		actions?.closeProperties();
 	}
 	// Overlays load on first use, so they stay out of the browse page's first download.
 	const hasOpenDialog = $derived(
-		actions?.createDialog.open || actions?.deleteDialog.open || actions?.propertiesItems != null
+		actions?.nameDialog != null || actions?.deleteDialog.open || actions?.propertiesItems != null
 	);
 	const onFolderHover = createHoverIntent(
 		data.prefetchDirectory,
@@ -223,6 +228,7 @@
 		dropTarget: drop,
 		items: data.displayItems,
 		emptyMessage: data.emptyListMessage,
+		searchActive: location.isSearchActive,
 		selectedPaths: selection.paths,
 		revealPath: location.isSearchActive || inRecent ? null : selection.revealPath,
 		onRevealed: selection.revealed,
@@ -314,7 +320,7 @@
 		return [root?.label ?? drive, ...rest].join('/');
 	}
 	const selectedItems = $derived(
-		selection.count === 0 ? [] : data.displayItems.filter((item) => selection.paths.has(item.path))
+		selection.count === 0 ? [] : activeItems.filter((item) => selection.paths.has(item.path))
 	);
 	/** Touch selection swaps the toolbar and status bar for its own two bars. */
 	const touchSelecting = $derived(
@@ -409,13 +415,14 @@
 				if (!data.canCreate) return;
 				void files.paste.paste();
 				break;
+			case 'new-file':
 			case 'new-folder':
 				if (!data.canCreate) return;
-				void files.handleContextMenuAction('new-folder', []);
+				void files.handleContextMenuAction(shortcut, []);
 				break;
 			case 'select-all':
 				if (!inFolder) return;
-				selection.set(new Set(data.displayItems.map((item) => item.path)));
+				selection.set(new Set(activeItems.map((item) => item.path)));
 				break;
 			case 'clear-selection':
 				if (selection.count === 0) return;
@@ -436,7 +443,7 @@
 			case 'invert-selection':
 				if (!inFolder) return;
 				void import('#lib/browse/selectPattern.js').then(({ invertedPaths }) =>
-					selection.set(invertedPaths(data.displayItems, selection.paths))
+					selection.set(invertedPaths(activeItems, selection.paths))
 				);
 				break;
 			default:
@@ -444,6 +451,21 @@
 		}
 		event.preventDefault();
 	}
+	const overlayOpen = $derived(
+		(actions?.previewFile && focused) ||
+			hasOpenDialog ||
+			actions?.permanentDeleteDialog.open ||
+			actions?.openWithFile ||
+			actions?.customizeFolder ||
+			actions?.shareItem ||
+			actions?.bulkRename ||
+			actions?.collecting ||
+			actions?.savingSearch ||
+			dropQuestion ||
+			placeMenu ||
+			historyMenu ||
+			panel
+	);
 </script>
 
 {#snippet browserToolbar(
@@ -498,13 +520,13 @@
 		<SelectionBars
 			{placement}
 			selected={selectedItems}
-			total={data.displayItems.length}
+			total={activeItems.length}
 			canPaste={files.canPaste}
 			canCreate={data.canCreate}
 			readOnly={data.isReadOnly}
 			listing={location.place.kind}
 			favoritePaths={files.favoritePaths}
-			onSelectAll={() => selection.set(new Set(data.displayItems.map((item) => item.path)))}
+			onSelectAll={() => selection.set(new Set(activeItems.map((item) => item.path)))}
 			onPalette={openPalette}
 			onClear={selection.clear}
 			onAction={(action, items) => files.handleContextMenuAction(action, items)}
@@ -602,16 +624,18 @@
 							toolbar={browserToolbar}
 							selectionCheckboxes={settings.selectionCheckboxes}
 						/>{/await}
-				{:else if page}
+				{:else if specialView && (!isItemsView || !(data.fileListError && data.displayItems.length === 0))}
 					{#await import('./PlacePage.svelte') then { default: PlacePage }}
 						<PlacePage
-							{page}
+							target={specialView}
 							{data}
 							{selection}
 							{files}
 							{location}
+							renameEditor={listingProps.renameEditor}
 							onSettings={() => (panel = 'search')}
 							onPlace={openPlace}
+							onVisibleItems={(visible) => (tabItems = visible)}
 						/>
 					{:catch}
 						<LoadError label="page" inline />
@@ -636,32 +660,17 @@
 						<LoadError label="drives" inline />
 					{/await}
 				{:else if data.fileListError && data.displayItems.length === 0}
-					<div role="alert" class="flex h-full items-center justify-center gap-3 p-6 text-sm">
-						<span>{data.fileListError}</span>
+					<PaneMessage error message={data.fileListError}>
 						<button
 							type="button"
-							class="rounded border border-border-primary px-3 py-1 hover:bg-surface-secondary"
+							class="app-button"
+							data-variant="secondary"
+							data-size="sm"
 							onclick={data.reload}
 						>
 							Retry
 						</button>
-					</div>
-				{:else if items}
-					{@const source = items}
-					{#key 'id' in source ? source.id : source.kind}
-						{#await import('./library/ItemsPage.svelte') then { default: ItemsPage }}
-							<ItemsPage
-								{source}
-								{data}
-								{selection}
-								{files}
-								{location}
-								renameEditor={listingProps.renameEditor}
-							/>
-						{:catch}
-							<LoadError label="page" inline />
-						{/await}
-					{/key}
+					</PaneMessage>
 				{:else if location.viewMode === 'grid'}
 					{#await import('#lib/components/FileGrid.svelte') then { default: FileGrid }}
 						<FileGrid
@@ -721,25 +730,22 @@
 			{@render selectionBar('bottom')}
 		{:else}
 			<StatusBar
-				itemCount={data.itemCount}
+				itemCount={isItemsView && tabItems ? tabItems.length : data.itemCount}
 				selectedCount={selection.count}
 				{selectedBytes}
 				viewMode={activeView}
-				onViewModeChange={location.place.kind === 'gallery' || items
+				onViewModeChange={location.place.kind === 'gallery' || isItemsView
 					? undefined
 					: location.setViewMode}
-				noun={items?.kind === 'search' ? 'result' : 'item'}
-				indexing={items?.kind === 'search' ? data.indexing : undefined}
+				noun={inSearch ? 'result' : 'item'}
+				indexing={inSearch ? data.indexing : undefined}
 			/>
 		{/if}
 	</div>
 </div>
 
 {#if panel === 'offline'}
-	<div
-		role="alert"
-		class="fixed top-4 left-1/2 z-[110] flex -translate-x-1/2 items-center gap-3 rounded-lg bg-surface-elevated px-4 py-3 text-sm shadow-lg"
-	>
+	<div role="alert" class="palette-offline">
 		Offline. Waiting to reconnect…
 		<button
 			class="app-button"
@@ -750,7 +756,7 @@
 			Cancel
 		</button>
 	</div>
-{:else if (actions?.previewFile && focused) || hasOpenDialog || actions?.permanentDeleteDialog.open || actions?.openWithFile || actions?.customizeFolder || actions?.shareItem || actions?.bulkRename || actions?.collecting || actions?.savingSearch || (focused && shelfStore.open) || dropQuestion || placeMenu || historyMenu || panel || hover.cards?.shown}
+{:else if overlayOpen || hover.cards?.shown}
 	{#await import('./BrowseOverlays.svelte') then { default: BrowseOverlays }}
 		<BrowseOverlays
 			{actions}

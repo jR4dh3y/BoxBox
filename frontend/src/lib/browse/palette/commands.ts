@@ -7,7 +7,6 @@ import {
 	FilePlus,
 	FolderOpen,
 	FolderPlus,
-	Inbox,
 	Layers,
 	Info,
 	Link,
@@ -34,7 +33,6 @@ const definitions = [
 	['cut', 'Cut', Scissors, 'Ctrl+X'],
 	['paste', 'Paste', ClipboardPaste, 'Ctrl+V'],
 	['rename', 'Rename', Pencil, 'F2'],
-	['add-to-shelf', 'Add to shelf', Inbox],
 	['add-to-collection', 'Add to collection', Layers],
 	['compress', 'Compress to ZIP', FileArchive],
 	['create-link', 'Create link', Link],
@@ -45,7 +43,7 @@ const definitions = [
 	['unpin', 'Unpin from Favorites', PinOff],
 	['delete', 'Move to Trash', Trash2, 'Del'],
 	['new-folder', 'New folder', FolderPlus, 'Ctrl+Shift+N'],
-	['new-file', 'New file', FilePlus]
+	['new-file', 'New file', FilePlus, 'Ctrl+Shift+E']
 ] as const satisfies readonly (readonly [FileContextAction, string, typeof Copy, string?])[];
 
 export type CommandId = (typeof definitions)[number][0];
@@ -123,9 +121,7 @@ export function blocked(id: CommandId, context: CommandContext): string | null {
 		if (reason) return 'You don’t have access to the containing folder.';
 	}
 	if (
-		['add-to-shelf', 'add-to-collection', 'compress', 'share', 'create-link', 'download'].includes(
-			id
-		) &&
+		['add-to-collection', 'compress', 'share', 'create-link', 'download'].includes(id) &&
 		!supportsServerTransfer(items)
 	)
 		return 'Choose items on a BoxBox server.';
@@ -193,6 +189,6 @@ export function needsPreview(id: CommandId, context: CommandContext) {
 		id === 'delete' ||
 		id === 'paste' ||
 		(context.selected.length > 1 &&
-			['compress', 'create-link', 'copy', 'cut', 'add-to-shelf', 'download'].includes(id))
+			['compress', 'create-link', 'copy', 'cut', 'download'].includes(id))
 	);
 }

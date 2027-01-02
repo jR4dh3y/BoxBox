@@ -57,6 +57,7 @@ export class Gallery {
 	scrollTop = 0;
 
 	private readonly queue = new MonthQueue(PARALLEL, RETRY_MS);
+	private retryTimer: ReturnType<typeof setTimeout> | null = null;
 	private generation = 0;
 	private readonly lifetime = new AbortController();
 
@@ -81,9 +82,29 @@ export class Gallery {
 		this.pump();
 	}
 
+	private clearRetry(): void {
+		if (this.retryTimer !== null) {
+			clearTimeout(this.retryTimer);
+			this.retryTimer = null;
+		}
+	}
+
 	private pump(): void {
-		for (const month of this.queue.take((month) => this.loaded[month], Date.now()))
+		this.clearRetry();
+		const now = Date.now();
+		for (const month of this.queue.take((month) => this.loaded[month], now))
 			void this.readPage(month, this.loaded[month]);
+		if (this.lifetime.signal.aborted) return;
+		const wait = this.queue.nextRetryIn((month) => this.loaded[month], now);
+		if (wait !== null) {
+			this.retryTimer = setTimeout(
+				() => {
+					this.retryTimer = null;
+					if (!this.lifetime.signal.aborted) this.pump();
+				},
+				Math.max(1, wait)
+			);
+		}
 	}
 
 	private async readPage(month: string, have: MonthItems | undefined): Promise<void> {
@@ -138,6 +159,7 @@ export class Gallery {
 	 */
 	async refresh(): Promise<void> {
 		const generation = ++this.generation;
+		this.clearRetry();
 		this.queue.reset();
 		const signal = this.signal;
 		try {
@@ -163,6 +185,7 @@ export class Gallery {
 	}
 
 	dispose(): void {
+		this.clearRetry();
 		this.lifetime.abort();
 	}
 }

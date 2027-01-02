@@ -1,4 +1,5 @@
 <script lang="ts">
+	import PaneMessage from './ui/PaneMessage.svelte';
 	/**
 	 * FileList component with sortable columns - FilePilot style
 	 */
@@ -21,7 +22,7 @@
 	import { untrack } from 'svelte';
 	import Spinner from '#lib/components/ui/Spinner.svelte';
 	import LoadError from '#lib/components/LoadError.svelte';
-	import { Ellipsis, FolderOpen } from 'lucide-svelte';
+	import { Ellipsis, FolderOpen, Search } from 'lucide-svelte';
 	import { CONFIG } from '#lib/config.js';
 	import { createDelayedFlag } from '#lib/utils/delayedFlag.svelte.js';
 	import { createFixedRowWindow } from '#lib/utils/fixedRowWindow.svelte.js';
@@ -52,6 +53,7 @@
 		sortBy = DEFAULT_SORT_BY,
 		sortDir = DEFAULT_SORT_DIR,
 		emptyMessage = 'This folder is empty',
+		searchActive = false,
 		selectedPaths = new SvelteSet<string>(),
 		revealPath = null,
 		onRevealed,
@@ -87,6 +89,7 @@
 		sortBy?: SortField | null;
 		sortDir?: SortDir;
 		emptyMessage?: string;
+		searchActive?: boolean;
 		selectedPaths?: Set<string>;
 		revealPath?: string | null;
 		onRevealed?: () => void;
@@ -508,6 +511,7 @@
 
 	<table
 		bind:this={tableElement}
+		class:h-full={items.length === 0 && !isLoading}
 		class="w-full table-fixed border-collapse text-[13px] leading-5 outline-none"
 		style:min-width="{columns.minWidth}px"
 		role="grid"
@@ -537,11 +541,8 @@
 		<tbody>
 			{#if items.length === 0 && !isLoading}
 				<tr aria-rowindex="2">
-					<td colspan={columns.specs.length} class="px-3 py-12">
-						<div class="flex flex-col items-center gap-2 text-text-muted">
-							<FolderOpen size={32} class="opacity-50" />
-							<span class="text-[13px]">{emptyMessage}</span>
-						</div>
+					<td colspan={columns.specs.length} class="p-0">
+						<PaneMessage icon={searchActive ? Search : FolderOpen} message={emptyMessage} />
 					</td>
 				</tr>
 			{:else}
@@ -711,7 +712,7 @@
 												tabindex="-1"
 												aria-label={`More actions for ${item.name}`}
 												aria-haspopup="menu"
-												class="-my-1 hidden h-8 w-8 shrink-0 items-center justify-center rounded text-text-secondary active:bg-surface-tertiary pointer-coarse:flex"
+												class="file-more"
 												onclick={(event) => handleMoreClick(item, event)}
 												ondblclick={(event) => event.stopPropagation()}
 											>

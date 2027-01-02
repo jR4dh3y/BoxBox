@@ -41,7 +41,9 @@
 		place?: BrowsePlace;
 		/** Opens Recent, the gallery, Shared with me or Trash; without it, none are listed. */
 		onPlace?: (page: Page) => void;
-		devices?: Snippet<[itemClass: string, navigate: (path: string) => void]>;
+		devices?: Snippet<
+			[itemClass: string, navigate: (path: string) => void, isActive: (path: string) => boolean]
+		>;
 		roots?: MountPoint[];
 		onNavigate?: (path: string) => void;
 		/** Path of the folder under the pointer, or null once it leaves */
@@ -189,9 +191,8 @@
 	let placesCollapsed = $state(false);
 	let favoritesCollapsed = $state(false);
 
-	const navItemClass =
-		'w-full flex items-center gap-2.5 py-1.5 px-3 pl-5 bg-transparent border-none text-text-primary text-[13px] cursor-pointer text-left transition-colors duration-100 hover:bg-surface-secondary';
-	const navItemActiveClass = 'bg-selection text-white hover:bg-selection-hover';
+	const navItemClass = 'sidebar-item';
+	const navItemActiveClass = 'sidebar-current';
 
 	function handleUnpin(path: string, event: MouseEvent) {
 		event.stopPropagation();
@@ -200,11 +201,7 @@
 </script>
 
 {#snippet heading(label: string, collapsed: boolean, toggle: () => void)}
-	<button
-		type="button"
-		class="flex w-full cursor-pointer items-center gap-1.5 border-none bg-transparent px-3 py-2.5 text-left text-[11px] font-medium tracking-wide text-text-secondary uppercase hover:text-text-primary"
-		onclick={toggle}
-	>
+	<button type="button" class="sidebar-heading" onclick={toggle}>
 		<ChevronDown
 			size={14}
 			class="shrink-0 transition-transform duration-150 {collapsed ? '-rotate-90' : ''}"
@@ -309,13 +306,13 @@
 		{/if}
 	</div>
 
-	{#if onPlace || places.length > 0}
+	{#if (onPlace && web) || places.length > 0}
 		<!-- Places Section -->
 		<div class="border-b border-border-secondary">
 			{@render heading('Places', placesCollapsed, () => (placesCollapsed = !placesCollapsed))}
 			{#if !placesCollapsed}
 				<div class="pb-2">
-					{#if onPlace}
+					{#if onPlace && web}
 						<button
 							type="button"
 							class="{navItemClass} {pageActive('recent') ? navItemActiveClass : ''}"
@@ -327,10 +324,8 @@
 						>
 							<Clock size={16} class="shrink-0 opacity-80" />Recent
 						</button>
-						{#if web}
-							{@render pageRow('gallery', 'Gallery', Images)}
-							{@render pageRow('library', 'Library', Layers)}
-						{/if}
+						{@render pageRow('gallery', 'Gallery', Images)}
+						{@render pageRow('library', 'Library', Layers)}
 					{/if}
 					{#each places as place (place.path)}
 						{@render folderRow('place', place, place.icon)}
@@ -340,11 +335,11 @@
 		</div>
 	{/if}
 
-	{@render devices?.(navItemClass, handleNavigate)}
+	{@render devices?.(navItemClass, handleNavigate, isActive)}
 
-	{#if onPlace && web}
+	{#if onPlace}
 		<div class="border-b border-border-secondary py-1.5">
-			{@render pageRow('shared-with-me', 'Shared with me', Users)}
+			{#if web}{@render pageRow('shared-with-me', 'Shared with me', Users)}{/if}
 			{@render pageRow('trash', 'Trash', Trash2)}
 		</div>
 	{/if}
@@ -393,7 +388,7 @@
 							{@render folderRow('favorite', fav, Star)}
 							<button
 								type="button"
-								class="absolute top-1 right-2 flex h-6 w-6 items-center justify-center rounded border-none bg-transparent text-text-muted opacity-0 transition-opacity group-hover:opacity-100 hover:bg-surface-secondary hover:text-text-primary"
+								class="sidebar-unpin"
 								onclick={(event) => handleUnpin(fav.path, event)}
 								title="Unpin"
 								aria-label="Unpin {fav.name}"

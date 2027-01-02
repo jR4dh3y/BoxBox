@@ -50,8 +50,9 @@
 			>
 				{#each chooser.roots as root (root.name)}
 					<button
-						class="flex w-full items-center gap-2 rounded px-2 py-2 text-left hover:bg-surface-tertiary focus-visible:outline-2 focus-visible:outline-accent"
-						class:bg-selection={chooser.view === 'files' && chooser.path === root.name}
+						class="flex w-full items-center gap-2 rounded-lg px-2 py-2 text-left hover:bg-surface-tertiary focus-visible:outline-2 focus-visible:outline-accent"
+						class:sidebar-current={chooser.view === 'files' &&
+							(chooser.path === root.name || chooser.path.startsWith(root.name + '/'))}
 						onclick={() => chooser.open(root.name)}
 					>
 						{#if root.name === 'root'}<HardDrive size={16} />{:else}<Folder size={16} />{/if}<span
@@ -63,8 +64,8 @@
 				{/each}
 				<button
 					type="button"
-					class="mt-2 flex w-full items-center gap-2 rounded px-2 py-2 text-left hover:bg-surface-tertiary focus-visible:outline-2 focus-visible:outline-accent"
-					class:bg-selection={chooser.view === 'locations'}
+					class="mt-2 flex w-full items-center gap-2 rounded-lg px-2 py-2 text-left hover:bg-surface-tertiary focus-visible:outline-2 focus-visible:outline-accent"
+					class:sidebar-current={chooser.view === 'locations'}
 					onclick={() => chooser.showLocations()}
 				>
 					<MapPin size={16} class="shrink-0" /><span>Other locations</span>
@@ -94,7 +95,7 @@
 							</Button>
 							<label class="sr-only" for="chooser-location">Location</label><input
 								id="chooser-location"
-								class="min-w-0 flex-1 rounded border border-border-secondary bg-surface-primary px-3 py-2 outline-accent"
+								class="min-w-0 flex-1 rounded-md border border-border-primary bg-surface-primary px-3 py-2 outline-accent"
 								title="Enter a location and press Enter"
 								bind:value={chooser.location}
 							/>
@@ -114,7 +115,7 @@
 								bind:this={searchInput}
 								type="search"
 								placeholder="Search this folder"
-								class="w-full rounded border border-border-secondary bg-surface-primary py-2 pr-8 pl-8 outline-accent [&::-webkit-search-cancel-button]:appearance-none"
+								class="w-full rounded-md border border-border-primary bg-surface-primary py-2 pr-8 pl-8 outline-accent [&::-webkit-search-cancel-button]:appearance-none"
 								value={chooser.query}
 								oninput={(event) => chooser.search(event.currentTarget.value)}
 								onkeydown={(event) => {
@@ -142,6 +143,7 @@
 					<div class="min-h-0 flex-1 overflow-auto">
 						<FileList
 							items={chooser.visible}
+							searchActive={!!chooser.query.trim()}
 							emptyMessage={chooser.query.trim()
 								? 'No matching files or folders'
 								: 'This folder is empty'}
@@ -190,7 +192,7 @@
 			{#if chooser.request?.filters.length}
 				<label class="flex items-center gap-2">
 					File type <select
-						class="max-w-64 rounded border border-border-secondary bg-surface-primary p-2"
+						class="max-w-64 rounded-md border border-border-primary bg-surface-primary p-2"
 						bind:value={chooser.filter}
 					>
 						{#each chooser.request.filters as filter, index (index)}<option value={index}>
@@ -203,7 +205,7 @@
 				{#if choice.options.length}
 					<label class="flex items-center gap-2">
 						{choice.label}<select
-							class="rounded border border-border-secondary bg-surface-primary p-2"
+							class="rounded-md border border-border-primary bg-surface-primary p-2"
 							bind:value={chooser.choices[choice.id]}
 						>
 							{#each choice.options as option (option.id)}<option value={option.id}>

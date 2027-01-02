@@ -90,6 +90,19 @@ impl Query {
         (!words.is_empty()).then(|| words.join(" "))
     }
 
+    /// Whether `name` matches every wildcard term (`*` or `?`) in the query,
+    /// without requiring plain words to also appear in the filename.
+    pub fn matches_globs(&self, name: &str) -> bool {
+        if !self.terms.iter().any(|term| matches!(term, Term::Glob(_))) {
+            return true;
+        }
+        let chars: Vec<char> = name.to_lowercase().chars().collect();
+        self.terms.iter().all(|term| match term {
+            Term::Glob(pattern) => glob(pattern, &chars),
+            Term::Text(_) => true,
+        })
+    }
+
     /// The name's rank, or None when a word does not match. A name is as good as
     /// its weakest word.
     pub fn rank(&self, name: &str) -> Option<Rank> {
@@ -368,6 +381,10 @@ mod tests {
         assert_eq!(rank("img_????.jpg", "IMG_42.jpg"), None);
         assert_eq!(rank("a*b*c", "aXbYbZc"), Some(Rank::Inside));
         assert_eq!(rank("report *.pdf", "report-2024.pdf"), Some(Rank::Inside));
+        let mixed = Query::parse("tram *.pdf");
+        assert!(mixed.matches_globs("receipt.pdf"));
+        assert!(!mixed.matches_globs("receipt.txt"));
+        assert!(Query::parse("tram").matches_globs("receipt.txt"));
     }
 
     fn hit(path: &str, rank: Rank) -> Hit {

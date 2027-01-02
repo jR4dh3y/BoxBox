@@ -35,14 +35,10 @@
 			select();
 		}}
 	>
-		<p class="m-0 text-[13px] text-text-secondary">
-			Use * for any characters and ? for one, as in *.jpg; plain text matches anywhere in a name.
-		</p>
-		<Input bind:value={pattern} placeholder="*.jpg" selectOnFocus="all" />
+		<div class="flex items-center gap-2">
+			<Input bind:value={pattern} label="Pattern" placeholder="*.jpg" selectOnFocus="all" />
+			<Button type="submit" size="sm">Select</Button>
+		</div>
 		{#if error}<p class="m-0 text-[13px] text-danger" role="alert">{error}</p>{/if}
 	</form>
-	{#snippet footer()}
-		<Button variant="secondary" onclick={onclose}>Cancel</Button>
-		<Button onclick={select}>Select</Button>
-	{/snippet}
 </Modal>

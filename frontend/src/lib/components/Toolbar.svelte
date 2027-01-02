@@ -13,7 +13,6 @@
 		SquareTerminal,
 		Settings
 	} from 'lucide-svelte';
-	import { shelfStore } from '#lib/stores/shelf.svelte.js';
 	import EditablePathBar from '#lib/components/EditablePathBar.svelte';
 	import type { DropZone } from '#lib/browse/dropZone.svelte.js';
 	import type { Place } from '#lib/browse/placeMenu.js';
@@ -116,9 +115,7 @@
 	}
 </script>
 
-<div
-	class="browse-chrome @container relative z-50 flex flex-wrap items-center gap-x-2 gap-y-1.5 border-b border-border-secondary bg-surface-primary px-3 py-1.5"
->
+<div class="browse-chrome browse-toolbar @container">
 	<!-- Navigation buttons -->
 	<div class="flex shrink-0 gap-0.5">
 		<button
@@ -226,16 +223,6 @@
 				aria-pressed={detailsOpen}
 			>
 				<PanelRight size={16} />
-			</button>
-		{/if}
-		{#if shelfStore.count > 0}
-			<button
-				type="button"
-				class="toolbar-shelf"
-				aria-label={`Open file shelf with ${shelfStore.count} items`}
-				onclick={() => shelfStore.toggle()}
-			>
-				<span>Shelf ({shelfStore.count})</span>
 			</button>
 		{/if}
 		<button

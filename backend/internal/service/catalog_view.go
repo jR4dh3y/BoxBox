@@ -145,12 +145,37 @@ func areaFor(areas []catalogArea, row catalog.Row) (catalogArea, bool) {
 	return best, found
 }
 
+// sameRowFile reports whether an open file still matches the catalog row that
+// produced its extracted text and derived details.
+func sameRowFile(row catalog.Row, info fs.FileInfo) bool {
+	if row.IsDir != info.IsDir() {
+		return false
+	}
+	if row.IsDir {
+		return true
+	}
+	if row.Size != info.Size() || row.ModTime.UnixNano() != info.ModTime().UnixNano() {
+		return false
+	}
+	if id, ok := filesystem.IDOf(info); ok && (row.Device != 0 || row.Inode != 0) {
+		if row.Device != id.Device || row.Inode != id.Inode {
+			return false
+		}
+	}
+	return true
+}
+
 // show checks that the person can open the row now, as BoxBox grants and as
-// the filesystem allows, and returns it with its live details.
+// the filesystem allows, and that the opened file still matches the indexed
+// version before returning its text or derived details.
 func (v *viewer) show(row catalog.Row, area catalogArea) (model.CatalogItem, bool) {
 	virtual := area.virtualOf(row.Rel)
 	info, _, ok := v.open(virtual)
 	if !ok {
+		return model.CatalogItem{}, false
+	}
+	if !sameRowFile(row, info) {
+		area.folder.markDirty(catalog.Parent(row.Rel))
 		return model.CatalogItem{}, false
 	}
 	return catalogItem(row, virtual, info), true
@@ -227,7 +252,7 @@ func (v *viewer) item(ctx context.Context, virtual string) (model.CatalogItem, b
 	if !ok {
 		return model.CatalogItem{}, false
 	}
-	if row, _, found := v.lookup(ctx, real); found {
+	if row, _, found := v.lookup(ctx, real); found && sameRowFile(row, info) {
 		return catalogItem(row, virtual, info), true
 	}
 	return plainItem(info, virtual), true

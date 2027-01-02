@@ -249,12 +249,16 @@
 					<div class="mb-4">
 						<div class="mb-1.5 text-xs font-medium text-text-secondary">People with access</div>
 						<ul
-							class="m-0 list-none divide-y divide-border-secondary rounded border border-border-secondary p-0"
+							class="m-0 list-none divide-y divide-border-secondary rounded-xl bg-surface-primary p-0"
 						>
 							{#each directShares as ds (ds.id)}
-								<li class="flex items-center justify-between gap-2 px-3 py-2 text-[13px]">
-									<span class="min-w-0 truncate font-medium text-text-primary">{ds.recipient}</span>
-									<div class="flex shrink-0 items-center gap-1.5">
+								<li
+									class="flex flex-wrap items-center justify-between gap-2 px-3 py-2.5 text-[13px]"
+								>
+									<span class="min-w-0 flex-auto basis-24 truncate font-medium text-text-primary">
+										{ds.recipient}
+									</span>
+									<div class="flex max-w-full flex-wrap items-center gap-1.5">
 										<select
 											value={ds.level}
 											aria-label={`Change access for ${ds.recipient}`}
@@ -264,7 +268,7 @@
 													ds,
 													e.currentTarget.value === 'edit' ? 'edit' : 'view'
 												)}
-											class="h-7 rounded border border-border-primary bg-surface-secondary px-1.5 text-xs text-text-primary"
+											class="h-8 text-xs"
 										>
 											<option value="view">View only</option>
 											<option value="edit" disabled={readOnly}>Can edit</option>
@@ -287,7 +291,7 @@
 				{#if availableRecipients.length === 0}
 					<p class="m-0 text-[13px] text-text-secondary">
 						{recipients.length === 0
-							? 'No other people exist on this server yet. Add someone in Settings → Account → People.'
+							? 'Add someone in Settings → Account → People.'
 							: 'Everyone on this server already has direct access to this item.'}
 					</p>
 				{:else}
@@ -297,7 +301,7 @@
 							<select
 								id="share-person"
 								bind:value={selectedPerson}
-								class="h-8 w-full rounded border border-border-primary bg-surface-secondary px-2 text-sm text-text-primary focus:border-border-focus focus:outline-none"
+								class="h-9 w-full min-w-0 text-[13px]"
 							>
 								<option value="">Choose a person…</option>
 								{#each availableRecipients as person (person.username)}
@@ -312,7 +316,7 @@
 							<select
 								id="share-person-level"
 								bind:value={personLevel}
-								class="h-8 w-full rounded border border-border-primary bg-surface-secondary px-2 text-sm text-text-primary focus:border-border-focus focus:outline-none"
+								class="h-9 w-full min-w-0 text-[13px]"
 							>
 								<option value="view">View only</option>
 								<option value="edit" disabled={readOnly}>
@@ -331,7 +335,7 @@
 			{#if loadingLinks && shares.length === 0}
 				<div class="mb-4 flex justify-center py-3"><Spinner /></div>
 			{:else if itemShares.length > 0}
-				<div class="mb-4 overflow-hidden rounded border border-border-primary">
+				<div class="mb-4 overflow-hidden rounded-xl bg-surface-primary">
 					<ShareLinkList
 						shares={itemShares}
 						showAccess={item.isDir}
@@ -383,7 +387,7 @@
 						step="1"
 						bind:value={maxUploadMB}
 						placeholder="Server limit"
-						class="h-8 w-full rounded border border-border-primary bg-surface-secondary px-3 text-sm text-text-primary placeholder:text-text-muted focus:border-border-focus focus:outline-none"
+						class="h-9 w-full rounded-md border border-border-primary bg-surface-primary px-3 text-[13px] text-text-primary placeholder:text-text-muted focus:border-border-focus focus:outline-none"
 					/>
 				</div>
 			{/if}
@@ -391,7 +395,7 @@
 	{/if}
 
 	{#snippet footer()}
-		{#if tab === 'people'}
+		{#if tab === 'people' && availableRecipients.length > 0}
 			<Button
 				variant="primary"
 				disabled={!item || !selectedPerson || savingPerson}
@@ -400,7 +404,7 @@
 				{#if savingPerson}<Spinner size="sm" />{/if}
 				Share with person
 			</Button>
-		{:else}
+		{:else if tab === 'link'}
 			<Button
 				variant="primary"
 				disabled={!item || creatingLink}

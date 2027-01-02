@@ -10,7 +10,6 @@ import { clipboardStore } from './clipboard.svelte.js';
 import { jobsStore } from './jobs.svelte.js';
 import { settingsStore } from './settings.svelte.js';
 import { uploadQueue } from './uploadQueue.svelte.js';
-import { shelfStore } from './shelf.svelte.js';
 import { websocketStore } from './websocket.svelte.js';
 
 class AccountStore {
@@ -50,7 +49,6 @@ class AccountStore {
 		websocketStore.disconnect();
 		browseRequests.reset();
 		clipboardStore.clear();
-		shelfStore.resetForIdentitySwitch();
 		jobsStore.reset();
 		uploadQueue.store?.clearAll();
 		settingsStore.clearSession();

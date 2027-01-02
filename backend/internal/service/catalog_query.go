@@ -64,8 +64,8 @@ func (c *CatalogService) Search(ctx context.Context, fsys filesystem.FS, usernam
 		return nil, err
 	}
 	var meaning []catalog.VectorHit
-	if forModel, _, err := c.store.VectorCount(ctx, c.proc.vectorModel()); err == nil && forModel > 0 {
-		vector, state := c.proc.embedQuery(ctx, query)
+	if hasVecs, err := c.store.HasVectors(ctx, plain, c.proc.vectorModel()); err == nil && hasVecs {
+		vector, state := c.proc.embedQuery(ctx, username, query)
 		result.Meaning = state
 		if vector != nil {
 			meaning, err = c.store.Nearest(ctx, plain, c.proc.vectorModel(), vector, true, meaningFloor, 60)
@@ -258,7 +258,11 @@ func (v *viewer) page(ctx context.Context, areas []catalogArea, q catalog.Query,
 	now := time.Now()
 	// Rows the person cannot open are skipped; keep reading until the page fills.
 	for range 8 {
-		rows, next, err := v.c.store.Select(ctx, plainAreas(areas), q, after, limit, now)
+		need := limit - len(page.Items)
+		if need <= 0 {
+			break
+		}
+		rows, next, err := v.c.store.Select(ctx, plainAreas(areas), q, after, need, now)
 		if err != nil {
 			return CatalogPage{}, err
 		}

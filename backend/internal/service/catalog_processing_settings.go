@@ -89,6 +89,7 @@ func (c *CatalogService) SetProcessing(ctx context.Context, actor string, in Pro
 	}
 	saved.Provider, saved.Endpoint, saved.EmbedModel, saved.ReadModel = in.Provider, in.Endpoint, in.EmbedModel, in.ReadModel
 	saved.MonthlyRequests, saved.MonthlyTokens, saved.UpdatedBy = in.Limit.Requests, in.Limit.Tokens, actor
+	c.proc.invalidate(0)
 	if err := c.store.SetProcessing(ctx, saved); err != nil {
 		return err
 	}
@@ -119,6 +120,7 @@ func (c *CatalogService) SetProcessingPaused(ctx context.Context, actor string, 
 		return err
 	}
 	saved.Paused, saved.UpdatedBy = paused, actor
+	c.proc.invalidate(0)
 	if err := c.store.SetProcessing(ctx, saved); err != nil {
 		return err
 	}

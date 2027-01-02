@@ -17,7 +17,14 @@ import (
 const (
 	maxPDFBytes = 512 << 20
 	maxPDFPages = 2000
+	// maxPageGlyphs and maxPageOps bound one page so a compressed content stream
+	// cannot exhaust memory or CPU before the per-file text limit runs.
+	maxPageGlyphs = 250_000
+	maxPageOps    = 2_000_000
+	maxStateDepth = 256
 )
+
+type pdfStop struct{ err error }
 
 // PDF is what reading a PDF's text layer found.
 type PDF struct {
@@ -49,17 +56,31 @@ func readPDF(ctx context.Context, r io.ReaderAt, size int64) (result PDF, err er
 		if ctx.Err() != nil {
 			return result, ctx.Err()
 		}
+		remaining := maxFileText - total
+		if remaining <= 0 {
+			break
+		}
+		raw, truncated, err := pageText(ctx, reader.Page(i), remaining)
+		if err != nil {
+			return result, err
+		}
 		// NFKC turns ligatures such as "ﬁ" back into letters a search can match.
-		text := norm.NFKC.String(pageText(reader.Page(i)))
+		text := norm.NFKC.String(raw)
 		if !usable(text) {
-			result.Scanned = append(result.Scanned, i)
+			if !truncated {
+				result.Scanned = append(result.Scanned, i)
+			}
 			continue
 		}
-		if total+len(text) > maxFileText {
-			break
+		if len(text) > remaining {
+			text = strings.ToValidUTF8(text[:remaining], "")
+			truncated = true
 		}
 		total += len(text)
 		result.Parts = append(result.Parts, chunks(text, catalog.SourcePDF, i)...)
+		if truncated || total >= maxFileText {
+			break
+		}
 	}
 	return result, nil
 }
@@ -110,16 +131,27 @@ type textState struct {
 
 // pageText interprets the page's text operators. This follows the text model
 // of github.com/ledongthuc/pdf's Page.Content (BSD-3-Clause), with fonts
-// cached per page.
-func pageText(page pdf.Page) (text string) {
+// cached per page and hard bounds on glyphs, bytes and operators.
+func pageText(ctx context.Context, page pdf.Page, maxBytes int) (text string, truncated bool, err error) {
+	var glyphs []glyph
 	defer func() {
-		if recover() != nil {
+		if recovered := recover(); recovered != nil {
+			if stop, ok := recovered.(pdfStop); ok {
+				if stop.err != nil {
+					text, err = "", stop.err
+					return
+				}
+				truncated = true
+				text = layout(glyphs)
+				return
+			}
 			text = ""
 		}
 	}()
-	if page.V.IsNull() || page.V.Key("Contents").Kind() == pdf.Null {
-		return ""
+	if maxBytes <= 0 || page.V.IsNull() || page.V.Key("Contents").Kind() == pdf.Null {
+		return "", false, nil
 	}
+	maxGlyphs := min(maxBytes, maxPageGlyphs)
 	fonts := map[string]*font{}
 	lookup := func(name string) *font {
 		if f, ok := fonts[name]; ok {
@@ -132,19 +164,32 @@ func pageText(page pdf.Page) (text string) {
 	}
 	g := textState{ctm: identity, tm: identity, tlm: identity, scale: 1}
 	var saved []textState
-	var glyphs []glyph
+	bytes := 0
+	ops := 0
 	show := func(s string) {
-		if g.font == nil {
+		if g.font == nil || s == "" {
 			return
+		}
+		// Bound raw input before decoding so one huge string cannot allocate gigabytes.
+		if limit := (maxGlyphs - len(glyphs)) * 4; limit <= 0 {
+			panic(pdfStop{})
+		} else if len(s) > limit {
+			s = s[:limit]
+			defer func() { panic(pdfStop{}) }()
 		}
 		decoded := []rune(g.font.encoder.Decode(s))
 		for i, ch := range decoded {
+			chStr := string(ch)
+			if len(glyphs) >= maxGlyphs || bytes+len(chStr) > maxBytes {
+				panic(pdfStop{})
+			}
 			var w0 float64
 			if i < len(s) {
 				w0 = g.font.width(int(s[i]))
 			}
 			trm := affine{g.size * g.scale, 0, 0, g.size, 0, g.rise}.then(g.tm).then(g.ctm)
-			glyphs = append(glyphs, glyph{x: trm[4], y: trm[5], width: w0 / 1000 * trm[0], size: trm[0], text: string(ch)})
+			glyphs = append(glyphs, glyph{x: trm[4], y: trm[5], width: w0 / 1000 * trm[0], size: trm[0], text: chStr})
+			bytes += len(chStr)
 			tx := (w0/1000*g.size + g.charSpace) * g.scale
 			if ch == ' ' {
 				tx += g.wordSpace * g.scale
@@ -170,6 +215,13 @@ func pageText(page pdf.Page) (text string) {
 		g.tm = g.tlm
 	}
 	pdf.Interpret(page.V.Key("Contents"), func(stack *pdf.Stack, op string) {
+		ops++
+		if ops > maxPageOps {
+			panic(pdfStop{})
+		}
+		if ops&1023 == 0 && ctx.Err() != nil {
+			panic(pdfStop{err: ctx.Err()})
+		}
 		args := make([]pdf.Value, stack.Len())
 		for i := len(args) - 1; i >= 0; i-- {
 			args[i] = stack.Pop()
@@ -178,7 +230,9 @@ func pageText(page pdf.Page) (text string) {
 		case "cm":
 			g.ctm = matrix(args).then(g.ctm)
 		case "q":
-			saved = append(saved, g)
+			if len(saved) < maxStateDepth {
+				saved = append(saved, g)
+			}
 		case "Q":
 			if n := len(saved) - 1; n >= 0 {
 				g, saved = saved[n], saved[:n]
@@ -231,6 +285,9 @@ func pageText(page pdf.Page) (text string) {
 				return
 			}
 			for i := 0; i < args[0].Len(); i++ {
+				if i&1023 == 0 && ctx.Err() != nil {
+					panic(pdfStop{err: ctx.Err()})
+				}
 				item := args[0].Index(i)
 				if item.Kind() == pdf.String {
 					show(item.RawString())
@@ -240,7 +297,7 @@ func pageText(page pdf.Page) (text string) {
 			}
 		}
 	})
-	return layout(glyphs)
+	return layout(glyphs), false, nil
 }
 
 // layout orders glyphs into lines from the top of the page and puts a space

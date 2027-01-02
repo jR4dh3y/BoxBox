@@ -31,40 +31,50 @@ func readOffice(r io.ReaderAt, size int64, ext string) []catalog.Part {
 	for _, f := range archive.File {
 		entries[f.Name] = f
 	}
-	words := func(name string, paragraphs ...string) string {
+	words := func(name string, limit int, paragraphs ...string) string {
+		if limit <= 0 {
+			return ""
+		}
 		f, ok := entries[name]
 		if !ok || f.UncompressedSize64 > maxOfficeEntry {
 			return ""
 		}
-		return xmlText(f, paragraphs)
+		return xmlText(f, limit, paragraphs)
 	}
 	var parts []catalog.Part
 	switch ext {
 	case "docx":
-		parts = chunks(words("word/document.xml", "p", "br"), catalog.SourceText, 0)
+		parts = chunks(words("word/document.xml", maxFileText, "p", "br"), catalog.SourceText, 0)
 	case "xlsx":
 		// Typed cells live in the shared strings; the sheets hold mostly numbers.
-		parts = chunks(words("xl/sharedStrings.xml", "si"), catalog.SourceText, 0)
+		parts = chunks(words("xl/sharedStrings.xml", maxFileText, "si"), catalog.SourceText, 0)
 	case "pptx":
+		remaining := maxFileText
 		for _, f := range sortedEntries(archive, "ppt/slides/slide") {
+			if remaining <= 0 {
+				break
+			}
 			page := 0
 			if m := slideNumber.FindStringSubmatch(f.Name); m != nil {
 				page, _ = strconv.Atoi(m[1])
 			}
-			parts = append(parts, chunks(words(f.Name, "p"), catalog.SourceText, page)...)
+			text := words(f.Name, remaining, "p")
+			remaining -= len(text)
+			parts = append(parts, chunks(text, catalog.SourceText, page)...)
 		}
 	case "odt", "ods", "odp":
-		parts = chunks(words("content.xml", "p", "h", "table-row", "page"), catalog.SourceText, 0)
+		parts = chunks(words("content.xml", maxFileText, "p", "h", "table-row", "page"), catalog.SourceText, 0)
 	case "epub":
 		var text strings.Builder
 		for _, f := range archive.File {
+			remaining := maxFileText - text.Len()
+			if remaining <= 0 {
+				break
+			}
 			switch strings.ToLower(path.Ext(f.Name)) {
 			case ".xhtml", ".html", ".htm":
-				text.WriteString(words(f.Name, "p", "div", "h1", "h2", "h3", "li", "br"))
+				text.WriteString(words(f.Name, remaining, "p", "div", "h1", "h2", "h3", "li", "br"))
 				text.WriteByte('\n')
-			}
-			if text.Len() > maxFileText {
-				break
 			}
 		}
 		parts = chunks(text.String(), catalog.SourceText, 0)
@@ -90,9 +100,12 @@ func sortedEntries(archive *zip.Reader, prefix string) []*zip.File {
 	return list
 }
 
-// xmlText collects character data, starting a new line at the end of each
-// element whose local name is in breaks.
-func xmlText(f *zip.File, breaks []string) string {
+// xmlText collects character data up to limit bytes, starting a new line at
+// the end of each element whose local name is in breaks.
+func xmlText(f *zip.File, limit int, breaks []string) string {
+	if limit <= 0 {
+		return ""
+	}
 	rc, err := f.Open()
 	if err != nil {
 		return ""
@@ -101,13 +114,17 @@ func xmlText(f *zip.File, breaks []string) string {
 	decoder := xml.NewDecoder(io.LimitReader(rc, maxOfficeEntry))
 	decoder.Strict = false
 	var b strings.Builder
-	for b.Len() < maxFileText {
+	for b.Len() < limit {
 		token, err := decoder.Token()
 		if err != nil {
 			break
 		}
 		switch t := token.(type) {
 		case xml.CharData:
+			if rem := limit - b.Len(); len(t) > rem {
+				b.WriteString(strings.ToValidUTF8(string(t[:rem]), ""))
+				return b.String()
+			}
 			b.Write(t)
 		case xml.EndElement:
 			for _, name := range breaks {

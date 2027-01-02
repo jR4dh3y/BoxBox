@@ -28,7 +28,7 @@ hex = "0.4"
 # S3 request signing (SigV4); already in the tree through oo7.
 hmac = "0.13"
 image = { version = "=0.25.10", default-features = false, features = ["jpeg", "png", "gif", "webp", "bmp", "tiff", "ico", "qoi"] }
-libc = "=0.2.191"
+libc = "=0.2.192"
 # GStreamer, Poppler and libarchive (on Windows, archiveint.dll) open at run time; already in the tree.
 libloading = "0.8"
 log = "0.4"
@@ -37,7 +37,7 @@ material-colors = "0.4.2"
 md-5 = "0.10.6"
 # Find and replace in the bulk rename; already in the tree through GPUI.
 regex = "1"
-resvg = { version = "=0.45.1", default-features = false, features = ["text", "system-fonts"] }
+resvg = { version = "=0.49.0", default-features = false, features = ["text", "system-fonts"] }
 roxmltree = "0.20"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

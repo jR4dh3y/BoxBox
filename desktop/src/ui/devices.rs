@@ -56,11 +56,11 @@ impl Workspace {
             }
             // A mounted volume takes drops into its top folder, whichever provider the pane is on.
             let home = &self.home.api;
-            let root = volume
-                .mount_point()
-                .and_then(|point| home.virtual_path(point))
-                .map(|path| crate::workspace::drag_drop::DropTarget::Place { provider: crate::workspace::drag_drop::Provider(home.clone()), path });
-            let row = self.sidebar_row(row, root, crate::workspace::place_menu::Place::Device(volume.clone()), cx);
+            let path = volume.mount_point().and_then(|point| home.virtual_path(point));
+            let active = !self.trash_open && std::sync::Arc::ptr_eq(home, &self.pane().api)
+                && path.as_deref().is_some_and(|root| super::sidebar::is_active(&self.pane().path, root));
+            let root = path.map(|path| crate::workspace::drag_drop::DropTarget::Place { provider: crate::workspace::drag_drop::Provider(home.clone()), path });
+            let row = self.sidebar_row(row.active(active), root, crate::workspace::place_menu::Place::Device(volume.clone()), cx);
             div().debug_selector(move || format!("volume-{index}")).child(row)
         }).collect()
     }

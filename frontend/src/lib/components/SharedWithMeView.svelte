@@ -1,4 +1,5 @@
 <script lang="ts">
+	import PaneMessage from './ui/PaneMessage.svelte';
 	import { onMount } from 'svelte';
 	import { Download, File as FileIcon, Folder, RefreshCw, Users } from 'lucide-svelte';
 	import { Button, Spinner } from '#lib/components/ui/index.js';
@@ -51,7 +52,9 @@
 </script>
 
 <div class="flex h-full flex-col overflow-hidden bg-surface-primary">
-	<div class="flex items-center justify-between gap-2 border-b border-border-secondary px-4 py-2.5">
+	<div
+		class="flex flex-wrap items-center justify-between gap-2 border-b border-border-secondary px-4 py-2.5"
+	>
 		<div class="flex items-center gap-2">
 			<Users size={16} class="text-text-secondary" />
 			<h2 class="m-0 text-sm font-medium text-text-primary">Shared with me</h2>
@@ -66,22 +69,20 @@
 		{#if view.kind === 'loading'}
 			<div class="flex justify-center py-10"><Spinner /></div>
 		{:else if view.kind === 'error'}
-			<p class="m-0 text-sm text-danger" role="alert">{view.message}</p>
+			<PaneMessage error message={view.message} />
 		{:else if view.items.length === 0}
-			<div class="py-12 text-center text-sm text-text-secondary">
-				Nothing has been shared directly with you yet.
-			</div>
+			<PaneMessage icon={Users} message="Nothing shared with you yet" />
 		{:else}
 			<ul
-				class="m-0 list-none divide-y divide-border-secondary rounded border border-border-secondary p-0"
+				class="m-0 list-none divide-y divide-white/5 overflow-hidden rounded-xl bg-surface-secondary p-0"
 			>
 				{#each view.items as item (item.id)}
 					<li
-						class="flex items-center justify-between gap-3 px-3.5 py-2.5 hover:bg-surface-elevated"
+						class="flex flex-wrap items-center justify-between gap-3 px-3.5 py-2.5 hover:bg-surface-elevated"
 					>
 						<button
 							type="button"
-							class="flex min-w-0 flex-1 cursor-pointer items-center gap-2.5 text-left disabled:cursor-not-allowed disabled:opacity-60"
+							class="flex min-w-0 flex-1 basis-48 cursor-pointer items-center gap-2.5 text-left disabled:cursor-not-allowed disabled:opacity-60"
 							disabled={!item.available}
 							onclick={() => openItem(item)}
 						>

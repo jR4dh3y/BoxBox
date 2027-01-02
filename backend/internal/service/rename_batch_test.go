@@ -6,11 +6,13 @@ import (
 	"errors"
 	"image"
 	"image/jpeg"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"testing"
 
 	"github.com/jR4dh3y/BoxBox/backend/internal/model"
+	"github.com/jR4dh3y/BoxBox/backend/internal/pkg/authcontext"
 	"github.com/jR4dh3y/BoxBox/backend/internal/pkg/filesystem"
 )
 
@@ -111,4 +113,112 @@ func TestContentTypesFlagsExtensionsThatLie(t *testing.T) {
 	if !checks[0].Mismatch || checks[0].Type != "a JPEG image" || checks[1].Mismatch || checks[2].Type != "" {
 		t.Fatalf("checks: %+v", checks)
 	}
+}
+
+type partialRollbackFS struct {
+	filesystem.FS
+	failTarget   string
+	blockRestore string
+}
+
+func (f *partialRollbackFS) RenameNoReplace(oldname, newname string) error {
+	if filepath.Base(newname) == f.failTarget {
+		return fs.ErrExist
+	}
+	if filepath.Base(newname) == f.blockRestore {
+		return fs.ErrExist
+	}
+	return f.FS.RenameNoReplace(oldname, newname)
+}
+
+type singleFileEditAuth struct {
+	owner   string
+	allowed string
+}
+
+func (a singleFileEditAuth) IsOwner(u string) bool { return u == a.owner }
+func (a singleFileEditAuth) CanSeePath(u, p string) bool {
+	return u == a.owner || model.NormalizeGrantPath(p) == a.allowed
+}
+func (a singleFileEditAuth) CheckPath(_ context.Context, u, p, _ string, _ AccessAction) error {
+	if a.CanSeePath(u, p) {
+		return nil
+	}
+	return ErrPermissionDenied
+}
+func (a singleFileEditAuth) FilterMounts(_ string, all []model.MountPoint) []model.MountPoint {
+	return all
+}
+func (a singleFileEditAuth) EffectiveCapabilities(string, string, bool) (model.GrantCapabilities, bool) {
+	return model.GrantCapabilities{}, false
+}
+func (a singleFileEditAuth) VisibleRoots(u string) (bool, []string) {
+	return u == a.owner, []string{a.allowed}
+}
+
+func TestRenameBatchAuthorizesDestinationsRejectsNestedAndReportsPartialRollback(t *testing.T) {
+	ctx := context.Background()
+
+	t.Run("destination authorization and reserved trash name", func(t *testing.T) {
+		root := t.TempDir()
+		if err := os.WriteFile(filepath.Join(root, "shared.txt"), []byte("ok"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		files := NewFileService(filesystem.NewOsFS(), FileServiceConfig{
+			MountPoints: []model.MountPoint{{Name: "media", Path: root}},
+			Authorizer:  singleFileEditAuth{owner: "owner", allowed: "media/shared.txt"},
+		})
+		samCtx := authcontext.WithUsername(ctx, "sam")
+		results, err := files.RenameBatch(samCtx, []BatchRename{{Path: "media/shared.txt", Name: "ungranted.txt"}}, true)
+		if !errors.Is(err, ErrBatchRenameBlocked) || results[0].Status != RenameDenied {
+			t.Fatalf("ungranted destination allowed: err=%v results=%+v", err, results)
+		}
+		ownerCtx := authcontext.WithUsername(ctx, "owner")
+		results, err = files.RenameBatch(ownerCtx, []BatchRename{{Path: "media/shared.txt", Name: model.TrashStorageDirName}}, false)
+		if !errors.Is(err, ErrBatchRenameBlocked) || results[0].Status != RenameInvalid {
+			t.Fatalf("reserved trash destination allowed: err=%v results=%+v", err, results)
+		}
+	})
+
+	t.Run("nested folder and child rejected in preview", func(t *testing.T) {
+		root := t.TempDir()
+		if err := os.MkdirAll(filepath.Join(root, "dir"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(root, "dir", "child.txt"), []byte("x"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		files := NewFileService(filesystem.NewOsFS(), FileServiceConfig{MountPoints: []model.MountPoint{{Name: "media", Path: root}}})
+		results, err := files.RenameBatch(ctx, []BatchRename{
+			{Path: "media/dir", Name: "renamed"},
+			{Path: "media/dir/child.txt", Name: "new.txt"},
+		}, false)
+		if !errors.Is(err, ErrBatchRenameBlocked) || results[1].Status != RenameInvalid {
+			t.Fatalf("nested rename not blocked: err=%v results=%+v", err, results)
+		}
+	})
+
+	t.Run("partial rollback reports actual remaining path", func(t *testing.T) {
+		root := t.TempDir()
+		for _, name := range []string{"a.txt", "b.txt"} {
+			if err := os.WriteFile(filepath.Join(root, name), []byte(name), 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}
+		fsys := &partialRollbackFS{FS: filesystem.NewOsFS(), failTarget: "b2.txt", blockRestore: "a.txt"}
+		files := NewFileService(fsys, FileServiceConfig{MountPoints: []model.MountPoint{{Name: "media", Path: root}}})
+		results, err := files.RenameBatch(ctx, []BatchRename{
+			{Path: "media/a.txt", Name: "a2.txt"},
+			{Path: "media/b.txt", Name: "b2.txt"},
+		}, true)
+		if !errors.Is(err, ErrBatchRenameBlocked) {
+			t.Fatalf("expected error, got %v", err)
+		}
+		if results[0].NewPath != "media/a2.txt" {
+			t.Fatalf("unrestored item reported %q, want media/a2.txt (%+v)", results[0].NewPath, results[0])
+		}
+		if results[1].NewPath != "media/b.txt" {
+			t.Fatalf("untouched item reported %q, want media/b.txt (%+v)", results[1].NewPath, results[1])
+		}
+	})
 }

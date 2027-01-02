@@ -6,7 +6,7 @@ import { api } from './client';
 import {
 	oneOf,
 	optionalWhole,
-	parseCatalogItem,
+	parseSearchCatalogItem,
 	strings,
 	whole,
 	type CatalogItem
@@ -101,14 +101,23 @@ export async function search(
 		path: qualifyPath(source, string(response.path, 'search path')),
 		query: string(response.query, 'query'),
 		results: array(response.results, 'search results').map((value) => {
-			const result: SearchResult = parseCatalogItem(value, source);
+			const result: SearchResult = parseSearchCatalogItem(value, source);
 			const match = parseSearchMatch(record(value, 'search result').match);
 			if (match) result.match = match;
 			return result;
 		}),
 		count: whole(response.count, 'count'),
-		coverage: oneOf(['catalog', 'partial', 'names'] as const, response.coverage, 'coverage'),
-		indexing: strings(response.indexing, 'indexing folders'),
-		meaning: oneOf(['on', 'off', 'unavailable', 'limit'] as const, response.meaning, 'meaning')
+		coverage:
+			response.coverage === undefined || response.coverage === null
+				? 'names'
+				: oneOf(['catalog', 'partial', 'names'] as const, response.coverage, 'coverage'),
+		indexing:
+			response.indexing === undefined || response.indexing === null
+				? []
+				: strings(response.indexing, 'indexing folders'),
+		meaning:
+			response.meaning === undefined || response.meaning === null
+				? 'off'
+				: oneOf(['on', 'off', 'unavailable', 'limit'] as const, response.meaning, 'meaning')
 	};
 }

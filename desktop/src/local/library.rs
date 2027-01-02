@@ -60,13 +60,26 @@ impl LocalFiles {
         let today = chrono::Local::now().date_naive();
         let mut seen = HashSet::new();
         let mut items: Vec<Item> = Vec::new();
-        for folder in &scope {
-            let Ok((_, real)) = self.resolve_directory(folder) else { continue };
-            let found = match self.indexed(&real, &scoped) {
-                Some(found) => found,
-                None => self.walk_media(folder, &real, &scoped),
-            };
-            items.extend(found.into_iter().filter(|item| scoped.holds(item, today) && seen.insert(item.file.path.clone())));
+        let has_text = !scoped.text.trim().is_empty();
+        if has_text {
+            // Reuse local search so saved searches keep content-only index matches
+            // alongside filename matches, then apply the remaining smart-folder filters.
+            let search_query = crate::search::Query::parse(&scoped.text);
+            let cancel = std::sync::atomic::AtomicBool::new(false);
+            for folder in &scope {
+                let request = crate::search::Request { path: folder, query: &search_query, hidden: scoped.include_hidden, cancel: &cancel };
+                let Ok((found, _)) = self.search(&request, &mut |_| {}) else { continue };
+                items.extend(found.into_iter().filter(|file| !file.is_dir).map(Item::of_file).filter(|item| scoped.holds_filters(item, today) && seen.insert(item.file.path.clone())));
+            }
+        } else {
+            for folder in &scope {
+                let Ok((_, real)) = self.resolve_directory(folder) else { continue };
+                let found = match self.indexed(&real, &scoped) {
+                    Some(found) => found,
+                    None => self.walk_media(folder, &real, &scoped),
+                };
+                items.extend(found.into_iter().filter(|item| scoped.holds(item, today) && seen.insert(item.file.path.clone())));
+            }
         }
         items.sort_by(|left, right| right.date.cmp(&left.date).then_with(|| left.file.path.cmp(&right.file.path)));
         Ok(items)

@@ -1,4 +1,5 @@
 <script lang="ts">
+	import PaneMessage from './ui/PaneMessage.svelte';
 	/**
 	 * FileGrid component - icon/thumbnail grid for browsing folders
 	 */
@@ -27,7 +28,7 @@
 	import TileLabel from './TileLabel.svelte';
 	import { Spinner } from '#lib/components/ui/index.js';
 	import LoadError from '#lib/components/LoadError.svelte';
-	import { Ellipsis, FolderOpen } from 'lucide-svelte';
+	import { Ellipsis, FolderOpen, Search } from 'lucide-svelte';
 	import { CONFIG } from '#lib/config.js';
 	import { createDelayedFlag } from '#lib/utils/delayedFlag.svelte.js';
 	import { createFixedRowWindow } from '#lib/utils/fixedRowWindow.svelte.js';
@@ -55,6 +56,7 @@
 		items = [],
 		viewKey,
 		emptyMessage = 'This folder is empty',
+		searchActive = false,
 		selectedPaths = new SvelteSet<string>(),
 		revealPath = null,
 		onRevealed,
@@ -83,6 +85,7 @@
 		items?: FileInfo[];
 		viewKey: string;
 		emptyMessage?: string;
+		searchActive?: boolean;
 		selectedPaths?: Set<string>;
 		revealPath?: string | null;
 		onRevealed?: () => void;
@@ -432,10 +435,7 @@
 	{/if}
 
 	{#if items.length === 0 && !isLoading}
-		<div class="flex h-full flex-col items-center justify-center gap-2 text-text-muted">
-			<FolderOpen size={32} class="opacity-50" />
-			<span class="text-[13px]">{emptyMessage}</span>
-		</div>
+		<PaneMessage icon={searchActive ? Search : FolderOpen} message={emptyMessage} />
 	{:else}
 		<div
 			bind:this={gridElement}

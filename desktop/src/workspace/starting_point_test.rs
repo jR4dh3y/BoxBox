@@ -53,6 +53,31 @@ fn first_launch_opens_files_without_a_dialog(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn add_location_fits_the_smallest_window_when_drive_becomes_available(cx: &mut TestAppContext) {
+    let (view, cx, _fixture) = open(cx, &["a.txt"]);
+    let google = FakeServer::start(|_| Reply::status(500, "{}"));
+    set_built_in(&view, cx, &google, None);
+    cx.simulate_resize(gpui::size(gpui::px(640.), gpui::px(400.)));
+    settle(cx);
+    click(cx, "sidebar-add-location");
+    settle(cx);
+    let compact = cx.debug_bounds("modal-panel").unwrap();
+    let built_in = Client { id: "boxbox.apps.googleusercontent.com".into(), secret: "secret".into() };
+    set_built_in(&view, cx, &google, Some(built_in));
+    let server = cx.debug_bounds("starting-server").unwrap();
+    let drive = cx.debug_bounds("starting-google").unwrap();
+    let bucket = cx.debug_bounds("starting-bucket").unwrap();
+    let panel = cx.debug_bounds("modal-panel").unwrap();
+    assert!(server.bottom() <= drive.top() && drive.bottom() <= bucket.top());
+    assert!(bucket.bottom() <= panel.bottom(), "all choices fit the minimum window");
+    assert_eq!(panel.size.width, compact.size.width);
+    assert!(panel.size.height > compact.size.height);
+    cx.simulate_keystrokes("up space");
+    settle(cx);
+    assert!(shown(cx, "settings-bucket-name"));
+}
+
+#[gpui::test]
 fn the_keyboard_reaches_every_choice(cx: &mut TestAppContext) {
     let (view, cx, _fixture) = open(cx, &["a.txt"]);
     let google = FakeServer::start(|_| Reply::status(500, "{}"));
@@ -147,12 +172,13 @@ fn an_upgraded_profile_with_saved_connections_does_not_see_the_card(cx: &mut Tes
 }
 
 #[gpui::test]
-fn add_location_offers_connections_and_a_single_close_button(cx: &mut TestAppContext) {
+fn add_location_opens_connections_and_closes_from_the_header(cx: &mut TestAppContext) {
     let (view, cx, _fixture) = open(cx, &["a.txt"]);
     click(cx, "sidebar-add-location");
     settle(cx);
-    assert!(!shown(cx, "location-header-close"));
-    assert!(shown(cx, "starting-server") && shown(cx, "starting-close"));
+    let close = cx.debug_bounds("starting-close").unwrap();
+    let server = cx.debug_bounds("starting-server").unwrap();
+    assert!(close.bottom() <= server.top(), "Close belongs above the providers");
     click(cx, "starting-close");
     settle(cx);
     assert!(!shown(cx, "starting-point"));

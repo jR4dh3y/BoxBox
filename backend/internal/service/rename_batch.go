@@ -75,9 +75,9 @@ func ValidEntryName(name string) string {
 }
 
 type renamePlan struct {
-	result         BatchRenameResult
-	from, to, temp string
-	isTarget       bool
+	result                  BatchRenameResult
+	from, to, temp, current string
+	isTarget                bool
 }
 
 // RenameBatch checks every item, then renames them all or none. A name that
@@ -122,7 +122,24 @@ func (s *fileService) RenameBatch(ctx context.Context, items []BatchRename, appl
 			fail(RenameDenied, "This folder is read-only.")
 			continue
 		}
-		plan.from, plan.to = from, filepath.Join(filepath.Dir(from), item.Name)
+		_, to, err := s.resolveAuth(ctx, plan.result.NewPath, writeMaybeMissingEntry, ActionEdit)
+		if err != nil {
+			if IsTrashReservedPath(plan.result.NewPath) || isMalformedPath(err) || errors.Is(err, ErrPathNotFound) {
+				fail(RenameInvalid, "This name is reserved.")
+			} else {
+				fail(RenameDenied, "You cannot rename to this name.")
+			}
+			continue
+		}
+		if err := s.mounts.requireWritablePath(to, true); err != nil {
+			fail(RenameDenied, "This folder is read-only.")
+			continue
+		}
+		if filepath.Dir(to) != filepath.Dir(from) {
+			fail(RenameInvalid, "Items must stay in the same folder.")
+			continue
+		}
+		plan.from, plan.to, plan.current = from, to, from
 		if plan.from == plan.to {
 			plan.result.Status = RenameUnchanged
 			continue
@@ -139,6 +156,25 @@ func (s *fileService) RenameBatch(ctx context.Context, items []BatchRename, appl
 			continue
 		}
 		targets[plan.to] = i
+	}
+	// Reject selections that rename both a folder and an item inside it,
+	// since moving the parent invalidates the child's path and result.
+	for _, plan := range plans {
+		if plan.result.Status != RenameReady {
+			continue
+		}
+		for dir := filepath.Dir(plan.from); ; dir = filepath.Dir(dir) {
+			if parentIdx, nested := sources[dir]; nested && plans[parentIdx].result.Status == RenameReady {
+				plan.result.Status = RenameInvalid
+				plan.result.Message = "Rename this item separately from its parent folder."
+				blocked = true
+				break
+			}
+			parent := filepath.Dir(dir)
+			if parent == dir {
+				break
+			}
+		}
 	}
 	// A taken name is fine when the item holding it is renamed away in the batch.
 	for _, plan := range plans {
@@ -181,39 +217,64 @@ func tempName(dir string) string {
 }
 
 // applyRenames moves items whose names other items take to temporary names
-// first, then every item to its new name. Any failure puts every item back.
+// first, then every item to its new name. Any failure attempts to restore
+// every item and reports the actual remaining paths if a restore fails.
 func (s *fileService) applyRenames(plans []*renamePlan) ([]BatchRenameResult, error) {
-	type step struct{ from, to string }
-	var done []step
-	undo := func() {
-		for i := len(done) - 1; i >= 0; i-- {
-			_ = s.fs.RenameNoReplace(done[i].to, done[i].from)
-		}
+	type step struct {
+		plan     *renamePlan
+		from, to string
 	}
-	move := func(from, to string) error {
+	var done []step
+	undo := func() bool {
+		partial := false
+		for i := len(done) - 1; i >= 0; i-- {
+			if err := s.fs.RenameNoReplace(done[i].to, done[i].from); err != nil {
+				partial = true
+				continue
+			}
+			done[i].plan.current = done[i].from
+		}
+		return partial
+	}
+	move := func(plan *renamePlan, from, to string) error {
 		if err := s.fs.RenameNoReplace(from, to); err != nil {
 			return err
 		}
-		done = append(done, step{from, to})
+		plan.current = to
+		done = append(done, step{plan: plan, from: from, to: to})
 		return nil
 	}
 	fail := func(plan *renamePlan, err error) ([]BatchRenameResult, error) {
-		undo()
+		partial := undo()
 		for _, p := range plans {
-			if p.result.Status == RenameReady {
-				p.result.Status = RenameFailed
+			if p.result.Status != RenameReady {
+				continue
+			}
+			p.result.Status = RenameFailed
+			if p.current == p.from {
+				p.result.NewPath = p.result.Path
+			} else {
+				actualBase := filepath.Base(p.current)
+				p.result.NewPath = path.Join(path.Dir(p.result.Path), actualBase)
+				p.result.Message = fmt.Sprintf("Could not restore this item; it remains at %s.", actualBase)
 			}
 		}
-		plan.result.Message = "Renaming stopped here, and every item kept its old name."
-		if errors.Is(err, fs.ErrExist) {
-			plan.result.Message = "An item with this name appeared while renaming. Every item kept its old name."
+		if partial {
+			if plan.current == plan.from {
+				plan.result.Message = "Renaming stopped here, and some items could not be restored to their old names."
+			}
+		} else {
+			plan.result.Message = "Renaming stopped here, and every item kept its old name."
+			if errors.Is(err, fs.ErrExist) {
+				plan.result.Message = "An item with this name appeared while renaming. Every item kept its old name."
+			}
 		}
 		return results(plans), fmt.Errorf("%w: %v", ErrBatchRenameBlocked, err)
 	}
 	for _, plan := range plans {
 		if plan.isTarget {
 			plan.temp = tempName(filepath.Dir(plan.from))
-			if err := move(plan.from, plan.temp); err != nil {
+			if err := move(plan, plan.from, plan.temp); err != nil {
 				return fail(plan, err)
 			}
 		}
@@ -226,7 +287,7 @@ func (s *fileService) applyRenames(plans []*renamePlan) ([]BatchRenameResult, er
 		if plan.temp != "" {
 			from = plan.temp
 		}
-		if err := move(from, plan.to); err != nil {
+		if err := move(plan, from, plan.to); err != nil {
 			return fail(plan, err)
 		}
 	}
