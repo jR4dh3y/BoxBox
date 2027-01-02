@@ -297,13 +297,30 @@ func (s *Store) Waiting(ctx context.Context) (int, error) {
 	return n, err
 }
 
-// RequeueStaleTasks marks completed tasks queued again when the active
-// processor or model changed since they ran.
-func (s *Store) RequeueStaleTasks(ctx context.Context, embedDoneFor, readDoneFor string) error {
+// RequeueStaleTasks marks completed tasks queued again for the given approved
+// folders when the active processor or model changed since they ran.
+func (s *Store) RequeueStaleTasks(ctx context.Context, folders []int64, embedDoneFor, readDoneFor string) error {
+	if len(folders) == 0 {
+		return nil
+	}
 	return s.write(ctx, func(tx *sql.Tx) error {
+		args := []any{TaskEmbed, embedDoneFor, TaskRead, readDoneFor}
+		for _, id := range folders {
+			args = append(args, id)
+		}
 		_, err := tx.ExecContext(ctx, `UPDATE catalog.tasks SET state = 0, attempts = 0, error = ''
-			WHERE state = 1 AND ((task = ? AND done_for != ?) OR (task = ? AND done_for != ?))`,
-			TaskEmbed, embedDoneFor, TaskRead, readDoneFor)
+			WHERE state = 1 AND ((task = ? AND done_for != ?) OR (task = ? AND done_for != ?))
+			AND file_id IN (SELECT id FROM catalog.files WHERE folder_id IN (`+placeholders(len(folders))+`))`,
+			args...)
+		return err
+	})
+}
+
+// DropTask removes a single queued task without marking it complete for the
+// active processor, so later consent can still queue the file.
+func (s *Store) DropTask(ctx context.Context, id int64, task Task) error {
+	return s.write(ctx, func(tx *sql.Tx) error {
+		_, err := tx.ExecContext(ctx, `DELETE FROM catalog.tasks WHERE file_id = ? AND task = ? AND state = 0`, id, task)
 		return err
 	})
 }

@@ -4,6 +4,7 @@ package service
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io/fs"
 	"path/filepath"
 	"sort"
@@ -71,12 +72,20 @@ func NewSearchService(fsys filesystem.FS, cfg SearchServiceConfig) SearchService
 	}
 }
 
+const (
+	maxSearchQueryLen = 500
+	maxWalkWords      = 8
+)
+
 // Find searches the catalog first. Unless it covers the whole folder, a walk
 // matches names everywhere, so search works while indexing is off or not done.
 func (s *searchService) Find(ctx context.Context, path, query string) (*SearchOutcome, error) {
 	query = strings.TrimSpace(query)
 	if query == "" {
 		return nil, ErrEmptyQuery
+	}
+	if len(query) > maxSearchQueryLen {
+		return nil, fmt.Errorf("%w: search query is longer than %d bytes", ErrInvalidOperation, maxSearchQueryLen)
 	}
 	outcome := &SearchOutcome{Coverage: model.CoverageNames, Meaning: model.MeaningOff, Results: []model.SearchResult{}, Indexing: []string{}}
 	seen := map[string]bool{}
@@ -102,7 +111,7 @@ func (s *searchService) Find(ctx context.Context, path, query string) (*SearchOu
 	if err != nil {
 		return nil, err
 	}
-	words := catalog.Words(query)
+	words := uniqueWords(catalog.Words(query))
 	names := []model.SearchResult{}
 	for _, item := range walked {
 		if seen[item.Path] || !hasEveryWord(item.Name, words) {
@@ -116,13 +125,42 @@ func (s *searchService) Find(ctx context.Context, path, query string) (*SearchOu
 }
 
 // hasEveryWord checks that every lowercased word appears in name, ignoring case.
+// Non-ASCII names are lowercased once instead of once per word.
 func hasEveryWord(name string, words []string) bool {
+	if !isASCII(name) {
+		lower := strings.ToLower(name)
+		for _, w := range words {
+			if !strings.Contains(lower, w) {
+				return false
+			}
+		}
+		return true
+	}
 	for _, w := range words {
 		if !containsFold(name, w) {
 			return false
 		}
 	}
 	return true
+}
+
+// uniqueWords deduplicates words and orders the longest first so the most
+// selective word rejects non-matching names first.
+func uniqueWords(words []string) []string {
+	if len(words) <= 1 {
+		return words
+	}
+	seen := make(map[string]struct{}, len(words))
+	unique := make([]string, 0, len(words))
+	for _, w := range words {
+		if _, ok := seen[w]; ok {
+			continue
+		}
+		seen[w] = struct{}{}
+		unique = append(unique, w)
+	}
+	sort.SliceStable(unique, func(i, j int) bool { return len(unique[i]) > len(unique[j]) })
+	return unique
 }
 
 func walkedItem(item model.FileInfo) model.CatalogItem {
@@ -135,10 +173,13 @@ func walkedItem(item model.FileInfo) model.CatalogItem {
 
 // Search performs a recursive case-insensitive search within a directory
 func (s *searchService) Search(ctx context.Context, path, query string) ([]model.FileInfo, error) {
-	// Validate query is not empty
+	// Validate query is not empty or oversized
 	query = strings.TrimSpace(query)
 	if query == "" {
 		return nil, ErrEmptyQuery
+	}
+	if len(query) > maxSearchQueryLen {
+		return nil, fmt.Errorf("%w: search query is longer than %d bytes", ErrInvalidOperation, maxSearchQueryLen)
 	}
 
 	// Resolve the path to filesystem path
@@ -165,9 +206,13 @@ func (s *searchService) Search(ctx context.Context, path, query string) ([]model
 		return nil, ErrNotDirectory
 	}
 
-	// Perform a bounded recursive search using WalkSeq iterator. Check every
-	// query word before counting a match toward maxSearchResults.
-	words := catalog.Words(query)
+	// Perform a bounded recursive search using WalkSeq iterator. Check at most
+	// maxWalkWords distinct longest words before counting toward maxSearchResults
+	// so multi-word queries do not miss late matches or burn unbounded CPU.
+	words := uniqueWords(catalog.Words(query))
+	if len(words) > maxWalkWords {
+		words = words[:maxWalkWords]
+	}
 	queryLower := strings.ToLower(query)
 	results := make([]model.FileInfo, 0, 64)
 	const maxSearchResults = 1000

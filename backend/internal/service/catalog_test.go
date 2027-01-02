@@ -840,9 +840,63 @@ func TestCatalogSecurityLifecycleAndMoves(t *testing.T) {
 
 		// Restart with a different configured embed_model and verify existing files are re-embedded.
 		svc2 := startSvc("model-b")
-		defer svc2.Stop()
 		eventually(t, "model-b vectors stored after restart", func() bool {
 			n, _, _ := svc2.store.VectorCount(ctx, svc2.proc.vectorModel())
+			return n > 0
+		})
+		svc2.Stop()
+
+		// Switching to a new processor address before granting consent must not
+		// stamp unapproved folders as done; granting consent later processes them.
+		var srv2Calls atomic.Int32
+		srv2 := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path == "/api/embed" {
+				srv2Calls.Add(1)
+				var req struct {
+					Input []string `json:"input"`
+				}
+				_ = json.NewDecoder(r.Body).Decode(&req)
+				vecs := make([][]float32, len(req.Input))
+				for i := range req.Input {
+					vecs[i] = bagOfWords(req.Input[i])
+				}
+				_ = json.NewEncoder(w).Encode(map[string]any{"embeddings": vecs, "prompt_eval_count": 5})
+				return
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{"models": []map[string]string{{"name": "model-c"}}})
+		}))
+		defer srv2.Close()
+
+		svc3, err := NewCatalogService(CatalogConfig{
+			DataDir:      dataDir,
+			Mounts:       func() []model.MountPoint { return mounts },
+			RequireOwner: func(user string) error { return nil },
+			Files:        func(string) (filesystem.FS, error) { return fsys, nil },
+			PollEvery:    time.Hour,
+			Processing: model.ProcessingConfig{
+				Source:     model.ConfigSourceYAML,
+				Provider:   string(catalog.ProviderOllama),
+				Endpoint:   srv2.URL,
+				EmbedModel: "model-c",
+			},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := svc3.Start(ctx); err != nil {
+			t.Fatal(err)
+		}
+		defer svc3.Stop()
+		// Wait briefly for syncModelSettings on startup while folder lacks consent for srv2.
+		time.Sleep(150 * time.Millisecond)
+		if srv2Calls.Load() != 0 {
+			t.Fatalf("unconsented processor received %d calls", srv2Calls.Load())
+		}
+		if err := svc3.UpdateFolder(ctx, "mira", docs.ID, CatalogFolderPatch{Consent: &text}); err != nil {
+			t.Fatal(err)
+		}
+		eventually(t, "model-c vectors stored after granting consent on new processor", func() bool {
+			n, _, _ := svc3.store.VectorCount(ctx, svc3.proc.vectorModel())
 			return n > 0
 		})
 	})

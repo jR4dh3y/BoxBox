@@ -455,14 +455,18 @@ func (p *processing) syncModelSettings(ctx context.Context) {
 	prevEmbed, _ := p.c.store.Setting(ctx, "planned_embed", "")
 	prevRead, _ := p.c.store.Setting(ctx, "planned_read", "")
 	if prevEmbed != embedDone || prevRead != readDone {
-		if err := p.c.store.RequeueStaleTasks(ctx, embedDone, readDone); err != nil {
+		var approved []int64
+		for _, f := range p.c.folderList() {
+			if len(p.kinds(f.ID)) > 0 {
+				approved = append(approved, f.ID)
+			}
+		}
+		if err := p.c.store.RequeueStaleTasks(ctx, approved, embedDone, readDone); err != nil {
 			log.Warn().Err(err).Msg("Could not requeue tasks for new processing model")
 			return
 		}
-		for _, f := range p.c.folderList() {
-			if len(p.kinds(f.ID)) > 0 {
-				p.replan(f.ID)
-			}
+		for _, id := range approved {
+			p.replan(id)
 		}
 		if ctx.Err() != nil {
 			return
@@ -510,6 +514,10 @@ func (p *processing) run() {
 		waiting, _ := p.c.store.Waiting(ctx)
 		p.setState(model.ProcessingState{Kind: model.ProcessingWorking, Waiting: waiting})
 		if err := p.perform(ctx, client, task, ids[0]); err != nil {
+			if errors.Is(err, errNoConsent) {
+				_ = p.c.store.DropTask(ctx, ids[0], task)
+				continue
+			}
 			if errors.Is(err, errStaleWork) || errors.Is(err, context.Canceled) {
 				continue
 			}
@@ -597,9 +605,6 @@ func (p *processing) perform(ctx context.Context, client models.Client, task cat
 	defer cancel()
 	q, err := p.open(workCtx, id)
 	if err != nil {
-		if errors.Is(err, errNoConsent) {
-			return nil
-		}
 		return err
 	}
 	defer q.file.Close()

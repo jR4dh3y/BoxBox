@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"testing"
 
 	"github.com/jR4dh3y/BoxBox/backend/internal/model"
@@ -102,5 +103,12 @@ func TestSearchChecksEveryWordBeforeApplyingCap(t *testing.T) {
 	}
 	if len(answer.Results) != 1 || answer.Results[0].Name != "z-report-final.txt" {
 		t.Fatalf("multi-word fallback search missed late match: %+v", answer.Results)
+	}
+	oversized := strings.Repeat("0 ", 300) + "zzzz"
+	if _, err := svc.Find(context.Background(), "media/many", oversized); !errors.Is(err, ErrInvalidOperation) {
+		t.Fatalf("oversized query error = %v, want ErrInvalidOperation", err)
+	}
+	if _, err := svc.Search(context.Background(), "media/many", oversized); !errors.Is(err, ErrInvalidOperation) {
+		t.Fatalf("oversized Search error = %v, want ErrInvalidOperation", err)
 	}
 }

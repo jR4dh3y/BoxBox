@@ -97,11 +97,12 @@
 		});
 	}
 
-	const response = $derived(
+	const searchRequest = $derived(
 		source.kind === 'search'
-			? browseRequests.matches(location.path, location.trimmedSearchQuery).value
+			? browseRequests.matches(location.path, location.trimmedSearchQuery)
 			: undefined
 	);
+	const response = $derived(searchRequest?.value);
 	const matches = $derived(matchesByPath(response?.results ?? []));
 	const items = $derived(data.displayItems.filter(isCatalogItem));
 	const tabs = $derived(searchTabs(items.map((item) => item.kind)));
@@ -136,6 +137,16 @@
 		tab = next;
 		if (next !== 'all' && selection.paths.size > 0) selection.retain(tabItems(next, items));
 	}
+	// Drop vanished selections once a confirmed search answer arrives.
+	$effect(() => {
+		if (!searchRequest || searchRequest.pending || searchRequest.error || !searchRequest.value)
+			return;
+		void searchRequest.confirmed;
+		const visible = ordered;
+		untrack(() => {
+			if (selection.paths.size > 0) selection.retain(visible);
+		});
+	});
 	const media = $derived(ordered.filter((item) => isMedia(item.kind)));
 	const rest = $derived(ordered.filter((item) => !isMedia(item.kind)));
 	/** Photos and Videos are all tiles; elsewhere tiles come first, then lines. */
