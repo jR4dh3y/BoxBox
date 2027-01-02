@@ -5,7 +5,9 @@ use gpui::{div, prelude::*, px, Context, MouseButton, Window};
 use super::{icon, TextScale};
 use crate::components::{Button, Input, InputEvent, Modal};
 use crate::theme::*;
-use crate::workspace::{operations::DialogKind, Workspace};
+use crate::workspace::library::LibraryAction;
+use crate::workspace::operations::{DialogKind, OperationDialog};
+use crate::workspace::Workspace;
 
 impl Workspace {
     pub(crate) fn render_operation_dialog(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
@@ -64,7 +66,53 @@ impl Workspace {
                 .disabled(self.operation_status.is_busy())
                 .on_click(cx.listener(|this, _, window, cx| this.on_dialog_field(&InputEvent::Submit, window, cx)));
             modal
+                .when_some(
+                    match &dialog.kind {
+                        DialogKind::Library(LibraryAction::Collect(_, _, choices)) if !choices.is_empty() => Some(choices),
+                        _ => None,
+                    },
+                    |modal, choices| {
+                        modal.body(
+                            div()
+                                .id("collection-list")
+                                .max_h(px(220.))
+                                .overflow_y_scroll()
+                                .mb(px(8.))
+                                .flex()
+                                .flex_col()
+                                .children(choices.iter().enumerate().map(|(i, collection)| {
+                                    let chosen = collection.clone();
+                                    Button::new(("collect", i))
+                                        .label(collection.name.clone())
+                                        .variant(crate::components::ButtonVariant::Ghost)
+                                        .on_click(cx.listener(move |this, _, window, cx| {
+                                            if let Some(OperationDialog {
+                                                kind: DialogKind::Library(LibraryAction::Collect(api, paths, _)),
+                                                ..
+                                            }) = this.operation_dialog.take()
+                                            {
+                                                this.add_to_collection(api, Some(chosen.clone()), None, paths, cx);
+                                                this.focus_handle.focus(window, cx);
+                                            }
+                                        }))
+                                })),
+                        )
+                    },
+                )
                 .body(div().flex().items_center().gap(px(9.)).child(div().flex_1().min_w_0().child(input)).child(confirm))
+                .when_some(
+                    match &dialog.kind {
+                        DialogKind::Library(LibraryAction::NewSmart(_, words)) => Some(words),
+                        _ => None,
+                    },
+                    |modal, words| {
+                        modal.body(
+                            div()
+                                .mt(px(8.))
+                                .child(Input::new("").focused(words.read(cx).is_focused(window)).editor(words.clone())),
+                        )
+                    },
+                )
                 .when_some(self.dialog_error.clone(), |modal, error| modal.body(div().mt(px(8.)).text_xs_tw().text_color(c(DANGER)).child(error)))
         };
         div()

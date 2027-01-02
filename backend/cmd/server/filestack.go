@@ -29,23 +29,29 @@ type fileStack struct {
 	search           http.Handler
 	job              http.Handler
 	recent           http.Handler
+	library          http.Handler
+	smartFolders     http.Handler
+	collections      http.Handler
+	rename           http.Handler
+	contentTypes     http.Handler
 }
 
 // identity is the NAS worker's behind fsys, or nil when fsys is this process's.
 // archiveTemps is shared by every stack and the share service.
-func newFileStack(fsys filesystem.FS, identity *service.Identity, archiveTemps *service.ArchiveTemps, mountList func() []model.MountPoint, authz service.Authorizer, hub *websocket.Hub, cfg *model.ServerConfig, desktopMode bool, thumbnailLimit *service.ThumbnailLimit, recent *service.RecentStore) (*fileStack, error) {
+func newFileStack(fsys filesystem.FS, identity *service.Identity, archiveTemps *service.ArchiveTemps, mountList func() []model.MountPoint, authz service.Authorizer, hub *websocket.Hub, cfg *model.ServerConfig, desktopMode bool, thumbnailLimit *service.ThumbnailLimit, recent *service.RecentStore, catalog *service.CatalogService) (*fileStack, error) {
 	fileConfig := service.FileServiceConfig{Mounts: mountList, Authorizer: authz, Identity: identity, ArchiveTemps: archiveTemps}
 	if desktopMode {
 		fileConfig.DirectoryEntryLimit = -1
 	}
-	fileService := service.NewFileService(fsys, fileConfig)
-	searchService := service.NewSearchService(fsys, service.SearchServiceConfig{Mounts: mountList, Authorizer: authz})
+	fileService := service.WithFileChanges(service.NewFileService(fsys, fileConfig), catalog)
+	searchService := service.NewSearchService(fsys, service.SearchServiceConfig{Mounts: mountList, Authorizer: authz, Catalog: catalog})
 	jobService := service.NewJobService(fsys, hub, service.JobServiceConfig{
 		Workers:      config.DefaultJobWorkers,
 		Mounts:       mountList,
 		Authorizer:   authz,
 		Identity:     identity,
 		ArchiveTemps: archiveTemps,
+		Changes:      catalog,
 	})
 	thumbnails := service.NewThumbnailService(fileService, thumbnailLimit)
 	if desktopMode {
@@ -68,6 +74,8 @@ func newFileStack(fsys filesystem.FS, identity *service.Identity, archiveTemps *
 		return r
 	}
 	fileHandler := handler.NewFileHandler(fileService)
+	library := handler.NewLibraryHandler(catalog, fsys)
+	renames := handler.NewRenameHandler(fileService)
 	return &fileStack{
 		jobs:             jobService,
 		streams:          streamHandler,
@@ -77,6 +85,11 @@ func newFileStack(fsys filesystem.FS, identity *service.Identity, archiveTemps *
 		search:           plain(handler.NewSearchHandler(searchService).RegisterRoutes),
 		job:              plain(handler.NewJobHandler(jobService).RegisterRoutes),
 		recent:           plain(handler.NewRecentHandler(service.NewRecentFilesWithAuth(recent, fsys, mountList, authz)).RegisterRoutes),
+		library:          plain(library.RegisterRoutes),
+		smartFolders:     plain(library.RegisterSmartFolderRoutes),
+		collections:      plain(library.RegisterCollectionRoutes),
+		rename:           plain(renames.RegisterRoutes),
+		contentTypes:     plain(renames.RegisterContentRoutes),
 	}, nil
 }
 

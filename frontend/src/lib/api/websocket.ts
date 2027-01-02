@@ -8,7 +8,7 @@ import { isRecord, optionalByteCount } from './parse';
 
 export type WSServerMessage =
 	| { type: 'job_update' | 'job_complete'; payload: JobUpdate }
-	| { type: 'storage_changed'; payload: { version: number } }
+	| { type: 'storage_changed' | 'catalog_changed' | 'catalog_status'; payload: { version: number } }
 	| { type: 'access_changed'; payload: { username: string } }
 	| { type: 'session_revoked'; payload: { reason: string } }
 	| { type: 'error'; payload: { message: string } }
@@ -64,6 +64,8 @@ export function parseServerMessage(text: string): WSServerMessage | null {
 			return update ? { type, payload: update } : null;
 		}
 		case 'storage_changed':
+		case 'catalog_changed':
+		case 'catalog_status':
 			return isRecord(payload) && typeof payload.version === 'number'
 				? { type, payload: { version: payload.version } }
 				: { type, payload: { version: 0 } };

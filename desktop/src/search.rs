@@ -77,6 +77,32 @@ impl Query {
             .max_by_key(|text| text.chars().count())
     }
 
+    /// The plain words, without patterns, as a server reads a query.
+    pub fn plain_words(&self) -> Option<String> {
+        let words: Vec<&str> = self
+            .terms
+            .iter()
+            .filter_map(|term| match term {
+                Term::Text(text) => Some(text.as_str()),
+                Term::Glob(_) => None,
+            })
+            .collect();
+        (!words.is_empty()).then(|| words.join(" "))
+    }
+
+    /// Whether `name` matches every wildcard term (`*` or `?`) in the query,
+    /// without requiring plain words to also appear in the filename.
+    pub fn matches_globs(&self, name: &str) -> bool {
+        if !self.terms.iter().any(|term| matches!(term, Term::Glob(_))) {
+            return true;
+        }
+        let chars: Vec<char> = name.to_lowercase().chars().collect();
+        self.terms.iter().all(|term| match term {
+            Term::Glob(pattern) => glob(pattern, &chars),
+            Term::Text(_) => true,
+        })
+    }
+
     /// The name's rank, or None when a word does not match. A name is as good as
     /// its weakest word.
     pub fn rank(&self, name: &str) -> Option<Rank> {
@@ -262,18 +288,25 @@ pub struct Request<'a> {
     pub cancel: &'a AtomicBool,
 }
 
-/// Ranks what a server returned for `broadest_filter` against the whole query.
+/// Whether a server's result shows: hidden ones only while hidden files are.
+pub fn visible(item: &FileInfo, request: &Request) -> bool {
+    let below = format!("{}/", request.path.trim_end_matches('/'));
+    let inside = item.path.strip_prefix(&below).unwrap_or(&item.path);
+    // The server marks what `.hidden` names and what hidden folders hold; one from
+    // before that marks neither, so dot names in the path still count.
+    request.hidden || !(item.is_hidden() || inside.split('/').any(|part| part.starts_with('.')))
+}
+
+/// Ranks what a server returned for its name matches against the whole query.
 pub fn rank_listed(items: Vec<FileInfo>, request: &Request) -> Vec<FileInfo> {
     let below = format!("{}/", request.path.trim_end_matches('/'));
     let mut hits: Vec<Hit> = items
         .into_iter()
         .filter_map(|item| {
-            let inside = item.path.strip_prefix(&below).unwrap_or(&item.path);
-            // The server marks what `.hidden` names and what hidden folders hold; one from
-            // before that marks neither, so dot names in the path still count.
-            if !request.hidden && (item.is_hidden() || inside.split('/').any(|part| part.starts_with('.'))) {
+            if !visible(&item, request) {
                 return None;
             }
+            let inside = item.path.strip_prefix(&below).unwrap_or(&item.path);
             let (rank, depth) = (request.query.rank(&item.name)?, inside.matches('/').count());
             Some(Hit { item, rank, depth })
         })
@@ -348,6 +381,10 @@ mod tests {
         assert_eq!(rank("img_????.jpg", "IMG_42.jpg"), None);
         assert_eq!(rank("a*b*c", "aXbYbZc"), Some(Rank::Inside));
         assert_eq!(rank("report *.pdf", "report-2024.pdf"), Some(Rank::Inside));
+        let mixed = Query::parse("tram *.pdf");
+        assert!(mixed.matches_globs("receipt.pdf"));
+        assert!(!mixed.matches_globs("receipt.txt"));
+        assert!(Query::parse("tram").matches_globs("receipt.txt"));
     }
 
     fn hit(path: &str, rank: Rank) -> Hit {

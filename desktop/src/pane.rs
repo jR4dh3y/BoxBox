@@ -17,10 +17,31 @@ use crate::sort::{sort_files, Sort};
 /// running, so a quick answer does not flash a spinner.
 pub const SPINNER_DELAY: Duration = Duration::from_millis(150);
 
+use crate::workspace::library::Saved;
+use crate::workspace::pages::{PageData, GalleryView};
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Page {
+    Gallery,
+    Library,
+    Saved(Saved),
+}
+
+impl Page {
+    pub fn title(&self) -> String {
+        match self {
+            Self::Gallery => "Gallery",
+            Self::Library => "Library",
+            Self::Saved(saved) => saved.name(),
+        }.to_string()
+    }
+}
+
 /// A folder in a pane's history, on the provider that holds it: a tab moves
 /// between this computer and paired servers.
 #[derive(Clone)]
 pub struct Place {
+    pub(crate) page: Option<Page>,
     pub api: Arc<Api>,
     pub path: String,
     /// How the folder looked when the pane left it; not part of what the place is.
@@ -39,7 +60,7 @@ pub struct ViewMemo {
 
 impl PartialEq for Place {
     fn eq(&self, other: &Self) -> bool {
-        Arc::ptr_eq(&self.api, &other.api) && self.path == other.path
+        Arc::ptr_eq(&self.api, &other.api) && self.path == other.path && self.page == other.page
     }
 }
 
@@ -190,6 +211,9 @@ impl ArrangedPage {
 }
 
 pub struct Pane {
+    pub(crate) page: Option<Page>,
+    pub(crate) page_data: PageData,
+    pub(crate) gallery: GalleryView,
     pub id: usize,
     /// Virtual path; "" is the Overview.
     pub path: String,
@@ -218,6 +242,10 @@ pub struct Pane {
     search_run: Option<Arc<search::Run>>,
     /// The folder's entries while `items` hold search results.
     folder_items: Arc<Vec<FileInfo>>,
+    /// Why each search result matched, and how far the answer reaches.
+    pub(crate) media_scroll: gpui::ScrollHandle,
+    pub(crate) results: Option<crate::catalog::results::Results>,
+    pub found: Arc<crate::catalog::search::Found>,
     pub sort: Sort,
     pub view_mode: ViewMode,
     pub show_hidden_files: bool,
@@ -284,6 +312,9 @@ impl Pane {
     ) -> Self {
         Self {
             id,
+            page: None,
+            page_data: PageData::None,
+            gallery: GalleryView::default(),
             listing: if path.is_empty() {
                 Listing::Root
             } else {
@@ -303,6 +334,9 @@ impl Pane {
             search_sort: None,
             search_run: None,
             folder_items: Arc::default(),
+            media_scroll: gpui::ScrollHandle::new(),
+            results: None,
+            found: Arc::default(),
             sort,
             view_mode,
             show_hidden_files,
@@ -354,7 +388,7 @@ impl Pane {
     }
 
     pub fn is_at_root(&self) -> bool {
-        self.path.is_empty()
+        self.path.is_empty() && self.page.is_none()
     }
 
     /// An item's share links, when they were read from the pane's own provider.
@@ -398,7 +432,7 @@ impl Pane {
     }
 
     pub fn place(&self) -> Place {
-        Place { api: self.api.clone(), path: self.path.clone(), view: ViewMemo::default() }
+        Place { page: self.page.clone(), api: self.api.clone(), path: self.path.clone(), view: ViewMemo::default() }
     }
 
     fn view_memo(&self) -> ViewMemo {
@@ -427,7 +461,14 @@ impl Pane {
 
     /// Opens `path` on `api`, which may be another provider than the current one.
     pub fn navigate_to(&mut self, api: Arc<Api>, path: String) -> Moved {
-        let place = Place { api, path, view: ViewMemo::default() };
+        self.go(Place { page: None, api, path, view: ViewMemo::default() })
+    }
+
+    pub(crate) fn open_page(&mut self, api: Arc<Api>, page: Page) -> Moved {
+        self.go(Place { page: Some(page), api, path: String::new(), view: ViewMemo::default() })
+    }
+
+    fn go(&mut self, place: Place) -> Moved {
         if place == self.place() {
             return Moved::No;
         }
@@ -440,8 +481,13 @@ impl Pane {
     /// Makes `place` current and returns the place it replaces.
     fn enter(&mut self, place: Place) -> Place {
         let view = self.view_memo();
-        let previous = Place { api: std::mem::replace(&mut self.api, place.api), path: std::mem::replace(&mut self.path, place.path), view };
+        let previous = Place { page: std::mem::replace(&mut self.page, place.page), api: std::mem::replace(&mut self.api, place.api), path: std::mem::replace(&mut self.path, place.path), view };
+        self.page_data = PageData::None;
+        if !Arc::ptr_eq(&self.api, &previous.api) {
+            self.gallery = GalleryView::default();
+        }
         self.reset();
+        self.writable = self.page.is_none();
         // A folder opens at its top; `travel` puts one from history back.
         self.set_scroll(Point::default(), Point::default());
         self.restore = None;
@@ -497,10 +543,15 @@ impl Pane {
     /// history: for a remembered start folder that is gone.
     pub fn start_on_overview(&mut self) {
         self.path.clear();
+        self.page = None;
+        self.page_data = PageData::None;
         self.reset();
     }
 
     fn reset(&mut self) {
+        self.found = Arc::default();
+        self.results = None;
+        self.media_scroll.set_offset(Point::default());
         self.items = Arc::default();
         self.folder_items = Arc::default();
         self.search_input.clear();
@@ -510,7 +561,7 @@ impl Pane {
         // A search still in flight is for the old folder.
         self.invalidate_search();
         self.clear_selection();
-        self.listing = if self.path.is_empty() {
+        self.listing = if self.is_at_root() {
             Listing::Root
         } else {
             Listing::Loading
@@ -635,7 +686,7 @@ impl Pane {
     /// Whether rows say which folder each item is in: search results and Recent,
     /// whose items come from many folders.
     pub fn shows_locations(&self) -> bool {
-        self.is_searching() || self.path == crate::local::RECENT
+        self.page.is_some() || self.is_searching() || self.path == crate::local::RECENT
     }
 
     /// The muted words beside an item's name: where a search result is, then
@@ -687,6 +738,9 @@ impl Pane {
     }
 
     fn end_search(&mut self) {
+        self.results = None;
+        self.media_scroll.set_offset(Point::default());
+        self.found = Arc::default();
         if self.is_searching() {
             self.search = Search::Off;
             self.search_sort = None;
@@ -699,6 +753,8 @@ impl Pane {
     pub fn begin_search(&mut self) -> Option<(u64, String, Arc<search::Run>)> {
         let query = search::active_query(&self.search_input)?.to_string();
         self.invalidate_search();
+        self.results = None;
+        self.media_scroll.set_offset(Point::default());
         self.search = Search::Loading;
         self.search_since = Instant::now();
         self.searched_at = chrono::Local::now();
@@ -712,6 +768,24 @@ impl Pane {
     pub fn show_partial_search(&mut self, items: Vec<FileInfo>, view: View) -> bool {
         self.replace_items(items);
         view != self.search_view()
+    }
+
+    pub(crate) fn show_tab(&mut self, tab:crate::catalog::results::Tab) {
+        let Some(results)=self.results.as_mut() else {return};
+        results.tab=tab;
+        self.items=results.groups[tab as usize].clone();
+        self.clear_selection();
+        self.set_scroll(Point::default(), Point::default());
+    }
+
+    /// Like `finish_search`, with why each result matched.
+    pub fn finish_found(&mut self, result: anyhow::Result<(Vec<FileInfo>, crate::catalog::search::Found)>, view: View) -> bool {
+        let (result, found) = match result {
+            Ok((items, found)) => (Ok(items), found),
+            Err(error) => (Err(error), crate::catalog::search::Found::default()),
+        };
+        self.found = Arc::new(found);
+        self.finish_search(result, view)
     }
 
     /// Like `finish_load`, for search results.
@@ -744,6 +818,8 @@ impl Pane {
         }
         // The results shown stay until the new ones come, as while typing.
         self.invalidate_search();
+        self.results = None;
+        self.media_scroll.set_offset(Point::default());
         self.search = Search::Loading;
         self.search_since = Instant::now();
         true
@@ -1269,7 +1345,7 @@ mod tests {
         for path in ["a", "b", "c", "d"] {
             pane.navigate(path.into());
         }
-        let gone = [Place { api: pane.api.clone(), path: "c".into(), view: ViewMemo::default() }];
+        let gone = [Place { page: None, api: pane.api.clone(), path: "c".into(), view: ViewMemo::default() }];
         assert_eq!(pane.travel(true, 1, &gone), Moved::Within);
         assert_eq!(pane.path, "b");
         let paths = |places: Vec<Place>| places.into_iter().map(|place| place.path).collect::<Vec<_>>();

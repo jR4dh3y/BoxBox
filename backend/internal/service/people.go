@@ -1507,6 +1507,39 @@ func (s *PeopleService) EffectiveCapabilities(username, virtualPath string, read
 	return s.effectiveCapabilitiesWithRealPath(username, virtualPath, "", readOnly)
 }
 
+// VisibleRoots implements Authorizer.
+func (s *PeopleService) VisibleRoots(username string) (bool, []string) {
+	if s.devMode || s.IsOwner(username) {
+		return true, nil
+	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if legacyFileAccess(s.ownerMigrationLocked(), username) {
+		return true, nil
+	}
+	seen := map[string]struct{}{}
+	var roots []string
+	add := func(path string) {
+		if clean := model.NormalizeGrantPath(path); clean != "" {
+			if _, dup := seen[clean]; !dup {
+				seen[clean] = struct{}{}
+				roots = append(roots, clean)
+			}
+		}
+	}
+	for _, g := range s.store.People[username].Grants {
+		if g.Capabilities.View || g.Capabilities.Download {
+			add(g.Path)
+		}
+	}
+	for _, rec := range s.store.DirectShares {
+		if rec.Recipient == username {
+			add(rec.Path)
+		}
+	}
+	return false, roots
+}
+
 type resolvedBoundary struct {
 	realPath string
 	ok       bool

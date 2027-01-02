@@ -34,6 +34,7 @@ import { rememberUse } from './recentUse';
 import { parseTemplateAction } from './templates';
 import { parentFolder } from './details';
 import { hiddenChange, type HiddenChange } from './hiddenChange';
+import type { LibraryQuery } from '#lib/api/library.js';
 
 function errorMessage(error: unknown, fallback: string): string {
 	return error instanceof Error ? error.message : fallback;
@@ -96,6 +97,12 @@ export function useBrowseActions(
 	let customizeFolder = $state<FileInfo | null>(null);
 	// The file or folder being shared; null when the share dialog is closed.
 	let shareItem = $state<FileInfo | null>(null);
+	// Two or more items being renamed together; null when bulk rename is closed.
+	let bulkRename = $state.raw<FileInfo[] | null>(null);
+	// Items to add to a collection that is picked or made in a dialog.
+	let collecting = $state.raw<{ items: FileInfo[]; mode: 'pick' | 'new' } | null>(null);
+	// A search being saved as a smart folder.
+	let savingSearch = $state.raw<{ name: string; query: LibraryQuery } | null>(null);
 
 	function closeNameDialog() {
 		nameDialog = null;
@@ -373,6 +380,18 @@ export function useBrowseActions(
 		}
 	}
 
+	/** Adds the items to a collection, 1,000 at a time, and says how many were new to it. */
+	async function addToCollection(id: string, items: readonly FileInfo[]) {
+		const library = await import('#lib/library/collect.js');
+		await library.addItems(id, items);
+	}
+
+	async function removeFromCollection(items: readonly FileInfo[]) {
+		if (location.place.kind !== 'collection') return;
+		const library = await import('#lib/library/collect.js');
+		await library.removeItems(location.place.id, items);
+	}
+
 	async function confirmDelete() {
 		const signal = browseRequests.sessionSignal;
 		await deleteItems(deleteDialog.items, signal);
@@ -420,6 +439,28 @@ export function useBrowseActions(
 		},
 		get customizeFolder() {
 			return customizeFolder;
+		},
+		get bulkRename() {
+			return bulkRename;
+		},
+		closeBulkRename() {
+			bulkRename = null;
+		},
+		get collecting() {
+			return collecting;
+		},
+		get savingSearch() {
+			return savingSearch;
+		},
+		/** Saves the words searched for in `folder` as a smart folder named after them. */
+		saveSearch(folder: string, text: string) {
+			if (text) savingSearch = { name: text, query: { text, scope: [folder] } };
+		},
+		closeSavingSearch() {
+			savingSearch = null;
+		},
+		closeCollecting() {
+			collecting = null;
 		},
 		closeCustomize() {
 			customizeFolder = null;
@@ -527,6 +568,12 @@ export function useBrowseActions(
 				await createFromTemplate(template);
 				return;
 			}
+			const { parseCollectionAction } = await import('#lib/utils/fileContextMenu.js');
+			const collection = parseCollectionAction(action);
+			if (collection) {
+				await addToCollection(collection, items);
+				return;
+			}
 			const [only] = items.length === 1 ? items : [];
 			switch (action) {
 				case 'open-with':
@@ -596,6 +643,16 @@ export function useBrowseActions(
 					break;
 				case 'rename':
 					if (only) startRename(only);
+					else if (items.length > 1) bulkRename = items;
+					break;
+				// The palette's Add to collection picks the collection in a dialog.
+				case 'add-to-collection':
+				case 'add-to-new-collection':
+					if (items.length > 0)
+						collecting = { items, mode: action === 'add-to-collection' ? 'pick' : 'new' };
+					break;
+				case 'remove-from-collection':
+					await removeFromCollection(items);
 					break;
 				case 'hide':
 				case 'unhide': {

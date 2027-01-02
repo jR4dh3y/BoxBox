@@ -95,6 +95,10 @@ type FileCommander interface {
 	CreateLink(ctx context.Context, folder, name, target string) (*model.FileInfo, error)
 	// SetHidden lists an item in its folder's .hidden file, or takes it out, and returns the item
 	SetHidden(ctx context.Context, path string, hidden bool) (*model.FileInfo, error)
+	// RenameBatch checks a bulk rename and, when apply is set, renames every item or none
+	RenameBatch(ctx context.Context, items []BatchRename, apply bool) ([]BatchRenameResult, error)
+	// ContentTypes reads files' first bytes to find extensions that do not match
+	ContentTypes(ctx context.Context, paths []string) ([]ContentCheck, error)
 }
 
 // FileStreamer contains streaming-oriented filesystem operations.

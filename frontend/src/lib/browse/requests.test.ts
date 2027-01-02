@@ -25,6 +25,21 @@ const listing = (...items: string[]): FileList => ({
 	}))
 });
 const settle = () => new Promise((resolve) => setTimeout(resolve, 20));
+/** A search answer as the server writes it: each result says what the catalog read. */
+const found = (query: string | null, ...names: string[]) => ({
+	path: 'media',
+	query,
+	count: names.length,
+	results: listing(...names).items.map((item) => ({
+		...item,
+		kind: 'text',
+		date: '2026-12-01T10:00:00',
+		match: { kind: 'name' }
+	})),
+	coverage: 'names',
+	indexing: [],
+	meaning: 'off'
+});
 
 beforeEach(() => {
 	requests = [];
@@ -207,6 +222,24 @@ describe('source-qualified directory ownership', () => {
 		b();
 	});
 
+	test('a new search never shows an earlier permission check while it waits', async () => {
+		let allowed = true;
+		Object.assign(globalThis, {
+			fetch: async () => Response.json(found('invoice', ...(allowed ? ['invoice.txt'] : [])))
+		});
+		const result = owner.matches('media', 'invoice');
+		const release = owner.observeSearch('media', 'invoice');
+		await result.load();
+		assert.equal(result.value?.results.length, 1);
+		release();
+		allowed = false;
+		const close = owner.observeSearch('media', 'invoice');
+		assert.equal(result.value, undefined);
+		await result.load();
+		assert.deepEqual(owner.matches('media', 'invoice').value?.results, []);
+		close();
+	});
+
 	test('a superseded search cannot publish into the next search or survive release', async () => {
 		let finish = () => {};
 		Object.assign(globalThis, {
@@ -215,12 +248,7 @@ describe('source-qualified directory ownership', () => {
 					await new Promise<void>((resolve) => {
 						finish = resolve;
 					});
-				return Response.json({
-					path: 'media',
-					query: new URL(input).searchParams.get('q'),
-					count: 1,
-					results: listing('match.txt').items
-				});
+				return Response.json(found(new URL(input).searchParams.get('q'), 'match.txt'));
 			}
 		});
 		const old = owner.matches('media', 'old');
@@ -559,13 +587,7 @@ test('offline native desktop confirms local folders, search, catalog and prefetc
 			requests.push(url.pathname);
 			if (url.pathname.endsWith('/stats')) return Response.json({ drives: [] });
 			if (url.pathname.endsWith('/files')) return Response.json({ roots: [] });
-			if (url.pathname.endsWith('/search'))
-				return Response.json({
-					path: 'media',
-					query: 'a',
-					count: 1,
-					results: listing('a.txt').items
-				});
+			if (url.pathname.endsWith('/search')) return Response.json(found('a', 'a.txt'));
 			return Response.json(listing('a.txt'));
 		}
 	});

@@ -35,6 +35,8 @@ log = "0.4"
 material-colors = "0.4.2"
 # Thumbnail cache names on Linux, and the MD5 Google Drive reports to confirm an upload.
 md-5 = "0.10.6"
+# Find and replace in the bulk rename; already in the tree through GPUI.
+regex = "1"
 resvg = { version = "=0.49.0", default-features = false, features = ["text", "system-fonts"] }
 roxmltree = "0.20"
 serde = { version = "1", features = ["derive"] }
@@ -57,7 +59,7 @@ tempfile = "3"
 # too: this code must not lean on what a dependency happens to turn on.
 windows = { version = "0.62", features = [
     "Data_Pdf", "Graphics_Imaging", "Storage_FileProperties", "Storage_Streams",
-    "Win32_Graphics_Dwm", "Win32_Graphics_Gdi", "Win32_Graphics_Imaging", "Win32_Media_MediaFoundation", "Win32_Storage_FileSystem", "Win32_System_Com", "Win32_System_Ole", "Win32_System_SystemServices", "Win32_System_WinRT",
+    "Win32_Graphics_Dwm", "Win32_Graphics_Gdi", "Win32_Graphics_Imaging", "Win32_Media_MediaFoundation", "Win32_Storage_FileSystem", "Win32_System_Com", "Win32_System_Ole", "Win32_System_Search", "Win32_System_SystemServices", "Win32_System_WinRT",
     "Win32_UI_Controls", "Win32_UI_Shell", "Win32_UI_Shell_Common", "Win32_UI_Shell_PropertiesSystem", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_WindowsAndMessaging",
 ] }
 # For `#[implement]`, the Media Engine's callback; already in through windows.

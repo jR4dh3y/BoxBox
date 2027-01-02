@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"slices"
 	"syscall"
 	"time"
@@ -245,21 +246,25 @@ func initReport(configPath string, localIdentity bool) (string, error) {
 
 // app is the assembled server and the background work it owns.
 type app struct {
-	server *http.Server
-	hub    *websocket.Hub
-	auth   service.AuthService
-	shares service.ShareService
-	recent *service.RecentStore
-	mounts *service.MountRegistry
-	people *service.PeopleService
-	trash  *service.TrashService
-	stacks fileStacks
+	server  *http.Server
+	hub     *websocket.Hub
+	auth    service.AuthService
+	shares  service.ShareService
+	recent  *service.RecentStore
+	mounts  *service.MountRegistry
+	people  *service.PeopleService
+	trash   *service.TrashService
+	catalog *service.CatalogService
+	stacks  fileStacks
 }
 
 func (a *app) start(ctx context.Context) {
 	go a.hub.Run(ctx)
 	for _, stack := range a.stacks.all() {
 		stack.start(ctx)
+	}
+	if err := a.catalog.Start(ctx); err != nil {
+		log.Error().Err(err).Msg("Could not start the catalog; search falls back to names")
 	}
 	a.auth.StartCleanup(ctx)
 	if a.trash != nil {
@@ -282,6 +287,7 @@ func (a *app) stopCleanups() {
 	for _, stack := range a.stacks.all() {
 		stack.streams.StopCleanup()
 	}
+	a.catalog.Stop()
 }
 
 // initializeServer creates and configures all server components. With
@@ -407,13 +413,42 @@ func initializeServerWithResult(loadResult *config.LoadResult, devMode, desktopM
 		logSetup(token, generated)
 	}
 
+	thumbnailLimit, err := service.NewThumbnailLimitWithDisk(filepath.Join(cfg.DataDir, "thumbnails"), service.DefaultThumbnailDiskBytes)
+	if err != nil {
+		log.Warn().Err(err).Msg("Thumbnails are kept in memory only")
+		thumbnailLimit = service.NewThumbnailLimit()
+	}
+	userFS := func(string) (filesystem.FS, error) { return fs, nil }
+	if workers != nil {
+		userFS = func(account string) (filesystem.FS, error) {
+			if accountFS, ok := workers.FS(account); ok {
+				return accountFS, nil
+			}
+			return nil, service.ErrNoFileAccess
+		}
+	}
+	catalogService, err := service.NewCatalogService(service.CatalogConfig{
+		DataDir:      cfg.DataDir,
+		Mounts:       mountRegistry.EffectiveMounts,
+		Authorizer:   peopleService,
+		RequireOwner: peopleService.RequireOwner,
+		Files:        userFS,
+		Notify:       hub,
+		PollEvery:    time.Duration(cfg.Catalog.PollMinutes) * time.Minute,
+		Processing:   cfg.Processing,
+		Thumbnails:   thumbnailLimit,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("initialize catalog: %w", err)
+	}
+	trashService.SetChanges(catalogService)
+
 	var stacks fileStacks
-	thumbnailLimit := service.NewThumbnailLimit()
 	// Shares read as any account, so every stack records its jobs' archives in one set.
 	archiveTemps := service.NewArchiveTemps()
 	var userFiles func(account string) (filesystem.FS, error)
 	if workers == nil {
-		stacks.shared, err = newFileStack(fs, nil, archiveTemps, mountRegistry.EffectiveMounts, peopleService, hub, cfg, desktopMode, thumbnailLimit, recent)
+		stacks.shared, err = newFileStack(fs, nil, archiveTemps, mountRegistry.EffectiveMounts, peopleService, hub, cfg, desktopMode, thumbnailLimit, recent, catalogService)
 		if err != nil {
 			return nil, err
 		}
@@ -424,7 +459,7 @@ func initializeServerWithResult(loadResult *config.LoadResult, devMode, desktopM
 			// The supervisor starts the worker with exactly these ids.
 			ids := cfg.NAS.Identities[account]
 			identity := service.Identity{UID: ids.UID, GID: ids.GID, Groups: ids.Groups}
-			stacks.byAccount[account], err = newFileStack(accountFS, &identity, archiveTemps, mountRegistry.EffectiveMounts, peopleService, hub, cfg, desktopMode, thumbnailLimit, recent)
+			stacks.byAccount[account], err = newFileStack(accountFS, &identity, archiveTemps, mountRegistry.EffectiveMounts, peopleService, hub, cfg, desktopMode, thumbnailLimit, recent, catalogService)
 			if err != nil {
 				return nil, err
 			}
@@ -452,6 +487,7 @@ func initializeServerWithResult(loadResult *config.LoadResult, devMode, desktopM
 		Files:          userFiles,
 		ArchiveTemps:   archiveTemps,
 		Authorizer:     peopleService,
+		Changes:        catalogService,
 	})
 
 	// Create handlers
@@ -465,9 +501,10 @@ func initializeServerWithResult(loadResult *config.LoadResult, devMode, desktopM
 	peopleHandler := handler.NewPeopleHandler(peopleService, authService, connectService, hub, cfg.OIDC.RedirectURL, devMode)
 	storageHandler := handler.NewStorageHandler(mountRegistry, peopleService, trashService)
 	trashHandler := handler.NewTrashHandler(trashService)
+	catalogHandler := handler.NewCatalogHandler(catalogService)
 
 	// Create router
-	router := createRouter(cfg, devMode, authService, authHandler, stacks, wsHandler, systemHandler, settingsHandler, shareHandler, shareService, desktopMode, connectService, oidcHandler, setup, peopleHandler, storageHandler, trashHandler)
+	router := createRouter(cfg, devMode, authService, authHandler, stacks, wsHandler, systemHandler, settingsHandler, shareHandler, shareService, desktopMode, connectService, oidcHandler, setup, peopleHandler, storageHandler, trashHandler, catalogHandler)
 
 	// Create HTTP server
 	server := &http.Server{
@@ -479,15 +516,16 @@ func initializeServerWithResult(loadResult *config.LoadResult, devMode, desktopM
 	}
 
 	return &app{
-		server: server,
-		hub:    hub,
-		auth:   authService,
-		shares: shareService,
-		recent: recent,
-		mounts: mountRegistry,
-		people: peopleService,
-		trash:  trashService,
-		stacks: stacks,
+		server:  server,
+		hub:     hub,
+		auth:    authService,
+		shares:  shareService,
+		recent:  recent,
+		mounts:  mountRegistry,
+		people:  peopleService,
+		trash:   trashService,
+		catalog: catalogService,
+		stacks:  stacks,
 	}, nil
 }
 
@@ -543,6 +581,7 @@ func createRouter(
 	peopleHandler *handler.PeopleHandler,
 	storageHandler *handler.StorageHandler,
 	trashHandler *handler.TrashHandler,
+	catalogHandler *handler.CatalogHandler,
 ) chi.Router {
 	r := chi.NewRouter()
 
@@ -651,6 +690,15 @@ func createRouter(
 			r.Mount("/search", stacks.route(func(s *fileStack) http.Handler { return s.search }))
 			r.Mount("/jobs", stacks.route(func(s *fileStack) http.Handler { return s.job }))
 			r.Mount("/recent", stacks.route(func(s *fileStack) http.Handler { return s.recent }))
+			r.Mount("/library", stacks.route(func(s *fileStack) http.Handler { return s.library }))
+			r.Mount("/smart-folders", stacks.route(func(s *fileStack) http.Handler { return s.smartFolders }))
+			r.Mount("/collections", stacks.route(func(s *fileStack) http.Handler { return s.collections }))
+			r.Mount("/rename", stacks.route(func(s *fileStack) http.Handler { return s.rename }))
+			r.Mount("/content-types", stacks.route(func(s *fileStack) http.Handler { return s.contentTypes }))
+
+			// Indexing and processing settings, for owners
+			r.Route("/catalog", catalogHandler.RegisterRoutes)
+			r.Route("/processing", catalogHandler.RegisterProcessingRoutes)
 
 			// System operations
 			r.Route("/system", func(r chi.Router) {

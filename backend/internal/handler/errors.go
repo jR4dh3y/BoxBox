@@ -4,7 +4,10 @@ import (
 	"errors"
 	"io/fs"
 	"net/http"
+	"strings"
+	"unicode"
 
+	"github.com/jR4dh3y/BoxBox/backend/internal/catalog"
 	"github.com/jR4dh3y/BoxBox/backend/internal/model"
 	"github.com/jR4dh3y/BoxBox/backend/internal/pkg/filesystem"
 	"github.com/jR4dh3y/BoxBox/backend/internal/pkg/validator"
@@ -77,6 +80,14 @@ var serviceErrorMappings = []ErrorMapping{
 
 	// Search service errors
 	{service.ErrEmptyQuery, "Search query cannot be empty", model.ErrCodeValidationError, http.StatusBadRequest},
+
+	// Catalog, gallery, smart folder and collection errors
+	{service.ErrCatalogFolderNotFound, "Indexed folder not found.", model.ErrCodeNotFound, http.StatusNotFound},
+	{service.ErrCatalogFolderExists, "This folder is already indexed.", model.ErrCodeConflict, http.StatusConflict},
+	{service.ErrCatalogFolderOverlaps, "This folder is inside or around a folder that is already indexed.", model.ErrCodeConflict, http.StatusConflict},
+	{service.ErrSmartFolderNotFound, "Smart folder not found.", model.ErrCodeNotFound, http.StatusNotFound},
+	{service.ErrCollectionNotFound, "Collection not found.", model.ErrCodeNotFound, http.StatusNotFound},
+	{service.ErrProcessingLocked, "Processing is set in the server's configuration file or environment.", model.ErrCodeConfigLocked, http.StatusConflict},
 
 	// Share service errors
 	{service.ErrShareNotFound, "Share not found", model.ErrCodeNotFound, http.StatusNotFound},
@@ -170,6 +181,11 @@ func ssoErrorCode(err error) string {
 // HandleServiceError converts service errors to HTTP responses
 // This is the centralized error handler that should be used by all handlers
 func HandleServiceError(w http.ResponseWriter, err error) {
+	// These carry a specific reason the person can act on.
+	if errors.Is(err, service.ErrCatalogInvalid) || errors.Is(err, catalog.ErrInvalidQuery) {
+		writeError(w, sentence(err), model.ErrCodeValidationError, http.StatusBadRequest)
+		return
+	}
 	for _, mapping := range serviceErrorMappings {
 		if errors.Is(err, mapping.Error) {
 			writeError(w, mapping.Message, mapping.Code, mapping.StatusCode)
@@ -247,4 +263,23 @@ func writeDesktopTrashError(w http.ResponseWriter, err error) {
 	default:
 		HandleServiceError(w, err)
 	}
+}
+
+// sentence turns "invalid catalog request: a name needs 1 to 120 characters"
+// into "A name needs 1 to 120 characters."
+func sentence(err error) string {
+	message := err.Error()
+	if i := strings.LastIndex(message, ": "); i >= 0 {
+		message = message[i+2:]
+	}
+	if message == "" {
+		return "Invalid request."
+	}
+	runes := []rune(message)
+	runes[0] = unicode.ToUpper(runes[0])
+	message = string(runes)
+	if !strings.HasSuffix(message, ".") {
+		message += "."
+	}
+	return message
 }

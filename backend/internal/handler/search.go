@@ -28,47 +28,42 @@ func (h *SearchHandler) RegisterRoutes(r chi.Router) {
 
 // SearchResponse represents the search results response
 type SearchResponse struct {
-	Path    string           `json:"path"`
-	Query   string           `json:"query"`
-	Results []model.FileInfo `json:"results"`
-	Count   int              `json:"count"`
+	Path    string               `json:"path"`
+	Query   string               `json:"query"`
+	Results []model.SearchResult `json:"results"`
+	Count   int                  `json:"count"`
+	// Coverage says whether the catalog answered for the whole folder.
+	Coverage model.SearchCoverage `json:"coverage"`
+	// Indexing lists indexed folders inside the search that are still being scanned.
+	Indexing []string           `json:"indexing"`
+	Meaning  model.MeaningState `json:"meaning"`
 }
 
 // Search handles search requests
 // GET /api/v1/search?path=&q=
 func (h *SearchHandler) Search(w http.ResponseWriter, r *http.Request) {
-	// Get query parameters
 	path := r.URL.Query().Get("path")
 	query := r.URL.Query().Get("q")
-
-	// Validate query is not empty
 	if query == "" {
 		writeError(w, "Search query is required", model.ErrCodeValidationError, http.StatusBadRequest)
 		return
 	}
-
-	// Default path to empty string (will search from root mount points)
 	if path == "" {
 		writeError(w, "Search path is required", model.ErrCodeValidationError, http.StatusBadRequest)
 		return
 	}
-
-	// Perform search
-	results, err := h.searchService.Search(r.Context(), path, query)
+	outcome, err := h.searchService.Find(r.Context(), path, query)
 	if err != nil {
 		HandleServiceError(w, err)
 		return
 	}
-
-	// Return results
-	resp := SearchResponse{
-		Path:    path,
-		Query:   query,
-		Results: results,
-		Count:   len(results),
-	}
-
-	writeJSON(w, resp, http.StatusOK)
+	writeJSON(w, SearchResponse{
+		Path:     path,
+		Query:    query,
+		Results:  outcome.Results,
+		Count:    len(outcome.Results),
+		Coverage: outcome.Coverage,
+		Indexing: outcome.Indexing,
+		Meaning:  outcome.Meaning,
+	}, http.StatusOK)
 }
-
-

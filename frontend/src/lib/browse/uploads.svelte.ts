@@ -1,9 +1,8 @@
-import { browseRequests } from './requests.svelte';
 import { toastStore } from '#lib/stores/toast.svelte.js';
-import { queueUploads, uploadQueue } from '#lib/stores/uploadQueue.svelte.js';
-import type { UploadEntry } from '#lib/utils/uploadEntries.js';
+import { uploadQueue } from '#lib/stores/uploadQueue.svelte.js';
 import type { BrowseData } from './data.svelte';
 import type { BrowseLocation } from './location.svelte';
+import { browseRequests } from './requests.svelte';
 
 /** Picking files or folders to upload into the current folder. */
 export function useBrowseUploads(location: BrowseLocation, data: BrowseData) {
@@ -20,25 +19,6 @@ export function useBrowseUploads(location: BrowseLocation, data: BrowseData) {
 		if (refreshTimer) clearTimeout(refreshTimer);
 		refreshTimer = setTimeout(() => data.refreshAll(), 250);
 	};
-
-	function uploadDestination(): string | null {
-		if (data.isAtRoot) {
-			toastStore.warning('Navigate to a folder first to upload files');
-			return null;
-		}
-		if (data.isReadOnly) {
-			toastStore.error('Cannot upload to read-only location');
-			return null;
-		}
-		return location.path;
-	}
-
-	function start(entries: UploadEntry[], destination = uploadDestination()) {
-		if (destination === null) return;
-		void queueUploads(entries, destination).catch(() =>
-			toastStore.error('Unable to start uploads')
-		);
-	}
 
 	return {
 		get fileInput() {
@@ -59,13 +39,15 @@ export function useBrowseUploads(location: BrowseLocation, data: BrowseData) {
 			const input = event.currentTarget;
 			if (input.files && input.files.length > 0) {
 				const files = Array.from(input.files);
-				const destination = uploadDestination();
-				const signal = browseRequests.sessionSignal;
-				if (destination !== null) {
-					void import('#lib/utils/uploadEntries.js').then(({ entriesFromFiles }) => {
-						if (!signal.aborted) start(entriesFromFiles(files), destination);
-					});
-				}
+				const target = {
+					destination: location.path,
+					atRoot: data.isAtRoot,
+					readOnly: data.isReadOnly,
+					signal: browseRequests.sessionSignal
+				};
+				void import('./uploadPick.js').then(({ startPickedUpload }) =>
+					startPickedUpload(files, target)
+				);
 			}
 			// Reset so the same file can be picked again
 			input.value = '';

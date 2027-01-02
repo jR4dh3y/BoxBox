@@ -14,6 +14,11 @@ const (
 	MessageTypeJobComplete    MessageType = "job_complete"
 	MessageTypeStorageChanged MessageType = "storage_changed"
 	MessageTypeAccessChanged  MessageType = "access_changed"
+	// MessageTypeCatalogChanged says indexed files changed: open galleries,
+	// smart folders and collections fetch again. It carries no paths.
+	MessageTypeCatalogChanged MessageType = "catalog_changed"
+	// MessageTypeCatalogStatus says indexing or processing progress changed.
+	MessageTypeCatalogStatus  MessageType = "catalog_status"
 	MessageTypeSessionRevoked MessageType = "session_revoked"
 	MessageTypeError          MessageType = "error"
 	MessageTypePong           MessageType = "pong"

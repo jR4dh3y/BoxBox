@@ -11,7 +11,7 @@ use crate::api::ProviderId;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Command {
     QuickLook, Reveal, Copy, Cut, Rename, Compress, Download, Share, Properties, Delete,
-    Paste, NewFolder, NewFile, Pin, Trash, Settings, Connections, AddLocation, Shortcuts, Split, List, Grid,
+    Paste, NewFolder, NewFile, Pin, Gallery, Library, Trash, Settings, Connections, AddLocation, Shortcuts, Split, List, Grid,
 }
 
 use Command::*;
@@ -31,6 +31,8 @@ const COMMANDS: &[(Command, &str, &str, &str)] = &[
     (NewFolder, "New folder", "folder-plus", "Ctrl+Shift+N"),
     (NewFile, "New file", "file-plus", "Ctrl+Shift+E"),
     (Pin, "Pin this folder to Favorites", "star", "Ctrl+B"),
+    (Gallery, "Gallery", "images", ""),
+    (Library, "Library", "layers", ""),
     (Trash, "Trash", "trash-2", ""),
     (Settings, "Settings", "settings", "Ctrl+,"),
     (Connections, "Connections", "server", "Ctrl+Shift+O"),
@@ -60,7 +62,7 @@ impl Command {
     }
 
     pub(crate) fn navigation(self) -> bool {
-        matches!(self, Trash | Settings | Connections | AddLocation | Shortcuts | Split | List | Grid)
+        matches!(self, Gallery | Library | Trash | Settings | Connections | AddLocation | Shortcuts | Split | List | Grid)
     }
 
     fn label(self, workspace: &Workspace) -> &'static str {
@@ -77,12 +79,12 @@ impl Command {
         if matches!(self, List | Grid) && palette.trash { return Some("Leave Trash to change the folder view."); }
         if self.navigation() { return None; }
         if self.for_folder() {
-            if pane.is_at_root() || palette.trash { return Some("Open a folder first."); }
+            if pane.is_at_root() || pane.page.is_some() || palette.trash { return Some("Open a folder first."); }
             if self == Paste && palette.clipboard.is_none() { return Some("Copy or cut items first."); }
             if self == Pin && FavoriteProvider::for_api(&pane.api).is_none() { return Some("This provider doesn’t support favorites."); }
         } else {
             if selected.is_empty() { return Some("Select a file or folder first."); }
-            if matches!(self, QuickLook | Reveal | Rename | Share) && selected.len() != 1 { return Some("Select just one item."); }
+            if matches!(self, QuickLook | Reveal | Share) && selected.len() != 1 { return Some("Select just one item."); }
         }
         if workspace.operation_status.is_busy() && !matches!(self, QuickLook | Reveal | Properties) { return Some("Wait for the current operation to finish."); }
         if self == Share && !can.shares { return Some("Share links require a BoxBox server."); }
@@ -229,6 +231,10 @@ impl Workspace {
             NewFolder => self.create_folder(&CreateFolder, window, cx),
             NewFile => self.create_file(&CreateFile, window, cx),
             Pin => self.add_favorite(&super::super::AddFavorite, window, cx),
+            Gallery | Library => {
+                let page = if command == Gallery { crate::pane::Page::Gallery } else { crate::pane::Page::Library };
+                self.open_page(target,self.catalog_provider(),page,cx);
+            }
             Trash => self.open_trash(cx),
             Settings | Connections => {
                 self.open_settings(&OpenSettings, window, cx);

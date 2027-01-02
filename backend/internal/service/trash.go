@@ -48,6 +48,9 @@ type TrashService struct {
 	authz       Authorizer
 	now         func() time.Time
 
+	// changes hears of moves into and out of Trash, for the catalog.
+	changes FileChanges
+
 	mu     sync.Mutex
 	items  map[string]trashRecord
 	stopCh chan struct{}
@@ -60,6 +63,19 @@ func (t *TrashService) SetUserFiles(fn func(account string) (filesystem.FS, erro
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	t.userFiles = fn
+}
+
+// SetChanges tells changes of every item moved into or out of Trash.
+func (t *TrashService) SetChanges(changes FileChanges) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.changes = changes
+}
+
+func (t *TrashService) changed(virtualPath string) {
+	if t.changes != nil {
+		t.changes.Changed(virtualPath)
+	}
 }
 
 // SetNASAccounts supplies the currently mapped NAS account names so background Trash cleanup
@@ -348,6 +364,7 @@ func (t *TrashService) MoveToTrash(ctx context.Context, username string, paths [
 				log.Warn().Err(evictSaveErr).Str("mount", mp.Name).Msg("Could not persist post-eviction Trash index")
 			}
 		}
+		t.changed(clean)
 		t.mu.Unlock()
 		res.Items = append(res.Items, item)
 	}
@@ -426,6 +443,7 @@ func (t *TrashService) Restore(ctx context.Context, username, id string, conflic
 	if err := movePathAcrossFS(payloadFS, ufs, rec.PayloadPath, destReal); err != nil {
 		return nil, err
 	}
+	t.changed(restoredVirtual)
 	delete(t.items, id)
 	if err := t.saveIndexLocked(); err != nil {
 		return nil, err

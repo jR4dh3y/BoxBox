@@ -114,6 +114,12 @@ Meanwhile, the owner of an item can make it group-writable in Properties: turn o
 - **Move between datasets:** a copy followed by a delete, so you own the result. If removing the source fails after the copy finished, the job says the destination is complete.
 - **Share links:** a visitor acts as the person who created the link. Uploads through the link belong to the creator, and the link can never reach more than the creator can. If the creator loses their NAS identity, the link stops working.
 
+## Indexed Folders
+
+BoxBox reads an [indexed folder](search-and-gallery.md) as the owner who added it, through that owner's worker, so the catalog holds only what that account can open. The worker also adds the folder's inotify watches, so the kernel checks the owner's rights for them; the API keeps receiving changes after the worker exits.
+
+A person searching or browsing the gallery sees an item only after their own worker opens it. A member whose UID cannot read a file does not see it, its words or its thumbnail, even though the owner's account indexed it. The gallery's month counts and smart folder counts are the exception: they follow BoxBox grants and can count files a member's UID cannot read.
+
 ## Trust Model
 
 The supervisor picks every UID from its own copy of the configuration. The API only names the account. This prevents bugs from mixing up identities, such as one person's upload finishing as another.

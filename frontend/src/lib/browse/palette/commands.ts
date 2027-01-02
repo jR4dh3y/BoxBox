@@ -7,6 +7,7 @@ import {
 	FilePlus,
 	FolderOpen,
 	FolderPlus,
+	Layers,
 	Info,
 	Link,
 	Pencil,
@@ -32,6 +33,7 @@ const definitions = [
 	['cut', 'Cut', Scissors, 'Ctrl+X'],
 	['paste', 'Paste', ClipboardPaste, 'Ctrl+V'],
 	['rename', 'Rename', Pencil, 'F2'],
+	['add-to-collection', 'Add to collection', Layers],
 	['compress', 'Compress to ZIP', FileArchive],
 	['create-link', 'Create link', Link],
 	['share', 'Share', Share2],
@@ -110,10 +112,7 @@ export function blocked(id: CommandId, context: CommandContext): string | null {
 		if (reason || (!items.length && forFolder(id))) return reason;
 	}
 	if (items.length === 0) return 'Select a file or folder first.';
-	if (
-		['preview', 'rename', 'share', 'open-location', 'pin', 'unpin'].includes(id) &&
-		items.length !== 1
-	)
+	if (['preview', 'share', 'open-location', 'pin', 'unpin'].includes(id) && items.length !== 1)
 		return 'Select just one item.';
 	if (id === 'preview' && opensAsFolder(only)) return 'Select a file to preview.';
 	if ((id === 'pin' || id === 'unpin') && !only.isDir) return 'Select a folder.';
@@ -122,7 +121,7 @@ export function blocked(id: CommandId, context: CommandContext): string | null {
 		if (reason) return 'You don’t have access to the containing folder.';
 	}
 	if (
-		['compress', 'share', 'create-link', 'download'].includes(id) &&
+		['add-to-collection', 'compress', 'share', 'create-link', 'download'].includes(id) &&
 		!supportsServerTransfer(items)
 	)
 		return 'Choose items on a BoxBox server.';
@@ -156,7 +155,12 @@ export function commands(context: CommandContext) {
 			id,
 			icon,
 			shortcut,
-			label: id === 'delete' && permanent ? 'Delete permanently' : label,
+			label:
+				id === 'delete' && permanent
+					? 'Delete permanently'
+					: id === 'rename' && context.selected.length > 1
+						? 'Rename…'
+						: label,
 			reason: blocked(id, context)
 		}));
 }

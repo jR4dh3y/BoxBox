@@ -81,6 +81,11 @@ const docNav = [
     description: "Read and write as each person's NAS user so files get the right owner. Shipped in v0.4.0.",
   },
   {
+    slug: "search-and-gallery",
+    title: "Search and Gallery",
+    description: "Index chosen folders to search inside files, browse photos by month, and choose who processes data.",
+  },
+  {
     slug: "share-links",
     title: "Sharing Files with Links",
     description: "Self-hosted file sharing with expiring, revocable links that need no account: access levels, expiry and revoking.",
@@ -107,6 +112,7 @@ const docNav = [
       "Base URLs, authentication, errors, and an index of the endpoint pages.",
   },
   { slug: "api-files", title: "Files API", description: "List mounts and folders, read file info, and create, move or delete entries." },
+  { slug: "api-library", title: "Search, Gallery and Processing API", description: "Search indexed folders, list the gallery, keep smart folders and collections, rename in bulk, and set processors." },
   { slug: "api-transfers", title: "Downloads and Uploads", description: "Download files, archive folders, stream previews, and upload in chunks." },
   { slug: "api-shares", title: "Share Links API", description: "Create, list, update and revoke share links, and the recipient endpoints." },
   { slug: "api-system", title: "Jobs, Settings and WebSocket", description: "Background jobs, server settings, and the live event stream." },
@@ -158,7 +164,7 @@ const docSections: { title: string; slugs: DocSlug[] }[] = [
   { title: "Get started", slugs: ["index", "quickstart", "docker", "docker-options", "desktop"] },
   {
     title: "Run it",
-    slugs: ["configuration", "mounts", "nas", "share-links", "share-nas-folder", "docker-without-root", "security", "troubleshooting", "troubleshooting-files", "release-notes"],
+    slugs: ["configuration", "mounts", "nas", "search-and-gallery", "share-links", "share-nas-folder", "docker-without-root", "security", "troubleshooting", "troubleshooting-files", "release-notes"],
   },
   {
     title: "Learn more",
@@ -166,7 +172,7 @@ const docSections: { title: string; slugs: DocSlug[] }[] = [
   },
   {
     title: "Reference",
-    slugs: ["api", "api-files", "api-transfers", "api-shares", "api-system", "connect-api", "architecture"],
+    slugs: ["api", "api-files", "api-library", "api-transfers", "api-shares", "api-system", "connect-api", "architecture"],
   },
   { title: "Contribute", slugs: ["development", "testing", "release"] },
 ];

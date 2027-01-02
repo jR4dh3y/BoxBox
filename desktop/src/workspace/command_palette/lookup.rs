@@ -57,7 +57,7 @@ impl Lookup {
         } else if matches!(self.api.identity(), ProviderId::Server { .. }) {
             return Ok(self.search_server(&query, partial));
         } else {
-            self.api.search(&request(&self.path), partial)?
+            self.api.search(&request(&self.path), partial)?.0
         };
         Ok(Matches { items, ..Matches::default() })
     }
@@ -103,7 +103,7 @@ impl Lookup {
             }
             let request = search::Request { path: &grant.path, query, hidden: self.hidden, cancel: &self.run.cancel };
             let batch = if grant.is_dir {
-                self.api.search(&request, partial)
+                self.api.search(&request, partial).map(|(items, _)| items)
             } else if query.rank(&grant.name).is_some() {
                 self.api.shared_file(&grant.path).map(|file| vec![file])
             } else { continue };

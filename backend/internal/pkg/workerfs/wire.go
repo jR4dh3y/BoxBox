@@ -65,6 +65,8 @@ const (
 	opWriteFile            operation = "writeFile"
 	opReadFile             operation = "readFile"
 	opFreeSpace            operation = "freeSpace"
+	opAddWatch             operation = "addWatch"
+	opFilesystemType       operation = "filesystemType"
 )
 
 type request struct {
@@ -88,6 +90,7 @@ type response struct {
 	Truncated bool       `json:"truncated,omitempty"`
 	Data      []byte     `json:"data,omitempty"`
 	Free      uint64     `json:"free,omitempty"`
+	Number    int64      `json:"number,omitempty"`
 }
 
 // wireInfo carries what the services read from fs.FileInfo. Sys() is not

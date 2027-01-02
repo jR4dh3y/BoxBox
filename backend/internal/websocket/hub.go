@@ -272,8 +272,23 @@ func (h *Hub) ClientCount() int {
 
 // BroadcastStorageChanged notifies all connected clients that the authorized mount snapshot changed.
 func (h *Hub) BroadcastStorageChanged(version uint64) {
+	h.broadcastVersion(MessageTypeStorageChanged, version)
+}
+
+// BroadcastCatalogChanged tells every client that cataloged files changed.
+func (h *Hub) BroadcastCatalogChanged(version uint64) {
+	h.broadcastVersion(MessageTypeCatalogChanged, version)
+}
+
+// BroadcastCatalogStatus tells every client that indexing progress changed.
+// Only owners' settings act on it; it carries no paths.
+func (h *Hub) BroadcastCatalogStatus(version uint64) {
+	h.broadcastVersion(MessageTypeCatalogStatus, version)
+}
+
+func (h *Hub) broadcastVersion(kind MessageType, version uint64) {
 	msg := ServerMessage{
-		Type: MessageTypeStorageChanged,
+		Type: kind,
 		Payload: map[string]any{
 			"version": version,
 		},

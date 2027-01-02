@@ -333,7 +333,7 @@ fn check_selected_server_entries_even_when_their_parent_is_too_large() {
     let api = Arc::new(Api::new(&server.url, Some("test".into())));
     let run = Run::default();
     let query = Query::parse("notes");
-    let mut items = api.search(&Request { path: "studio", query: &query, hidden: false, cancel: &run.cancel }, &mut |_| {}).unwrap();
+    let mut items = api.search(&Request { path: "studio", query: &query, hidden: false, cancel: &run.cancel }, &mut |_| {}).unwrap().0;
     let verify = |items: &[super::FileInfo]| super::access::verify(&api, "studio", Command::Delete, items, None, &run);
     assert_eq!(verify(&items), Ok(()));
     assert!(api.unchanged(&items[0], &api.fingerprint(&items[0]).unwrap()).unwrap());

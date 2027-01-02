@@ -107,6 +107,8 @@ type ShareServiceConfig struct {
 	ArchiveTemps *ArchiveTemps
 	// Authorizer enforces per-user folder grants on share link creation and recipient access.
 	Authorizer Authorizer
+	// Changes hears of what recipients and expiry write, for the catalog.
+	Changes FileChanges
 }
 
 type shareService struct {
@@ -115,6 +117,7 @@ type shareService struct {
 	files          func(account string) (filesystem.FS, error)
 	archiveTemps   *ArchiveTemps
 	authz          Authorizer
+	changes        FileChanges
 	mountList      func() []model.MountPoint
 	filePath       string
 	maxUploadBytes int64
@@ -181,6 +184,7 @@ func NewShareService(fsys filesystem.FS, cfg ShareServiceConfig) ShareService {
 	shareSvc := &shareService{
 		store:          fsys,
 		files:          files,
+		changes:        cfg.Changes,
 		archiveTemps:   cfg.ArchiveTemps,
 		authz:          cfg.Authorizer,
 		mountList:      mountList,
@@ -885,7 +889,22 @@ func (s *shareService) WriteForRecipientPath(ctx context.Context, token string, 
 		return 0, "", err
 	}
 	complete = true
+	s.changed(share, cleanRel)
 	return written, filepath.Base(finalPath), nil
+}
+
+// changed tells the catalog what changed below a shared folder.
+func (s *shareService) changed(share *model.Share, rel string) {
+	if s.changes != nil {
+		s.changes.Changed(path.Join(share.MountName, filepath.ToSlash(share.RelPath), rel))
+	}
+}
+
+func (s *shareService) afterWrite(err error, share *model.Share, rel string) error {
+	if err == nil {
+		s.changed(share, rel)
+	}
+	return err
 }
 
 func (s *shareService) CreateFolderForRecipient(ctx context.Context, token string, relativePath string) error {
@@ -934,7 +953,7 @@ func (s *shareService) CreateFolderForRecipient(ctx context.Context, token strin
 	if err := creator.mounts.requireWritablePath(target, false); err != nil {
 		return err
 	}
-	return creator.fs.MkdirAllWithin(root, filepath.FromSlash(cleanPath), 0o755)
+	return s.afterWrite(creator.fs.MkdirAllWithin(root, filepath.FromSlash(cleanPath), 0o755), share, cleanPath)
 }
 
 func (s *shareService) DeleteForRecipientPath(ctx context.Context, token string, relativePath string) error {
@@ -985,7 +1004,7 @@ func (s *shareService) DeleteForRecipientPath(ctx context.Context, token string,
 			if index != len(components)-1 {
 				return ErrPermissionDenied
 			}
-			return creator.fs.Remove(current)
+			return s.afterWrite(creator.fs.Remove(current), share, cleanPath)
 		}
 		if index < len(components)-1 && !info.IsDir() {
 			return ErrNotDirectory
@@ -994,7 +1013,7 @@ func (s *shareService) DeleteForRecipientPath(ctx context.Context, token string,
 			return ErrNotFile
 		}
 	}
-	return creator.fs.RemoveAll(entryPath)
+	return s.afterWrite(creator.fs.RemoveAll(entryPath), share, cleanPath)
 }
 
 func (f *shareFiles) resolveFolderPath(share *model.Share, relativePath string, allowMissing bool) (*model.MountPoint, string, string, error) {

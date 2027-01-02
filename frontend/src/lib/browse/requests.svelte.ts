@@ -1,13 +1,16 @@
 import { untrack } from 'svelte';
-import { directoryUrl, listDirectory, listRoots, getDriveStats, search } from '#lib/api/files.js';
+import { directoryUrl, listDirectory, listRoots, getDriveStats } from '#lib/api/files.js';
+import type { SearchResponse } from '#lib/api/search.js';
 import { earlyStart, type EarlyStartSource } from '#lib/api/earlyStart.js';
 import { isRemotePath } from '#lib/api/remotePaths.js';
 import { isNativePath } from '#lib/api/desktop.js';
 import { CONFIG } from '#lib/config.js';
 
-// Recent is opened by choice, so its code loads with its first read.
+// Recent and search are opened by choice, so their code loads with their first read.
 const readRecent = async (signal: AbortSignal) =>
 	(await import('#lib/api/recent.js')).listRecentFiles(signal);
+const search = async (path: string, query: string, signal: AbortSignal) =>
+	(await import('#lib/api/search.js')).search(path, query, signal);
 
 type Confirmation =
 	{ kind: 'idle' } | { kind: 'pending' } | { kind: 'ready' } | { kind: 'failed'; error: Error };
@@ -50,11 +53,14 @@ class ConfirmationRequest<T> {
 
 	constructor(
 		private readonly fetch: (signal: AbortSignal) => Promise<T>,
-		private readonly path = ''
+		private readonly path = '',
+		private readonly retainSnapshot = true
 	) {}
 
 	get value() {
-		return this.state.kind !== 'idle' ? this.snapshot : undefined;
+		return this.state.kind === 'ready' || (this.retainSnapshot && this.state.kind !== 'idle')
+			? this.snapshot
+			: undefined;
 	}
 	get error() {
 		return this.state.kind === 'failed' ? this.state.error : null;
@@ -184,7 +190,7 @@ export class BrowseRequests {
 	// eslint-disable-next-line svelte/prefer-svelte-reactivity -- Query text changes must not subscribe effects to cache membership.
 	private searches = new Map<
 		string,
-		{ path: string; request: ConfirmationRequest<Awaited<ReturnType<typeof search>>> }
+		{ path: string; request: ConfirmationRequest<SearchResponse> }
 	>();
 	private local = catalogRequests();
 	// eslint-disable-next-line svelte/prefer-svelte-reactivity -- Listener registration is not render state.
@@ -222,7 +228,7 @@ export class BrowseRequests {
 		if (!entry) {
 			entry = {
 				path,
-				request: new ConfirmationRequest((signal) => search(path, query, signal), path)
+				request: new ConfirmationRequest((signal) => search(path, query, signal), path, false)
 			};
 			this.searches.set(key, entry);
 		}

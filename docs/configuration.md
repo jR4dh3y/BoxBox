@@ -176,6 +176,31 @@ A sign-in stays valid for the normal 7-day rolling refresh, even after the user 
 
 On a NAS where each person owns their files under their own UID, map accounts to NAS identities so BoxBox reads and writes as each person. See [NAS users](nas.md).
 
+## Search and Processing
+
+Owners choose the folders BoxBox indexes, and who processes data, in **Settings → Search**. These keys fix or tune that; see [Search and gallery](search-and-gallery.md) for how it works.
+
+```yaml
+catalog:
+  poll_minutes: 10
+processing:
+  provider: ollama
+  endpoint: "http://ollama:11434"
+```
+
+| Key | Default | Description |
+| --- | --- | --- |
+| `catalog.poll_minutes` | `10` | Minutes between checks of indexed folders on network and FUSE mounts, which the kernel cannot report changes for. Local folders follow changes at once. |
+| `processing.provider` | Unset | `off`, `ollama`, `openai` (any OpenAI-compatible server) or `gemini`. Setting it fixes the processor, and Settings shows it read-only. Unset leaves the choice to Settings, where it starts as off: nothing leaves the server. |
+| `processing.endpoint` | Per provider | The processor's address. Ollama defaults to `http://localhost:11434`. |
+| `processing.embed_model` | Per provider | The search model: `embeddinggemma-2` on Ollama, `gemini-embedding-2` on the Gemini API. |
+| `processing.read_model` | Per provider | The model that reads text in images and transcribes speech: `gemma4:e2b` on Ollama. |
+| `processing.api_key` | `""` | Key for a hosted processor. BoxBox reads keys only from here or the environment, never from the browser. |
+| `processing.monthly_requests` | `0` | Requests allowed per calendar month; `0` means no limit. |
+| `processing.monthly_tokens` | `0` | Tokens allowed per calendar month, as the processor reports them; `0` means no limit. |
+
+The catalog lives in `data_dir/catalog/`, and gallery thumbnails in `data_dir/thumbnails/`, up to 2 GiB.
+
 ## Environment Variables
 
 Environment overrides use the `BOXBOX_` prefix:
@@ -204,6 +229,14 @@ Environment overrides use the `BOXBOX_` prefix:
 | `BOXBOX_OIDC_SCOPES` | `oidc.scopes`, comma-separated |
 | `BOXBOX_OIDC_USERS` | `oidc.users`, comma-separated |
 | `BOXBOX_OIDC_DISABLE_PASSWORD_LOGIN` | `oidc.disable_password_login` |
+| `BOXBOX_CATALOG_POLL_MINUTES` | `catalog.poll_minutes` |
+| `BOXBOX_PROCESSING_PROVIDER` | `processing.provider` |
+| `BOXBOX_PROCESSING_ENDPOINT` | `processing.endpoint` |
+| `BOXBOX_PROCESSING_EMBED_MODEL` | `processing.embed_model` |
+| `BOXBOX_PROCESSING_READ_MODEL` | `processing.read_model` |
+| `BOXBOX_PROCESSING_API_KEY` | `processing.api_key` |
+| `BOXBOX_PROCESSING_MONTHLY_REQUESTS` | `processing.monthly_requests` |
+| `BOXBOX_PROCESSING_MONTHLY_TOKENS` | `processing.monthly_tokens` |
 
 `CONFIG_PATH` is also supported as a convenience for selecting the YAML file path.
 

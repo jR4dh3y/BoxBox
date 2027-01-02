@@ -9,7 +9,13 @@ pub(crate) mod hidden_list;
 mod network;
 #[cfg(target_os = "linux")]
 mod recent;
+#[cfg(any(target_os = "linux", windows))]
+pub(crate) mod index;
 mod search;
+mod rename_many;
+mod library;
+pub(crate) mod capture;
+pub(crate) mod sniff;
 mod trash;
 pub(crate) mod mime;
 #[cfg_attr(windows, path = "windows_thumbnails.rs")]
@@ -998,7 +1004,7 @@ fn parse_user_directory(home: &Path, config: &str, key: &str) -> Option<PathBuf>
     path.is_absolute().then_some(path)
 }
 
-fn validate_name(name: &str) -> Result<()> {
+pub(crate) fn validate_name(name: &str) -> Result<()> {
     ensure!(!name.is_empty(), "name cannot be empty");
     ensure!(!matches!(name, "." | ".."), "invalid file name {name:?}");
     ensure!(!name.contains(['/', '\0']), "invalid file name {name:?}");

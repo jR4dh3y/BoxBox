@@ -289,3 +289,33 @@ func TestValidatePublicURL(t *testing.T) {
 		}
 	}
 }
+
+func TestServerConfigChecksProcessingAndCatalog(t *testing.T) {
+	base := ServerConfig{
+		JWTSecret:   "0123456789abcdef0123456789abcdef",
+		MountPoints: []MountPoint{{Name: "home", Path: "/tmp"}},
+		Port:        8080,
+		MaxUploadMB: 1,
+		ChunkSizeMB: 1,
+	}
+	for _, provider := range []string{"", "off", "ollama", "openai", "gemini"} {
+		cfg := base
+		cfg.Processing.Provider = provider
+		if err := cfg.Validate(); err != nil {
+			t.Errorf("provider %q: %v", provider, err)
+		}
+	}
+	bad := map[string]func(*ServerConfig){
+		"unknown provider":   func(c *ServerConfig) { c.Processing.Provider = "llamafile" },
+		"negative requests":  func(c *ServerConfig) { c.Processing.MonthlyRequests = -1 },
+		"negative tokens":    func(c *ServerConfig) { c.Processing.MonthlyTokens = -1 },
+		"negative poll time": func(c *ServerConfig) { c.Catalog.PollMinutes = -5 },
+	}
+	for name, change := range bad {
+		cfg := base
+		change(&cfg)
+		if err := cfg.Validate(); err == nil {
+			t.Errorf("%s was accepted", name)
+		}
+	}
+}

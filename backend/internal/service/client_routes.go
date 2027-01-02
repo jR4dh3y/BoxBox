@@ -63,6 +63,22 @@ func ClientRouteAllowed(method, route string) bool {
 		}
 	case "search":
 		return len(p) == 1 && method == "GET"
+	case "library":
+		return len(p) == 2 && (p[1] == "folders" && method == http.MethodGet || (p[1] == "query" || p[1] == "timeline") && method == http.MethodPost)
+	case "smart-folders", "collections":
+		switch {
+		case len(p) == 1:
+			return method == http.MethodGet || method == http.MethodPost
+		case len(p) == 2:
+			return method == http.MethodPatch || method == http.MethodDelete
+		case len(p) == 3 && p[2] == "items":
+			return method == http.MethodGet || p[0] == "collections" && method == http.MethodPost
+		case len(p) == 4 && p[0] == "collections" && p[2] == "items" && p[3] == "remove":
+			return method == http.MethodPost
+		}
+		return false
+	case "rename", "content-types":
+		return len(p) == 1 && method == http.MethodPost
 	case "jobs":
 		if len(p) == 2 && p[1] == "events" {
 			return method == "GET"

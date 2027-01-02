@@ -1,5 +1,5 @@
 export type SettingsSection =
-	'general' | 'appearance' | 'links' | 'account' | 'connections' | 'about';
+	'general' | 'appearance' | 'search' | 'links' | 'account' | 'connections' | 'about';
 
 export interface SettingsSectionEntry {
 	id: SettingsSection;
@@ -8,12 +8,15 @@ export interface SettingsSectionEntry {
 
 /**
  * The local desktop has no sign-in or pairing, so Account belongs to the server web UI.
- * Connections manage saved deployments, which only the desktop host holds.
+ * Connections manage saved deployments, which only the desktop host holds. Search sets up
+ * the server's indexed folders, which only its owners choose.
  */
-export function settingsSections(localDesktop: boolean): SettingsSectionEntry[] {
+export function settingsSections(localDesktop: boolean, owner = false): SettingsSectionEntry[] {
+	const search: SettingsSectionEntry = { id: 'search', label: 'Search' };
 	return [
 		{ id: 'general', label: 'General' },
 		{ id: 'appearance', label: 'Appearance' },
+		...(owner && !localDesktop ? [search] : []),
 		{ id: 'links', label: 'Shared links' },
 		localDesktop
 			? { id: 'connections', label: 'Connections' }

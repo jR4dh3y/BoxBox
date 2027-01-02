@@ -13,6 +13,7 @@ import { verifyLazyLoadErrors } from './lazy-load-errors';
 import { verifyLazyFeatures } from './lazy-features';
 import { verifyTrashSelection } from './trash-selection';
 import { verifyCommandPalette } from './command-palette';
+import { verifyLibrary } from './library';
 
 const profiles = [
 	{ name: 'local', latency: 0, downloadThroughput: -1, uploadThroughput: -1 },
@@ -86,7 +87,7 @@ async function measure(
 			assert.ok(renderedFiles <= 150, 'a large folder must keep rendered file elements bounded');
 			assert.equal(await page.getByText('File-00000.txt', { exact: true }).isVisible(), true);
 			if (variant === 'head')
-				assert.equal(await page.getByText('10000 items', { exact: true }).isVisible(), true);
+				assert.equal(await page.getByText('10,000 items', { exact: true }).isVisible(), true);
 			const timing = await page.evaluate(() => {
 				const scripts = performance
 					.getEntriesByType('resource')
@@ -226,6 +227,7 @@ async function benchmark(base?: string, sha?: string) {
 		await verifyLazyFeatures(browser, head.url, head.credentials, fixture.mount);
 		await verifyTrashSelection(browser, head.url, head.credentials);
 		await verifyCommandPalette(browser, join(repo, 'dist/boxbox'));
+		await verifyLibrary(browser, join(repo, 'dist/boxbox'));
 	} finally {
 		writeFileSync(
 			join(results, 'browser.json'),

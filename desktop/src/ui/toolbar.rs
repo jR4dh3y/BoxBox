@@ -179,6 +179,8 @@ impl Workspace {
         let crumbs = self.breadcrumbs(target);
         let content: AnyElement = if self.trash_open {
             div().text_13().whitespace_nowrap().child("Trash").into_any_element()
+        } else if let Some(page) = self.pane_by_id(target.0).and_then(|pane| pane.page.as_ref()) {
+            div().text_13().truncate().child(page.title()).into_any_element()
         } else if crumbs.is_empty() {
             div()
                 .id("path-bar-space")
@@ -476,7 +478,7 @@ impl Workspace {
     /// Local folders copy files in; a server connection uploads them.
     fn render_add_menu(&self, target: PaneTarget, cx: &mut Context<Self>) -> impl IntoElement {
         let pane = self.pane_by_id(target.0).unwrap_or_else(|| self.pane());
-        let can_create = !pane.is_at_root() && !self.operation_status.is_busy();
+        let can_create = pane.page.is_none() && !pane.is_at_root() && !self.operation_status.is_busy();
         let local = pane.api.is_local();
         let item = |id: &'static str, label: &'static str, icon: &'static str, run: fn(&mut Workspace, PaneTarget, &mut Window, &mut Context<Workspace>), cx: &mut Context<Self>| {
             MenuItem::action(id, label).icon(icon).disabled(!can_create).on_select(cx.listener(move |this, _, window, cx| {
@@ -563,7 +565,7 @@ impl Workspace {
         let toolbar_width = self.browser_width(window);
         // Trash keeps the toolbar; what does not apply there is greyed out.
         let trash = self.trash_open;
-        let can_add = !pane.is_at_root() && !trash && pane.api.capabilities().writable;
+        let can_add = pane.page.is_none() && !pane.is_at_root() && !trash && pane.api.capabilities().writable;
         div()
             .flex_none()
             .flex()
@@ -609,7 +611,7 @@ impl Workspace {
                     )),
             )
             .child(self.render_path_bar(target, window, cx))
-            .children((!pane.is_at_root() && !self.trash_open && pane.api.capabilities().search).then(|| self.render_search(target, toolbar_width, window, cx)))
+            .children((pane.page.is_none() && !pane.is_at_root() && !self.trash_open && pane.api.capabilities().search).then(|| self.render_search(target, toolbar_width, window, cx)))
             .child(
                 div()
                     .flex()

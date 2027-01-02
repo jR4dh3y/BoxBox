@@ -82,6 +82,33 @@ type ServerConfig struct {
 	OIDC           OIDCConfig        `mapstructure:"oidc"`
 
 	NAS NASConfig `mapstructure:"nas"`
+
+	// Catalog and Processing configure search, the gallery and who processes
+	// file contents. See docs/search-and-gallery.md.
+	Catalog    CatalogConfig    `mapstructure:"catalog"`
+	Processing ProcessingConfig `mapstructure:"processing"`
+}
+
+// CatalogConfig tunes the catalog of indexed folders.
+type CatalogConfig struct {
+	// PollMinutes is how often folders that cannot be watched, such as
+	// network and FUSE mounts, are checked for changes. 0 uses the default.
+	PollMinutes int `mapstructure:"poll_minutes"`
+}
+
+// ProcessingConfig fixes the processor in configuration. When Provider is
+// set, Settings shows the choice and cannot change it. APIKey is only read
+// here, never from the browser.
+type ProcessingConfig struct {
+	Provider        string `mapstructure:"provider"`
+	Endpoint        string `mapstructure:"endpoint"`
+	EmbedModel      string `mapstructure:"embed_model"`
+	ReadModel       string `mapstructure:"read_model"`
+	APIKey          string `mapstructure:"api_key"`
+	MonthlyRequests int64  `mapstructure:"monthly_requests"`
+	MonthlyTokens   int64  `mapstructure:"monthly_tokens"`
+	// Source says where Provider came from; empty when Settings decides.
+	Source ConfigSource `mapstructure:"-"`
 }
 
 // NASConfig maps BoxBox accounts to filesystem identities. With any identity
@@ -170,6 +197,17 @@ func (c *ServerConfig) Validate() error {
 
 	if err := c.OIDC.validate(); err != nil {
 		return err
+	}
+	switch c.Processing.Provider {
+	case "", "off", "ollama", "openai", "gemini":
+	default:
+		return fmt.Errorf("processing.provider must be off, ollama, openai or gemini")
+	}
+	if c.Processing.MonthlyRequests < 0 || c.Processing.MonthlyTokens < 0 {
+		return fmt.Errorf("processing limits cannot be negative")
+	}
+	if c.Catalog.PollMinutes < 0 {
+		return fmt.Errorf("catalog.poll_minutes cannot be negative")
 	}
 	for username, password := range c.Users {
 		if username == "" {

@@ -16,6 +16,7 @@ const TAB_MAX_WIDTH: f32 = 260.;
 impl Workspace {
     /// A tab's title: its folder's name as the path bar shows it, so a device root reads as the device.
     pub(crate) fn tab_title(&self, target: PaneTarget) -> String {
+        if let Some(page) = self.pane_by_id(target.0).and_then(|pane| pane.page.as_ref()) { return page.title(); }
         self.breadcrumbs(target).pop().map_or_else(|| "Overview".to_string(), |crumb| crumb.label)
     }
 

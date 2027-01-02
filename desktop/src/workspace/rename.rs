@@ -88,6 +88,7 @@ impl Workspace {
             let result = cx.background_executor().spawn(async move { request_api.rename(&from, &to) }).await;
             this.update(cx, |this, cx| {
                 let result = result.map(|_| {
+                    if api.is_local() { this.follow_moves(&[(path.clone(), renamed.clone())], cx); }
                     this.last_undo = Some(Undo::Rename { api: api.clone(), before: path, after: renamed.clone() });
                     if let Some(pane) = this.pane_mut_by_id(target.0) {
                         pane.selected.clear();

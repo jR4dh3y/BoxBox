@@ -39,6 +39,7 @@ export async function startServer(
 	label: string,
 	options: {
 		readOnly?: boolean;
+		owner?: boolean;
 		additionalUsers?: string[];
 		extraMounts?: { name: string; path: string; readOnly: boolean }[];
 	} = {}
@@ -78,6 +79,7 @@ export async function startServer(
 	env.BOXBOX_JWT_SECRET = randomBytes(32).toString('hex');
 	// Ephemeral credentials live only in the child environment, never the config.
 	const password = randomBytes(32).toString('hex');
+	if (options.owner) env.BOXBOX_OWNERS = 'perf';
 	env.BOXBOX_USERS_perf = await Bun.password.hash(password, { algorithm: 'bcrypt', cost: 10 });
 	for (const username of options.additionalUsers ?? [])
 		env[`BOXBOX_USERS_${username}`] = env.BOXBOX_USERS_perf;

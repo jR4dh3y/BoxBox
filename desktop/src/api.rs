@@ -12,6 +12,7 @@ use crate::local::{Identity, LocalFiles};
 pub(crate) mod bucket;
 pub(crate) mod drive;
 mod http;
+mod library;
 mod representation;
 use bucket::BucketApi;
 use drive::{DriveApi, DriveEngine};
@@ -146,15 +147,6 @@ fn rfc3339_millis<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<O
 struct FileList {
     path: String,
     items: Vec<FileInfo>,
-}
-
-/// `GET /search`: the server echoes the request so a response can be matched to it.
-#[derive(Debug, Deserialize)]
-struct SearchResponse {
-    path: String,
-    query: String,
-    results: Vec<FileInfo>,
-    count: usize,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
@@ -1072,9 +1064,10 @@ impl Api {
         }
     }
 
-    /// The best name matches below a folder, best first. A local search reports
-    /// its matches so far through `progress`; a server answers once.
-    pub fn search(&self, request: &crate::search::Request, progress: &mut dyn FnMut(Vec<FileInfo>)) -> Result<Vec<FileInfo>> {
+    /// The best matches below a folder, best first, with why each matched.
+    /// A local search reports its matches so far through `progress`; a
+    /// server answers once.
+    pub fn search(&self, request: &crate::search::Request, progress: &mut dyn FnMut(Vec<FileInfo>)) -> Result<(Vec<FileInfo>, crate::catalog::search::Found)> {
         let _span = crate::profile::span("api.search").with(|| request.path.to_string());
         match &self.provider {
             Provider::Local(local) => local.search(request, progress),
@@ -1371,37 +1364,6 @@ fn parse_directory(listing: FileList) -> Result<Vec<FileInfo>> {
         .collect()
 }
 
-/// Unlike a listing, search entries arrive with their own path, which must stay below the
-/// folder that was searched.
-fn parse_search(response: SearchResponse, path: &str, query: &str) -> Result<Vec<FileInfo>> {
-    anyhow::ensure!(
-        response.path == path && response.query == query,
-        "search response does not match the request"
-    );
-    anyhow::ensure!(
-        response.count == response.results.len(),
-        "invalid search response"
-    );
-    let prefix = format!("{}/", path.trim_end_matches('/'));
-    response
-        .results
-        .into_iter()
-        .map(|item| {
-            let name_valid =
-                !matches!(item.name.as_str(), "" | "." | "..") && !item.name.contains(['/', '\0']);
-            let path_valid = item.path.starts_with(&prefix)
-                && item.path.ends_with(&format!("/{}", item.name))
-                && !item.path.split('/').any(|segment| segment == "..");
-            anyhow::ensure!(
-                name_valid && path_valid,
-                "invalid search result {:?}",
-                item.path
-            );
-            Ok(item)
-        })
-        .collect()
-}
-
 /// The server refused this computer's credential: it expired, was revoked, or
 /// was never given. Pairing again fixes it.
 #[derive(Debug)]
@@ -1531,62 +1493,6 @@ mod tests {
             "media/My%20Photos/%C3%A9t%C3%A9%20%231%3F.txt"
         );
         assert_eq!(encode_path("a/(b)!~*'"), "a/(b)!~*'");
-    }
-
-    fn found(path: &str, name: &str) -> FileInfo {
-        FileInfo {
-            path: path.into(),
-            ..entry(name)
-        }
-    }
-
-    fn response(results: Vec<FileInfo>) -> SearchResponse {
-        SearchResponse {
-            path: "media".into(),
-            query: "cat".into(),
-            count: results.len(),
-            results,
-        }
-    }
-
-    #[test]
-    fn parses_the_search_contract() {
-        let body = r#"{"path":"media","query":"cat","count":1,"results":[
-            {"name":"cat.png","path":"media/pets/cat.png","size":5,"isDir":false,
-             "modTime":"2026-01-01T00:00:00Z","permissions":"-rw-r--r--","mimeType":"image/png"}]}"#;
-        let parsed: SearchResponse = serde_json::from_str(body).unwrap();
-        let items = parse_search(parsed, "media", "cat").unwrap();
-        assert_eq!(items[0].path, "media/pets/cat.png");
-        assert_eq!(items[0].size, 5);
-    }
-
-    #[test]
-    fn keeps_results_below_the_searched_folder() {
-        let ok = response(vec![found("media/a/cat.txt", "cat.txt")]);
-        assert_eq!(parse_search(ok, "media", "cat").unwrap().len(), 1);
-
-        for (path, name) in [
-            ("", "cat.txt"),
-            ("other/cat.txt", "cat.txt"),
-            ("media-x/cat.txt", "cat.txt"),
-            ("media/../cat.txt", "cat.txt"),
-            ("media/dog.txt", "cat.txt"),
-            ("media/cat.txt", "../cat.txt"),
-            ("media/a/b", "a/b"),
-        ] {
-            let bad = response(vec![found(path, name)]);
-            assert!(parse_search(bad, "media", "cat").is_err(), "{path} {name}");
-        }
-    }
-
-    #[test]
-    fn rejects_a_response_for_another_request() {
-        let ok = || response(vec![found("media/cat", "cat")]);
-        assert!(parse_search(ok(), "media", "dog").is_err());
-        assert!(parse_search(ok(), "music", "cat").is_err());
-        let mut miscounted = ok();
-        miscounted.count = 2;
-        assert!(parse_search(miscounted, "media", "cat").is_err());
     }
 
     struct NoEngine;

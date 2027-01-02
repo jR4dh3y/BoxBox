@@ -79,6 +79,7 @@ pub(crate) struct OperationDialog {
 }
 
 pub(crate) enum DialogKind {
+    Library(super::library::LibraryAction),
     New { parent: String, folder: bool },
     SelectPattern,
     Rename(Box<FileInfo>),
@@ -101,6 +102,7 @@ impl DialogKind {
 impl OperationDialog {
     pub fn title(&self) -> &'static str {
         match self.kind {
+            DialogKind::Library(ref action) => action.title(),
             DialogKind::New { folder: true, .. } => "New folder",
             DialogKind::New { folder: false, .. } => "New file",
             DialogKind::SelectPattern => "Select by Pattern",
@@ -112,6 +114,7 @@ impl OperationDialog {
 
     pub fn confirm_label(&self) -> &'static str {
         match self.kind {
+            DialogKind::Library(_) => "Save",
             DialogKind::New { .. } => "Create",
             DialogKind::SelectPattern => "Select",
             DialogKind::RenameDrive { .. } | DialogKind::Rename(_) => "Rename",
@@ -292,14 +295,17 @@ impl Workspace {
             return;
         }
         let mut items = self.pane().selected_items();
-        if items.len() != 1 {
-            self.set_operation_error("Select exactly one item to rename.", cx);
+        if items.is_empty() {
+            self.set_operation_error("Select an item to rename.", cx);
             return;
         }
         if !self.ensure_writable(self.active_pane, cx) {
             return;
         }
-        self.start_rename(self.active_pane, items.remove(0), window, cx);
+        match items.len() {
+            1 => self.start_rename(self.active_pane, items.remove(0), window, cx),
+            _ => self.open_bulk_rename(self.active_pane, items, window, cx),
+        }
     }
 
     /// Opens the dialog: a new item's field holds a free name with the part before
@@ -317,6 +323,11 @@ impl Workspace {
             DialogKind::Picker(_) => return,
             DialogKind::SelectPattern => {
                 let text = self.last_pattern.clone();
+                let end = text.len();
+                (text, 0..end)
+            }
+            DialogKind::Library(action) => {
+                let text = action.initial();
                 let end = text.len();
                 (text, 0..end)
             }
@@ -419,6 +430,16 @@ impl Workspace {
             return;
         }
         let input = self.dialog_field.read(cx).text().trim().to_string();
+        if let DialogKind::Library(action) = &dialog.kind {
+            if input.is_empty() {
+                self.dialog_error = Some("Enter a name.".into());
+                self.operation_dialog = Some(dialog);
+                cx.notify();
+                return;
+            }
+            self.submit_library(action, input, cx);
+            return;
+        }
         if let DialogKind::RenameDrive { key, own } = &dialog.kind {
             // An empty name gives the drive its own back.
             self.rename_drive(key, Some(&input), own, cx);
@@ -434,7 +455,7 @@ impl Workspace {
                 self.select_pattern(dialog, input, cx);
                 return;
             }
-            DialogKind::RenameDrive { .. } | DialogKind::Picker(_) => return,
+            DialogKind::Library(_) | DialogKind::RenameDrive { .. } | DialogKind::Picker(_) => return,
             DialogKind::Rename(item) => {
                 if input != item.name {
                     if let Some(problem) = super::names::name_problem(&input, pane.items.iter().filter(|entry| entry.path != item.path).map(|entry| entry.name.as_str())) {
@@ -1478,12 +1499,14 @@ impl Workspace {
             return;
         };
         self.context_menu = None;
-        if items.len() == 1 {
-            if self.ensure_writable(target, cx) {
-                self.start_rename(target, items.into_iter().next().unwrap(), window, cx);
-            }
-        } else {
-            self.set_operation_error("Select exactly one item to rename.", cx);
+        if !self.ensure_writable(target, cx) {
+            return;
+        }
+        let mut items = items;
+        match items.len() {
+            0 => {}
+            1 => self.start_rename(target, items.remove(0), window, cx),
+            _ => self.open_bulk_rename(target, items, window, cx),
         }
     }
 

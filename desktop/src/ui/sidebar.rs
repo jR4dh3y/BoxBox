@@ -71,7 +71,7 @@ impl Workspace {
     fn nav_item(&self, id: String, item: NavItem, current: &str, cx: &mut Context<Self>) -> impl IntoElement {
         let path = item.path;
         let home = std::sync::Arc::ptr_eq(&self.pane().api, &self.home.api);
-        let row = components::NavItem::new(SharedString::from(id.clone()), item.name.clone(), item.icon).active(!self.trash_open && home && is_active(current, &path));
+        let row = components::NavItem::new(SharedString::from(id.clone()), item.name.clone(), item.icon).active(!self.trash_open && home && self.pane().page.is_none() && is_active(current, &path));
         let row = match &item.storage {
             Some(storage) => match self.drive_hover(storage) {
                 Some(card) => row.hover_card(card),
@@ -288,6 +288,11 @@ impl Workspace {
             .border_color(c(BORDER_SECONDARY))
             .bg(self.shell_background())
             .child(self.section("Drives", cx).children(drives))
+            .children([(crate::pane::Page::Gallery, "images"), (crate::pane::Page::Library, "layers")].into_iter().map(|(page, icon)| {
+                let active = pane.page.as_ref() == Some(&page) || (page == crate::pane::Page::Library && matches!(pane.page, Some(crate::pane::Page::Saved(_))));
+                div().debug_selector(move||format!("sidebar-{icon}")).child(components::NavItem::new(icon, page.title(), icon).active(active && !self.trash_open)
+                    .on_click(cx.listener(move |this, _, _, cx| this.open_page(this.active_pane, this.catalog_provider(), page.clone(), cx))))
+            }))
             .when(!places.is_empty(), |sidebar| sidebar.child(self.section("Places", cx).children(places)))
             .when(pane.api.capabilities().trash, |sidebar| {
                 // trash-2 has the lines of a full bin; trash is the empty one.

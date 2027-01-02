@@ -28,8 +28,12 @@
 		currentPath={active?.location.path ?? ''}
 		roots={runtime?.data.roots ?? []}
 		onNavigate={(path) => active?.location.navigate(path)}
-		trashActive={active?.location.page === 'trash'}
-		onTrash={() => active?.location.openPage('trash')}
+		place={active?.location.page === 'trash'
+			? { kind: 'trash' }
+			: { kind: 'folder', path: active?.location.path ?? '' }}
+		onPlace={(page) => {
+			if (page.kind === 'trash') active?.location.openPage('trash');
+		}}
 		open={workspace.sidebarOpen}
 		onClose={workspace.closeSidebar}
 	>

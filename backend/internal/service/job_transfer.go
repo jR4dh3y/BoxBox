@@ -13,6 +13,7 @@ import (
 	"strings"
 	"syscall"
 
+	"github.com/jR4dh3y/BoxBox/backend/internal/catalog"
 	"github.com/jR4dh3y/BoxBox/backend/internal/model"
 	"github.com/jR4dh3y/BoxBox/backend/internal/pkg/filesystem"
 )
@@ -76,6 +77,20 @@ type askingTransfer struct {
 	// sourcesRemoved counts the items a move took from the source, so a
 	// failed replace knows whether its partial item can go.
 	sourcesRemoved int
+	// moved records each completed move's virtual source and actual destination
+	// (after conflict renames) so saved collections follow moved items.
+	moved []catalog.PathMove
+}
+
+func (t *askingTransfer) recordMoved(source, target string) {
+	if !t.move {
+		return
+	}
+	from := model.NormalizeGrantPath(t.virtualSource(source))
+	to := model.NormalizeGrantPath(t.virtualDest(target))
+	if from != "" && to != "" && from != to {
+		t.moved = append(t.moved, catalog.PathMove{From: from, To: to})
+	}
 }
 
 // executeAskingTransfer copies or moves the job's item, asking as it goes.
@@ -126,6 +141,9 @@ func (s *jobService) executeAskingTransfer(ctx context.Context, job *model.Job, 
 	ok, err := t.attempt(source, t.counter.total, func() error { return s.fs.MkdirAll(t.destDir, 0o755) }, target)
 	if ok {
 		err = t.put(source, info, target)
+	}
+	if s.changes != nil && len(t.moved) > 0 {
+		s.changes.MovedBatch(t.moved)
 	}
 	s.updateJobIf(job, func(job *model.Job) bool {
 		job.Skipped = t.skipped
@@ -501,7 +519,11 @@ func (t *askingTransfer) replaceOver(source string, info fs.FileInfo, target str
 	if !ok || !t.move {
 		return err
 	}
-	return t.removeSource(source, info)
+	if err := t.removeSource(source, info); err != nil {
+		return err
+	}
+	t.recordMoved(source, target)
+	return nil
 }
 
 // replaceAside moves the existing entry to a hidden name, puts the item at
@@ -624,6 +646,7 @@ func (t *askingTransfer) renameMove(source string, info fs.FileInfo, target stri
 	}
 	if !crosses {
 		t.sourcesRemoved++
+		t.recordMoved(source, target)
 		t.counter.add(t.size(source, info))
 		return renameDone, nil
 	}
@@ -688,7 +711,11 @@ func (t *askingTransfer) write(source string, info fs.FileInfo, target string) (
 	if err != nil || !t.move {
 		return created, err
 	}
-	return created, t.removeSource(source, info)
+	if err := t.removeSource(source, info); err != nil {
+		return created, err
+	}
+	t.recordMoved(source, target)
+	return created, nil
 }
 
 // entryStep writes the file or link source at target, which must be free.

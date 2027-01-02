@@ -11,6 +11,7 @@ use anyhow::{Context as _, Result};
 
 use super::{skip_search_directory, LocalFiles, Mount};
 use crate::api::{FileInfo, Hidden};
+use crate::catalog::search::{Coverage, Found as Answer, Match};
 use crate::search::{best_by, prune_by, Hit, Request, LIMIT};
 
 /// How often the matches so far are shown while the walk goes on.
@@ -51,15 +52,95 @@ impl LocalFiles {
         found.iter().map(|found| found.hit.item.clone()).collect()
     }
 
-    /// The best matches below `request.path`, best first. `progress` receives the
-    /// matches so far, in the same order, while the walk runs.
-    ///
+    /// The best matches below `request.path`, best first, with why each
+    /// matched. Names come from the system's index where it holds the whole
+    /// folder and hidden files are not shown (it keeps none), else from a
+    /// walk; files whose text holds the words follow, from the index, with
+    /// its snippets. `progress` receives a walk's matches so far.
+    pub fn search(&self, request: &Request, progress: &mut dyn FnMut(Vec<FileInfo>)) -> Result<(Vec<FileInfo>, Answer)> {
+        let (mount, start) = self.resolve_directory(request.path)?;
+        let words = request.query.plain_words().map(|text| text.split(' ').map(str::to_string).collect::<Vec<_>>()).unwrap_or_default();
+        let indexed = self.indexed_names(&mount, &start, request, &words);
+        let covered = indexed.is_some();
+        let mut items = match indexed {
+            Some(items) => items,
+            None => self.walk(&mount, &start, request, progress)?,
+        };
+        let mut found = Answer { coverage: if covered { Coverage::Catalog } else { Coverage::Names }, ..Answer::default() };
+        let named: std::collections::HashSet<String> = items.iter().map(|item| item.path.clone()).collect();
+        for (item, matched) in self.indexed_words(&mount, &start, request, &words) {
+            if request.cancel.load(Ordering::Relaxed) || named.contains(&item.path) || !request.query.matches_globs(&item.name) {
+                continue;
+            }
+            if !covered {
+                found.coverage = Coverage::Partial;
+            }
+            found.matches.insert(item.path.clone(), matched);
+            items.push(item);
+        }
+        Ok((items, found))
+    }
+
+    /// The entry at `real`, found by the index below `start`, as a result:
+    /// gone, hidden or outside what BoxBox shows, it is none.
+    fn indexed_entry(&self, mount: &Mount, start: &std::path::Path, request: &Request, real: &std::path::Path) -> Option<FileInfo> {
+        let inside = real.strip_prefix(start).ok()?;
+        let segments: Vec<&str> = inside.iter().map(|segment| segment.to_str()).collect::<Option<_>>()?;
+        if segments.is_empty() || segments.iter().any(|segment| segment.starts_with('.')) {
+            return None;
+        }
+        let parent = std::iter::once(request.path).chain(segments[..segments.len() - 1].iter().copied()).collect::<Vec<_>>().join("/");
+        let item = self.info_for_path(mount, &parent, real).ok()?;
+        (!item.is_hidden()).then_some(item)
+    }
+
+    #[cfg(any(target_os = "linux", windows))]
+    fn indexed_names(&self, mount: &Mount, start: &std::path::Path, request: &Request, words: &[String]) -> Option<Vec<FileInfo>> {
+        if request.hidden || words.is_empty() || !super::index::covers(start) {
+            return None;
+        }
+        let found = super::index::names(start, words).map_err(|error| log::debug!("the index did not answer: {error:#}")).ok()?;
+        let mut hits: Vec<Hit> = found
+            .iter()
+            .filter_map(|real| {
+                let item = self.indexed_entry(mount, start, request, real)?;
+                let rank = request.query.rank(&item.name)?;
+                let depth = real.strip_prefix(start).map_or(0, |inside| inside.iter().count().saturating_sub(1));
+                Some(Hit { item, rank, depth })
+            })
+            .collect();
+        best_by(&mut hits, |hit| hit);
+        Some(hits.into_iter().map(|hit| hit.item).collect())
+    }
+
+    #[cfg(not(any(target_os = "linux", windows)))]
+    fn indexed_names(&self, _: &Mount, _: &std::path::Path, _: &Request, _: &[String]) -> Option<Vec<FileInfo>> {
+        None
+    }
+
+    #[cfg(any(target_os = "linux", windows))]
+    fn indexed_words(&self, mount: &Mount, start: &std::path::Path, request: &Request, words: &[String]) -> Vec<(FileInfo, Match)> {
+        if words.is_empty() || !matches!(super::index::state(), super::index::State::Running { .. }) {
+            return Vec::new();
+        }
+        let hits = super::index::words(start, words).unwrap_or_else(|error| {
+            log::debug!("the index found no words: {error:#}");
+            Vec::new()
+        });
+        hits.into_iter().filter_map(|hit| Some((self.indexed_entry(mount, start, request, &hit.real)?, Match::words(hit.snippet)))).collect()
+    }
+
+    #[cfg(not(any(target_os = "linux", windows)))]
+    fn indexed_words(&self, _: &Mount, _: &std::path::Path, _: &Request, _: &[String]) -> Vec<(FileInfo, Match)> {
+        Vec::new()
+    }
+
     /// Names are matched from the directory entry alone; only the best are inspected.
     /// Linked folders are not entered, which also keeps the walk free of loops, and
     /// hidden folders are entered only when hidden files are shown. Then what they
     /// hold is marked `Hidden::Inside`.
-    pub fn search(&self, request: &Request, progress: &mut dyn FnMut(Vec<FileInfo>)) -> Result<Vec<FileInfo>> {
-        let (mount, start) = self.resolve_directory(request.path)?;
+    fn walk(&self, mount: &Mount, start: &std::path::Path, request: &Request, progress: &mut dyn FnMut(Vec<FileInfo>)) -> Result<Vec<FileInfo>> {
+        let (mount, start) = (mount.clone(), start.to_path_buf());
         let mut hits: Vec<Found> = Vec::new();
         let mut pending: VecDeque<Pending> = VecDeque::from([(start.clone(), request.path.to_owned(), 0usize, false)]);
         let (mut reported, mut unreported) = (Instant::now(), false);
@@ -193,7 +274,7 @@ mod tests {
     fn find(local: &LocalFiles, path: &str, query: &str, hidden: bool) -> Vec<String> {
         let (query, cancel) = (Query::parse(query), AtomicBool::new(false));
         let request = Request { path, query: &query, hidden, cancel: &cancel };
-        local.search(&request, &mut |_| {}).unwrap().into_iter().map(|item| item.path).collect()
+        local.search(&request, &mut |_| {}).unwrap().0.into_iter().map(|item| item.path).collect()
     }
 
     #[test]
@@ -221,7 +302,7 @@ mod tests {
         assert_eq!(find(&local, "home", "report", false), ["home/docs/report.pdf"]);
         let (query, cancel) = (Query::parse("report"), AtomicBool::new(false));
         let request = Request { path: "home", query: &query, hidden: true, cancel: &cancel };
-        let found = local.search(&request, &mut |_| {}).unwrap();
+        let (found, _) = local.search(&request, &mut |_| {}).unwrap();
         let marked: Vec<&str> = found.iter().filter(|item| item.can_unhide()).map(|item| item.path.as_str()).collect();
         assert_eq!(marked, ["home/docs/report.txt"]);
         assert_eq!(found.len(), 3);
@@ -235,7 +316,7 @@ mod tests {
         let (_fixture, local) = Fixture::new("inside", &[".cache/deep/report.tmp", "docs/report.pdf"]);
         let (query, cancel) = (Query::parse("report"), AtomicBool::new(false));
         let request = Request { path: "home", query: &query, hidden: true, cancel: &cancel };
-        let found = local.search(&request, &mut |_| {}).unwrap();
+        let (found, _) = local.search(&request, &mut |_| {}).unwrap();
         let marks: Vec<(&str, Hidden)> = found.iter().map(|item| (item.path.as_str(), item.hidden)).collect();
         assert_eq!(marks, [("home/docs/report.pdf", Hidden::No), ("home/.cache/deep/report.tmp", Hidden::Inside)]);
     }
@@ -255,7 +336,7 @@ mod tests {
         std::os::unix::fs::symlink(fixture.0.join("real"), fixture.0.join("notes-link")).unwrap();
         let (query, cancel) = (Query::parse("notes"), AtomicBool::new(false));
         let request = Request { path: "home", query: &query, hidden: false, cancel: &cancel };
-        let found = local.search(&request, &mut |_| {}).unwrap();
+        let (found, _) = local.search(&request, &mut |_| {}).unwrap();
         let listed = local.list("home/real").unwrap();
         let file = found.iter().find(|item| item.path == "home/real/notes.txt").unwrap();
         assert_eq!((file.size, file.is_dir, file.mod_time), (listed[0].size, false, listed[0].mod_time));
@@ -268,8 +349,36 @@ mod tests {
         let (_fixture, local) = Fixture::new("cancel", &["a/one.txt", "a/b/one.txt"]);
         let (query, cancel) = (Query::parse("one"), AtomicBool::new(true));
         let request = Request { path: "home", query: &query, hidden: false, cancel: &cancel };
-        assert!(local.search(&request, &mut |_| {}).unwrap().is_empty());
+        assert!(local.search(&request, &mut |_| {}).unwrap().0.is_empty());
         let request = Request { path: "home/nowhere", cancel: &AtomicBool::new(false), ..request };
         assert!(local.search(&request, &mut |_| {}).is_err());
+    }
+
+    /// The live LocalSearch fixture of `local::index::tracker`'s test: names
+    /// come from the index inside the folder it reads through, and a file's
+    /// words come with their snippet wherever the index holds them.
+    #[cfg(target_os = "linux")]
+    #[test]
+    #[ignore = "needs a LocalSearch instance; see desktop/README.md"]
+    fn the_system_index_answers_names_and_words() {
+        use crate::catalog::search::{By, Coverage};
+        let fixture = PathBuf::from(std::env::var("BOXBOX_LOCALSEARCH_FIXTURE").expect("BOXBOX_LOCALSEARCH_FIXTURE"));
+        let local = LocalFiles::with_root(fixture).unwrap();
+        let cancel = AtomicBool::new(false);
+        let search = |path: &str, text: &str| {
+            let query = Query::parse(text);
+            local.search(&Request { path, query: &query, hidden: false, cancel: &cancel }, &mut |_| {}).unwrap()
+        };
+        let (items, found) = search("home/indexed", "receipt");
+        assert_eq!(found.coverage, Coverage::Catalog);
+        assert_eq!(items.iter().map(|item| item.path.as_str()).collect::<Vec<_>>(), ["home/indexed/docs/receipt.txt"]);
+        assert!(items[0].mod_time.is_some() && items[0].size > 0, "a result is listed as a folder lists it");
+        let (items, found) = search("home", "tram");
+        assert_eq!(found.coverage, Coverage::Partial, "the walk names, the index adds words");
+        let receipt = items.iter().find(|item| item.path == "home/indexed/docs/receipt.txt").expect("found by its words");
+        let matched = &found.matches[&receipt.path];
+        assert_eq!(matched.by, By::Text);
+        assert!(matched.snippet_text().contains("tram"));
+        assert!(items.iter().all(|item| !item.path.contains("nested")), "what the index does not hold is not found by its words");
     }
 }

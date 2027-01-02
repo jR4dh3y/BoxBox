@@ -439,13 +439,13 @@ async function largeFolder(page: Page, url: string, mount: string) {
 	const move = join(folder, 'Needle to move.txt');
 	writeFileSync(move, 'Move me');
 	await page.goto(url + '/browse?path=perf&q=Needle');
-	const result = grid.getByText('Needle.txt', { exact: true });
+	const result = page.getByTitle('Needle.txt', { exact: true });
 	await result.click();
 	await choose('delete', 'Move to Trash');
 	await dialog.getByRole('button', { name: 'Move to Trash', exact: true }).click();
 	await result.waitFor({ state: 'hidden' });
 	assert.ok(!existsSync(file));
-	await grid.getByText('Needle to move.txt', { exact: true }).click();
+	await page.getByTitle('Needle to move.txt', { exact: true }).click();
 	await choose('cut', 'Cut');
 	await dialog.waitFor({ state: 'hidden' });
 	await choose('delivery', 'Delivery');

@@ -33,6 +33,10 @@ type Authorizer interface {
 	FilterMounts(username string, all []model.MountPoint) []model.MountPoint
 	// EffectiveCapabilities returns the capabilities username holds on virtualPath, capped by readOnly.
 	EffectiveCapabilities(username, virtualPath string, readOnly bool) (model.GrantCapabilities, bool)
+	// VisibleRoots lists the virtual paths username may see at and below: every
+	// folder grant and direct share. all reports that username sees every mount.
+	// Callers still check CanSeePath for each item they show.
+	VisibleRoots(username string) (all bool, roots []string)
 }
 
 // IsTrashReservedPath reports whether any path segment refers to BoxBox's internal bounded Trash directory.

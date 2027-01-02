@@ -65,8 +65,6 @@ here. Thunar rows are what a mature Linux file manager does, not commitments.
 
 Most valuable first.
 
-- Bulk rename for several items: replace (regex), case, insert, numbering,
-  remove, date, with a preview that catches collisions.
 - Properties: image dimensions, EXIF date and camera, MIME type,
   free space, a group picker; values selectable. (Folder size and counts, all dates, link target and the permissions grid are done.)
 - Reorder tabs; restore tabs and split panes on launch.
@@ -93,7 +91,10 @@ Most valuable first.
 | `Toolbar.svelte` | back/forward, location, search, actions | keep | ✓ `ui/toolbar.rs` | ✓ `ui/toolbar.rs`; disabled buttons are translucent white, so they show on a wallpaper too |
 | `EditablePathBar.svelte` | breadcrumbs ↔ text location | keep | ✓ `location.rs`, `ui/text_input.rs` | ✓ `render_path_bar` with `TextField`; a place such as Downloads starts with the folders above it (Home / Downloads / …); crumbs and their separators take drops across the bar's height, and a drag held on Back goes back |
 | `PathEditor.svelte` | location suggestions | keep | ✗ | ✗ |
-| `SearchBar.svelte` | search field | keep | ✓ `search.rs` | ✓ `TextField` per pane; matching, ranking and the walk are in `search.rs` and `local/search.rs` (see Search below) |
+| `SearchBar.svelte`, `ItemsPage.svelte` | search results | keep | ✓ `search.rs` | ✓ `local/index/`, `local/search.rs`, `ui/results.rs` show system and server matches with snippets and tabs by file type |
+| `GalleryView.svelte` | browse photos and videos by month | keep | — | ✓ `ui/gallery.rs`, `workspace/pages.rs` group tiles by month and filter by folder and kind |
+| `LibraryView.svelte` | smart folders and collections | keep | — | ✓ `ui/library.rs`, `workspace/library.rs` and `catalog/store.rs` manage local and paired libraries |
+| `BulkRenameDialog.svelte` | rename a selection | use F2 | — | ✓ `ui/bulk_rename.rs`, `rename/`, `workspace/bulk_rename.rs` and `workspace/undo.rs` handle the pattern, preview, checks and undo |
 | `CommandPalette.svelte` | Ctrl+K | keep | — | ✓ `ui/command_palette.rs` and `workspace/command_palette/` cover file search, places, saved views, devices and selection actions |
 | `AddMenu.svelte` | **+** menu: new file, folder, upload | keep (upload → copy in) | ◐ context menu only | ✓ `ui/toolbar.rs` on `ContextMenu`; local folders say “Copy files here…” |
 | `Sidebar.svelte` | drives, places, devices, Trash, favorites | keep | ✓ `ui/sidebar.rs`, `devices.rs` | ✓ `components/sidebar.rs` (`SidebarSection`, `NavItem`), one Drives section: Overview, the system drive, then disks, phones and shares from UDisks2 and GVfs (`ui/devices.rs`), then each paired server's drives with the server's name, then Add location, the same in every tab; Home is a place; rows take drops, a server's drives too, and this computer's rows still do while the pane is on a server; folders dropped on Favorites are pinned |

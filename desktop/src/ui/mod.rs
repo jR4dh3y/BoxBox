@@ -2,6 +2,9 @@
 
 mod about;
 mod browser;
+mod gallery;
+mod library;
+mod bulk_rename;
 mod bucket;
 mod details;
 mod transfer_question;
@@ -25,6 +28,7 @@ mod place_menu;
 mod properties;
 mod pointer;
 mod search_filters;
+mod results;
 mod select_menu;
 mod selectable;
 mod settings;

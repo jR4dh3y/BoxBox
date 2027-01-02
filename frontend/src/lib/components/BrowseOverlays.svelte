@@ -1,7 +1,8 @@
 <script lang="ts">
 	import type { PaletteProps } from '#lib/browse/palette/palette.svelte.js';
 	export type BrowsePanel =
-		'palette' | 'offline' | 'pattern' | 'shortcuts' | 'general' | 'connections' | null;
+		'palette' | 'offline' | 'pattern' | 'shortcuts' | 'general' | 'connections' | 'search' | null;
+	import type { FileInfo } from '#lib/api/files.js';
 	import type { BrowseActions } from '#lib/browse/actions.svelte.js';
 	import type { BrowseData } from '#lib/browse/data.svelte.js';
 	import type { useFileActions } from '#lib/browse/fileActions.svelte.js';
@@ -9,10 +10,12 @@
 	import { specialEmblem, type FolderAppearance } from '#lib/browse/folderLooks.js';
 	import type { HoverCards } from '#lib/browse/hoverCards.svelte.js';
 	import type { HistoryPlace } from '#lib/browse/location.svelte.js';
-	import type { Place, PlaceAction } from '#lib/browse/placeMenu.js';
+	import type { Place } from '#lib/browse/placeMenu.js';
 	import type { BrowseSelection } from '#lib/browse/selection.svelte.js';
 	import { holdRecentWhile } from '#lib/browse/recentHold.svelte.js';
 	import LoadError from './LoadError.svelte';
+	import { rootLabel } from '#lib/browse/rootLabel.js';
+	import { SvelteSet } from 'svelte/reactivity';
 
 	let {
 		actions,
@@ -27,17 +30,17 @@
 		locationLabel,
 		places,
 		selection,
-		placeLabel,
 		dropQuestion,
 		placeMenu,
 		historyMenu,
 		sidebarOpen,
-		runPlaceAction,
+		onRenameDrive,
 		onCloseDrop,
 		onClosePlace,
 		onCloseHistory,
 		panel = $bindable(),
 		initialQuery,
+		activeItems,
 		selectedItems,
 		catalog,
 		lastPattern,
@@ -53,17 +56,18 @@
 		hover: HoverCards;
 		location: PaletteProps['location'];
 		initialQuery: string;
+		activeItems: readonly FileInfo[];
 		selectedItems: PaletteProps['selectedItems'];
 		catalog?: PaletteProps['catalog'];
 		locationLabel: (path: string) => string;
 		places: ReadonlySet<string>;
 		selection: BrowseSelection;
-		placeLabel: (path: string) => string;
 		dropQuestion: DropQuestion | null;
 		placeMenu: { x: number; y: number; place: Place } | null;
 		historyMenu: { x: number; y: number; places: HistoryPlace[] } | null;
 		sidebarOpen: boolean;
-		runPlaceAction: (place: Place, action: PlaceAction) => Promise<void>;
+		/** A drive's menu chose Rename; its name turns into a field in the sidebar. */
+		onRenameDrive: (path: string) => void;
 		onCloseDrop: () => void;
 		onClosePlace: () => void;
 		onCloseHistory: () => void;
@@ -75,6 +79,13 @@
 	holdRecentWhile(
 		() => actions?.previewFile != null && focused && location.place.kind === 'recent'
 	);
+
+	/** A place's name in the history menu: the drive's label, or the folder's name. */
+	function placeLabel(path: string): string {
+		if (!path) return data.serverName ?? rootLabel();
+		const root = data.roots.find((candidate) => candidate.name === path);
+		return root?.label ?? path.split('/').at(-1) ?? path;
+	}
 
 	function closePanel() {
 		panel = null;
@@ -130,6 +141,52 @@
 		/>{/await}
 {/if}
 
+{#if actions?.bulkRename}
+	{@const renaming = actions.bulkRename}
+	{#await import('#lib/components/rename/BulkRenameDialog.svelte') then { default: BulkRenameDialog }}
+		<BulkRenameDialog
+			items={renaming}
+			namesIn={data.namesIn}
+			onclose={actions.closeBulkRename}
+			onrenamed={(paths) => {
+				actions?.closeBulkRename();
+				selection.set(new SvelteSet(paths));
+			}}
+		/>
+	{:catch}
+		<LoadError label="Rename" onClose={actions.closeBulkRename} />
+	{/await}
+{/if}
+
+{#if actions?.savingSearch}
+	{@const saving = actions.savingSearch}
+	{#await import('#lib/components/library/SmartFolderDialog.svelte') then { default: SmartFolderDialog }}
+		<SmartFolderDialog
+			mode={{ kind: 'create', name: saving.name, query: saving.query }}
+			onclose={actions.closeSavingSearch}
+			onsaved={(folder) => {
+				actions?.closeSavingSearch();
+				if ('openPlace' in location) location.openPlace({ kind: 'smart-folder', id: folder.id });
+			}}
+		/>
+	{:catch}
+		<LoadError label="smart folder dialog" onClose={actions.closeSavingSearch} />
+	{/await}
+{/if}
+
+{#if actions?.collecting}
+	{@const collecting = actions.collecting}
+	{#await import('#lib/components/library/CollectionDialog.svelte') then { default: CollectionDialog }}
+		<CollectionDialog
+			items={collecting.items}
+			mode={collecting.mode}
+			onclose={actions.closeCollecting}
+		/>
+	{:catch}
+		<LoadError label="collection dialog" onClose={actions.closeCollecting} />
+	{/await}
+{/if}
+
 {#if actions?.propertiesItems}
 	{@const items = actions.propertiesItems}
 	{#await import('#lib/components/PropertiesDialog.svelte') then { default: PropertiesDialog }}
@@ -151,7 +208,13 @@
 			onTransfer={(action, items, destination) =>
 				void files.paste.transfer(action, items, destination)}
 			onLink={(items, destination) => void files.linkHere(items, destination)}
-			onPlaceAction={(place, action) => void runPlaceAction(place, action)}
+			onPlaceAction={(place, action) =>
+				void import('#lib/browse/placeActions.js').then(({ runPlaceAction }) =>
+					runPlaceAction(place, action, {
+						paste: (folder) => files.paste.paste(folder),
+						renameDrive: onRenameDrive
+					})
+				)}
 			onTravel={location.travelTo}
 			{onCloseDrop}
 			{onClosePlace}
@@ -193,7 +256,7 @@
 		<SelectPatternDialog
 			initial={lastPattern}
 			onselect={(pattern) => {
-				const matched = pathsMatching(data.displayItems, pattern);
+				const matched = pathsMatching(activeItems, pattern);
 				if (matched.size > 0) {
 					rememberPattern(pattern);
 					selection.set(matched);
@@ -241,7 +304,7 @@
 	{/await}
 {/if}
 
-{#if panel === 'general' || panel === 'connections'}
+{#if panel === 'general' || panel === 'connections' || panel === 'search'}
 	{@const settingsSection = panel}
 	{#await import('#lib/components/settings/SettingsModal.svelte') then { default: SettingsModal }}
 		<SettingsModal

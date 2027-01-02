@@ -1,6 +1,9 @@
 //! The editable text inside `Input`: a single line with IME, selection,
 //! clipboard and mouse support. Adapted from GPUI 0.2's `examples/input.rs`
 //! (Apache-2.0) by way of PR #226, and scrolled so the caret stays in view.
+//! A field can hold atoms: runs of text it keeps whole and draws as chips,
+//! such as the tokens of a rename pattern; the caret steps over an atom and
+//! a deletion that touches one takes all of it.
 
 use std::ops::Range;
 
@@ -82,6 +85,22 @@ pub struct TextField {
     masked: bool,
     /// How far the line is scrolled left to keep the caret visible.
     scroll_x: Pixels,
+    /// Runs kept whole, in order and apart.
+    atoms: Vec<Atom>,
+}
+
+/// A run of the text the field keeps whole, known to its owner by `id`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Atom {
+    pub range: Range<usize>,
+    pub id: u32,
+}
+
+/// The field's text as its owner reads it: plain text between atoms.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Segment {
+    Text(String),
+    Atom { id: u32, label: String },
 }
 
 /// Emitted on Enter, Escape and every edit.
@@ -107,6 +126,115 @@ impl TextField {
             is_selecting: false,
             scroll_x: px(0.),
             masked: false,
+            atoms: Vec::new(),
+        }
+    }
+
+    /// The text as plain runs and atoms, in order.
+    pub fn segments(&self) -> Vec<Segment> {
+        let mut segments = Vec::new();
+        let mut at = 0;
+        for atom in &self.atoms {
+            if atom.range.start > at {
+                segments.push(Segment::Text(self.content[at..atom.range.start].to_string()));
+            }
+            segments.push(Segment::Atom { id: atom.id, label: self.content[atom.range.clone()].to_string() });
+            at = atom.range.end;
+        }
+        if at < self.content.len() {
+            segments.push(Segment::Text(self.content[at..].to_string()));
+        }
+        segments
+    }
+
+    /// Place the caret before the final extension token.
+    pub fn set_segments(&mut self, segments: Vec<Segment>, cx: &mut Context<Self>) {
+        let mut content = String::new();
+        let mut atoms = Vec::new();
+        for segment in segments {
+            match segment {
+                Segment::Text(text) => content.push_str(&text),
+                Segment::Atom { id, label } => {
+                    let start = content.len();
+                    content.push_str(&label);
+                    atoms.push(Atom { range: start..content.len(), id });
+                }
+            }
+        }
+        let end = atoms.last().map_or(content.len(), |atom| atom.range.start);
+        self.set_text(content, end..end, cx);
+        self.atoms = atoms;
+    }
+
+    /// Puts an atom at the caret, in place of any selection.
+    pub fn insert_atom(&mut self, id: u32, label: &str, cx: &mut Context<Self>) {
+        let range = self.widen(self.selected_range.clone());
+        self.splice(range.clone(), label);
+        self.atoms.push(Atom { range: range.start..range.start + label.len(), id });
+        self.atoms.sort_by_key(|atom| atom.range.start);
+        let end = range.start + label.len();
+        self.selected_range = end..end;
+        cx.emit(InputEvent::Changed);
+        cx.notify();
+    }
+
+    /// Writes `label` in place of the atom `id`'s text.
+    pub fn relabel_atom(&mut self, id: u32, label: &str, cx: &mut Context<Self>) {
+        let Some(range) = self.atoms.iter().find(|atom| atom.id == id).map(|atom| atom.range.clone()) else { return };
+        if self.content[range.clone()] == *label {
+            return;
+        }
+        let caret = self.cursor_offset();
+        self.splice(range.clone(), label);
+        self.atoms.push(Atom { range: range.start..range.start + label.len(), id });
+        self.atoms.sort_by_key(|atom| atom.range.start);
+        let shifted = if caret >= range.end { caret + label.len() - range.len() } else { caret.min(range.start) };
+        self.selected_range = shifted..shifted;
+        cx.notify();
+    }
+
+    /// The atom under `offset`, strictly inside it.
+    fn atom_around(&self, offset: usize) -> Option<&Atom> {
+        self.atoms.iter().find(|atom| atom.range.start < offset && offset < atom.range.end)
+    }
+
+    /// `range` grown to hold whole every atom it cuts into.
+    fn widen(&self, range: Range<usize>) -> Range<usize> {
+        let (mut start, mut end) = (range.start, range.end);
+        if range.is_empty() {
+            let at = self.atom_around(start).map_or(start, |atom| atom.range.end);
+            return at..at;
+        }
+        for atom in &self.atoms {
+            if atom.range.start < start && start < atom.range.end {
+                start = atom.range.start;
+            }
+            if atom.range.start < end && end < atom.range.end {
+                end = atom.range.end;
+            }
+        }
+        start..end
+    }
+
+    /// Replaces `range` with `text`, moving the atoms after it and dropping
+    /// those inside it.
+    fn splice(&mut self, range: Range<usize>, text: &str) {
+        self.content = (self.content[..range.start].to_owned() + text + &self.content[range.end..]).into();
+        let removed = range.len();
+        self.atoms.retain(|atom| atom.range.end <= range.start || atom.range.start >= range.end);
+        for atom in &mut self.atoms {
+            if atom.range.start >= range.end {
+                atom.range = atom.range.start - removed + text.len()..atom.range.end - removed + text.len();
+            }
+        }
+    }
+
+    /// `offset` moved to the near edge of an atom it falls inside.
+    fn snap(&self, offset: usize, forward: bool) -> usize {
+        match self.atom_around(offset) {
+            Some(atom) if forward => atom.range.end,
+            Some(atom) => atom.range.start,
+            None => offset,
         }
     }
 
@@ -144,6 +272,7 @@ impl TextField {
         cx: &mut Context<Self>,
     ) {
         self.reset();
+        self.atoms.clear();
         self.content = text.into();
         let end = selection.end.min(self.content.len());
         self.selected_range = selection.start.min(end)..end;
@@ -312,7 +441,12 @@ impl TextField {
         if position.y > bounds.bottom() {
             return self.content.len();
         }
-        self.from_display(line.closest_index_for_x(position.x - bounds.left() + self.scroll_x))
+        let index = self.from_display(line.closest_index_for_x(position.x - bounds.left() + self.scroll_x));
+        match self.atom_around(index) {
+            Some(atom) if index - atom.range.start < atom.range.end - index => atom.range.start,
+            Some(atom) => atom.range.end,
+            None => index,
+        }
     }
 
     fn select_to(&mut self, offset: usize, cx: &mut Context<Self>) {
@@ -368,6 +502,10 @@ impl TextField {
 
     /// The start of the word before `offset`; path separators and dots split words.
     fn previous_word(&self, offset: usize) -> usize {
+        self.snap(self.previous_word_in_text(offset), false)
+    }
+
+    fn previous_word_in_text(&self, offset: usize) -> usize {
         self.content
             .split_word_bound_indices()
             .rev()
@@ -376,6 +514,10 @@ impl TextField {
     }
 
     fn next_word(&self, offset: usize) -> usize {
+        self.snap(self.next_word_in_text(offset), true)
+    }
+
+    fn next_word_in_text(&self, offset: usize) -> usize {
         self.content
             .split_word_bound_indices()
             .find_map(|(idx, word)| {
@@ -386,18 +528,20 @@ impl TextField {
     }
 
     fn previous_boundary(&self, offset: usize) -> usize {
-        self.content
+        let previous = self.content
             .grapheme_indices(true)
             .rev()
             .find_map(|(idx, _)| (idx < offset).then_some(idx))
-            .unwrap_or(0)
+            .unwrap_or(0);
+        self.snap(previous, false)
     }
 
     fn next_boundary(&self, offset: usize) -> usize {
-        self.content
+        let next = self.content
             .grapheme_indices(true)
             .find_map(|(idx, _)| (idx > offset).then_some(idx))
-            .unwrap_or(self.content.len())
+            .unwrap_or(self.content.len());
+        self.snap(next, true)
     }
 
     fn reset(&mut self) {
@@ -463,10 +607,9 @@ impl EntityInputHandler for TextField {
             .map(|range_utf16| self.range_from_utf16(range_utf16))
             .or(self.marked_range.clone())
             .unwrap_or(self.selected_range.clone());
+        let range = self.widen(range);
 
-        self.content =
-            (self.content[0..range.start].to_owned() + new_text + &self.content[range.end..])
-                .into();
+        self.splice(range.clone(), new_text);
         self.selected_range = range.start + new_text.len()..range.start + new_text.len();
         self.marked_range.take();
         cx.emit(InputEvent::Changed);
@@ -486,10 +629,9 @@ impl EntityInputHandler for TextField {
             .map(|range_utf16| self.range_from_utf16(range_utf16))
             .or(self.marked_range.clone())
             .unwrap_or(self.selected_range.clone());
+        let range = self.widen(range);
 
-        self.content =
-            (self.content[0..range.start].to_owned() + new_text + &self.content[range.end..])
-                .into();
+        self.splice(range.clone(), new_text);
         if !new_text.is_empty() {
             self.marked_range = Some(range.start..range.start + new_text.len());
         } else {
@@ -548,6 +690,8 @@ struct PrepaintState {
     line: Option<ShapedLine>,
     cursor: Option<PaintQuad>,
     selection: Option<PaintQuad>,
+    /// The chips drawn behind atoms.
+    chips: Vec<PaintQuad>,
     scroll_x: Pixels,
 }
 
@@ -609,7 +753,21 @@ impl Element for TextElement {
             strikethrough: None,
         };
         // Composition is underlined in plain text only; masked runs would not line up.
-        let runs = if let Some(marked_range) = input.marked_range.as_ref().filter(|_| !input.masked && !content_is_placeholder) {
+        let runs = if !input.atoms.is_empty() && !input.masked && !content_is_placeholder && input.marked_range.is_none() {
+            let mut runs = Vec::new();
+            let mut at = 0;
+            for atom in &input.atoms {
+                if atom.range.start > at {
+                    runs.push(TextRun { len: atom.range.start - at, ..run.clone() });
+                }
+                runs.push(TextRun { len: atom.range.len(), color: c(TEXT_PRIMARY).into(), ..run.clone() });
+                at = atom.range.end;
+            }
+            if at < display_text.len() {
+                runs.push(TextRun { len: display_text.len() - at, ..run.clone() });
+            }
+            runs
+        } else if let Some(marked_range) = input.marked_range.as_ref().filter(|_| !input.masked && !content_is_placeholder) {
             vec![
                 TextRun {
                     len: marked_range.start,
@@ -679,10 +837,22 @@ impl Element for TextElement {
                 None,
             )
         };
+        let chips = match input.masked || content_is_placeholder {
+            true => Vec::new(),
+            false => input
+                .atoms
+                .iter()
+                .map(|atom| {
+                    let (start, end) = (line.x_for_index(atom.range.start), line.x_for_index(atom.range.end));
+                    fill(Bounds::from_corners(point(left + start, bounds.top() + px(1.)), point(left + end, bounds.bottom() - px(1.))), c(ACCENT_MUTED)).corner_radii(px(3.))
+                })
+                .collect(),
+        };
         PrepaintState {
             line: Some(line),
             cursor,
             selection,
+            chips,
             scroll_x,
         }
     }
@@ -706,6 +876,9 @@ impl Element for TextElement {
         let Some(line) = prepaint.line.take() else { return };
         let scroll_x = prepaint.scroll_x;
         window.with_content_mask(Some(gpui::ContentMask { bounds }), |window| {
+            for chip in prepaint.chips.drain(..) {
+                window.paint_quad(chip);
+            }
             if let Some(selection) = prepaint.selection.take() {
                 window.paint_quad(selection)
             }

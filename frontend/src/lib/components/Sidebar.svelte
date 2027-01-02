@@ -11,6 +11,8 @@
 		Folder,
 		HardDrive,
 		Image,
+		Images,
+		Layers,
 		Monitor,
 		Music,
 		LayoutDashboard,
@@ -21,6 +23,7 @@
 		X
 	} from 'lucide-svelte';
 	import DeploymentIcon from './desktop/DeploymentIcon.svelte';
+	import { isLocalDesktop } from '#lib/api/desktop.js';
 	import { rootLabel } from '#lib/browse/rootLabel.js';
 	import type { Snippet } from 'svelte';
 	import { settingsStore } from '#lib/stores/settings.svelte.js';
@@ -28,15 +31,16 @@
 	import { draggedSources, type FileDropTarget } from '#lib/browse/fileDrag.js';
 	import type { Place } from '#lib/browse/placeMenu.js';
 	import { hoverPoint, type SidebarHover } from '#lib/browse/hoverPoint.js';
+	import type { BrowsePlace } from '#lib/browse/browsePlace.js';
+
+	type Page = Exclude<BrowsePlace, { kind: 'folder' }>;
 
 	interface Props {
 		currentPath?: string;
-		recentActive?: boolean;
-		onRecent?: () => void;
-		sharedWithMeActive?: boolean;
-		onSharedWithMe?: () => void;
-		trashActive?: boolean;
-		onTrash?: () => void;
+		/** Where the view is; a page that is no folder marks its own row. */
+		place?: BrowsePlace;
+		/** Opens Recent, the gallery, Shared with me or Trash; without it, none are listed. */
+		onPlace?: (page: Page) => void;
 		devices?: Snippet<
 			[itemClass: string, navigate: (path: string) => void, isActive: (path: string) => boolean]
 		>;
@@ -60,12 +64,8 @@
 
 	let {
 		currentPath = '',
-		recentActive = false,
-		onRecent,
-		sharedWithMeActive = false,
-		onSharedWithMe,
-		trashActive = false,
-		onTrash,
+		place,
+		onPlace,
 		devices,
 		roots = [],
 		onNavigate,
@@ -162,8 +162,16 @@
 		onRowHover?.({ kind: 'folder', folder: { kind: 'recent' }, at: hoverPoint(event) });
 	}
 
+	// Shared with me and Trash are this server's; the desktop's own windows have neither.
+	const web = !isLocalDesktop();
+	const pageActive = (kind: Page['kind']) => place?.kind === kind;
+	function openPage(page: Page) {
+		onPlace?.(page);
+		onClose?.();
+	}
+
 	function isActive(path: string): boolean {
-		if (recentActive || sharedWithMeActive || trashActive) return false;
+		if (place && place.kind !== 'folder') return false;
 		if (path === '') return currentPath === '';
 		// "media" owns "media/movies" but not "media2".
 		return currentPath === path || currentPath.startsWith(`${path}/`);
@@ -247,6 +255,20 @@
 	</button>
 {/snippet}
 
+{#snippet pageRow(
+	kind: 'gallery' | 'library' | 'shared-with-me' | 'trash',
+	label: string,
+	Icon: typeof Folder
+)}
+	<button
+		type="button"
+		class="{navItemClass} {pageActive(kind) ? navItemActiveClass : ''}"
+		onclick={() => openPage({ kind })}
+	>
+		<Icon size={16} class="shrink-0 opacity-80" />{label}
+	</button>
+{/snippet}
+
 <svelte:window onkeydown={handleKeydown} />
 
 {#if open}
@@ -284,20 +306,17 @@
 		{/if}
 	</div>
 
-	{#if onRecent || places.length > 0}
+	{#if (onPlace && web) || places.length > 0}
 		<!-- Places Section -->
 		<div class="border-b border-border-secondary">
 			{@render heading('Places', placesCollapsed, () => (placesCollapsed = !placesCollapsed))}
 			{#if !placesCollapsed}
 				<div class="pb-2">
-					{#if onRecent}
+					{#if onPlace && web}
 						<button
 							type="button"
-							class="{navItemClass} {recentActive ? navItemActiveClass : ''}"
-							onclick={() => {
-								onRecent?.();
-								onClose?.();
-							}}
+							class="{navItemClass} {pageActive('recent') ? navItemActiveClass : ''}"
+							onclick={() => openPage({ kind: 'recent' })}
 							onpointerenter={restOnRecent}
 							onpointermove={restOnRecent}
 							onpointerleave={unrest}
@@ -305,6 +324,8 @@
 						>
 							<Clock size={16} class="shrink-0 opacity-80" />Recent
 						</button>
+						{@render pageRow('gallery', 'Gallery', Images)}
+						{@render pageRow('library', 'Library', Layers)}
 					{/if}
 					{#each places as place (place.path)}
 						{@render folderRow('place', place, place.icon)}
@@ -316,32 +337,10 @@
 
 	{@render devices?.(navItemClass, handleNavigate, isActive)}
 
-	{#if onSharedWithMe || onTrash}
+	{#if onPlace}
 		<div class="border-b border-border-secondary py-1.5">
-			{#if onSharedWithMe}
-				<button
-					type="button"
-					class="{navItemClass} {sharedWithMeActive ? navItemActiveClass : ''}"
-					onclick={() => {
-						onSharedWithMe?.();
-						onClose?.();
-					}}
-				>
-					<Users size={16} class="shrink-0 opacity-80" />Shared with me
-				</button>
-			{/if}
-			{#if onTrash}
-				<button
-					type="button"
-					class="{navItemClass} {trashActive ? navItemActiveClass : ''}"
-					onclick={() => {
-						onTrash?.();
-						onClose?.();
-					}}
-				>
-					<Trash2 size={16} class="shrink-0 opacity-80" />Trash
-				</button>
-			{/if}
+			{#if web}{@render pageRow('shared-with-me', 'Shared with me', Users)}{/if}
+			{@render pageRow('trash', 'Trash', Trash2)}
 		</div>
 	{/if}
 

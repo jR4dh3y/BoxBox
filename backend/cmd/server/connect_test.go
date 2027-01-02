@@ -111,6 +111,27 @@ func TestPairedClientOperationsOnReservedMountNames(t *testing.T) {
 	}
 }
 
+// A paired device reaches the account's gallery, collections and bulk
+// rename, never the owner's indexing or processing settings.
+func TestPairedClientUsesTheLibraryButNotItsSettings(t *testing.T) {
+	mount := t.TempDir()
+	if err := os.WriteFile(filepath.Join(mount, "a.txt"), []byte("a"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	router := connectRouterWithMounts(t, false, []model.MountPoint{{Name: "test", Path: mount}})
+	code := connectEnable(t, router, connectLogin(t, router, "alice"))
+	var client service.ConnectRedemption
+	if err := json.Unmarshal(connectRedeem(t, router, code, "Desktop", http.StatusOK).Body.Bytes(), &client); err != nil || client.Credential == "" {
+		t.Fatal("missing paired credential")
+	}
+	connectRequest(t, router, "GET", "/library/folders", client.Credential, "", http.StatusOK)
+	connectRequest(t, router, "POST", "/library/timeline", client.Credential, `{"query":{}}`, http.StatusOK)
+	connectRequest(t, router, "POST", "/collections", client.Credential, `{"name":"Picks","paths":["test/a.txt"]}`, http.StatusCreated)
+	connectRequest(t, router, "POST", "/rename", client.Credential, `{"items":[{"path":"test/a.txt","name":"b.txt"}],"dryRun":true}`, http.StatusOK)
+	connectRequest(t, router, "GET", "/catalog", client.Credential, "", http.StatusForbidden)
+	connectRequest(t, router, "PUT", "/processing", client.Credential, `{"provider":"gemini"}`, http.StatusForbidden)
+}
+
 func connectRequest(t *testing.T, router http.Handler, method, path, token, body string, want int, peer ...string) *httptest.ResponseRecorder {
 	t.Helper()
 	req := httptest.NewRequest(method, "http://boxbox.test/api/v1"+path, strings.NewReader(body))

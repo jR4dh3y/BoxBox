@@ -117,6 +117,8 @@ pub(crate) static LAST_LOCATION: LazyLock<Store> = LazyLock::new(|| Store::at(st
 pub(crate) static FOLDER_VIEWS: LazyLock<Store> = LazyLock::new(|| Store::at(state_dir().join("folder-views.json")));
 pub(crate) static DRIVE_NAMES: LazyLock<Store> = LazyLock::new(|| Store::new("drive-names.json"));
 pub(crate) static FOLDER_LOOKS: LazyLock<Store> = LazyLock::new(|| Store::new("folder-looks.json"));
+/// This computer's smart folders and collections.
+pub(crate) static LIBRARY: LazyLock<Store> = LazyLock::new(|| Store::at(state_dir().join("library.json")));
 pub(crate) static SERVER_DRIVES: LazyLock<Store> = LazyLock::new(|| Store::at(cache_dir().join("server-drives.json")));
 
 #[cfg(test)]

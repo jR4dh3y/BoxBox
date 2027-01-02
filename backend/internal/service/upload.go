@@ -407,6 +407,9 @@ func (s *uploadService) assemble(
 		return err
 	}
 	complete = true
+	if notifier, ok := s.files.(changeNotifier); ok {
+		notifier.notifyChanged(session.path)
+	}
 	return nil
 }
 

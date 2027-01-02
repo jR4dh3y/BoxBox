@@ -272,7 +272,7 @@ impl Workspace {
         }
     }
 
-    fn reveal_palette_file(&mut self, path: &str, cx: &mut Context<Self>) {
+    pub(crate) fn reveal_palette_file(&mut self, path: &str, cx: &mut Context<Self>) {
         let Some((folder, _)) = path.rsplit_once('/') else { return };
         self.pane_mut().clear_search();
         self.navigate_in(self.active_pane, folder.to_string(), cx);

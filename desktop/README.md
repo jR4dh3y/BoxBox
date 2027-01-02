@@ -32,7 +32,16 @@ On Wayland the drag is handed to the compositor when the pointer leaves the wind
 
 The app is a native Wayland client on Niri, Hyprland and sway. It draws on the GPU the compositor uses (the `linux-dmabuf` main device), so on a laptop with two GPUs frames do not cross between them, and it loads only that GPU's Vulkan driver. Set `GPUI_DEVICE_ID` to a PCI device ID (such as `25a2`) to choose a GPU yourself, or start with `WAYLAND_DISPLAY=` to use XWayland.
 
-Search matches every word of the query against file names below the open folder, ranks the best matches first, and shows local results while it is still walking. Settings opens as a native modal and persists browse preferences. Native thumbnails use the existing Rust renderer. 
+### Search, Gallery and Library
+
+Search uses LocalSearch on Linux and Windows Search on Windows. Outside indexed folders, BoxBox walks the folder for matching names. Open **Gallery** to browse photos and videos by month. It uses folders from the system index when available and falls back to Pictures and Videos. A gallery or smart folder walk reads up to 200,000 entries per folder.
+
+Use **Save as smart folder** to keep a search or gallery filter. Add selected files to a collection to keep a fixed set. **Library** shows both. Local views stay on this computer. From a paired BoxBox folder, Gallery and Library use that server and your account there. Owners manage [indexed folders and processing](../docs/search-and-gallery.md) in the web app. Google Drive and buckets have no BoxBox catalog.
+
+Select several files and press **F2** to preview a pattern, check for conflicts and rename the selection. Press **Ctrl+Z** to undo. On buckets, each rename copies and deletes an object. If a later rename fails, earlier changes remain and Undo applies to the completed changes.
+
+The two LocalSearch integration tests run with `BOXBOX_LOCALSEARCH_FIXTURE` set to a test folder on an isolated D-Bus session. Index its `indexed` folder recursively and `single` at one level. The tests expect `indexed/docs/receipt.txt` containing “tram ticket”, an image at `indexed/Photos/2024/blue.jpg`, a video with a duration at `indexed/Photos/clip.mp4` and `single/sub/nested.txt`. Run `cargo test --bin boxbox-gpui -- --ignored a_live_index_answers the_system_index_answers_names_and_words` from this directory.
+
 ### Devices and network locations
 
 The sidebar lists disks from UDisks2, and phones and network shares from GVfs, both over D-Bus. A row shows how full a mounted volume is, a mark when it is read-only, and is dimmed while unmounted; an encrypted volume shows a lock and asks for its passphrase. Type `smb://server/share`, `sftp://user@host/path` or `ftp://host` in the location bar (Ctrl+L) to mount and open a network location. Network backends are GVfs packages: `gvfs-smb` for SMB, `gvfs-mtp` for phones.

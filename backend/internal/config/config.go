@@ -141,6 +141,14 @@ func loadWithReport(configPath string, searchPaths []configSearchPath, localIden
 		"oidc.disable_password_login",
 		"nas.service_uid",
 		"nas.service_gid",
+		"catalog.poll_minutes",
+		"processing.provider",
+		"processing.endpoint",
+		"processing.embed_model",
+		"processing.read_model",
+		"processing.api_key",
+		"processing.monthly_requests",
+		"processing.monthly_tokens",
 	} {
 		if err := v.BindEnv(key); err != nil {
 			return nil, fmt.Errorf("bind environment variable %q: %w", key, err)
@@ -266,6 +274,12 @@ func loadWithReport(configPath string, searchPaths []configSearchPath, localIden
 
 	if err := applyNASIdentityEnv(&cfg); err != nil {
 		return nil, err
+	}
+	switch {
+	case os.Getenv("BOXBOX_PROCESSING_PROVIDER") != "":
+		cfg.Processing.Source = model.ConfigSourceEnv
+	case cfg.Processing.Provider != "":
+		cfg.Processing.Source = model.ConfigSourceYAML
 	}
 
 	if origins, ok := os.LookupEnv("FM_ALLOWED_ORIGINS"); ok {

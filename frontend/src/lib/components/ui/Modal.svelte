@@ -64,7 +64,11 @@
 		const opener = document.activeElement;
 		// Focus into the dialog so Escape/typing reach it immediately
 		// (otherwise a keyboard opener like F2 leaves focus on the page behind).
-		(dialogEl?.querySelector<HTMLElement>('input') ?? dialogEl)?.focus();
+		(
+			dialogEl?.querySelector<HTMLElement>('[data-initial-focus]') ??
+			dialogEl?.querySelector<HTMLElement>('input') ??
+			dialogEl
+		)?.focus();
 		return () => {
 			if (opener instanceof HTMLElement && opener.isConnected)
 				opener.focus({ preventScroll: true });

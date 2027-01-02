@@ -13,6 +13,7 @@ BoxBox is a self-hosted file manager for homelab and NAS servers, paired with a 
 | [Configuration](configuration.md) | Configure users, owners, upload limits, origins, and ports. |
 | [People, storage & recovery](people-and-storage.md) | Manage people, folder grants, single-use invites, storage diagnostics, and bounded Trash. |
 | [Mount points](mounts.md) | Choose which folders BoxBox shows, and how they map into Docker. |
+| [Search and gallery](search-and-gallery.md) | Index chosen folders to search inside files, browse photos by month, keep smart folders and collections, and choose who processes data. |
 | [Share links](share-links.md) | Share files or folders with expiring, revocable links that need no account. |
 | [Share a NAS folder](share-nas-folder.md) | Step by step: share a photo folder for 7 days, view only, then revoke the link. |
 | [Running Docker without root](docker-without-root.md) | BoxBox runs as UID `10001` by default. Pick another user with `PUID` and `PGID`. |
@@ -40,7 +41,7 @@ The [desktop app guide](desktop.md) covers Windows and Linux downloads, runtime 
 - The frontend static build is embedded into the Go binary.
 - API routes live under `/api/v1`; `/health` is also available at the root.
 - Mount points are configured in `config.yaml` and can be customized by binding another config file to `/app/config.yaml`.
-- Share links and stored wallpapers live in the data directory (`/data` in the container).
+- Share links and stored wallpapers live in the data directory (`/data` in the container), as do the search catalog (`catalog/`) and gallery thumbnails (`thumbnails/`).
 - Environment overrides use the `BOXBOX_` prefix, for example `BOXBOX_JWT_SECRET` and `BOXBOX_USERS_admin`.
 
 ## Required Credentials

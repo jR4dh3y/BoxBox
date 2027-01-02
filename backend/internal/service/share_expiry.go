@@ -236,6 +236,9 @@ func (s *shareService) deleteExpiredFiles(ctx context.Context, now time.Time) {
 			continue
 		}
 		logger.Info().Msg("Deleted file of expired share")
+		if s.changes != nil {
+			s.changes.Changed(shareVirtualPath(plan.record))
+		}
 	}
 }
 
