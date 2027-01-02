@@ -221,4 +221,22 @@ func TestRenameBatchAuthorizesDestinationsRejectsNestedAndReportsPartialRollback
 			t.Fatalf("untouched item reported %q, want media/b.txt (%+v)", results[1].NewPath, results[1])
 		}
 	})
+
+	t.Run("symlink renamed to its own target is blocked", func(t *testing.T) {
+		root := t.TempDir()
+		if err := os.WriteFile(filepath.Join(root, "b"), []byte("target"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink("b", filepath.Join(root, "a")); err != nil {
+			t.Skipf("symlinks unavailable: %v", err)
+		}
+		files := NewFileService(filesystem.NewOsFS(), FileServiceConfig{MountPoints: []model.MountPoint{{Name: "media", Path: root}}})
+		results, err := files.RenameBatch(ctx, []BatchRename{
+			{Path: "media/a", Name: "b"},
+			{Path: "media/b", Name: "c"},
+		}, true)
+		if !errors.Is(err, ErrBatchRenameBlocked) || results[0].Status != RenameInvalid {
+			t.Fatalf("self-pointing link rename was not blocked: err=%v results=%+v", err, results)
+		}
+	})
 }

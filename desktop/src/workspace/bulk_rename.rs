@@ -610,6 +610,12 @@ impl Workspace {
                 );
             }
             Err(error) => {
+                if error
+                    .downcast_ref::<crate::rename::Stopped>()
+                    .is_some_and(|stopped| !stopped.remaining.is_empty())
+                {
+                    self.refresh_provider(api.clone(), cx);
+                }
                 let message = match error.downcast::<crate::rename::Refused>() {
                     Ok(refused) => {
                         if let Some(state) = self.bulk_rename.as_mut() {

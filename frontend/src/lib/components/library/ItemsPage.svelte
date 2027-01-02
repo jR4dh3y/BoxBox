@@ -34,6 +34,7 @@
 	import { createDelayedFlag } from '#lib/utils/delayedFlag.svelte.js';
 	import { Button, Spinner } from '#lib/components/ui/index.js';
 	import LoadError from '../LoadError.svelte';
+	import PaneMessage from '../ui/PaneMessage.svelte';
 	import ItemRow from './ItemRow.svelte';
 	import MediaTile from './MediaTile.svelte';
 
@@ -128,14 +129,13 @@
 		onVisibleItems?.(visible);
 		return () => onVisibleItems?.(null);
 	});
-	// Drop selections from other tabs so actions and the command palette only target visible items.
-	$effect(() => {
-		void tab;
-		const visible = ordered;
-		untrack(() => {
-			if (selection.paths.size > 0) selection.retain(visible);
-		});
-	});
+	// Narrow selections when switching tabs so hidden items are never targeted,
+	// without pruning while search or saved-view results are refreshing.
+	function selectTab(next: SearchTab) {
+		if (next === tab) return;
+		tab = next;
+		if (next !== 'all' && selection.paths.size > 0) selection.retain(tabItems(next, items));
+	}
 	const media = $derived(ordered.filter((item) => isMedia(item.kind)));
 	const rest = $derived(ordered.filter((item) => !isMedia(item.kind)));
 	/** Photos and Videos are all tiles; elsewhere tiles come first, then lines. */
@@ -337,7 +337,7 @@
 					class="shrink-0 cursor-pointer py-2 text-xs whitespace-nowrap {tab === entry.value
 						? 'font-semibold text-text-primary'
 						: 'text-text-muted hover:text-text-secondary'}"
-					onclick={() => (tab = entry.value)}
+					onclick={() => selectTab(entry.value)}
 				>
 					{entry.label}{entry.count === null ? '' : ` ${entry.count.toLocaleString('en-US')}`}
 				</button>
@@ -364,6 +364,18 @@
 	>
 		{#if spinner.value && items.length === 0}
 			<div class="absolute inset-0 flex items-center justify-center"><Spinner /></div>
+		{:else if data.fileListError && items.length === 0}
+			<PaneMessage error message={data.fileListError}>
+				<button
+					type="button"
+					class="app-button"
+					data-variant="secondary"
+					data-size="sm"
+					onclick={() => (list ? void list.refresh() : void data.reload())}
+				>
+					Retry
+				</button>
+			</PaneMessage>
 		{:else if items.length === 0 && !loading}
 			<p class="m-0 p-6 text-center text-[13px] text-text-muted">{data.emptyListMessage}</p>
 		{:else}

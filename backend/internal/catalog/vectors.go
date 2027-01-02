@@ -72,25 +72,44 @@ func Normalize(values []float32) []float32 {
 // SetVectors replaces the file's vectors from sources for model.
 func (s *Store) SetVectors(ctx context.Context, fileID int64, model string, sources []Source, vectors []Vector) error {
 	return s.write(ctx, func(tx *sql.Tx) error {
-		args := []any{fileID, model}
-		for _, source := range sources {
-			args = append(args, source)
-		}
-		if _, err := tx.ExecContext(ctx, `DELETE FROM catalog.vectors WHERE file_id = ? AND model = ? AND source IN (`+placeholders(len(sources))+`)`, args...); err != nil {
+		return replaceVectors(ctx, tx, fileID, model, sources, vectors)
+	})
+}
+
+// SetVectorsForRow replaces the file's vectors only if the row still refers to
+// the same file version.
+func (s *Store) SetVectorsForRow(ctx context.Context, row Row, model string, sources []Source, vectors []Vector) (bool, error) {
+	stored := false
+	err := s.write(ctx, func(tx *sql.Tx) error {
+		ok, err := fileRowMatches(ctx, tx, row)
+		if err != nil || !ok {
 			return err
 		}
-		for _, v := range vectors {
-			at := int64(-1)
-			if v.At >= 0 {
-				at = v.At.Milliseconds()
-			}
-			if _, err := tx.ExecContext(ctx, `INSERT INTO catalog.vectors (file_id, model, source, page, at_ms, vec) VALUES (?, ?, ?, ?, ?, ?)`,
-				fileID, model, v.Source, v.Page, at, encodeVector(Normalize(v.Values))); err != nil {
-				return err
-			}
-		}
-		return nil
+		stored = true
+		return replaceVectors(ctx, tx, row.ID, model, sources, vectors)
 	})
+	return stored, err
+}
+
+func replaceVectors(ctx context.Context, tx *sql.Tx, fileID int64, model string, sources []Source, vectors []Vector) error {
+	args := []any{fileID, model}
+	for _, source := range sources {
+		args = append(args, source)
+	}
+	if _, err := tx.ExecContext(ctx, `DELETE FROM catalog.vectors WHERE file_id = ? AND model = ? AND source IN (`+placeholders(len(sources))+`)`, args...); err != nil {
+		return err
+	}
+	for _, v := range vectors {
+		at := int64(-1)
+		if v.At >= 0 {
+			at = v.At.Milliseconds()
+		}
+		if _, err := tx.ExecContext(ctx, `INSERT INTO catalog.vectors (file_id, model, source, page, at_ms, vec) VALUES (?, ?, ?, ?, ?, ?)`,
+			fileID, model, v.Source, v.Page, at, encodeVector(Normalize(v.Values))); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // VectorHit is a file's closest part to a query.
@@ -276,6 +295,17 @@ func (s *Store) Waiting(ctx context.Context) (int, error) {
 		return db.QueryRowContext(ctx, `SELECT count(*) FROM catalog.tasks WHERE state = 0`).Scan(&n)
 	})
 	return n, err
+}
+
+// RequeueStaleTasks marks completed tasks queued again when the active
+// processor or model changed since they ran.
+func (s *Store) RequeueStaleTasks(ctx context.Context, embedDoneFor, readDoneFor string) error {
+	return s.write(ctx, func(tx *sql.Tx) error {
+		_, err := tx.ExecContext(ctx, `UPDATE catalog.tasks SET state = 0, attempts = 0, error = ''
+			WHERE state = 1 AND ((task = ? AND done_for != ?) OR (task = ? AND done_for != ?))`,
+			TaskEmbed, embedDoneFor, TaskRead, readDoneFor)
+		return err
+	})
 }
 
 // DropQueued forgets queued work that no longer has consent.

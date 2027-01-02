@@ -338,9 +338,11 @@ func upsert(ctx context.Context, tx *sql.Tx, e Entry, old Row, found bool) (int6
 		return old.ID, false, nil
 	}
 	if !contentChanged {
-		_, err := tx.ExecContext(ctx, `UPDATE catalog.files SET mtime = ?, hidden = ?, inside_hidden = ?, device = ?, inode = ? WHERE id = ?`,
-			mtime, e.Hidden, e.InsideHidden, e.Device, e.Inode, old.ID)
-		return old.ID, false, err
+		unhidden := !e.IsDir && (old.Hidden || old.InsideHidden) && !e.Hidden && !e.InsideHidden
+		_, err := tx.ExecContext(ctx, `UPDATE catalog.files SET mtime = ?, hidden = ?, inside_hidden = ?, device = ?, inode = ?,
+			details = CASE WHEN ? AND details = ? THEN ? ELSE details END WHERE id = ?`,
+			mtime, e.Hidden, e.InsideHidden, e.Device, e.Inode, unhidden, DetailsSkipped, DetailsPending, old.ID)
+		return old.ID, unhidden && old.State == DetailsSkipped, err
 	}
 	when := whenMillis(e, Details{})
 	_, err := tx.ExecContext(ctx, `UPDATE catalog.files SET size = ?, mtime = ?, device = ?, inode = ?, kind = ?, hidden = ?, inside_hidden = ?,
@@ -417,6 +419,13 @@ func markHiddenBelow(ctx context.Context, tx *sql.Tx, folder int64, dir string, 
 	_, err = tx.ExecContext(ctx, `UPDATE catalog.files SET inside_hidden = 1 WHERE folder_id = ?1 AND substr(rel, 1, length(?2) + 1) = ?2 || '/'
 		AND EXISTS (SELECT 1 FROM catalog.files h WHERE h.folder_id = ?1 AND h.is_dir = 1 AND h.hidden = 1
 			AND substr(h.rel, 1, length(?2) + 1) = ?2 || '/' AND substr(catalog.files.rel, 1, length(h.rel) + 1) = h.rel || '/')`, folder, dir)
+	if err != nil {
+		return err
+	}
+	// Files that just became visible need their contents read if skipped while hidden.
+	_, err = tx.ExecContext(ctx, `UPDATE catalog.files SET details = ?1
+		WHERE folder_id = ?2 AND is_dir = 0 AND hidden = 0 AND inside_hidden = 0 AND details = ?3
+		AND substr(rel, 1, length(?4) + 1) = ?4 || '/'`, DetailsPending, folder, DetailsSkipped, dir)
 	return err
 }
 
@@ -494,7 +503,7 @@ const (
 	SourceMedia Source = "media"
 )
 
-	// SetDetails records what reading the file found, if the file is still the
+// SetDetails records what reading the file found, if the file is still the
 // version that was read. It replaces the file's parts from sources.
 func (s *Store) SetDetails(ctx context.Context, id int64, read Entry, d Details, parts []Part) (bool, error) {
 	stored := false
@@ -576,12 +585,38 @@ func (s *Store) ResetFolderDetails(ctx context.Context, folder int64, read bool)
 	})
 }
 
+func fileRowMatches(ctx context.Context, tx *sql.Tx, row Row) (bool, error) {
+	var ok int
+	err := tx.QueryRowContext(ctx, `SELECT 1 FROM catalog.files WHERE id = ? AND folder_id = ? AND rel = ? AND size = ? AND mtime = ? AND device = ? AND inode = ?`,
+		row.ID, row.Folder, row.Rel, row.Size, row.ModTime.UnixNano(), row.Device, row.Inode).Scan(&ok)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	return ok == 1, err
+}
+
 // AddParts replaces the file's parts from the given sources, as reading a
 // scan or a recording does after the file's own text.
 func (s *Store) AddParts(ctx context.Context, id int64, sources []Source, parts []Part) error {
 	return s.write(ctx, func(tx *sql.Tx) error {
 		return replaceParts(ctx, tx, id, sources, parts)
 	})
+}
+
+// AddPartsForRow replaces the file's parts only if the row still refers to
+// the same file version, preventing stale model work from writing onto a
+// replaced file or a reused ID after a rebuild.
+func (s *Store) AddPartsForRow(ctx context.Context, row Row, sources []Source, parts []Part) (bool, error) {
+	stored := false
+	err := s.write(ctx, func(tx *sql.Tx) error {
+		ok, err := fileRowMatches(ctx, tx, row)
+		if err != nil || !ok {
+			return err
+		}
+		stored = true
+		return replaceParts(ctx, tx, row.ID, sources, parts)
+	})
+	return stored, err
 }
 
 func replaceParts(ctx context.Context, tx *sql.Tx, id int64, sources []Source, parts []Part) error {

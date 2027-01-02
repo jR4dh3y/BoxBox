@@ -498,7 +498,9 @@ func (c *CatalogService) SetPaused(ctx context.Context, actor string, paused boo
 	c.mu.Lock()
 	c.paused = paused
 	c.mu.Unlock()
-	if !paused {
+	if paused {
+		c.proc.cancelActive()
+	} else {
 		for _, f := range c.folderList() {
 			f.requestScan()
 		}
@@ -579,6 +581,10 @@ func (c *CatalogService) Rebuild(ctx context.Context, actor string) error {
 	if err := c.requireOwner(actor); err != nil {
 		return err
 	}
+	// Cancel and drain model work before deleting the catalog so late responses
+	// cannot write onto reused file IDs after the fresh scan starts.
+	c.proc.beginRebuild()
+	defer c.proc.endRebuild()
 	folders := c.folderList()
 	for _, f := range folders {
 		f.stop()

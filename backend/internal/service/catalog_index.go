@@ -470,6 +470,13 @@ func (f *indexedFolder) scan(ctx context.Context, dir string, hidden, deep bool)
 		}
 		if len(result.Changed) > 0 {
 			f.c.wakeDetails()
+		} else {
+			for _, h := range result.Hidden {
+				if !h.Inside {
+					f.c.wakeDetails()
+					break
+				}
+			}
 		}
 		f.watch(next.rel)
 		f.mu.Lock()

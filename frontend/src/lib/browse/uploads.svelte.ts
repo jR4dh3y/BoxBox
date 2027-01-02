@@ -2,6 +2,7 @@ import { toastStore } from '#lib/stores/toast.svelte.js';
 import { uploadQueue } from '#lib/stores/uploadQueue.svelte.js';
 import type { BrowseData } from './data.svelte';
 import type { BrowseLocation } from './location.svelte';
+import { browseRequests } from './requests.svelte';
 
 /** Picking files or folders to upload into the current folder. */
 export function useBrowseUploads(location: BrowseLocation, data: BrowseData) {
@@ -38,8 +39,14 @@ export function useBrowseUploads(location: BrowseLocation, data: BrowseData) {
 			const input = event.currentTarget;
 			if (input.files && input.files.length > 0) {
 				const files = Array.from(input.files);
+				const target = {
+					destination: location.path,
+					atRoot: data.isAtRoot,
+					readOnly: data.isReadOnly,
+					signal: browseRequests.sessionSignal
+				};
 				void import('./uploadPick.js').then(({ startPickedUpload }) =>
-					startPickedUpload(files, location, data)
+					startPickedUpload(files, target)
 				);
 			}
 			// Reset so the same file can be picked again

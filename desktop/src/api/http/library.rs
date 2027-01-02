@@ -204,6 +204,9 @@ impl RemoteApi {
             Err(ureq::Error::Status(409, response)) => {
                 let bytes = read_limited(response, MAX_JSON_BYTES, "server response")?;
                 let answer: Answer = serde_json::from_slice(&bytes).context("invalid rename answer from BoxBox server")?;
+                if let Some(stopped) = answer.stopped() {
+                    return Err(stopped.into());
+                }
                 Err(Refused(answer.problems()).into())
             }
             result => {

@@ -48,12 +48,17 @@ type processing struct {
 	folderGen    map[int64]uint64
 	activeFolder int64
 	activeCancel context.CancelFunc
+	rebuilding   bool
+	syncedEmbed  string
+	syncedRead   string
+	activeWG     sync.WaitGroup
 	// documents and photos are the search model's vectors for a few phrases,
 	// used to tell scans and screenshots from photos without reading every image.
 	documents, photos [][]float32
 
 	wakeup chan struct{}
 	sample mediaSampler
+	thumbs mediaThumbnails
 }
 
 type cachedQuery struct {
@@ -71,10 +76,56 @@ func newProcessing(c *CatalogService) *processing {
 		c:           c,
 		wakeup:      make(chan struct{}, 1),
 		sample:      newMediaSampler(),
+		thumbs:      newMediaThumbnails(),
 		queries:     map[string]cachedQuery{},
 		queryLimits: map[string]*queryRate{},
 		folderGen:   map[int64]uint64{},
 	}
+}
+
+// cancelActive aborts the in-flight model call without discarding queued tasks,
+// used when indexing is paused.
+func (p *processing) cancelActive() {
+	p.mu.Lock()
+	cancel := p.activeCancel
+	p.mu.Unlock()
+	if cancel != nil {
+		cancel()
+	}
+}
+
+// beginRebuild stops new processor work, cancels any in-flight model request,
+// drains the active worker and holds writeMu so Rebuild can recreate the catalog
+// without late responses writing onto reused file IDs.
+func (p *processing) beginRebuild() {
+	p.mu.Lock()
+	p.rebuilding = true
+	p.globalGen++
+	cancel := p.activeCancel
+	p.mu.Unlock()
+	if cancel != nil {
+		cancel()
+	}
+	p.activeWG.Wait()
+	p.writeMu.Lock()
+}
+
+func (p *processing) endRebuild() {
+	p.writeMu.Unlock()
+	p.mu.Lock()
+	p.rebuilding = false
+	p.mu.Unlock()
+	p.wake()
+}
+
+func (p *processing) isPaused() bool {
+	if p.c.isPaused() {
+		return true
+	}
+	p.mu.Lock()
+	paused := p.paused
+	p.mu.Unlock()
+	return paused
 }
 
 // invalidate cancels any in-flight work for folder (or all folders when 0) and
@@ -150,11 +201,15 @@ func (p *processing) stillValid(folder int64, gGen, fGen uint64, required ...cat
 	return true
 }
 
-func (p *processing) setActive(folder int64, cancel context.CancelFunc) {
+func (p *processing) setActive(folder int64, cancel context.CancelFunc) bool {
 	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.rebuilding || p.paused {
+		return false
+	}
 	p.activeFolder = folder
 	p.activeCancel = cancel
-	p.mu.Unlock()
+	return true
 }
 
 func (p *processing) clearActive() {
@@ -202,9 +257,13 @@ func (p *processing) load(ctx context.Context) error {
 	}
 	p.mu.Lock()
 	changedModel := p.cfg.VectorModel() != cfg.VectorModel()
+	changedCfg := p.cfg != cfg
 	p.loaded, p.cfg, p.limit, p.paused, p.source, p.client, p.state, p.consent = true, cfg, limit, saved.Paused, override.Source, client, state, consent
 	if changedModel {
 		p.documents, p.photos, p.queries = nil, nil, map[string]cachedQuery{}
+	}
+	if changedCfg {
+		p.syncedEmbed, p.syncedRead = "", ""
 	}
 	p.mu.Unlock()
 	return nil
@@ -381,21 +440,57 @@ func (p *processing) setState(state model.ProcessingState) {
 	}
 }
 
+// syncModelSettings requeues existing consented files when the configured
+// processor or model changed (for example, editing processing.embed_model and
+// restarting).
+func (p *processing) syncModelSettings(ctx context.Context) {
+	embedDone := p.doneFor(catalog.TaskEmbed)
+	readDone := p.doneFor(catalog.TaskRead)
+	p.mu.Lock()
+	if p.client == nil || (p.syncedEmbed == embedDone && p.syncedRead == readDone) {
+		p.mu.Unlock()
+		return
+	}
+	p.mu.Unlock()
+	prevEmbed, _ := p.c.store.Setting(ctx, "planned_embed", "")
+	prevRead, _ := p.c.store.Setting(ctx, "planned_read", "")
+	if prevEmbed != embedDone || prevRead != readDone {
+		if err := p.c.store.RequeueStaleTasks(ctx, embedDone, readDone); err != nil {
+			log.Warn().Err(err).Msg("Could not requeue tasks for new processing model")
+			return
+		}
+		for _, f := range p.c.folderList() {
+			if len(p.kinds(f.ID)) > 0 {
+				p.replan(f.ID)
+			}
+		}
+		if ctx.Err() != nil {
+			return
+		}
+		_ = p.c.store.SetSetting(ctx, "planned_embed", embedDone)
+		_ = p.c.store.SetSetting(ctx, "planned_read", readDone)
+	}
+	p.mu.Lock()
+	p.syncedEmbed, p.syncedRead = embedDone, readDone
+	p.mu.Unlock()
+}
+
 // run works through the queue whenever processing is on and allowed.
 func (p *processing) run() {
 	p.ensureLoaded()
 	ctx := p.c.ctx
 	for ctx.Err() == nil {
 		p.mu.Lock()
-		client, paused := p.client, p.paused
+		client, paused, rebuilding := p.client, p.paused, p.rebuilding
 		p.mu.Unlock()
-		if client == nil || paused || p.c.isPaused() {
+		if client == nil || paused || rebuilding || p.c.isPaused() {
 			if paused && client != nil {
 				p.setState(model.ProcessingState{Kind: model.ProcessingPaused})
 			}
 			p.idle(ctx, 5*time.Minute)
 			continue
 		}
+		p.syncModelSettings(ctx)
 		ok, err := p.budget(ctx)
 		if err != nil || !ok {
 			p.setState(model.ProcessingState{Kind: model.ProcessingLimitHit})
@@ -486,6 +581,18 @@ func (p *processing) open(ctx context.Context, id int64) (*queuedFile, error) {
 var filesystemUnavailable = errors.New("the folder is unavailable")
 
 func (p *processing) perform(ctx context.Context, client models.Client, task catalog.Task, id int64) error {
+	if p.c.isPaused() {
+		return context.Canceled
+	}
+	p.mu.Lock()
+	if p.rebuilding || p.paused {
+		p.mu.Unlock()
+		return context.Canceled
+	}
+	p.activeWG.Add(1)
+	p.mu.Unlock()
+	defer p.activeWG.Done()
+
 	workCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	q, err := p.open(workCtx, id)
@@ -496,8 +603,13 @@ func (p *processing) perform(ctx context.Context, client models.Client, task cat
 		return err
 	}
 	defer q.file.Close()
-	p.setActive(q.row.Folder, cancel)
+	if !p.setActive(q.row.Folder, cancel) {
+		return context.Canceled
+	}
 	defer p.clearActive()
+	if p.isPaused() {
+		return context.Canceled
+	}
 	if !p.stillValid(q.row.Folder, q.globalGen, q.folderGen) {
 		return errStaleWork
 	}
@@ -521,7 +633,7 @@ func (p *processing) image(ctx context.Context, q *queuedFile, size int) (*model
 		return nil, err
 	}
 	info := fileutil.ToFileInfo(q.row.Name, q.row.Rel, q.info)
-	data, err := renderImageThumbnail(ctx, q.file, &info, size, size)
+	data, err := p.thumbs.render(ctx, q.file, &info, size, size)
 	if err != nil {
 		return nil, err
 	}
@@ -577,6 +689,9 @@ func (p *processing) embed(ctx context.Context, client models.Client, q *queuedF
 		if inputs.Image && has(q.kinds, catalog.SendVideo) {
 			demuxer := mediaDemuxer(q.row.Name)
 			for _, at := range moments(q.row.Duration, 10*time.Second, maxFrames) {
+				if ctx.Err() != nil || p.isPaused() {
+					return context.Canceled
+				}
 				data, err := p.sample.frame(ctx, q.file, demuxer, at, embedImageSize)
 				if err == nil && len(data) > 0 {
 					add(models.Item{Purpose: models.Document, Media: &models.Media{Mime: "image/jpeg", Data: data}}, catalog.Vector{Source: catalog.SourceMedia, At: at})
@@ -586,9 +701,25 @@ func (p *processing) embed(ctx context.Context, client models.Client, q *queuedF
 	case catalog.KindAudio:
 		if inputs.Audio && has(q.kinds, catalog.SendAudio) {
 			demuxer := mediaDemuxer(q.row.Name)
-			for _, at := range moments(q.row.Duration, chunkLength, 10) {
-				data, err := p.sample.audio(ctx, q.file, demuxer, at, chunkLength)
-				if err == nil && len(data) > 44 {
+			if q.row.Duration > 0 {
+				for _, at := range moments(q.row.Duration, chunkLength, 10) {
+					if ctx.Err() != nil || p.isPaused() {
+						return context.Canceled
+					}
+					data, err := p.sample.audio(ctx, q.file, demuxer, at, chunkLength)
+					if err == nil && len(data) > 44 {
+						add(models.Item{Purpose: models.Document, Media: &models.Media{Mime: "audio/wav", Data: data}}, catalog.Vector{Source: catalog.SourceMedia, At: at})
+					}
+				}
+			} else {
+				for at := time.Duration(0); at < 10*chunkLength; at += chunkLength {
+					if ctx.Err() != nil || p.isPaused() {
+						return context.Canceled
+					}
+					data, err := p.sample.audio(ctx, q.file, demuxer, at, chunkLength)
+					if err != nil || len(data) <= 44 {
+						break
+					}
 					add(models.Item{Purpose: models.Document, Media: &models.Media{Mime: "audio/wav", Data: data}}, catalog.Vector{Source: catalog.SourceMedia, At: at})
 				}
 			}
@@ -599,6 +730,9 @@ func (p *processing) embed(ctx context.Context, client models.Client, q *queuedF
 		return nil
 	}
 	for start := 0; start < len(items); start += 8 {
+		if ctx.Err() != nil || p.isPaused() {
+			return context.Canceled
+		}
 		end := min(start+8, len(items))
 		if ok, err := p.budget(ctx); err != nil || !ok {
 			return fmt.Errorf("%w: monthly limit reached", models.ErrUnreachable)
@@ -630,10 +764,13 @@ func (p *processing) embed(ctx context.Context, client models.Client, q *queuedF
 		p.writeMu.Unlock()
 		return errStaleWork
 	}
-	err := p.c.store.SetVectors(ctx, q.row.ID, model, sources, kept)
+	stored, err := p.c.store.SetVectorsForRow(ctx, q.row, model, sources, kept)
 	p.writeMu.Unlock()
 	if err != nil {
 		return err
+	}
+	if !stored {
+		return errStaleWork
 	}
 	// A photo that looks like a page gets read for its words.
 	if q.row.Kind == catalog.KindImage && has(q.kinds, catalog.SendScans) {
@@ -669,6 +806,9 @@ func (p *processing) looksLikeText(ctx context.Context, client models.Client, im
 	documents, photos := p.documents, p.photos
 	p.mu.Unlock()
 	if documents == nil {
+		if ctx.Err() != nil || p.isPaused() {
+			return false
+		}
 		items := make([]models.Item, 0, len(textPhrases)+len(photoPhrases))
 		for _, phrase := range append(append([]string{}, textPhrases...), photoPhrases...) {
 			items = append(items, models.Item{Purpose: models.Query, Text: phrase})
@@ -721,6 +861,9 @@ func (p *processing) read(ctx context.Context, client models.Client, q *queuedFi
 		if err != nil {
 			return err
 		}
+		if ctx.Err() != nil || p.isPaused() {
+			return context.Canceled
+		}
 		text, usage, err := client.ReadImage(ctx, *media)
 		p.record(ctx, usage)
 		if err != nil {
@@ -760,15 +903,21 @@ func (p *processing) read(ctx context.Context, client models.Client, q *queuedFi
 		demuxer := mediaDemuxer(q.row.Name)
 		length := min(q.row.Duration, maxTranscript)
 		if length <= 0 {
-			length = chunkLength
+			length = maxTranscript
 		}
 		for at := time.Duration(0); at < length; at += chunkLength {
+			if ctx.Err() != nil || p.isPaused() {
+				return context.Canceled
+			}
 			if ok, err := p.budget(ctx); err != nil || !ok {
 				return fmt.Errorf("%w: monthly limit reached", models.ErrUnreachable)
 			}
 			wav, err := p.sample.audio(ctx, q.file, demuxer, at, chunkLength)
 			if err != nil || len(wav) <= 44 {
 				break
+			}
+			if ctx.Err() != nil || p.isPaused() {
+				return context.Canceled
 			}
 			text, usage, err := client.Transcribe(ctx, wav)
 			p.record(ctx, usage)
@@ -790,13 +939,19 @@ func (p *processing) read(ctx context.Context, client models.Client, q *queuedFi
 		p.writeMu.Unlock()
 		return errStaleWork
 	}
-	err := p.c.store.AddParts(ctx, q.row.ID, []catalog.Source{source}, parts)
-	if err == nil && len(parts) > 0 {
+	stored, err := p.c.store.AddPartsForRow(ctx, q.row, []catalog.Source{source}, parts)
+	if err == nil && stored && len(parts) > 0 {
 		_ = p.c.store.Queue(ctx, catalog.TaskEmbed, []int64{q.row.ID}, "")
 		p.wake()
 	}
 	p.writeMu.Unlock()
-	return err
+	if err != nil {
+		return err
+	}
+	if !stored {
+		return errStaleWork
+	}
+	return nil
 }
 
 func (p *processing) allowQuery(username string) bool {

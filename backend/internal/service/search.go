@@ -115,12 +115,10 @@ func (s *searchService) Find(ctx context.Context, path, query string) (*SearchOu
 	return outcome, nil
 }
 
-// hasEveryWord applies the catalog's rule, every word in the name, to the
-// walk, which matched the longest word only.
+// hasEveryWord checks that every lowercased word appears in name, ignoring case.
 func hasEveryWord(name string, words []string) bool {
-	lower := strings.ToLower(name)
 	for _, w := range words {
-		if !strings.Contains(lower, w) {
+		if !containsFold(name, w) {
 			return false
 		}
 	}
@@ -167,9 +165,10 @@ func (s *searchService) Search(ctx context.Context, path, query string) ([]model
 		return nil, ErrNotDirectory
 	}
 
-	// Perform a bounded recursive search using WalkSeq iterator. The longest
-	// word narrows the walk; Find checks the rest.
-	queryLower := longestWord(strings.ToLower(query))
+	// Perform a bounded recursive search using WalkSeq iterator. Check every
+	// query word before counting a match toward maxSearchResults.
+	words := catalog.Words(query)
+	queryLower := strings.ToLower(query)
 	results := make([]model.FileInfo, 0, 64)
 	const maxSearchResults = 1000
 	// Each folder's .hidden, read once for the first entry that needs it.
@@ -211,7 +210,11 @@ func (s *searchService) Search(ctx context.Context, path, query string) ([]model
 			}
 			hiddenFolders[entry.Path] = struct{}{}
 		}
-		if !containsFold(name, queryLower) {
+		if len(words) > 0 {
+			if !hasEveryWord(name, words) {
+				continue
+			}
+		} else if !containsFold(name, queryLower) {
 			continue
 		}
 		virtualPath := filepath.ToSlash(filepath.Join(path, entry.RelativePath))
@@ -229,19 +232,6 @@ func (s *searchService) Search(ctx context.Context, path, query string) ([]model
 	}
 
 	return results, nil
-}
-
-func longestWord(query string) string {
-	longest := ""
-	for _, w := range catalog.Words(query) {
-		if len(w) > len(longest) {
-			longest = w
-		}
-	}
-	if longest == "" {
-		return query
-	}
-	return longest
 }
 
 func isListed(names map[string]struct{}, name string) bool {

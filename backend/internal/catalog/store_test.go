@@ -230,3 +230,92 @@ func TestGalleryTimelineCountsFromTheIndexAlone(t *testing.T) {
 		t.Fatalf("the timeline reads the table:\n%s", joined)
 	}
 }
+
+func TestOpenEndedModifiedFilterAndUnhiddenReset(t *testing.T) {
+	ctx := context.Background()
+	store, err := Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+
+	folder, err := store.AddFolder(ctx, "home", "mira", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mod := time.Date(2026, 6, 15, 12, 0, 0, 0, time.Local)
+	_, err = store.Reconcile(ctx, folder.ID, "", []Entry{
+		{Folder: folder.ID, Rel: "recent.txt", Name: "recent.txt", Size: 10, ModTime: mod, Kind: KindText},
+		{Folder: folder.ID, Rel: ".secret.txt", Name: ".secret.txt", Size: 10, ModTime: mod, Kind: KindText, Hidden: true},
+		{Folder: folder.ID, Rel: ".vault", Name: ".vault", IsDir: true, ModTime: mod, Kind: KindFolder, Hidden: true},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = store.Reconcile(ctx, folder.ID, ".vault", []Entry{
+		{Folder: folder.ID, Rel: ".vault/inside.txt", Name: "inside.txt", Size: 10, ModTime: mod, Kind: KindText, InsideHidden: true},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Open-ended modified.from and modified.to must not overflow UnixNano.
+	areas := []Area{{Folder: folder.ID}}
+	fromQ := Query{Modified: &DateRange{From: "2026-01-01"}}
+	if err := fromQ.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	fromRows, _, err := store.Select(ctx, areas, fromQ, nil, 10, mod)
+	if err != nil || len(fromRows) != 1 || fromRows[0].Rel != "recent.txt" {
+		t.Fatalf("modified.from returned %+v, err=%v", fromRows, err)
+	}
+	toQ := Query{Modified: &DateRange{To: "2026-12-31"}}
+	if err := toQ.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	toRows, _, err := store.Select(ctx, areas, toQ, nil, 10, mod)
+	if err != nil || len(toRows) != 1 || toRows[0].Rel != "recent.txt" {
+		t.Fatalf("modified.to returned %+v, err=%v", toRows, err)
+	}
+
+	// Mark hidden entries as skipped, then unhide them and ensure PendingDetails queues them.
+	pending, err := store.PendingDetails(ctx, 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, row := range pending {
+		state := DetailsDone
+		if row.Hidden || row.InsideHidden {
+			state = DetailsSkipped
+		}
+		if _, err := store.SetDetails(ctx, row.ID, row.Entry, Details{State: state}, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// Unhide both the direct file and the parent folder.
+	_, err = store.Reconcile(ctx, folder.ID, "", []Entry{
+		{Folder: folder.ID, Rel: "recent.txt", Name: "recent.txt", Size: 10, ModTime: mod, Kind: KindText},
+		{Folder: folder.ID, Rel: ".secret.txt", Name: ".secret.txt", Size: 10, ModTime: mod, Kind: KindText, Hidden: false},
+		{Folder: folder.ID, Rel: ".vault", Name: ".vault", IsDir: true, ModTime: mod, Kind: KindFolder, Hidden: false},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	pending, err = store.PendingDetails(ctx, 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(pending) != 2 {
+		t.Fatalf("expected 2 unhidden files pending details, got %d: %+v", len(pending), pending)
+	}
+
+	// Version-checked AddPartsForRow and SetVectorsForRow reject stale rows.
+	stale := fromRows[0]
+	stale.Size = 999
+	if stored, err := store.AddPartsForRow(ctx, stale, []Source{SourceOCR}, []Part{{Source: SourceOCR, At: -1, Body: "leak"}}); err != nil || stored {
+		t.Fatalf("stale AddPartsForRow = (%v, %v), want (false, nil)", stored, err)
+	}
+	if stored, err := store.SetVectorsForRow(ctx, stale, "m1", []Source{SourceText}, []Vector{{Source: SourceText, At: -1, Values: []float32{1, 0}}}); err != nil || stored {
+		t.Fatalf("stale SetVectorsForRow = (%v, %v), want (false, nil)", stored, err)
+	}
+}

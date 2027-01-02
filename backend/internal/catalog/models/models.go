@@ -298,11 +298,17 @@ func (b base) post(ctx context.Context, url string, header http.Header, body, re
 func (b base) do(req *http.Request, reply any) error {
 	resp, err := b.http.Do(req)
 	if err != nil {
+		if errors.Is(err, context.Canceled) {
+			return err
+		}
 		return fmt.Errorf("%w: %v", ErrUnreachable, err)
 	}
 	defer resp.Body.Close()
 	body, err := io.ReadAll(io.LimitReader(resp.Body, maxResponse))
 	if err != nil {
+		if errors.Is(err, context.Canceled) {
+			return err
+		}
 		return fmt.Errorf("%w: %v", ErrUnreachable, err)
 	}
 	if resp.StatusCode != http.StatusOK {

@@ -2,6 +2,7 @@
 	import type { PaletteProps } from '#lib/browse/palette/palette.svelte.js';
 	export type BrowsePanel =
 		'palette' | 'offline' | 'pattern' | 'shortcuts' | 'general' | 'connections' | 'search' | null;
+	import type { FileInfo } from '#lib/api/files.js';
 	import type { BrowseActions } from '#lib/browse/actions.svelte.js';
 	import type { BrowseData } from '#lib/browse/data.svelte.js';
 	import type { useFileActions } from '#lib/browse/fileActions.svelte.js';
@@ -39,6 +40,7 @@
 		onCloseHistory,
 		panel = $bindable(),
 		initialQuery,
+		activeItems,
 		selectedItems,
 		catalog,
 		lastPattern,
@@ -54,6 +56,7 @@
 		hover: HoverCards;
 		location: PaletteProps['location'];
 		initialQuery: string;
+		activeItems: readonly FileInfo[];
 		selectedItems: PaletteProps['selectedItems'];
 		catalog?: PaletteProps['catalog'];
 		locationLabel: (path: string) => string;
@@ -253,7 +256,7 @@
 		<SelectPatternDialog
 			initial={lastPattern}
 			onselect={(pattern) => {
-				const matched = pathsMatching(data.displayItems, pattern);
+				const matched = pathsMatching(activeItems, pattern);
 				if (matched.size > 0) {
 					rememberPattern(pattern);
 					selection.set(matched);

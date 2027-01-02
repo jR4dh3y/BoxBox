@@ -77,6 +77,7 @@ func ValidEntryName(name string) string {
 type renamePlan struct {
 	result                  BatchRenameResult
 	from, to, temp, current string
+	mountPath               string
 	isTarget                bool
 }
 
@@ -122,7 +123,7 @@ func (s *fileService) RenameBatch(ctx context.Context, items []BatchRename, appl
 			fail(RenameDenied, "This folder is read-only.")
 			continue
 		}
-		_, to, err := s.resolveAuth(ctx, plan.result.NewPath, writeMaybeMissingEntry, ActionEdit)
+		toMount, to, err := s.resolveAuth(ctx, plan.result.NewPath, writeMaybeMissingEntry, ActionEdit)
 		if err != nil {
 			if IsTrashReservedPath(plan.result.NewPath) || isMalformedPath(err) || errors.Is(err, ErrPathNotFound) {
 				fail(RenameInvalid, "This name is reserved.")
@@ -139,7 +140,7 @@ func (s *fileService) RenameBatch(ctx context.Context, items []BatchRename, appl
 			fail(RenameInvalid, "Items must stay in the same folder.")
 			continue
 		}
-		plan.from, plan.to, plan.current = from, to, from
+		plan.from, plan.to, plan.current, plan.mountPath = from, to, from, toMount.Path
 		if plan.from == plan.to {
 			plan.result.Status = RenameUnchanged
 			continue
@@ -186,6 +187,24 @@ func (s *fileService) RenameBatch(ctx context.Context, items []BatchRename, appl
 				plan.result.Status, plan.result.Message = RenameTaken, "An item with this name already exists."
 				blocked = true
 			}
+		}
+	}
+	// Check symlinks at their proposed final names before applying.
+	for _, plan := range plans {
+		if plan.result.Status != RenameReady {
+			continue
+		}
+		if err := requireLinkWithinMountAt(s.fs, plan.from, plan.mountPath, plan.to); err != nil {
+			plan.result.Status = RenameInvalid
+			switch {
+			case errors.Is(err, ErrLinkNamesItself):
+				plan.result.Message = "A link cannot point to itself."
+			case errors.Is(err, ErrLinkLeavesMount):
+				plan.result.Message = "A link cannot point outside its drive."
+			default:
+				plan.result.Message = "This link cannot be renamed here."
+			}
+			blocked = true
 		}
 	}
 	if blocked {
@@ -265,8 +284,13 @@ func (s *fileService) applyRenames(plans []*renamePlan) ([]BatchRenameResult, er
 			}
 		} else {
 			plan.result.Message = "Renaming stopped here, and every item kept its old name."
-			if errors.Is(err, fs.ErrExist) {
+			switch {
+			case errors.Is(err, fs.ErrExist):
 				plan.result.Message = "An item with this name appeared while renaming. Every item kept its old name."
+			case errors.Is(err, ErrLinkNamesItself):
+				plan.result.Message = "A link cannot point to itself. Every item kept its old name."
+			case errors.Is(err, ErrLinkLeavesMount):
+				plan.result.Message = "A link cannot point outside its drive. Every item kept its old name."
 			}
 		}
 		return results(plans), fmt.Errorf("%w: %v", ErrBatchRenameBlocked, err)
@@ -288,6 +312,15 @@ func (s *fileService) applyRenames(plans []*renamePlan) ([]BatchRenameResult, er
 			from = plan.temp
 		}
 		if err := move(plan, from, plan.to); err != nil {
+			return fail(plan, err)
+		}
+	}
+	// Re-check symlinks in place in case a target changed during the batch.
+	for _, plan := range plans {
+		if plan.result.Status != RenameReady {
+			continue
+		}
+		if err := requireLinkWithinMountAt(s.fs, plan.to, plan.mountPath, plan.to); err != nil {
 			return fail(plan, err)
 		}
 	}

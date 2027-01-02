@@ -624,7 +624,7 @@
 							toolbar={browserToolbar}
 							selectionCheckboxes={settings.selectionCheckboxes}
 						/>{/await}
-				{:else if specialView && (!isItemsView || !(data.fileListError && data.displayItems.length === 0))}
+				{:else if specialView}
 					{#await import('./PlacePage.svelte') then { default: PlacePage }}
 						<PlacePage
 							target={specialView}
@@ -781,6 +781,7 @@
 			onCloseHistory={() => (historyMenu = null)}
 			bind:panel
 			{initialQuery}
+			{activeItems}
 			{selectedItems}
 			{catalog}
 			{lastPattern}

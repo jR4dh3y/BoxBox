@@ -162,25 +162,35 @@ func (q *Query) Validate() error {
 	return nil
 }
 
+type dateBounds struct {
+	from, to       int64
+	hasFrom, hasTo bool
+}
+
 // dayBounds turns a date range into floating-time milliseconds, end exclusive.
-func dayBounds(r *DateRange, now time.Time) (from, to int64, ok bool) {
+func dayBounds(r *DateRange, now time.Time) dateBounds {
 	if r == nil {
-		return 0, 0, false
+		return dateBounds{}
 	}
 	if r.LastDays > 0 {
 		today := Floating(now).Truncate(24 * time.Hour)
-		return today.AddDate(0, 0, 1-r.LastDays).UnixMilli(), today.AddDate(0, 0, 1).UnixMilli(), true
+		return dateBounds{
+			from:    today.AddDate(0, 0, 1-r.LastDays).UnixMilli(),
+			to:      today.AddDate(0, 0, 1).UnixMilli(),
+			hasFrom: true,
+			hasTo:   true,
+		}
 	}
-	from, to = -1<<62, 1<<62
+	var b dateBounds
 	if r.From != "" {
 		day, _ := time.Parse(time.DateOnly, r.From)
-		from = day.UnixMilli()
+		b.from, b.hasFrom = day.UnixMilli(), true
 	}
 	if r.To != "" {
 		day, _ := time.Parse(time.DateOnly, r.To)
-		to = day.AddDate(0, 0, 1).UnixMilli()
+		b.to, b.hasTo = day.AddDate(0, 0, 1).UnixMilli(), true
 	}
-	return from, to, true
+	return b
 }
 
 // filter builds the WHERE clause for everything but the text.
@@ -196,14 +206,26 @@ func (q Query) filter(areas []Area, now time.Time) (string, []any) {
 			args = append(args, kind)
 		}
 	}
-	if from, to, ok := dayBounds(q.Date, now); ok {
-		clauses = append(clauses, "f.when_ms >= ? AND f.when_ms < ?")
-		args = append(args, from, to)
+	if b := dayBounds(q.Date, now); b.hasFrom || b.hasTo {
+		if b.hasFrom {
+			clauses = append(clauses, "f.when_ms >= ?")
+			args = append(args, b.from)
+		}
+		if b.hasTo {
+			clauses = append(clauses, "f.when_ms < ?")
+			args = append(args, b.to)
+		}
 	}
-	if from, to, ok := dayBounds(q.Modified, now); ok {
+	if b := dayBounds(q.Modified, now); b.hasFrom || b.hasTo {
 		// mtime is an instant; the range is local days, so compare instants.
-		clauses = append(clauses, "f.mtime >= ? AND f.mtime < ?")
-		args = append(args, fromFloating(from).UnixNano(), fromFloating(to).UnixNano())
+		if b.hasFrom {
+			clauses = append(clauses, "f.mtime >= ?")
+			args = append(args, fromFloating(b.from).UnixNano())
+		}
+		if b.hasTo {
+			clauses = append(clauses, "f.mtime < ?")
+			args = append(args, fromFloating(b.to).UnixNano())
+		}
 	}
 	if q.Size != nil {
 		if q.Size.Min > 0 {

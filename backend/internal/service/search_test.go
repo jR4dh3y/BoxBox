@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"errors"
+	"fmt"
 	"testing"
 
 	"github.com/jR4dh3y/BoxBox/backend/internal/model"
@@ -78,5 +79,28 @@ func TestFindReturnsEmptyListsWhenNothingMatches(t *testing.T) {
 	}
 	if answer.Results == nil || len(answer.Results) != 0 || answer.Indexing == nil || len(answer.Indexing) != 0 {
 		t.Fatalf("expected empty arrays for results and indexing, got %#v", answer)
+	}
+}
+
+func TestSearchChecksEveryWordBeforeApplyingCap(t *testing.T) {
+	svc, fs := setupSearchTestService()
+	if err := fs.MkdirAll("/data/media/many", 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for i := range 1050 {
+		name := fmt.Sprintf("/data/media/many/a-report-%04d.txt", i)
+		if err := fs.WriteFile(name, []byte("x"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := fs.WriteFile("/data/media/many/z-report-final.txt", []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	answer, err := svc.Find(context.Background(), "media/many", "report final")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(answer.Results) != 1 || answer.Results[0].Name != "z-report-final.txt" {
+		t.Fatalf("multi-word fallback search missed late match: %+v", answer.Results)
 	}
 }

@@ -57,6 +57,31 @@ impl std::fmt::Display for Partial {
 
 impl std::error::Error for Partial {}
 
+/// A server batch stopped during apply: `remaining` lists any items that could
+/// not be restored (`(original_path, current_path)`), and `message` explains
+/// what happened.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Stopped {
+    pub remaining: Vec<(String, String)>,
+    pub message: String,
+}
+
+impl std::fmt::Display for Stopped {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        if self.remaining.is_empty() {
+            return write!(formatter, "{}", self.message);
+        }
+        let paths: Vec<String> = self
+            .remaining
+            .iter()
+            .map(|(old, current)| format!("{old} -> {current}"))
+            .collect();
+        write!(formatter, "{} Remaining paths: {}", self.message, paths.join(", "))
+    }
+}
+
+impl std::error::Error for Stopped {}
+
 /// `POST /api/v1/rename`'s per-item word.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -110,6 +135,37 @@ impl Answer {
             })
             .collect()
     }
+
+    /// Runtime failure details when the server stopped during apply (`Status::Failed`),
+    /// preserving any remaining paths that could not be restored.
+    pub fn stopped(&self) -> Option<Stopped> {
+        let failed: Vec<&ItemStatus> =
+            self.items.iter().filter(|item| item.status == Status::Failed).collect();
+        if failed.is_empty() {
+            return None;
+        }
+        let remaining: Vec<(String, String)> = failed
+            .iter()
+            .filter(|item| !item.new_path.is_empty() && item.new_path != item.path)
+            .map(|item| (item.path.clone(), item.new_path.clone()))
+            .collect();
+        let message = failed
+            .iter()
+            .find(|item| {
+                !item.message.is_empty()
+                    && (item.new_path.is_empty() || item.new_path == item.path)
+            })
+            .or_else(|| failed.iter().find(|item| !item.message.is_empty()))
+            .map(|item| item.message.clone())
+            .unwrap_or_else(|| {
+                if remaining.is_empty() {
+                    "Renaming stopped, and every item kept its old name.".into()
+                } else {
+                    "Renaming stopped, and some items could not be restored to their old names.".into()
+                }
+            });
+        Some(Stopped { remaining, message })
+    }
 }
 
 /// `POST /api/v1/content-types`: what each file's first bytes are.
@@ -158,6 +214,23 @@ mod tests {
         assert_eq!(problems.get("home/e.jpg"), Some(&Problem::Invalid("A name cannot contain /".into())));
         assert_eq!(problems.get("home/f.jpg"), Some(&Problem::Denied));
         assert!(!problems.contains_key("home/c.jpg") && !problems.contains_key("home/h.jpg"));
+    }
+
+    #[test]
+    fn a_failed_rollback_preserves_remaining_paths() {
+        let body = r#"{"items":[
+            {"path":"home/a.jpg","name":"b.jpg","newPath":"home/.boxbox-rename-abc123","status":"failed","message":"Could not restore this item; it remains at .boxbox-rename-abc123."},
+            {"path":"home/b.jpg","name":"a.jpg","newPath":"home/b.jpg","status":"failed","message":"Renaming stopped here, and some items could not be restored to their old names."}
+        ],"renamed":0}"#;
+        let answer: Answer = serde_json::from_str(body).unwrap();
+        let stopped = answer.stopped().expect("failed items produce Stopped");
+        assert_eq!(
+            stopped.remaining,
+            vec![("home/a.jpg".to_string(), "home/.boxbox-rename-abc123".to_string())]
+        );
+        let rendered = stopped.to_string();
+        assert!(rendered.contains("home/.boxbox-rename-abc123"), "{rendered}");
+        assert!(rendered.contains("could not be restored"), "{rendered}");
     }
 
     #[test]

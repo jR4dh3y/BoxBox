@@ -725,4 +725,125 @@ func TestCatalogSecurityLifecycleAndMoves(t *testing.T) {
 			t.Fatalf("late embedding wrote %d vectors after ForgetProcessed", n)
 		}
 	})
+
+	t.Run("rebuild drains processor, pause cancels active batch, and model restart requeues", func(t *testing.T) {
+		dataDir := t.TempDir()
+		home := t.TempDir()
+		if err := os.MkdirAll(filepath.Join(home, "Docs"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(home, "Docs", "secret.txt"), []byte("confidential draft"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		fsys := filesystem.NewOsFS()
+		mounts := []model.MountPoint{{Name: "home", Path: home}}
+
+		var embedCalls atomic.Int32
+		entered := make(chan struct{}, 1)
+		canceled := make(chan struct{}, 1)
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path == "/api/embed" {
+				var req struct {
+					Input []string `json:"input"`
+				}
+				_ = json.NewDecoder(r.Body).Decode(&req)
+				n := embedCalls.Add(1)
+				if n == 1 {
+					select {
+					case entered <- struct{}{}:
+					default:
+					}
+					<-r.Context().Done()
+					select {
+					case canceled <- struct{}{}:
+					default:
+					}
+					return
+				}
+				vecs := make([][]float32, len(req.Input))
+				for i := range req.Input {
+					vecs[i] = bagOfWords(req.Input[i])
+				}
+				_ = json.NewEncoder(w).Encode(map[string]any{"embeddings": vecs, "prompt_eval_count": 5})
+				return
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{"models": []map[string]string{{"name": "model-a"}, {"name": "model-b"}}})
+		}))
+		defer srv.Close()
+
+		startSvc := func(embedModel string) *CatalogService {
+			svc, err := NewCatalogService(CatalogConfig{
+				DataDir:      dataDir,
+				Mounts:       func() []model.MountPoint { return mounts },
+				RequireOwner: func(user string) error { return nil },
+				Files:        func(string) (filesystem.FS, error) { return fsys, nil },
+				PollEvery:    time.Hour,
+				Processing: model.ProcessingConfig{
+					Source:     model.ConfigSourceYAML,
+					Provider:   string(catalog.ProviderOllama),
+					Endpoint:   srv.URL,
+					EmbedModel: embedModel,
+				},
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := svc.Start(ctx); err != nil {
+				t.Fatal(err)
+			}
+			return svc
+		}
+
+		svc := startSvc("model-a")
+		docs, err := svc.AddFolder(ctx, "mira", "home/Docs", new(true))
+		if err != nil {
+			t.Fatal(err)
+		}
+		eventually(t, "initial scan done", func() bool {
+			rows, _ := svc.store.FolderFiles(ctx, docs.ID, 0, 10)
+			return len(rows) == 1
+		})
+		text := []catalog.DataKind{catalog.SendText}
+		if err := svc.UpdateFolder(ctx, "mira", docs.ID, CatalogFolderPatch{Consent: &text}); err != nil {
+			t.Fatal(err)
+		}
+		select {
+		case <-entered:
+		case <-time.After(10 * time.Second):
+			t.Fatal("processor did not start first embed call")
+		}
+		// SetPaused(true) cancels the active request immediately.
+		if err := svc.SetPaused(ctx, "mira", true); err != nil {
+			t.Fatal(err)
+		}
+		select {
+		case <-canceled:
+		case <-time.After(5 * time.Second):
+			t.Fatal("SetPaused(true) did not cancel active processor call")
+		}
+		if err := svc.SetPaused(ctx, "mira", false); err != nil {
+			t.Fatal(err)
+		}
+		eventually(t, "model-a vectors stored", func() bool {
+			n, _, _ := svc.store.VectorCount(ctx, svc.proc.vectorModel())
+			return n > 0
+		})
+		// Rebuild cancels/drains cleanly and re-indexes.
+		if err := svc.Rebuild(ctx, "mira"); err != nil {
+			t.Fatal(err)
+		}
+		eventually(t, "model-a vectors rebuilt", func() bool {
+			n, _, _ := svc.store.VectorCount(ctx, svc.proc.vectorModel())
+			return n > 0
+		})
+		svc.Stop()
+
+		// Restart with a different configured embed_model and verify existing files are re-embedded.
+		svc2 := startSvc("model-b")
+		defer svc2.Stop()
+		eventually(t, "model-b vectors stored after restart", func() bool {
+			n, _, _ := svc2.store.VectorCount(ctx, svc2.proc.vectorModel())
+			return n > 0
+		})
+	})
 }
