@@ -146,18 +146,27 @@ fn exec_accepts_files(exec: &str) -> bool {
     ["%f", "%F", "%u", "%U"].iter().any(|code| exec.contains(code))
 }
 
-fn in_path(program: &str) -> bool {
+fn in_path(program: &str, path_dirs: &[PathBuf]) -> bool {
     if program.contains('/') {
         return Path::new(program).is_file();
     }
-    std::env::var_os("PATH").is_some_and(|path| std::env::split_paths(&path).any(|dir| dir.join(program).is_file()))
+    path_dirs.iter().any(|dir| dir.join(program).is_file())
 }
 
-/// Parses one entry. `Err` hides it from lower-priority directories too, as `Hidden=true` does.
-fn read_entry(path: &Path, id: &str) -> Option<Result<Entry, ()>> {
+/// Parses one entry without allocating a map for the dozens of localized keys.
+/// `Err` hides it from lower-priority directories too, as `Hidden=true` does.
+fn read_entry(path: &Path, id: &str, path_dirs: &[PathBuf]) -> Option<Result<Entry, ()>> {
     let text = std::fs::read_to_string(path).ok()?;
-    let mut values = HashMap::new();
     let mut in_entry = false;
+    let mut hidden = false;
+    let mut entry_type: Option<&str> = None;
+    let mut exec_raw: Option<&str> = None;
+    let mut dbus = false;
+    let mut try_exec_raw: Option<&str> = None;
+    let mut name_raw: Option<&str> = None;
+    let mut icon_raw: Option<&str> = None;
+    let mut mime_raw: Option<&str> = None;
+    let mut no_display = false;
     for line in text.lines().map(str::trim) {
         if line.starts_with('[') && line.ends_with(']') {
             in_entry = line == "[Desktop Entry]";
@@ -166,33 +175,52 @@ fn read_entry(path: &Path, id: &str) -> Option<Result<Entry, ()>> {
         if !in_entry || line.is_empty() || line.starts_with('#') {
             continue;
         }
-        if let Some((key, value)) = line.split_once('=') {
-            values.insert(key.trim().to_string(), unescape(value.trim()));
+        let Some((key, value)) = line.split_once('=') else { continue };
+        let value = value.trim();
+        match key.trim() {
+            "Hidden" => hidden = value == "true",
+            "Type" => entry_type = Some(value),
+            "Exec" => exec_raw = Some(value),
+            "DBusActivatable" => dbus = value == "true",
+            "TryExec" => try_exec_raw = Some(value),
+            "Name" => name_raw = Some(value),
+            "Icon" => icon_raw = Some(value),
+            "MimeType" => mime_raw = Some(value),
+            "NoDisplay" => no_display = value == "true",
+            _ => {}
         }
     }
-    let value = |key: &str| values.get(key).map(String::as_str).unwrap_or("");
-    if value("Hidden") == "true" {
+    if hidden {
         return Some(Err(()));
     }
-    if value("Type") != "Application" {
+    if entry_type != Some("Application") {
         return None;
     }
-    let exec = value("Exec");
-    let dbus = value("DBusActivatable") == "true";
-    if (exec.is_empty() && !dbus) || (!exec.is_empty() && !valid_exec(exec)) {
+    let exec = exec_raw.map(unescape).unwrap_or_default();
+    if (exec.is_empty() && !dbus) || (!exec.is_empty() && !valid_exec(&exec)) {
         return None;
     }
-    if !value("TryExec").is_empty() && !in_path(value("TryExec")) {
-        return None;
+    if let Some(try_exec) = try_exec_raw.map(unescape).filter(|s| !s.is_empty()) {
+        if !in_path(&try_exec, path_dirs) {
+            return None;
+        }
     }
-    let name = if value("Name").is_empty() { id.trim_end_matches(".desktop").to_string() } else { value("Name").to_string() };
+    let name = name_raw
+        .map(unescape)
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| id.trim_end_matches(".desktop").to_string());
+    let icon = icon_raw.map(unescape).unwrap_or_default();
+    let mime_types = mime_raw
+        .map(unescape)
+        .map(|s| s.split(';').map(str::trim).filter(|m| !m.is_empty()).map(str::to_string).collect())
+        .unwrap_or_default();
     Some(Ok(Entry {
         app: App { id: id.to_string(), name, icon: None, is_default: false },
-        icon: value("Icon").to_string(),
+        icon,
         path: path.to_path_buf(),
-        mime_types: value("MimeType").split(';').map(str::trim).filter(|mime| !mime.is_empty()).map(str::to_string).collect(),
-        no_display: value("NoDisplay") == "true",
-        accepts_files: dbus || exec_accepts_files(exec),
+        mime_types,
+        no_display,
+        accepts_files: dbus || exec_accepts_files(&exec),
     }))
 }
 
@@ -229,6 +257,9 @@ pub fn warm() {
 }
 
 fn read_installed() -> HashMap<String, Entry> {
+    let path_dirs: Vec<PathBuf> = std::env::var_os("PATH")
+        .map(|path| std::env::split_paths(&path).collect())
+        .unwrap_or_default();
     let mut entries = HashMap::new();
     let mut seen = HashSet::new();
     for root in application_dirs() {
@@ -250,7 +281,7 @@ fn read_installed() -> HashMap<String, Entry> {
                 if !valid_id(&id) || !seen.insert(id.clone()) {
                     continue;
                 }
-                if let Some(Ok(entry)) = read_entry(&path, &id) {
+                if let Some(Ok(entry)) = read_entry(&path, &id, &path_dirs) {
                     entries.insert(id, entry);
                 }
             }
