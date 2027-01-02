@@ -112,3 +112,22 @@ func TestSearchChecksEveryWordBeforeApplyingCap(t *testing.T) {
 		t.Fatalf("oversized Search error = %v, want ErrInvalidOperation", err)
 	}
 }
+
+func TestFindKeepsUserWordOrderForExactNameRank(t *testing.T) {
+	svc, fs := setupSearchTestService()
+	if err := fs.MkdirAll("/data/media/docs", 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"return tax backup.txt", "tax return.txt"} {
+		if err := fs.WriteFile("/data/media/docs/"+name, []byte("x"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	answer, err := svc.Find(context.Background(), "media/docs", "tax return")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(answer.Results) != 2 || answer.Results[0].Name != "tax return.txt" {
+		t.Fatalf("expected exact-order match first, got %+v", answer.Results)
+	}
+}

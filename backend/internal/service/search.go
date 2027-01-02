@@ -111,15 +111,16 @@ func (s *searchService) Find(ctx context.Context, path, query string) (*SearchOu
 	if err != nil {
 		return nil, err
 	}
-	words := uniqueWords(catalog.Words(query))
+	rawWords := catalog.Words(query)
+	checkWords := uniqueWords(rawWords)
 	names := []model.SearchResult{}
 	for _, item := range walked {
-		if seen[item.Path] || !hasEveryWord(item.Name, words) {
+		if seen[item.Path] || !hasEveryWord(item.Name, checkWords) {
 			continue
 		}
 		names = append(names, model.SearchResult{CatalogItem: walkedItem(item), Match: &model.SearchMatch{Kind: model.MatchName}})
 	}
-	sort.SliceStable(names, func(i, j int) bool { return nameRank(names[i].Name, words) < nameRank(names[j].Name, words) })
+	sort.SliceStable(names, func(i, j int) bool { return nameRank(names[i].Name, rawWords) < nameRank(names[j].Name, rawWords) })
 	outcome.Results = append(names, outcome.Results...)
 	return outcome, nil
 }
